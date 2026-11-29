@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import glob
 import hashlib
 import json
 import logging
@@ -72,6 +73,7 @@ class ReportConfig:
     ff_checkpoint_data_pattern: str
     ff_checkpoint_metadata_pattern: str
     ff_communes_pattern: str
+    ff_cell_communes_pattern: str
     ff_extra_codes_pattern: str
     filosofi_cells_cache_pattern: str
     filosofi_natural_cache_pattern: str
@@ -169,6 +171,9 @@ class OriginsConfig:
     grid_years: dict[int, GridYearConfig]
     temporal_2019_200m: str
     temporal_2019_natural: str
+    cog_passage_path: str
+    cog_target_year: int
+    cog_missing_code_threshold: int
 
     def filosofi_sources(self, year: int) -> tuple[Path, Path]:
         """Return the configured 200 m and natural inputs for a grid year."""
@@ -186,6 +191,8 @@ def load_origins_config(path: str | Path = "config/origins.yaml") -> OriginsConf
     """Load and validate the step-3 origins configuration."""
     with Path(path).open(encoding="utf-8") as stream:
         raw = yaml.safe_load(stream)
+    if int(raw["cog"]["missing_code_threshold"]) < 0:
+        raise ValueError("COG missing-code threshold must be non-negative")
     vintages = {
         int(vintage): VintageConfig(
             parquet_pattern=value["parquet_pattern"],
@@ -301,6 +308,7 @@ def load_origins_config(path: str | Path = "config/origins.yaml") -> OriginsConf
             ff_checkpoint_data_pattern=report["ff_checkpoint_data_pattern"],
             ff_checkpoint_metadata_pattern=report["ff_checkpoint_metadata_pattern"],
             ff_communes_pattern=report["ff_communes_pattern"],
+            ff_cell_communes_pattern=report["ff_cell_communes_pattern"],
             ff_extra_codes_pattern=report["ff_extra_codes_pattern"],
             filosofi_cells_cache_pattern=report["filosofi_cells_cache_pattern"],
             filosofi_natural_cache_pattern=report["filosofi_natural_cache_pattern"],
@@ -392,6 +400,9 @@ def load_origins_config(path: str | Path = "config/origins.yaml") -> OriginsConf
         temporal_2019_natural=str(
             Path(temporal["natural_destination"]) / temporal["natural_member"]
         ),
+        cog_passage_path=raw["cog"]["passage_path"],
+        cog_target_year=int(raw["cog"]["target_year"]),
+        cog_missing_code_threshold=int(raw["cog"]["missing_code_threshold"]),
     )
 
 
@@ -664,6 +675,10 @@ def build_ff_cells_signature(
             "nbetagemax_used": config.nbetagemax_used,
             "construction_period_starts": config.construction_period_starts,
             "second_home_rescaling": config.second_home_rescaling,
+            "cog_target_year": config.cog_target_year,
+            "cog_missing_code_threshold": config.cog_missing_code_threshold,
+            "cog_vintages": sorted(config.vintages),
+            "cog_grid_years": sorted(config.grid_years),
             "vintage": vars(config.vintages[vintage]),
             "hybrid_vintage": (
                 vars(config.vintages[2024])
@@ -1515,6 +1530,105 @@ def aggregate_staged_ff_cell_communes(
     ).to_arrow_table()
 
 
+def _cell_communes_with_growth_units(
+    connection: duckdb.DuckDBPyConnection,
+    staging_tables: Sequence[str],
+    coverage_files: Sequence[Path],
+    vintage: int,
+    config: OriginsConfig,
+) -> tuple[pa.Table, dict[str, int]]:
+    """Count 200 m cell communes and map stable COG growth units (6.3)."""
+    from landgrid.origins.temporal import (
+        build_stable_growth_units,
+        load_cog_passage_edges,
+    )
+
+    union = " UNION ALL ".join(
+        f"SELECT * FROM {_quoted_identifier(table)}" for table in staging_tables
+    )
+    codes = {
+        row[0] for row in connection.execute(
+            "SELECT DISTINCT trim(CAST(idcom AS VARCHAR)) FROM read_parquet(?) "
+            "WHERE idcom IS NOT NULL AND trim(CAST(idcom AS VARCHAR)) <> ''",
+            [[str(path) for path in coverage_files]],
+        ).fetchall()
+    }
+    years = sorted(
+        {year for item in config.vintages for year in (item - 1, item)}
+        | set(config.grid_years)
+    )
+    edges = {
+        year: load_cog_passage_edges(
+            config.cog_passage_path, source_year=year,
+            target_year=config.cog_target_year,
+        )
+        for year in years
+    }
+    source_codes = {
+        year: {source for source, _ in year_edges}
+        for year, year_edges in edges.items()
+    }
+    missing = codes - source_codes[vintage]
+    previous_present = missing & source_codes[vintage - 1]
+    source_year = vintage
+    if (
+        len(missing) > config.cog_missing_code_threshold
+        and len(previous_present) * 2 > len(missing)
+    ):
+        source_year = vintage - 1
+    cog = {
+        "source_year": source_year,
+        "vintage_year_missing_codes": len(missing),
+        "previous_year_present_codes": len(previous_present),
+        "selected_year_missing_codes": len(codes - source_codes[source_year]),
+        "coverage_partition_count": len(coverage_files),
+    }
+    LOGGER.info(
+        "COG source year %s; missing from vintage year %s; present in previous "
+        "year %s; missing from selected year %s; coverage partitions %s",
+        source_year, cog["vintage_year_missing_codes"],
+        cog["previous_year_present_codes"], cog["selected_year_missing_codes"],
+        cog["coverage_partition_count"],
+    )
+    mapping = build_stable_growth_units(
+        tuple(edge for year_edges in edges.values() for edge in year_edges)
+    ).code_to_unit
+    missing_idcom = connection.execute(
+        f"SELECT count(*) FROM ({union}) WHERE valid_location AND dwelling = 1 "
+        "AND (idcom IS NULL OR trim(CAST(idcom AS VARCHAR)) = '')"
+    ).fetchone()[0]
+    if missing_idcom:
+        raise ValueError(f"{missing_idcom} located dwellings have no commune code")
+    cell_communes = aggregate_staged_ff_cell_communes(
+        connection, staging_tables, config
+    )
+    connection.register("_ff_cell_communes_input", cell_communes)
+    connection.register("_ff_cog_units", pa.table({
+        "idcom": list(mapping),
+        "growth_unit": list(mapping.values()),
+    }))
+    try:
+        unmapped = connection.execute(
+            "SELECT count(DISTINCT commune_code) FROM _ff_cell_communes_input c "
+            "LEFT JOIN _ff_cog_units u ON c.commune_code = u.idcom "
+            "WHERE u.idcom IS NULL"
+        ).fetchone()[0]
+        if unmapped:
+            raise ValueError(
+                f"{unmapped} located dwelling commune codes lack COG units"
+            )
+        result = connection.execute(
+            "SELECT c.cell_id, c.commune_code AS idcom, u.growth_unit, "
+            "c.main_residences FROM _ff_cell_communes_input c "
+            "JOIN _ff_cog_units u ON c.commune_code = u.idcom "
+            "ORDER BY c.cell_id, c.commune_code"
+        ).to_arrow_table()
+    finally:
+        connection.unregister("_ff_cell_communes_input")
+        connection.unregister("_ff_cog_units")
+    return result, cog
+
+
 def aggregate_staged_ff_communes(
     connection: duckdb.DuckDBPyConnection,
     staging_tables: Sequence[str],
@@ -1654,6 +1768,9 @@ def build_ff_cells(
     commune_output_path = output_directory / (
         config.report.ff_communes_pattern.format(vintage=vintage)
     )
+    cell_communes_output_path = output_directory / (
+        config.report.ff_cell_communes_pattern.format(vintage=vintage)
+    )
     extra_codes_output_path = output_directory / (
         config.report.ff_extra_codes_pattern.format(vintage=vintage)
     )
@@ -1662,6 +1779,13 @@ def build_ff_cells(
     )
     filosofi_archive = Path(filosofi_200m_archive or configured_cells)
     natural_archive = Path(filosofi_natural_archive or configured_natural)
+    coverage_files = sorted(
+        Path(path) for path in glob.glob(
+            config.vintages[vintage].parquet_pattern.format(department="*")
+        )
+    )
+    if not coverage_files:
+        raise FileNotFoundError(f"no FF partitions found for vintage {vintage}")
     requested_departments = (
         None if departments is None
         else sorted({str(value).strip() for value in departments})
@@ -1674,7 +1798,7 @@ def build_ff_cells(
     )
     if not force and all(path.is_file() for path in (
         output_path, natural_output_path, commune_output_path,
-        extra_codes_output_path, metadata_path,
+        cell_communes_output_path, extra_codes_output_path, metadata_path,
     )):
         metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
         cached_departments = metadata.get("departments")
@@ -1693,12 +1817,15 @@ def build_ff_cells(
             selection_matches
             and isinstance(cached_departments, list)
             and isinstance(counts, dict)
+            and isinstance(metadata.get("cog"), dict)
             and all(key in counts for key in (
-                "row_count", "commune_row_count", "extra_codes_row_count"
+                "row_count", "commune_row_count", "cell_communes_row_count",
+                "extra_codes_row_count"
             ))
         ):
             input_files = [
-                filosofi_archive, natural_archive,
+                filosofi_archive, natural_archive, Path(config.cog_passage_path),
+                *coverage_files,
                 *[
                     _partition_for_department(config, vintage, department)
                     for department in cached_departments
@@ -1721,10 +1848,12 @@ def build_ff_cells(
                         "output": str(output_path),
                         "natural_output": str(natural_output_path),
                         "communes_output": str(commune_output_path),
+                        "cell_communes_output": str(cell_communes_output_path),
                         "extra_codes_output": str(extra_codes_output_path),
                         "cached": True,
                         "signature": signature,
                         "departments": cached_departments,
+                        "cog": metadata["cog"],
                         **counts,
                     }
     connection, spill = open_restricted_connection(output_directory)
@@ -1770,6 +1899,8 @@ def build_ff_cells(
         input_files = [
             filosofi_archive,
             natural_archive,
+            Path(config.cog_passage_path),
+            *coverage_files,
             *[
                 _partition_for_department(config, vintage, department)
                 for department in resolved_departments
@@ -1795,11 +1926,14 @@ def build_ff_cells(
             and output_path.is_file()
             and natural_output_path.is_file()
             and commune_output_path.is_file()
+            and cell_communes_output_path.is_file()
             and extra_codes_output_path.is_file()
             and metadata_path.is_file()
         ):
             metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
-            if metadata.get("signature") == signature:
+            if metadata.get("signature") == signature and isinstance(
+                metadata.get("cog"), dict
+            ):
                 counts = {
                     "row_count": int(
                         read_parquet(connection, output_path).aggregate(
@@ -1808,6 +1942,11 @@ def build_ff_cells(
                     ),
                     "commune_row_count": int(
                         read_parquet(connection, commune_output_path).aggregate(
+                            "count(*)"
+                        ).fetchone()[0]
+                    ),
+                    "cell_communes_row_count": int(
+                        read_parquet(connection, cell_communes_output_path).aggregate(
                             "count(*)"
                         ).fetchone()[0]
                     ),
@@ -1831,10 +1970,12 @@ def build_ff_cells(
                     "output": str(output_path),
                     "natural_output": str(natural_output_path),
                     "communes_output": str(commune_output_path),
+                    "cell_communes_output": str(cell_communes_output_path),
                     "extra_codes_output": str(extra_codes_output_path),
                     "cached": True,
                     "signature": signature,
                     "departments": resolved_departments,
+                    "cog": metadata["cog"],
                     **counts,
                 }
 
@@ -1934,6 +2075,9 @@ def build_ff_cells(
             staging_tables,
             vintage,
         )
+        cell_communes_table, cog = _cell_communes_with_growth_units(
+            connection, staging_tables, coverage_files, vintage, config
+        )
         extra_codes = aggregate_staged_ff_extra_codes(
             connection,
             staging_tables,
@@ -1956,11 +2100,15 @@ def build_ff_cells(
         connection.register("_ff_cells", table)
         connection.register("_ff_natural", natural_table)
         connection.register("_ff_communes", commune_table)
+        connection.register("_ff_cell_communes", cell_communes_table)
         connection.register("_ff_extra_codes", extra_codes_table)
         try:
             temporary = output_path.with_suffix(".tmp.parquet")
             natural_temporary = natural_output_path.with_suffix(".tmp.parquet")
             commune_temporary = commune_output_path.with_suffix(".tmp.parquet")
+            cell_communes_temporary = cell_communes_output_path.with_suffix(
+                ".tmp.parquet"
+            )
             extra_codes_temporary = extra_codes_output_path.with_suffix(
                 ".tmp.parquet"
             )
@@ -1976,6 +2124,10 @@ def build_ff_cells(
                 commune_temporary,
             )
             write_parquet(
+                connection, "SELECT * FROM _ff_cell_communes",
+                cell_communes_temporary,
+            )
+            write_parquet(
                 connection,
                 "SELECT * FROM _ff_extra_codes",
                 extra_codes_temporary,
@@ -1983,11 +2135,13 @@ def build_ff_cells(
             temporary.replace(output_path)
             natural_temporary.replace(natural_output_path)
             commune_temporary.replace(commune_output_path)
+            cell_communes_temporary.replace(cell_communes_output_path)
             extra_codes_temporary.replace(extra_codes_output_path)
         finally:
             connection.unregister("_ff_cells")
             connection.unregister("_ff_natural")
             connection.unregister("_ff_communes")
+            connection.unregister("_ff_cell_communes")
             connection.unregister("_ff_extra_codes")
 
         LOGGER.info("FF output writing: %.2f seconds",
@@ -2001,12 +2155,15 @@ def build_ff_cells(
                     "second_home_source": config.vintages[vintage].second_home_source,
                     "grid_year": grid_year,
                     "departments": resolved_departments,
+                    "cog": cog,
                     "commune_row_count": commune_table.num_rows,
+                    "cell_communes_row_count": cell_communes_table.num_rows,
                     "requested_departments": requested_departments,
                     "pilot_signature": pilot_signature,
                     "output_counts": {
                         "row_count": table.num_rows,
                         "commune_row_count": commune_table.num_rows,
+                        "cell_communes_row_count": cell_communes_table.num_rows,
                         "extra_codes_row_count": extra_codes_table.num_rows,
                     },
                 },
@@ -2020,12 +2177,15 @@ def build_ff_cells(
             "output": str(output_path),
             "natural_output": str(natural_output_path),
             "communes_output": str(commune_output_path),
+            "cell_communes_output": str(cell_communes_output_path),
             "extra_codes_output": str(extra_codes_output_path),
             "cached": False,
             "signature": signature,
             "departments": resolved_departments,
+            "cog": cog,
             "row_count": table.num_rows,
             "commune_row_count": commune_table.num_rows,
+            "cell_communes_row_count": cell_communes_table.num_rows,
             "extra_codes_row_count": extra_codes_table.num_rows,
             "diagnostics": diagnostics,
         }
@@ -2079,6 +2239,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             str(args.filosofi_200m or cells_source),
             str(args.filosofi_natural or natural_source),
             config.vintages[args.vintage].parquet_pattern,
+            config.cog_passage_path,
         ],
         threshold,
     ) as job:
@@ -2095,13 +2256,21 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
         job.outputs.extend(
             str(result[name]) for name in (
-                "output", "natural_output", "communes_output", "extra_codes_output"
+                "output", "natural_output", "communes_output", "cell_communes_output",
+                "extra_codes_output",
             )
         )
-        for key in ("row_count", "commune_row_count", "extra_codes_row_count"):
+        LOGGER.info("COG coverage: %s", result["cog"])
+        for key in (
+            "row_count", "commune_row_count", "cell_communes_row_count",
+            "extra_codes_row_count",
+        ):
             job.counts[key] = int(result[key])
     displayed = dict(result)
-    for key in ("row_count", "commune_row_count", "extra_codes_row_count"):
+    for key in (
+        "row_count", "commune_row_count", "cell_communes_row_count",
+        "extra_codes_row_count",
+    ):
         value = displayed.get(key)
         if isinstance(value, int) and value < threshold:
             displayed[key] = f"<{threshold}"

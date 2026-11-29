@@ -1,5 +1,16 @@
 # Landgrid origins
 
+## 2026-11-29 — Step 3 FF cell-commune growth units
+
+- Each FF build writes original `idcom`, common stable `growth_unit` and main
+  residences by 200 m cell and commune, including zero-count dwelling groups.
+- Units connect configured vintage, previous-year and grid-year edges to 2026.
+  Split units remain combined, not individual 2026 commune codes.
+- Source-year selection and distinct-code coverage over all available vintage
+  partitions are logged and saved in build JSON; threshold is configured at 10.
+- Synthetic integration: one test passed; Ruff passed. No real build run;
+  actual coverage counts and chosen years remain to be checked in build logs.
+
 ## 2026-11-27 — Step 3 commune parsing and FF performance
 
 - Filosofi 2019 concatenates five-character `lcog_geo` codes; 2021 uses

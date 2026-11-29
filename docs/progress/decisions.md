@@ -1,5 +1,10 @@
 ## Decisions taken while coding
 
+- 2026-11-29, step 3: retain vintage `idcom` for reporting and attach a
+  stable `growth_unit` connecting configured FF vintage, previous-year and
+  grid-year passage edges to 2026. A source split stays a combined unit. Select the
+  previous year's COG if over 10 distinct available-partition codes are absent
+  from the vintage year and over half of those occur in the previous year.
 - 2026-11-27, step 3: parse five-character `lcog_geo` codes as concatenated
   in 2019 and comma-separated in 2021; retain leading zeroes and COG letters.
 - 2026-11-27, step 3: cache metropolitan Filosofi sources as Parquet by

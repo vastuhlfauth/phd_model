@@ -4,6 +4,7 @@ import json
 import zipfile
 from collections.abc import Mapping
 from dataclasses import replace
+from io import BytesIO
 from pathlib import Path
 
 import duckdb
@@ -199,6 +200,120 @@ def test_aggregates_cell_weights_by_main_residence_commune() -> None:
     ]
 
 
+def test_build_writes_cell_communes_with_stable_growth_units(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import landgrid.origins.fichiers_fonciers as ff
+
+    natural = "CRS3035RES1000mN2400000E4000000"
+    records = [
+        {
+            "idlocal": str(index), "idcom": code, "X": 4_000_010.0,
+            "Y": 2_400_010.0, "logh": "t", "ccthp": "P", "rppo_rs": "RPPO",
+        }
+        for index, code in enumerate(("33001", "33001", "33002"))
+    ]
+    other_records = [
+        {
+            "idlocal": f"other{index}", "idcom": f"33{index:03d}",
+            "X": 4_000_010.0, "Y": 2_400_010.0, "logh": None,
+            "ccthp": None, "rppo_rs": None,
+        }
+        for index in range(3, 12)
+    ]
+    pq.write_table(pa.Table.from_pylist(records), tmp_path / "ff_33.parquet")
+    pq.write_table(pa.Table.from_pylist(other_records), tmp_path / "ff_34.parquet")
+    natural_zip = tmp_path / "natural.zip"
+    with zipfile.ZipFile(natural_zip, "w") as archive:
+        archive.writestr("carreaux_nivNaturel_met.csv", f"idcar_nat\n{natural}\n")
+    cells_zip = tmp_path / "cells.zip"
+    with zipfile.ZipFile(cells_zip, "w") as archive:
+        archive.writestr(
+            "carreaux_200m_met.csv",
+            "idcar_200m,lcog_geo\n"
+            'CRS3035RES200mN2400000E4000000,"33001,33002"\n',
+        )
+    passage = tmp_path / "passage.zip"
+    workbook = BytesIO()
+    headers = (
+        "NIVGEO", "CODGEO_2019", "CODGEO_2020", "CODGEO_2021",
+        "CODGEO_2022", "CODGEO_2023", "CODGEO_2024", "CODGEO_2026",
+    )
+    passage_rows = [
+        ("COM", "33999", "33999", "33999", "33999", "", "33999", "33999"),
+        ("COM", "", "", "", "", "33001", "", "33021"),
+        ("COM", "", "", "", "", "33001", "", "33022"),
+        ("COM", "", "", "", "", "33002", "", "33002"),
+        *(("COM", "", "", "", "", f"33{index:03d}", "", f"33{index:03d}")
+          for index in range(3, 7)),
+    ]
+    sheet_rows = []
+    for row_number, values in enumerate((headers, *passage_rows), start=1):
+        cells = "".join(
+            f'<c r="{chr(65 + index)}{row_number}" t="inlineStr">'
+            f"<is><t>{value}</t></is></c>"
+            for index, value in enumerate(values)
+        )
+        sheet_rows.append(f'<row r="{row_number}">{cells}</row>')
+    with zipfile.ZipFile(workbook, "w") as archive:
+        archive.writestr(
+            "xl/workbook.xml",
+            '<workbook xmlns="http://schemas.openxmlformats.org/'
+            'spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/'
+            'officeDocument/2006/relationships"><sheets><sheet name="COM" '
+            'sheetId="1" r:id="rId1"/></sheets></workbook>',
+        )
+        archive.writestr(
+            "xl/_rels/workbook.xml.rels",
+            '<Relationships xmlns="http://schemas.openxmlformats.org/'
+            'package/2006/relationships"><Relationship Id="rId1" '
+            'Target="worksheets/sheet1.xml"/></Relationships>',
+        )
+        archive.writestr(
+            "xl/worksheets/sheet1.xml",
+            '<worksheet xmlns="http://schemas.openxmlformats.org/'
+            'spreadsheetml/2006/main"><sheetData>'
+            + "".join(sheet_rows) + "</sheetData></worksheet>",
+        )
+    with zipfile.ZipFile(passage, "w") as archive:
+        archive.writestr("passage.xlsx", workbook.getvalue())
+    raw = yaml.safe_load(Path("config/origins.yaml").read_text(encoding="utf-8"))
+    raw["report"]["output_directory"] = str(tmp_path / "interim")
+    raw["filosofi"]["natural_archive"] = str(natural_zip)
+    raw["filosofi"]["200m_archive"] = str(cells_zip)
+    raw["vintages"][2024]["parquet_pattern"] = str(tmp_path / "ff_{department}.parquet")
+    raw["cog"]["passage_path"] = str(passage)
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+
+    result = build_ff_cells(2024, ["33"], config_path=config_path)
+    rows = pq.read_table(result["cell_communes_output"]).to_pylist()
+    assert rows == [
+        {
+            "cell_id": 1_200_020_000, "idcom": "33001",
+            "growth_unit": "33021|33022", "main_residences": 2,
+        },
+        {
+            "cell_id": 1_200_020_000, "idcom": "33002",
+            "growth_unit": "33002", "main_residences": 1,
+        },
+    ]
+    assert result["cog"] == {
+        "source_year": 2023,
+        "vintage_year_missing_codes": 11,
+        "previous_year_present_codes": 6,
+        "selected_year_missing_codes": 5,
+        "coverage_partition_count": 2,
+    }
+    def forbid_input_load(*args: object, **kwargs: object) -> None:
+        raise AssertionError("cache should not load inputs")
+
+    monkeypatch.setattr(ff, "open_restricted_connection", forbid_input_load)
+    cached = build_ff_cells(2024, ["33"], config_path=config_path)
+    assert cached["cached"] is True
+    assert cached["cog"] == result["cog"]
+
+
 @pytest.mark.parametrize(
     ("key", "value"),
     [
@@ -277,6 +392,7 @@ def test_ff_build_resumes_completed_departments(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     import landgrid.origins.fichiers_fonciers as ff
+    import landgrid.origins.temporal as temporal
 
     natural = "CRS3035RES1000mN2400000E4000000"
     for index, department in enumerate(("33", "34")):
@@ -303,6 +419,13 @@ def test_ff_build_resumes_completed_departments(
     raw["filosofi"]["200m_archive"] = str(cells_zip)
     raw["vintages"][2024]["parquet_pattern"] = str(
         tmp_path / "ff_{department}.parquet"
+    )
+    passage = tmp_path / "passage.zip"
+    passage.write_bytes(b"synthetic passage")
+    raw["cog"]["passage_path"] = str(passage)
+    monkeypatch.setattr(
+        temporal, "load_cog_passage_edges",
+        lambda *args, **kwargs: (("33001", "33001"), ("34001", "34001")),
     )
     config_path = tmp_path / "config.yaml"
     config_path.write_text(yaml.safe_dump(raw), encoding="utf-8")
@@ -605,7 +728,9 @@ def test_cli_suppresses_small_build_counts(
         fichiers_fonciers, "build_ff_cells",
         lambda *args, **kwargs: {
             "output": "cells", "natural_output": "natural",
-            "communes_output": "communes", "extra_codes_output": "extra",
+            "communes_output": "communes", "cell_communes_output": "cell_communes",
+            "extra_codes_output": "extra", "cell_communes_row_count": 4,
+            "cog": {"source_year": 2022},
             "row_count": 4,
             "commune_row_count": 50,
             "extra_codes_row_count": 0,

@@ -22,6 +22,10 @@ jobs:
   validation_task: "origins_validation"
   crossval_task: "origins_crossval"
   unpack_filosofi_task: "origins_unpack_filosofi_2019"
+cog:
+  passage_path: "data/raw/cog/passage/table_passage_annuelle_2026.zip"
+  target_year: 2026
+  missing_code_threshold: 10
 vintages:
   2021:
     parquet_pattern: "data/raw/fichiers_fonciers/ff2021/pb0010_local/ccodep={department}/part-01.parquet"
@@ -82,6 +86,7 @@ report:
   ff_checkpoint_data_pattern: "department_{department}.parquet"
   ff_checkpoint_metadata_pattern: "department_{department}.json"
   ff_communes_pattern: "ff_communes_{vintage}.parquet"
+  ff_cell_communes_pattern: "ff_cell_communes_{vintage}.parquet"
   ff_extra_codes_pattern: "ff_extra_codes_{vintage}.parquet"
   filosofi_cells_cache_pattern: "filosofi_{year}_200m.parquet"
   filosofi_natural_cache_pattern: "filosofi_{year}_natural.parquet"

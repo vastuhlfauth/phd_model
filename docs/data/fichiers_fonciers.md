@@ -18,6 +18,22 @@
 - **Keys and joins:** `idlocal` identifies premises. It is non-null and unique
   in the department-33 `pb0010_local` partition (1,766,607 rows).
 
+## Cell-commune output
+
+Each FF build writes `ff_cell_communes_{vintage}.parquet` in the configured
+output directory: `cell_id` (200 m), original `idcom`, stable `growth_unit`,
+and `main_residences`. Located dwelling groups with no main residences have a
+zero count. Codes missing from the stable mapping cause an error.
+Stable units connect passage edges for every configured FF vintage, its
+previous year, and each grid year to the common 2026 geography; a split can have a combined
+identifier such as `01001|01003`. They are not individual 2026 commune codes.
+The build JSON and log record the chosen source COG year and distinct-code
+coverage counts over all premises in all available vintage partitions. If more than
+the configured threshold are absent from the vintage-year COG and more than
+half of those are present in the previous year, that previous year is chosen.
+Codes absent from the selected year can still map through another included
+year; the selected-year missing count exposes them.
+
 ## Schema: `pb0010_local`, 2022, département 33
 
 DuckDB reads the Parquet partition directly. It has 126 columns and 1,766,607
