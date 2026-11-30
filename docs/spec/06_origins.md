@@ -67,7 +67,11 @@ Main residences against Filosofi households, per natural-level cell wholly insid
     - The same models produce the 200 m grid of 2021 and the Filosofi-like grid of 2023 (step 7). Proportional downscaling is kept as the benchmark.
 5. **Consistency.** Within each natural-level cell, iterative proportional fitting makes the age groups (with `ind_inc`) sum to each 200 m cell's individuals, and each age group to its Filosofi total; cells that do not converge are reported (fewer than 50 natural-level cells in Gironde). Optional integer rounding preserves totals.
 6. **Gaps.** Occupied dwellings that fall outside every Filosofi natural-level cell are dropped, so that totals always equal INSEE's (fewer than 50 main residences in Gironde in 2022).
-7. **Filosofi-like 2023.** The regressions of step 4, estimated on Filosofi 2021 with the Fichiers fonciers 2022, are applied to the Fichiers fonciers 2024 and scaled to the 2023 commune data (census population, households, age groups). Both vintages take second homes from the 2024 declared status where it is settled (step 2), so no rescaling between them is needed. The mean standard of living is tested in the same way; otherwise income is left to the economic model.
+7. **Filosofi-like 2023** (decision of 30 November 2026). The 2023 grid keeps the scope of Filosofi (fiscal households) and takes its change from the census, so that the change from 2021 to 2023 does not include the gap between the two sources (Filosofi households are 95% of census main residences in Gironde):
+    - **Totals per natural-level cell of 2021:** T_k,2023(R) = T_k,2021(R) × G_k(R), where G_k(R) is the census change from 2021 to 2023 of R's communes, weighted by R's main residences in each commune in the Fichiers fonciers 2022. Growth is computed on stable units of communes: a merged commune adds up into its successor, the communes issued from a split form one unit, and the factor is the ratio of the unit's census sums.
+    - **Growth by variable:** households for household variables; population in households for individuals; for each age group, the census band containing it (25–39, 40–54, 55–64, 65–79, 80 and over, 18–24 and 6–10 from their own band; 11–17 from 11–14 plus 15–17; 0–3 and 4–5 from 0–5, that is under 15 minus 6–10 minus 11–14). Variables without a census counterpart (poor households, single-parent families, standard of living) grow with their denominator. A missing value falls back to the growth of individuals, and the grown age margins are rescaled to the grown individuals.
+    - **Split within each natural-level cell** as in steps 3 to 5, on the Fichiers fonciers 2024, with the coefficients estimated on Filosofi 2021 and the Fichiers fonciers 2022 and the same weight per variable. Splitting within whole communes instead stretches the within-cell regressions beyond their training scale: in the temporal test it put 150% of the individuals in the natural-level cells of 200 m (section 6.5).
+    - Second homes use the 2024 declared status in both vintages (step 2), so no rescaling is needed. The standard of living is carried in the same way; otherwise income is left to the economic model.
 
 ## 6.4 Car ownership
 
@@ -95,7 +99,15 @@ Main residences against Filosofi households, per natural-level cell wholly insid
   | Five or more people (`men_5ind`) | 41.9% | 42.6% | fit failed in four folds | proportional |
 
   Each of the ten age groups keeps the within-cell regression (22% to 41%; the youngest groups, small counts per cell, stay near 40% whatever the weight). The direct weights, against INSEE's 200 m product in 1 km natural-level cells (median error by density class): owner households 6–8% against 14–36% with the proportional weight, households in houses 4–6% against 8–38%, social housing 0–7% against 64–68%. Against Eurostat 1 km, outside dense cells, individuals are within 2% of the reference and 65 and over within 1–5%, as with the proportional weight; dense cells hold 7.5% fewer individuals than Eurostat, the population outside fiscal households (section 6.2).
-- **Temporal test of the 2023 model:** train on Filosofi 2019 with Fichiers fonciers 2021, predict 2021 from Fichiers fonciers 2022, and compare with Filosofi 2021.
+- **Temporal test of the 2023 method:** the procedure of section 6.3, step 7, one period earlier. The grid of 2019 (Filosofi 2019 with the Fichiers fonciers 2021, models refitted on 2019) is carried to 2021 and split on the Fichiers fonciers 2022, then compared with Filosofi 2021. With no 2019 census, census growth is interpolated geometrically between 2015 and 2021: (P21/P15)^(1/3). Gironde, natural-level cells, total ratio and median absolute relative error:
+
+  | Natural-level cells | Households | Individuals | Under 18 | 65 and over |
+  |---|---|---|---|---|
+  | 200 m | 101.7%, 4.8% | 102.4%, 5.9% | 103.7%, 13.3% | 102.3%, 8.7% |
+  | 1 km | 100.5%, 3.9% | 100.9%, 4.8% | 102.3%, 10.5% | 101.0%, 7.4% |
+  | 2 km | 99.7%, 3.7% | 100.0%, 4.6% | 100.8%, 11.3% | 101.5%, 7.5% |
+
+  On INSEE's non-imputed 200 m cells, errors are within about 1.5 points of the grid built directly from Filosofi 2021 (individuals 10–12% against 9–10% in 1 km natural-level cells). Splitting within communes put 150% of the individuals in the 200 m natural-level cells, with ages adjusted by more than a factor 2 in 1,068 cells; splitting within natural-level cells keeps every adjustment between 0.99 and 1.01 (first and ninth deciles). Growth from the Fichiers fonciers (main residences, 2021 to 2022) gave the same local errors but about 2 points fewer households overall than census growth, which is kept.
 - Car ownership: modelled totals against observed ones, aggregated to NUTS3 and to France.
 
 ## 6.6 Outputs
