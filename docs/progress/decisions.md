@@ -1,5 +1,11 @@
 ## Decisions taken while coding
 
+- 2026-11-30, step 4: item A extracts each OSM snapshot in one `ST_ReadOSM`
+  pass, retaining target features and geometry members for 2026 EPCIs
+  containing département 33 plus the configured margin. Build and checkpoint
+  candidate features separately from the clipped Parquet output. France-scale
+  runtime and counts remain unverified; compile the inventory only after the
+  user returns both snapshot summaries.
 - 2026-11-30, step 3: pending a section 6.6 spec update, set the 2021
   `residential_change` output to Eurostat `CHG_IN + CHG_OUT` (residents whose
   2020 residence differed, whether in France or abroad), retain `CHG_OUT` as

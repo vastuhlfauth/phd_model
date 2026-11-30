@@ -1,5 +1,16 @@
 # Landgrid origins
 
+## 2026-11-30 — Step 4 item A: OSM jobs extractor
+
+- Implement one-pass, checkpointed OSM candidate extraction for 2022 and 2024,
+  clipped to 2026 EPCIs containing département 33 plus the configured halo.
+- Assemble direct way polygons and multipolygon relations; retain tags,
+  feature flags and clipped WKB in Parquet with resumable checkpoints/logs.
+- The contour check selected 28 EPCIs; synthetic feature tests and the Monaco
+  PBF pilot passed. Ruff and Pylance checks are clean.
+- France snapshot scans were not run. Run the two CLI commands and return their
+  summaries before creating `docs/data/osm_jobs.md`.
+
 ## 2026-11-30 — Step 4 jobs data pages
 
 - Document census workplace employment, FF professional premises and Overture
