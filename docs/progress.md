@@ -54,7 +54,7 @@ decisions in `decisions.md`, and the step row, assumptions and open points below
 | 2c | Audit of the remaining 12 excluded community GTFS resources | merged | `data/source-urls` | Checked, for each of the 12 datasets with a community-tagged excluded GTFS resource, whether that dataset keeps another producer GTFS resource; all 12 do (true duplicates), so none needed a TCL-Lyon-style override. Added a `discover_gtfs` safeguard that logs a warning if a community exclusion would ever leave a dataset with zero producer GTFS resources, so a future case is caught automatically. Ruff clean; 68 tests pass. |
 | 2d | France OSM sizes, resilient acquisition batches and reruns | merged | `fix/osm-size` | France uses HEAD sizes without MD5 sidecars; OSM discovery refreshes all 28 extracts. Failed acquisitions no longer abort the batch; summary counts/reasons and exit 1 on failures. Recorded matching files skip network requests and preserve verification/date. Tests first; Ruff clean; 81 tests pass. |
 | 2e | Acquisition robustness, own GTFS archives, offline feed checks, Filosofi 2019 | merged | `fix/acquire-robustness` | Per-file atomic manifest persistence; Windows replacement retries and short-lived readers; strict latest-own-archive fallback; offline GTFS inventory command; covered-resource exclusions; both Filosofi 2019 archives acquired. Tests first; Ruff clean; 108 tests pass. Offline check: 551 downloaded, 536 passing feeds, 47 expired, 15 invalid/unusable, 18 flex indicators; no files deleted. |
-| 3 | `landgrid/origins` | in progress | `step/landgrid-origins` | 2021→2023 census-growth command and synthetic test implemented; real output not run. FF rebuild/COG coverage verification and temporal report review remain. |
+| 3 | `landgrid/origins` | in progress | `step/landgrid-origins` | 2021→2023 census-growth command and synthetic test implemented; the existing 2021 composition signature is stale against current FF2022, so rebuild it before the real run. FF/COG coverage verification and report review remain. |
 | 4 | `landgrid/jobs` | not started | | |
 | 5 | `landgrid/services`, `nature`, `social`, `destinations` | not started | | |
 | 6 | `mobgrid/osm` | in progress | `step/mobgrid-osm` | OSRM queries complete; fit stalled, calibration disabled by default; report rerun pending |
@@ -212,9 +212,10 @@ Each item stays open until a value is decided; the value goes into `config/`.
   separate capped checks. The full command was not run; old checkpoints are
   invalidated by the changed fitting rules.
 - [ ] Step 3, sections 6.3 and 6.5: rebuild FF cell-commune outputs and inspect
-  COG coverage; run the 2021-to-2023 temporal command and review its totals,
-  fallbacks, age reconciliation and comparison report. The synthetic command
-  passes; the real product and 1 km output were not run.
+  COG coverage; rebuild the 2021 composition against current `ff_cells_2022`,
+  then run the 2021-to-2023 temporal command and review totals, fallbacks, age
+  reconciliation and comparison report. The synthetic command passes; the
+  real product and 1 km output were not run.
 - [ ] Step 3, section 6.5: run the documented aggregate validation on the
   restricted pilot inputs and review composition/IPF failures and performance;
   no real-data build or report was run during coding.

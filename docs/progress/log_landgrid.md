@@ -1,5 +1,14 @@
 # Landgrid origins
 
+## 2026-11-30 — Step 3 temporal FF grid metadata
+
+- The real command rejected `ff_cells_2024` because its metadata records grid
+  year 2021. This is the intended Filosofi natural grid for splitting 2023
+  cells, so validate against the base grid year when the target has no grid.
+- The same run exposed an outdated `origins_2021_composition.json` FF
+  signature; rebuild the 2021 composition after the current 2022 FF build.
+- Synthetic temporal module: 32 passed; Ruff passed. No real-data build run.
+
 ## 2026-11-30 — Step 3 2021-to-2023 temporal origins
 
 - Add the default census path from the 2021 composition/Filosofi natural cells

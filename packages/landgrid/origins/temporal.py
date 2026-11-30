@@ -1727,20 +1727,49 @@ def build_temporal_origins(
     base_composition_metadata = json.loads(
         base_composition_metadata_path.read_text(encoding="utf-8")
     )
+    # 2023 FF cells are split on the base Filosofi natural-cell grid.
+    target_grid_year = (
+        target_year if target_year in config.grid_years else base_year
+    )
+    metadata_mismatches = []
+    if base_ff_metadata.get("grid_year") != base_year:
+        metadata_mismatches.append(
+            f"base FF grid year is {base_ff_metadata.get('grid_year')!r}, "
+            f"expected {base_year}"
+        )
+    if target_ff_metadata.get("grid_year") != target_grid_year:
+        metadata_mismatches.append(
+            f"target FF grid year is {target_ff_metadata.get('grid_year')!r}, "
+            f"expected {target_grid_year}"
+        )
     if (
-        base_ff_metadata.get("grid_year") != base_year
-        or target_ff_metadata.get("grid_year") != target_year
-        or base_ff_metadata.get("second_home_source")
+        base_ff_metadata.get("second_home_source")
         != config.vintages[base_vintage].second_home_source
-        or target_ff_metadata.get("second_home_source")
+    ):
+        metadata_mismatches.append("base FF second-home source is misconfigured")
+    if (
+        target_ff_metadata.get("second_home_source")
         != config.vintages[target_vintage].second_home_source
-        or not base_ff_metadata.get("signature")
-        or not target_ff_metadata.get("signature")
-        or base_composition_metadata.get("completed") is not True
-        or base_composition_metadata.get("ff_signature")
+    ):
+        metadata_mismatches.append("target FF second-home source is misconfigured")
+    if not base_ff_metadata.get("signature"):
+        metadata_mismatches.append("base FF metadata has no signature")
+    if not target_ff_metadata.get("signature"):
+        metadata_mismatches.append("target FF metadata has no signature")
+    if base_composition_metadata.get("completed") is not True:
+        metadata_mismatches.append("base composition is incomplete")
+    if (
+        base_composition_metadata.get("ff_signature")
         != base_ff_metadata.get("signature")
     ):
-        raise ValueError("temporal inputs do not match the configured FF builds")
+        metadata_mismatches.append(
+            "base composition FF signature does not match ff_cells "
+            f"{base_vintage}"
+        )
+    if metadata_mismatches:
+        raise ValueError(
+            "temporal input metadata mismatch: " + "; ".join(metadata_mismatches)
+        )
     method_choice_path = output_directory / (
         config.downscale.crossval_choice_pattern.format(
             year=config.downscale.output_year

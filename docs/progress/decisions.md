@@ -1,5 +1,9 @@
 ## Decisions taken while coding
 
+- 2026-11-30, step 3: 2023 FF cells use the base Filosofi grid year for their
+  natural-cell assignments when no target-year Filosofi grid exists. Reject
+  stale 2021 composition outputs whose FF signature differs from current
+  `ff_cells_2022`; rebuild composition rather than bypassing that guard.
 - 2026-11-30, step 3: build the 2021-to-2023 temporal product from 2021
   composition/Filosofi controls, census 2021-to-2023 measures on stable COG
   units, 2021 FF cell-commune growth weights and 2024 FF split cells. Keep

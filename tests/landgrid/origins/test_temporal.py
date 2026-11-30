@@ -1313,7 +1313,7 @@ def test_temporal_2021_to_2023_uses_census_and_writes_comparison(
         pq.write_table(pa.Table.from_pylist(rows), output / filename)
     for vintage, year, second_home_source in (
         (2022, 2021, "hybrid_2024"),
-        (2024, 2023, "own"),
+        (2024, 2021, "own"),
     ):
         (output / f"ff_cells_{vintage}.json").write_text(json.dumps({
             "grid_year": year,
@@ -1455,3 +1455,12 @@ def test_temporal_2021_to_2023_uses_census_and_writes_comparison(
     assert summary["growth_sources"]["men"]["fallback"] == "individuals"
     assert summary["growth_sources"]["ind_65_79"]["fallback_units"] == 1
     assert summary["fallbacks"]["growth_to_individual_ind_65_79"] == 1
+    (output / "origins_2021_composition.json").write_text(json.dumps({
+        "completed": True, "ff_signature": "stale",
+    }), encoding="utf-8")
+    with pytest.raises(
+        ValueError, match="base composition FF signature does not match"
+    ):
+        temporal.build_temporal_origins(
+            base_year=2021, target_year=2023, config_path=config_path
+        )
