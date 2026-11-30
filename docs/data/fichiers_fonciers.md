@@ -226,11 +226,14 @@ For `dteloc = '4'`, grouped by `typeact`:
 Every non-null `cconac` has five characters. In 2022, 47,136 have four digits
 and a letter and 5,361 are all digits; in 2024 the respective counts are
 49,995 and 5,157. Examples at aggregate level include `5510Z`, `86211`,
-and `86901`. The first format resembles undotted NAF subclass codes; the
-all-digit codes are not safely asserted to be NAF Rev. 2 subclasses. No
-local Cerema nomenclature or revision crosswalk was found. Consequently a
-fully verified NAF revision, subclass mapping and exact valid-code coverage
-remain open.
+and `86901`. [Cerema's guide](https://doc-datafoncier.cerema.fr/doc/guide/ff/cconac-code-naf-de-loccupant-dun-local-professionnel)
+describes the occupant's main-activity NAF as a five-character subclass
+(four digits and one letter), citing the 2007 decree for NAF Rev. 2
+(NACE Rev. 2's first four digits). The observed all-digit codes do not
+conform to that documented subclass format; their revision and interpretation
+are unverified. No local code-level crosswalk was found, so exact
+valid-subclass coverage remains open. Missing codes can also reflect
+non-profit activity or associated premises, not only vacancy.
 
 The following is a **provisional two-digit division-prefix** aggregation to
 the census NA5 sectors, not a validated code-by-code crosswalk: 01–03 `AZ`,

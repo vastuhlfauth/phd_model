@@ -16,7 +16,8 @@ This file holds the current state only. Search the history for your step; don't 
   - Spec: time per mode and the mobility model (2026-11-20)
   - Mode-cell report: CLI and synthetic integration (2026-11-20)
   - Mode-cell report: reference energy calculations (2026-11-20)
-- `docs/progress/log_landgrid.md`: step 3. Latest entries:
+- `docs/progress/log_landgrid.md`: steps 3 and 4. Latest entries:
+  - Step 4 jobs data pages (2026-11-30)
   - Step 3 method-choice exception (2026-11-30)
   - Step 3 regression covariate clipping (2026-11-30)
   - Step 3 small-count temporal growth (2026-11-30)
@@ -57,10 +58,10 @@ decisions in `decisions.md`, and the step row, assumptions and open points below
 | 2c | Audit of the remaining 12 excluded community GTFS resources | merged | `data/source-urls` | Checked, for each of the 12 datasets with a community-tagged excluded GTFS resource, whether that dataset keeps another producer GTFS resource; all 12 do (true duplicates), so none needed a TCL-Lyon-style override. Added a `discover_gtfs` safeguard that logs a warning if a community exclusion would ever leave a dataset with zero producer GTFS resources, so a future case is caught automatically. Ruff clean; 68 tests pass. |
 | 2d | France OSM sizes, resilient acquisition batches and reruns | merged | `fix/osm-size` | France uses HEAD sizes without MD5 sidecars; OSM discovery refreshes all 28 extracts. Failed acquisitions no longer abort the batch; summary counts/reasons and exit 1 on failures. Recorded matching files skip network requests and preserve verification/date. Tests first; Ruff clean; 81 tests pass. |
 | 2e | Acquisition robustness, own GTFS archives, offline feed checks, Filosofi 2019 | merged | `fix/acquire-robustness` | Per-file atomic manifest persistence; Windows replacement retries and short-lived readers; strict latest-own-archive fallback; offline GTFS inventory command; covered-resource exclusions; both Filosofi 2019 archives acquired. Tests first; Ruff clean; 108 tests pass. Offline check: 551 downloaded, 536 passing feeds, 47 expired, 15 invalid/unusable, 18 flex indicators; no files deleted. |
-| 3 | `landgrid/origins` | in progress | `step/landgrid-origins` | Proportional wins within tolerance of the best regression; otherwise the lower-error regression wins. Configured section 6.6 1 km aliases, FF stocks and derived ratios are implemented; run the 2021/2023 commands. Eurostat mapping is an approved exception pending a spec update. |
-| 4 | `landgrid/jobs` | not started | | |
+| 3 | `landgrid/origins` | merged | `step/landgrid-origins` | Proportional wins within tolerance of the best regression; otherwise the lower-error regression wins. Configured section 6.6 1 km aliases, FF stocks and derived ratios are implemented; run the 2021/2023 commands. Eurostat mapping is an approved exception pending a spec update. |
+| 4 | `landgrid/jobs` | in progress | `step/landgrid-jobs` | Census, premises and Overture data pages prepared; code not started. |
 | 5 | `landgrid/services`, `nature`, `social`, `destinations` | not started | | |
-| 6 | `mobgrid/osm` | in progress | `step/mobgrid-osm` | OSRM queries complete; fit stalled, calibration disabled by default; report rerun pending |
+| 6 | `mobgrid/osm` | merged | `step/mobgrid-osm` | OSRM queries complete; fit stalled, calibration disabled by default; report rerun pending |
 | 7 | `mobgrid/energy` | review | `step/mobgrid-energy` | Notes moved to `docs/progress/log_networks.md` (Step 7: notes from the steps table) |
 | 8 | `mobgrid/graph` | in progress | `step/mobgrid-osm` | Compact CSR, bounded heap/Dial searches and three products tested synthetically; pilot benchmark favours Dial for all modes |
 | 9 | `mobgrid/layers/gridgraph.py` | not started | | |
@@ -80,9 +81,14 @@ Status values: not started, in progress, review, merged.
 - [Filosofi grids](data/filosofi.md) (step 3)
 - [Eurostat census grid](data/eurostat_grid.md) (step 3)
 - [Census dossier complet](data/census_dossier_complet.md) (step 3)
+- [Census workplace employment](data/census_jobs.md) (step 4)
+- [Overture places](data/overture_places.md) (step 4)
 
 ## Assumptions to check
 
+- 2026-11-30, step 4: FF activity NA5 aggregation is provisional by division
+  prefix; numeric-only `cconac` values do not match Cerema's documented NAF
+  subclass format, and combined `catpro2` codes are excluded by strict membership.
 - 2026-11-30, step 3: the method-choice rule is an approved section 6.3
   step 4 exception pending a spec update; review rebuilt cross-validation choices.
 - 2026-11-30, step 3: section 6.6 1 km outputs sum current 200 m numeric origin
@@ -223,6 +229,10 @@ Status values: not started, in progress, review, merged.
 
 Each item stays open until a value is decided; the value goes into `config/`.
 
+- [ ] Step 4: validate FF numeric-only activity codes and the NAF-to-NA5
+  crosswalk; decide treatment of combined owner codes and zero surfaces.
+- [ ] Step 4: locate the cited Overture-to-NACE mapping; none is in the
+  repository. Apply the 2021-to-2026 commune passage before EPCI joins.
 - [ ] Step 3: rebuild both compositions, the 2023 grid and both variant-a
   allocations, then rerun `python -m landgrid.origins.temporal report --variant a`;
   review growth fallbacks and both allocations against the 2021 reference.

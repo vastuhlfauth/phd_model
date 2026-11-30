@@ -1,5 +1,19 @@
 # Landgrid origins
 
+## 2026-11-30 — Step 4 jobs data pages
+
+- Document census workplace employment, FF professional premises and Overture
+  places for the Gironde pilot; no package code or raw data changed.
+- Census NA5 totals are fractional; 2026 EPCI membership requires the COG
+  passage for a 2021 merger, and two EPCI extend into Dordogne.
+- FF `cconac` includes numeric-only codes outside Cerema's documented NAF
+  subclass format; prefix-based NA5 results are provisional. Combined owner
+  codes, zero surfaces and missing activity need explicit treatment.
+- Overture's category-to-NACE mapping from the cited study is not present.
+- Spatial pilot counts use the 2026 commune boundary; restricted FF results
+  are aggregate-only with small counts suppressed.
+- Documentation only; no tests, data modifications, or long jobs.
+
 ## 2026-11-30 — Section 6.6 1 km origins outputs
 
 - Add `python -m landgrid.origins.outputs --year 2021` or `--year 2023` to

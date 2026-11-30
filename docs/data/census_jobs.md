@@ -119,11 +119,15 @@ communes all have an EPCI; there are 28 distinct EPCI. The workbook also has
 `EPCI`, `Variables`, and `Documentation` sheets.
 
 Directly joining 2021 misses former commune `33409` Saint-Genis-du-Bois
-(13.58 jobs); 2026 geography requires a verified historical commune
-crosswalk first. On the *incomplete direct join*, Gironde-only 2021 sums by
-EPCI have minimum 3,523.33 (Fronsadais), median 6,721.92 and maximum
-460,138.12 (Bordeaux Métropole). These are not verified full-EPCI totals:
-any communes outside Gironde and the unmatched historical commune are omitted.
+(13.58 jobs). The `COM` sheet of
+`data/raw/cog/passage/table_passage_annuelle_2026.zip` maps it to `33008`
+Porte-de-Benauge in 2025. Using that sheet's 2021-to-2026 mapping and
+joining all 2026 member communes, the 28 full EPCI have 2021 job sums:
+minimum 3,523.33 (Fronsadais), median 6,721.92 and maximum 460,138.12
+(Bordeaux Métropole). Two member communes are in Dordogne, so these EPCI
+totals include jobs outside Gironde; their combined sum is 728,882.58.
+No relevant 2021 commune maps to multiple selected EPCI and no selected
+2021 job value is blank.
 
 ## Sample
 
