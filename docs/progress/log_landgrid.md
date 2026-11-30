@@ -1,5 +1,17 @@
 # Landgrid origins
 
+## 2026-11-30 — Step 3 temporal test report
+
+- Added `python -m landgrid.origins.temporal report` to compare temporal
+  variants a/b and the direct 2021 composition grid with Filosofi 2021.
+- Report covers natural-cell sums, validation.py non-imputed 200 m metrics,
+  pilot-only commune matching, equal-split cell totals and pre-IPF age-margin
+  adjustment quantiles/outlier counts.
+- Temporal summaries now retain the natural-cell adjustment median, deciles,
+  and counts below 0.5 and above 2 so the report uses pre-IPF values.
+- Temporal module tests and Ruff pass; the real report was not run. Existing
+  variants must be rebuilt to add the adjustment distribution.
+
 ## 2026-11-30 — Step 3 temporal 2019–2021 comparison
 
 - Added `python -m landgrid.origins.temporal --base 2019 --target 2021

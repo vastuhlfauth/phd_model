@@ -1,5 +1,10 @@
 ## Decisions taken while coding
 
+- 2026-11-30, step 3: compare temporal variants a/b and the direct 2021
+  composition grid on the shared pilot cell scope; reuse section-6.5
+  non-imputed 200 m metrics. Count missing census commune codes only within
+  pilot scope and report outside-scope census communes separately. Summarize
+  age-margin adjustments before natural-cell IPF.
 - 2026-11-30, step 3: temporal variant a uses commune-level 2015–2021 census
   measures aggregated to stable growth units, with the six-year geometric
   rate projected over two years; variant b uses 2021–2022 FF main residences.

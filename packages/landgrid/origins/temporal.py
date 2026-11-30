@@ -928,6 +928,34 @@ def allocate_commune_controls(
     }
 
 
+def _natural_age_adjustment_distribution(
+    connection: duckdb.DuckDBPyConnection,
+) -> dict[str, object]:
+    """Summarize pre-IPF age-margin factors across natural cells."""
+    decile_probabilities = tuple(range(10, 100, 10))
+    row = connection.execute(
+        "SELECT quantile_cont(adjustment, 0.5), "
+        + ", ".join(
+            f"quantile_cont(adjustment, {percentile / 100})"
+            for percentile in decile_probabilities
+        )
+        + ", count(*) FILTER (WHERE adjustment < 0.5), "
+        "count(*) FILTER (WHERE adjustment > 2.0) "
+        "FROM _temporal_natural_adjustment"
+    ).fetchone()
+    if row[0] is None:
+        raise ValueError("natural-cell age adjustment distribution is empty")
+    return {
+        "median": float(row[0]),
+        "deciles": {
+            f"p{percentile}": float(row[index + 1])
+            for index, percentile in enumerate(decile_probabilities)
+        },
+        "below_0_5": int(row[-2]),
+        "above_2": int(row[-1]),
+    }
+
+
 def write_temporal_product(
     connection: duckdb.DuckDBPyConnection,
     *,
@@ -1034,10 +1062,12 @@ def write_temporal_product(
             FROM _temporal_natural_adjustment
             """
         ).fetchone()
+        cell_distribution = _natural_age_adjustment_distribution(connection)
         natural_adjustment = {
             "adjusted_natural_cells": int(adjustment_stats[0] or 0),
             "minimum": float(adjustment_stats[1] or 1.0),
             "maximum": float(adjustment_stats[2] or 1.0),
+            "cell_distribution": cell_distribution,
         }
         from landgrid.origins.composition import balance_age_groups
 
@@ -1697,18 +1727,644 @@ def build_temporal_origins(
         spill.cleanup()
 
 
+def _temporal_natural_metrics(
+    connection: duckdb.DuckDBPyConnection,
+    prediction_path: Path,
+    natural_path: Path,
+) -> list[dict[str, object]]:
+    """Compare natural-cell totals with Filosofi 2021 (section 6.5)."""
+    connection.execute(
+        """
+        CREATE OR REPLACE TEMP TABLE _temporal_report_natural_reference AS
+        SELECT CAST(idcar_nat AS VARCHAR) AS natural_cell_id,
+            CAST(tmaille AS BIGINT) AS natural_cell_size_m,
+            CAST(ind AS DOUBLE) AS reference_individuals,
+            CAST(men AS DOUBLE) AS reference_households,
+            CAST(ind_0_3 + ind_4_5 + ind_6_10 + ind_11_17 AS DOUBLE)
+                AS reference_under_18,
+            CAST(ind_65_79 + ind_80p AS DOUBLE) AS reference_age_65_plus
+        FROM read_csv_auto(?)
+        """,
+        [str(natural_path)],
+    )
+    duplicate_references = connection.execute(
+        """
+        SELECT count(*) FROM (
+            SELECT natural_cell_id
+            FROM _temporal_report_natural_reference
+            GROUP BY natural_cell_id HAVING count(*) > 1
+        )
+        """
+    ).fetchone()[0]
+    if duplicate_references:
+        raise ValueError("Filosofi 2021 has duplicate natural-cell identifiers")
+
+    required = (
+        "cell_id", "natural_cell_id", "natural_cell_size_m", "ind", "men",
+        "ind_0_3", "ind_4_5", "ind_6_10", "ind_11_17", "ind_65_79", "ind_80p",
+    )
+    columns = {
+        str(row[0])
+        for row in connection.execute(
+            "DESCRIBE SELECT * FROM read_parquet(?)", [str(prediction_path)]
+        ).fetchall()
+    }
+    missing = set(required) - columns
+    if missing:
+        raise ValueError(
+            "temporal comparison product lacks columns: "
+            + ", ".join(sorted(missing))
+        )
+    connection.execute(
+        """
+        CREATE OR REPLACE TEMP TABLE _temporal_report_natural_prediction AS
+        SELECT natural_cell_id, natural_cell_size_m,
+            sum(ind) AS predicted_individuals,
+            sum(men) AS predicted_households,
+            sum(ind_0_3 + ind_4_5 + ind_6_10 + ind_11_17)
+                AS predicted_under_18,
+            sum(ind_65_79 + ind_80p) AS predicted_age_65_plus
+        FROM read_parquet(?)
+        GROUP BY natural_cell_id, natural_cell_size_m
+        """,
+        [str(prediction_path)],
+    )
+    missing_reference = connection.execute(
+        """
+        SELECT count(*) FROM _temporal_report_natural_prediction p
+        LEFT JOIN _temporal_report_natural_reference r USING (natural_cell_id)
+        WHERE r.natural_cell_id IS NULL
+        """
+    ).fetchone()[0]
+    if missing_reference:
+        raise ValueError(
+            "temporal predictions include natural cells absent from Filosofi 2021"
+        )
+
+    variable_fields = (
+        ("individuals", "individuals"),
+        ("households", "households"),
+        ("under_18", "under_18"),
+        ("age_65_plus", "age_65_plus"),
+    )
+    value_queries = "\nUNION ALL\n".join(
+        f"""
+        SELECT p.natural_cell_size_m, '{variable}' AS variable,
+            p.predicted_{field} AS predicted,
+            r.reference_{field} AS reference
+        FROM _temporal_report_natural_prediction p
+        JOIN _temporal_report_natural_reference r USING (natural_cell_id)
+        """
+        for variable, field in variable_fields
+    )
+    return connection.execute(
+        f"""
+        WITH values_by_cell AS ({value_queries})
+        SELECT natural_cell_size_m, variable, count(*) AS cell_count,
+            count(*) FILTER (WHERE reference > 0) AS positive_reference_count,
+            sum(predicted) AS predicted_total,
+            sum(reference) AS reference_total,
+            sum(predicted) / nullif(sum(reference), 0) AS ratio,
+            avg(abs(predicted - reference)) AS mean_absolute_error,
+            quantile_cont(
+                abs(predicted - reference) / NULLIF(abs(reference), 0), 0.5
+            ) AS median_absolute_relative_error
+        FROM values_by_cell
+        GROUP BY natural_cell_size_m, variable
+        ORDER BY natural_cell_size_m, variable
+        """
+    ).to_arrow_table().to_pylist()
+
+
+def _temporal_equal_split_summary(
+    connection: duckdb.DuckDBPyConnection,
+    grid_path: Path,
+    cell_communes_path: Path,
+) -> dict[str, int | float]:
+    """Summarize household and individual totals in equal-split cells."""
+    row = connection.execute(
+        """
+        WITH split_cells AS (
+            SELECT cell_id, count(DISTINCT idcom) AS commune_count
+            FROM read_parquet(?)
+            GROUP BY cell_id
+            HAVING count(DISTINCT idcom) > 1 AND sum(main_residences) = 0
+        )
+        SELECT count(*), coalesce(sum(c.commune_count), 0),
+            coalesce(sum(g.men), 0.0), coalesce(sum(g.ind), 0.0)
+        FROM split_cells c
+        JOIN read_parquet(?) g USING (cell_id)
+        """,
+        [str(cell_communes_path), str(grid_path)],
+    ).fetchone()
+    return {
+        "cells": int(row[0]),
+        "communes": int(row[1]),
+        "households": float(row[2]),
+        "individuals": float(row[3]),
+    }
+
+
+def _temporal_pilot_commune_counts(
+    connection: duckdb.DuckDBPyConnection,
+    reference_path: Path,
+    census_csv: Path,
+    census_geography_column: str,
+    census_delimiter: str,
+    prediction_path: Path,
+) -> dict[str, int]:
+    """Separate unmatched pilot communes from census communes outside the pilot."""
+    connection.execute(
+        """
+        CREATE OR REPLACE TEMP TABLE _temporal_report_pilot_natural AS
+        SELECT DISTINCT natural_cell_id
+        FROM read_parquet(?)
+        """,
+        [str(prediction_path)],
+    )
+    connection.execute(
+        """
+        CREATE OR REPLACE TEMP TABLE _temporal_report_pilot_communes AS
+        SELECT DISTINCT trim(commune.code) AS commune_code
+        FROM read_csv_auto(?) f
+        JOIN _temporal_report_pilot_natural n
+          ON n.natural_cell_id = f.idcar_nat
+        CROSS JOIN UNNEST(string_split(CAST(f.lcog_geo AS VARCHAR), ','))
+            AS commune(code)
+        WHERE trim(commune.code) <> ''
+        """,
+        [str(reference_path)],
+    )
+    geography = _quoted_identifier(census_geography_column)
+    delimiter = census_delimiter.replace("'", "''")
+    connection.execute(
+        f"""
+        CREATE OR REPLACE TEMP TABLE _temporal_report_census_communes AS
+        SELECT DISTINCT trim(CAST({geography} AS VARCHAR)) AS commune_code
+        FROM read_csv(?, delim='{delimiter}', header=true, all_varchar=true)
+        WHERE trim(CAST({geography} AS VARCHAR)) <> ''
+        """,
+        [str(census_csv)],
+    )
+    row = connection.execute(
+        """
+        SELECT count(*) AS pilot_communes,
+            count(*) FILTER (WHERE c.commune_code IS NOT NULL)
+                AS matched_pilot_communes,
+            count(*) FILTER (WHERE c.commune_code IS NULL)
+                AS unmatched_pilot_communes
+        FROM _temporal_report_pilot_communes p
+        LEFT JOIN _temporal_report_census_communes c USING (commune_code)
+        """
+    ).fetchone()
+    outside_scope = connection.execute(
+        """
+        SELECT count(*) FROM _temporal_report_census_communes c
+        LEFT JOIN _temporal_report_pilot_communes p USING (commune_code)
+        WHERE p.commune_code IS NULL
+        """
+    ).fetchone()[0]
+    return {
+        "pilot_communes": int(row[0]),
+        "matched_pilot_communes": int(row[1]),
+        "unmatched_pilot_communes": int(row[2]),
+        "outside_pilot_communes": int(outside_scope),
+    }
+
+
+def _temporal_report_count(value: int, threshold: int) -> str:
+    return f"<{threshold}" if value < threshold else f"{value:,}"
+
+
+def _temporal_report_total(value: float, threshold: int) -> str:
+    return f"<{threshold}" if abs(value) < threshold else f"{value:,.1f}"
+
+
+def build_temporal_test_report(
+    *,
+    config_path: str | Path = "config/origins.yaml",
+    pilot_config_path: str | Path = "config/pilot.yaml",
+) -> Path:
+    """Compare temporal origins variants with the direct 2021 Filosofi grid."""
+    config = load_origins_config(config_path)
+    output_directory = Path(config.report.output_directory)
+    direct_path = output_directory / (
+        config.downscale.composition_output_pattern.format(year=2021)
+    )
+    base_path = output_directory / (
+        config.downscale.composition_output_pattern.format(year=2019)
+    )
+    base_communes_path = output_directory / (
+        config.report.ff_cell_communes_pattern.format(
+            vintage=config.grid_years[2019].ff_vintage
+        )
+    )
+    target_communes_path = output_directory / (
+        config.report.ff_cell_communes_pattern.format(
+            vintage=config.grid_years[2021].ff_vintage
+        )
+    )
+    target_ff_path = output_directory / config.report.ff_cells_pattern.format(
+        vintage=config.grid_years[2021].ff_vintage
+    )
+    variant_paths = {
+        variant: output_directory
+        / f"origins_2021_from_2019_{variant}_200m.parquet"
+        for variant in ("a", "b")
+    }
+    products = {"2021 direct": direct_path, **{
+        f"Variant {variant}": path for variant, path in variant_paths.items()
+    }}
+    summary_paths = {
+        variant: path.with_suffix(".json")
+        for variant, path in variant_paths.items()
+    }
+    required_paths = (
+        base_path, base_communes_path, target_communes_path, target_ff_path,
+        *products.values(), *summary_paths.values(),
+    )
+    for path in required_paths:
+        if not path.is_file():
+            raise FileNotFoundError(path)
+    summaries = {
+        variant: json.loads(path.read_text(encoding="utf-8"))
+        for variant, path in summary_paths.items()
+    }
+    for variant, summary in summaries.items():
+        distribution = summary.get("age_margin_adjustment", {}).get(
+            "cell_distribution"
+        )
+        if not isinstance(distribution, dict) or set(distribution) != {
+            "median", "deciles", "below_0_5", "above_2",
+        }:
+            raise ValueError(
+                f"{summary_paths[variant]} lacks per-cell age adjustment "
+                "distribution; rebuild both temporal variants before reporting"
+            )
+
+    reference_archive, natural_archive = config.filosofi_sources(2021)
+    eurostat_path = Path(config.validation.eurostat_grid)
+    census_config = config.census[2021]
+    census_archive = Path(census_config.path)
+    for path in (reference_archive, natural_archive, eurostat_path, census_archive):
+        if not path.is_file():
+            raise FileNotFoundError(path)
+    if not census_config.member:
+        raise ValueError("the 2021 census ZIP member is not configured")
+
+    from landgrid.origins.fichiers_fonciers import _pilot_department
+    from landgrid.origins.filosofi import source_csv
+    from landgrid.origins.report import _load_department_boundary
+    from landgrid.origins.validation import (
+        _extract_filosofi_200m,
+        calculate_validation_metrics,
+        render_validation_report,
+    )
+
+    department = _pilot_department(pilot_config_path)
+    report_path = output_directory / "origins_temporal_test.md"
+    report_path.parent.mkdir(parents=True, exist_ok=True)
+    connection, spill = open_restricted_connection(output_directory)
+    try:
+        baseline_path = products["2021 direct"]
+        connection.execute(
+            """
+            CREATE OR REPLACE TEMP TABLE _temporal_report_baseline_scope AS
+            SELECT cell_id, natural_cell_id
+            FROM read_parquet(?)
+            """,
+            [str(baseline_path)],
+        )
+        for label, path in products.items():
+            duplicate_cells = connection.execute(
+                """
+                SELECT count(*) FROM (
+                    SELECT cell_id FROM read_parquet(?)
+                    GROUP BY cell_id HAVING count(*) > 1
+                )
+                """,
+                [str(path)],
+            ).fetchone()[0]
+            if duplicate_cells:
+                raise ValueError(f"{label} product has duplicate cell ids")
+            scope_mismatch = connection.execute(
+                """
+                SELECT count(*) FROM (
+                    SELECT b.cell_id AS baseline_cell_id, p.cell_id AS product_cell_id,
+                        b.natural_cell_id AS baseline_natural_cell_id,
+                        p.natural_cell_id AS product_natural_cell_id
+                    FROM _temporal_report_baseline_scope b
+                    FULL JOIN read_parquet(?) p USING (cell_id)
+                    WHERE b.cell_id IS NULL OR p.cell_id IS NULL
+                        OR p.natural_cell_id IS DISTINCT FROM b.natural_cell_id
+                )
+                """,
+                [str(path)],
+            ).fetchone()[0]
+            if scope_mismatch:
+                raise ValueError(
+                    f"{label} product does not match the direct 2021 cell scope"
+                )
+
+        with tempfile.TemporaryDirectory(
+            prefix="temporal_test_report_", dir=output_directory
+        ) as directory_name:
+            directory = Path(directory_name)
+            reference_csv = _extract_filosofi_200m(
+                reference_archive, directory
+            )
+            natural_csv = source_csv(
+                natural_archive, "carreaux_nivNaturel_met.csv", directory
+            )
+            with zipfile.ZipFile(census_archive) as archive:
+                try:
+                    with archive.open(census_config.member) as source:
+                        census_csv = directory / "census_2021.csv"
+                        with census_csv.open("wb") as target:
+                            shutil.copyfileobj(source, target)
+                except KeyError as error:
+                    raise ValueError(
+                        f"census archive lacks {census_config.member}"
+                    ) from error
+
+            commune_counts = _temporal_pilot_commune_counts(
+                connection,
+                reference_csv,
+                census_csv,
+                census_config.geography_column,
+                census_config.delimiter or ";",
+                baseline_path,
+            )
+            equal_splits = {
+                "Base 2019": _temporal_equal_split_summary(
+                    connection, base_path, base_communes_path
+                ),
+                **{
+                    f"Target 2021 variant {variant}":
+                    _temporal_equal_split_summary(
+                        connection, variant_paths[variant], target_communes_path
+                    )
+                    for variant in ("a", "b")
+                },
+            }
+            natural_metrics = {
+                label: _temporal_natural_metrics(connection, path, natural_csv)
+                for label, path in products.items()
+            }
+
+            _load_department_boundary(
+                connection, Path(config.report.contours_2021), department
+            )
+            validation_sections: dict[str, str] = {}
+            for label, path in products.items():
+                metrics_200m, _, eurostat_reasons = calculate_validation_metrics(
+                    connection,
+                    path,
+                    reference_csv,
+                    target_ff_path,
+                    eurostat_path,
+                    department=department,
+                    cell_resolution_m=config.downscale.cell_resolution_m,
+                    eurostat_resolution_m=config.validation.eurostat_resolution_m,
+                    density_thresholds_population_km2=(
+                        config.validation.density_thresholds_population_km2
+                    ),
+                    within_tolerance_fraction=(
+                        config.validation.within_tolerance_fraction
+                    ),
+                )
+                proportional_metrics = [
+                    {**row, "method": label}
+                    for row in metrics_200m
+                    if row["method"] == "proportional"
+                ]
+                rendered = render_validation_report(
+                    2021,
+                    department,
+                    proportional_metrics,
+                    [],
+                    eurostat_reasons,
+                    config.report.count_suppression_threshold,
+                    config.validation.within_tolerance_fraction,
+                )
+                validation_sections[label] = rendered.split(
+                    "## INSEE 200 m cells published without imputation", 1
+                )[1].split("## Eurostat 1 km cells", 1)[0].strip()
+
+        threshold = config.report.count_suppression_threshold
+        lines = [
+            "# Temporal origins test — Filosofi 2021",
+            "",
+            "The 2021 direct composition grid and temporal variants a and b are "
+            "compared with the metropolitan Filosofi 2021 reference. Natural-cell "
+            "statistics use cells in the shared pilot output scope. The 200 m "
+            "section uses the validation module's non-imputed cells, metrics, "
+            "density classes, natural-cell-size breakdowns and suppression rules.",
+            "",
+            "## Natural-level cells",
+            "",
+            "| Product | Natural cell (m) | Variable | Cells | Positive reference | "
+            "Prediction total | Filosofi total | Total ratio | Mean absolute "
+            "error | Median absolute relative error |",
+            "|---|---:|---|---:|---:|---:|---:|---:|---:|---:|",
+        ]
+        for label, metrics in natural_metrics.items():
+            for row in metrics:
+                median = row["median_absolute_relative_error"]
+                ratio = row["ratio"]
+                lines.append(
+                    "| {product} | {size} | {variable} | {cells} | {positive} | "
+                    "{predicted} | {reference} | {ratio} | {mae} | {median} |".format(
+                        product=label,
+                        size=row["natural_cell_size_m"],
+                        variable=row["variable"],
+                        cells=_temporal_report_count(
+                            int(row["cell_count"]), threshold
+                        ),
+                        positive=_temporal_report_count(
+                            int(row["positive_reference_count"]), threshold
+                        ),
+                        predicted=_temporal_report_total(
+                            float(row["predicted_total"]), threshold
+                        ),
+                        reference=_temporal_report_total(
+                            float(row["reference_total"]), threshold
+                        ),
+                        ratio="NA" if ratio is None else f"{float(ratio):.3f}",
+                        mae=_temporal_report_total(
+                            float(row["mean_absolute_error"]), threshold
+                        ),
+                        median=(
+                            "NA" if median is None
+                            else f"{100 * float(median):.1f}%"
+                        ),
+                    )
+                )
+        lines.extend([
+            "",
+            "## Non-imputed 200 m cells",
+            "",
+            f"Pilot department: {department}. All counts below {threshold} "
+            "are suppressed. Median absolute relative error excludes "
+            "zero-reference cells; the within-tolerance share includes them. "
+            "Equal-split is omitted here because this report compares the three "
+            "named prediction products.",
+            "",
+        ])
+        for label, section in validation_sections.items():
+            lines.extend([f"### {label}", "", section, ""])
+
+        lines.extend([
+            "## Commune matching and pilot scope",
+            "",
+            "| Pilot communes | Matched census codes | Unmatched within pilot | "
+            "Census communes outside pilot (excluded) |",
+            "|---:|---:|---:|---:|",
+            "| {pilot} | {matched} | {unmatched} | {outside} |".format(
+                pilot=_temporal_report_count(
+                    commune_counts["pilot_communes"], threshold
+                ),
+                matched=_temporal_report_count(
+                    commune_counts["matched_pilot_communes"], threshold
+                ),
+                unmatched=_temporal_report_count(
+                    commune_counts["unmatched_pilot_communes"], threshold
+                ),
+                outside=_temporal_report_count(
+                    commune_counts["outside_pilot_communes"], threshold
+                ),
+            ),
+            "",
+            "The census-code comparison is restricted to communes intersecting "
+            "the shared pilot natural-cell scope. Census communes outside that "
+            "scope are counted separately and are not treated as unmatched.",
+            "",
+            "| Temporal variant | Unmatched base communes | "
+            "Unmatched target communes |",
+            "|---|---:|---:|",
+        ])
+        for variant, summary in summaries.items():
+            unmatched = summary["unmatched_communes"]
+            lines.append(
+                "| {variant} | {base} | {target} |".format(
+                    variant=variant,
+                    base=_temporal_report_count(int(unmatched["base"]), threshold),
+                    target=_temporal_report_count(
+                        int(unmatched["target"]), threshold
+                    ),
+                )
+            )
+
+        lines.extend([
+            "",
+            "## Equal commune splits",
+            "",
+            "Totals are for cells intersecting multiple communes whose combined "
+            "Fichiers fonciers main-residence count is zero; those cells use "
+            "equal commune shares.",
+            "",
+            "| Stage | Cells | Commune rows | Households | Individuals |",
+            "|---|---:|---:|---:|---:|",
+        ])
+        for stage, values in equal_splits.items():
+            lines.append(
+                "| {stage} | {cells} | {communes} | {households} | "
+                "{individuals} |".format(
+                    stage=stage,
+                    cells=_temporal_report_count(values["cells"], threshold),
+                    communes=_temporal_report_count(values["communes"], threshold),
+                    households=_temporal_report_total(
+                        values["households"], threshold
+                    ),
+                    individuals=_temporal_report_total(
+                        values["individuals"], threshold
+                    ),
+                )
+            )
+
+        lines.extend([
+            "",
+            "## Natural-cell age-margin adjustment",
+            "",
+            "Adjustment is individuals divided by the summed pre-IPF age margin "
+            "for each natural cell; outliers are strictly below 0.5 or above 2.",
+            "",
+            "| Variant | Median | p10 | p20 | p30 | p40 | p50 | p60 | p70 | "
+            "p80 | p90 | Below 0.5 | Above 2 |",
+            "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+        ])
+        for variant, summary in summaries.items():
+            distribution = summary["age_margin_adjustment"]["cell_distribution"]
+            deciles = distribution["deciles"]
+            lines.append(
+                "| {variant} | {median:.4f} | {p10:.4f} | {p20:.4f} | "
+                "{p30:.4f} | {p40:.4f} | {p50:.4f} | {p60:.4f} | "
+                "{p70:.4f} | {p80:.4f} | {p90:.4f} | {below} | {above} |".format(
+                    variant=variant,
+                    median=float(distribution["median"]),
+                    **{name: float(value) for name, value in deciles.items()},
+                    below=_temporal_report_count(
+                        int(distribution["below_0_5"]), threshold
+                    ),
+                    above=_temporal_report_count(
+                        int(distribution["above_2"]), threshold
+                    ),
+                )
+            )
+        lines.append("")
+
+        temporary = report_path.with_suffix(".tmp.md")
+        temporary.write_text("\n".join(lines), encoding="utf-8")
+        temporary.replace(report_path)
+        return report_path
+    finally:
+        connection.close()
+        spill.cleanup()
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Run the section-6.3 temporal comparison."""
     parser = argparse.ArgumentParser(
         description="Build temporal origins from 2019 to 2021"
     )
-    parser.add_argument("--base", type=int, required=True)
-    parser.add_argument("--target", type=int, required=True)
-    parser.add_argument("--variant", choices=("a", "b"), required=True)
+    subparsers = parser.add_subparsers(dest="command")
+    report_parser = subparsers.add_parser(
+        "report", help="compare temporal variants with Filosofi 2021"
+    )
+    report_parser.add_argument(
+        "--config", type=Path, default=Path("config/origins.yaml")
+    )
+    report_parser.add_argument(
+        "--pilot-config", type=Path, default=Path("config/pilot.yaml")
+    )
+    parser.add_argument("--base", type=int)
+    parser.add_argument("--target", type=int)
+    parser.add_argument("--variant", choices=("a", "b"))
     parser.add_argument("--config", type=Path, default=Path("config/origins.yaml"))
     args = parser.parse_args(argv)
     from landgrid.origins.job import logged_job
 
+    if args.command == "report":
+        config = load_origins_config(args.config)
+        with logged_job(
+            Path(config.jobs.log_directory),
+            "origins_temporal_test_report",
+            [
+                str(args.config), str(args.pilot_config),
+                config.report.output_directory,
+            ],
+            config.report.count_suppression_threshold,
+        ) as job:
+            report_path = build_temporal_test_report(
+                config_path=args.config,
+                pilot_config_path=args.pilot_config,
+            )
+            job.outputs.append(str(report_path))
+        result = {"report": str(report_path)}
+        print(json.dumps(result, indent=2))
+        return 0
+    if args.base is None or args.target is None or args.variant is None:
+        parser.error("build mode requires --base, --target and --variant")
     config = load_origins_config(args.config)
     task = f"origins_temporal_{args.variant}"
     with logged_job(

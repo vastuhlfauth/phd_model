@@ -4,6 +4,7 @@ from io import BytesIO
 
 import duckdb
 import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 
 
@@ -35,6 +36,28 @@ def test_rescales_age_margins_to_grown_individual_total() -> None:
     )
     assert adjusted == {"child": 24.0, "adult": 36.0}
     assert adjustment == pytest.approx(1.2)
+
+
+def test_summarizes_natural_cell_age_adjustment_deciles_and_outliers() -> None:
+    from landgrid.origins.temporal import _natural_age_adjustment_distribution
+
+    with duckdb.connect() as connection:
+        connection.execute(
+            """
+            CREATE TEMP TABLE _temporal_natural_adjustment(adjustment DOUBLE)
+            """
+        )
+        connection.execute(
+            "INSERT INTO _temporal_natural_adjustment VALUES "
+            "(0.4), (0.5), (1.0), (2.0), (2.1)"
+        )
+        distribution = _natural_age_adjustment_distribution(connection)
+
+    assert distribution["median"] == pytest.approx(1.0)
+    assert distribution["deciles"]["p10"] == pytest.approx(0.44)
+    assert distribution["deciles"]["p90"] == pytest.approx(2.06)
+    assert distribution["below_0_5"] == 1
+    assert distribution["above_2"] == 1
 
 
 def test_rejects_positive_individuals_without_age_support() -> None:
@@ -518,3 +541,90 @@ def test_writes_temporal_origins_for_two_communes(tmp_path) -> None:
     written_summary = json.loads(summary.read_text(encoding="utf-8"))
     assert written_summary["totals"]["ind"] == pytest.approx(expected_individuals)
     assert written_summary["age_margin_adjustment"]["adjusted_units"] == 1
+    cell_distribution = written_summary["age_margin_adjustment"][
+        "cell_distribution"
+    ]
+    assert cell_distribution["median"] == pytest.approx(1.0)
+    assert cell_distribution["deciles"]["p10"] == pytest.approx(1.0)
+    assert cell_distribution["below_0_5"] == 0
+    assert cell_distribution["above_2"] == 0
+
+
+def test_temporal_report_aggregates_natural_and_equal_split_cells(tmp_path) -> None:
+    from landgrid.origins.temporal import (
+        _temporal_equal_split_summary,
+        _temporal_natural_metrics,
+        _temporal_pilot_commune_counts,
+    )
+
+    natural_id = "CRS3035RES400mN0E0"
+    predictions = tmp_path / "predictions.parquet"
+    pq.write_table(pa.Table.from_pylist([{
+        "cell_id": 1,
+        "natural_cell_id": natural_id,
+        "natural_cell_size_m": 400,
+        "ind": 12.0,
+        "men": 5.0,
+        "ind_0_3": 2.0,
+        "ind_4_5": 1.0,
+        "ind_6_10": 2.0,
+        "ind_11_17": 1.0,
+        "ind_65_79": 3.0,
+        "ind_80p": 3.0,
+    }]), predictions)
+    natural = tmp_path / "natural.csv"
+    natural.write_text(
+        "idcar_nat,tmaille,ind,men,ind_0_3,ind_4_5,ind_6_10,"
+        "ind_11_17,ind_65_79,ind_80p\n"
+        f"{natural_id},400,10,4,1,1,2,2,2,1\n",
+        encoding="utf-8",
+    )
+    communes = tmp_path / "cell_communes.parquet"
+    pq.write_table(pa.Table.from_pylist([
+        {"cell_id": 1, "idcom": "01001", "main_residences": 0.0},
+        {"cell_id": 1, "idcom": "01002", "main_residences": 0.0},
+    ]), communes)
+    reference = tmp_path / "reference.csv"
+    reference.write_text(
+        "idcar_nat,lcog_geo\n"
+        f'{natural_id},"01001,01002"\n'
+        "CRS3035RES400mN400E0,02001\n",
+        encoding="utf-8",
+    )
+    census = tmp_path / "census.csv"
+    census.write_text(
+        "CODGEO;P21_PMEN\n01001;1\n01003;1\n02001;1\n",
+        encoding="utf-8",
+    )
+
+    with duckdb.connect() as connection:
+        natural_metrics = _temporal_natural_metrics(
+            connection, predictions, natural
+        )
+        split_summary = _temporal_equal_split_summary(
+            connection, predictions, communes
+        )
+        commune_counts = _temporal_pilot_commune_counts(
+            connection,
+            reference,
+            census,
+            "CODGEO",
+            ";",
+            predictions,
+        )
+
+    individuals = next(
+        row for row in natural_metrics if row["variable"] == "individuals"
+    )
+    assert individuals["cell_count"] == 1
+    assert individuals["mean_absolute_error"] == pytest.approx(2.0)
+    assert individuals["ratio"] == pytest.approx(1.2)
+    assert split_summary == {
+        "cells": 1, "communes": 2, "households": 5.0, "individuals": 12.0,
+    }
+    assert commune_counts == {
+        "pilot_communes": 2,
+        "matched_pilot_communes": 1,
+        "unmatched_pilot_communes": 1,
+        "outside_pilot_communes": 2,
+    }
