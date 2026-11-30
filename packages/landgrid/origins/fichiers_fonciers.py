@@ -152,6 +152,7 @@ class OriginsConfig:
     filosofi_natural_archive: str
     vintages: dict[int, VintageConfig]
     census: dict[int, CensusVintageConfig]
+    temporal_census_columns: dict[int, dict[str, str]]
     report: ReportConfig
     downscale: DownscaleConfig
     validation: ValidationConfig
@@ -276,6 +277,23 @@ def load_origins_config(path: str | Path = "config/origins.yaml") -> OriginsConf
     if int(downscale["output_year"]) not in grid_years:
         raise ValueError("default grid year has no pairing")
     temporal = raw["filosofi"]["temporal_2019"]
+    temporal_census_columns = {
+        int(year): {str(measure): str(column) for measure, column in values.items()}
+        for year, values in raw["filosofi"]["temporal_census_columns"].items()
+    }
+    temporal_measure_names = {
+        "individuals", "households", "under_15", "age_6_10", "age_11_14",
+        "age_15_17", "age_18_24", "age_25_39", "age_40_54", "age_55_64",
+        "age_65_79", "age_80p",
+    }
+    if (
+        set(temporal_census_columns) != {2015, 2021}
+        or any(
+            set(measures) != temporal_measure_names
+            for measures in temporal_census_columns.values()
+        )
+    ):
+        raise ValueError("invalid temporal census column mapping")
     density_thresholds = tuple(
         int(value)
         for value in validation["density_thresholds_population_km2"]
@@ -293,6 +311,7 @@ def load_origins_config(path: str | Path = "config/origins.yaml") -> OriginsConf
         filosofi_natural_archive=raw["filosofi"]["natural_archive"],
         vintages=vintages,
         census=census,
+        temporal_census_columns=temporal_census_columns,
         report=ReportConfig(
             interim_directory=report["interim_directory"],
             output_directory=report["output_directory"],

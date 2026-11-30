@@ -8,6 +8,33 @@ filosofi:
     natural_archive: "data/raw/filosofi/2019/Filosofi2019_carreaux_nivNaturel_csv.zip"
     natural_destination: "data/interim/landgrid/filosofi_2019_natural"
     natural_member: "carreaux_nivNaturel_met.csv"
+  temporal_census_columns:
+    2015:
+      individuals: "P15_PMEN"
+      households: "P15_MEN"
+      under_15: "P15_POP0014"
+      age_6_10: "P15_POP0610"
+      age_11_14: "P15_POP1114"
+      age_15_17: "P15_POP1517"
+      age_18_24: "P15_POP1824"
+      age_25_39: "P15_POP2539"
+      age_40_54: "P15_POP4054"
+      age_55_64: "P15_POP5564"
+      age_65_79: "P15_POP6579"
+      age_80p: "P15_POP80P"
+    2021:
+      individuals: "P21_PMEN"
+      households: "P21_MEN"
+      under_15: "P21_POP0014"
+      age_6_10: "P21_POP0610"
+      age_11_14: "P21_POP1114"
+      age_15_17: "P21_POP1517"
+      age_18_24: "P21_POP1824"
+      age_25_39: "P21_POP2539"
+      age_40_54: "P21_POP4054"
+      age_55_64: "P21_POP5564"
+      age_65_79: "P21_POP6579"
+      age_80p: "P21_POP80P"
   grid_years:
     2019:
       ff_vintage: 2021

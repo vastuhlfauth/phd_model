@@ -551,6 +551,8 @@ def apply_models(
     completed: dict[str, dict[str, object]] | None = None,
     checkpoint: Callable[[dict[str, dict[str, object]]], None] | None = None,
     cross_validate: bool = True,
+    weight_relation: str | None = None,
+    prediction_ff_cells: pa.Table | Path | None = None,
 ) -> dict[str, dict[str, object]]:
     """Fit natural-cell models and apply them to 200 m cells (section 6.3)."""
     sources = []
@@ -563,6 +565,48 @@ def apply_models(
         if is_registered:
             registered.append(f"_model_{name}")
     natural_relation, ff_natural_relation, ff_cells_relation = sources
+    prediction_relation = ff_cells_relation
+    if prediction_ff_cells is not None:
+        prediction_relation, is_registered = _relation(
+            connection, "_model_prediction_ff_cells", prediction_ff_cells
+        )
+        if is_registered:
+            registered.append("_model_prediction_ff_cells")
+    quoted_weight_relation = (
+        _quoted_identifier(weight_relation) if weight_relation is not None else None
+    )
+    if quoted_weight_relation is not None:
+        connection.execute(
+            f"CREATE OR REPLACE TEMP TABLE {quoted_weight_relation} AS "
+            "SELECT cell_id FROM _composition_origins"
+        )
+
+    def capture_weights(variable: str) -> None:
+        if quoted_weight_relation is None:
+            return
+        weight_column = _quoted_identifier(variable)
+        rate_column = _quoted_identifier(variable + "_rate")
+        connection.execute(
+            f"ALTER TABLE {quoted_weight_relation} ADD COLUMN {weight_column} DOUBLE"
+        )
+        connection.execute(
+            f"ALTER TABLE {quoted_weight_relation} ADD COLUMN {rate_column} DOUBLE"
+        )
+        connection.execute(
+            f"""
+            UPDATE {quoted_weight_relation} AS dst
+            SET {weight_column} = CASE
+                    WHEN source.natural_cell_size_m = ?
+                        THEN source.original
+                    ELSE source.weight
+                END,
+                {rate_column} = source.rate
+            FROM _composition_regression AS source
+            WHERE dst.cell_id = source.cell_id
+            """,
+            [config.cell_resolution_m],
+        )
+
     try:
         natural_columns = {
             row[0] for row in connection.execute(
@@ -611,7 +655,7 @@ def apply_models(
             f"""
             SELECT d.cell_id, {features}
             FROM _composition_origins d
-            LEFT JOIN {ff_cells_relation} f USING (cell_id)
+            LEFT JOIN {prediction_relation} f USING (cell_id)
             ORDER BY d.cell_id
             """
         ).to_arrow_table()
@@ -692,6 +736,7 @@ def apply_models(
                     }),
                     variable, denominator, config.cell_resolution_m,
                 )
+                capture_weights(variable)
                 reports[variable] = {
                     "status": f"configured proportional to {denominator}",
                     "method": "proportional",
@@ -711,6 +756,21 @@ def apply_models(
                 reports[variable] = {
                     "status": "all training and output controls zero", "method": method,
                 }
+                if quoted_weight_relation is not None:
+                    weight_column = _quoted_identifier(variable)
+                    rate_column = _quoted_identifier(variable + "_rate")
+                    connection.execute(
+                        f"ALTER TABLE {quoted_weight_relation} "
+                        f"ADD COLUMN {weight_column} DOUBLE"
+                    )
+                    connection.execute(
+                        f"ALTER TABLE {quoted_weight_relation} "
+                        f"ADD COLUMN {rate_column} DOUBLE"
+                    )
+                    connection.execute(
+                        f"UPDATE {quoted_weight_relation} SET "
+                        f"{weight_column} = 0.0, {rate_column} = 1.0"
+                    )
                 if checkpoint is not None:
                     checkpoint(reports)
                 continue
@@ -770,6 +830,7 @@ def apply_models(
             apply_regression_weights(
                 connection, rate_table, variable, denominator, config.cell_resolution_m
             )
+            capture_weights(variable)
             if model is None:
                 reports[variable] = {
                     "status": f"proportional fallback: {reason}",

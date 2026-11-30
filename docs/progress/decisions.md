@@ -1,5 +1,11 @@
 ## Decisions taken while coding
 
+- 2026-11-30, step 3: temporal variant a uses commune-level 2015–2021 census
+  measures aggregated to stable growth units, with the six-year geometric
+  rate projected over two years; variant b uses 2021–2022 FF main residences.
+  Refit 2019 composition coefficients on 2019 inputs, apply them to 2022 FF
+  features, split boundary cells by FF main residences, then rescale age
+  margins and run natural-cell IPF.
 - 2026-11-30, step 3: derive pilot scope from each Filosofi 200 m row's
   natural identifier and commune list; cache by Parquet and pilot signatures.
   Preserve FF map semantics using materialized resolution/corner equality keys.

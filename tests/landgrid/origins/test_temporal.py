@@ -1,3 +1,4 @@
+import json
 import zipfile
 from io import BytesIO
 
@@ -370,3 +371,150 @@ def test_aggregates_census_growth_over_stable_units_before_ratios() -> None:
         "ind_snv": 3.0,
     }]
     assert report["matched_growth_units"] == 1
+
+
+def test_writes_temporal_origins_for_two_communes(tmp_path) -> None:
+    from landgrid.origins.temporal import (
+        build_unit_growth_factors,
+        write_temporal_product,
+    )
+
+    with duckdb.connect() as connection:
+        connection.register(
+            "base_controls",
+            pa.Table.from_pylist([
+                {
+                    "commune_code": "a", "ind": 10.0, "ind_0_3": 3.0,
+                    "ind_4_5": 3.0, "men": 5.0,
+                },
+                {
+                    "commune_code": "b", "ind": 20.0, "ind_0_3": 10.0,
+                    "ind_4_5": 10.0, "men": 12.0,
+                },
+            ]),
+        )
+        connection.register(
+            "census_2015",
+            pa.Table.from_pylist([
+                {
+                    "commune_code": "a", "individuals": 90.0,
+                    "households": 100.0, "age_0_5": 50.0,
+                },
+                {
+                    "commune_code": "b", "individuals": 100.0,
+                    "households": 100.0, "age_0_5": 50.0,
+                },
+            ]),
+        )
+        connection.register(
+            "census_2021",
+            pa.Table.from_pylist([
+                {
+                    "commune_code": "a", "individuals": 120.0,
+                    "households": 110.0, "age_0_5": 50.0,
+                },
+                {
+                    "commune_code": "b", "individuals": 100.0,
+                    "households": 100.0, "age_0_5": 50.0,
+                },
+            ]),
+        )
+        connection.register(
+            "code_units",
+            pa.Table.from_pylist([
+                {"commune_code": "a", "unit_id": "a"},
+                {"commune_code": "b", "unit_id": "b"},
+            ]),
+        )
+        growth_report = build_unit_growth_factors(
+            connection,
+            source_relation="census_2015",
+            target_relation="census_2021",
+            code_units_relation="code_units",
+            variables=("ind", "ind_0_3", "ind_4_5", "men"),
+            measure_by_variable={
+                "ind": "individuals",
+                "ind_0_3": "age_0_5",
+                "ind_4_5": "age_0_5",
+                "men": "households",
+            },
+            denominator_by_variable={
+                "ind": "households",
+                "ind_0_3": "individuals",
+                "ind_4_5": "individuals",
+                "men": "households",
+            },
+            observed_years=6,
+            projected_years=2,
+        )
+        connection.execute(
+            """
+            CREATE TEMP TABLE growth_factors AS
+            SELECT unit_id AS commune_code, * EXCLUDE (unit_id)
+            FROM _temporal_growth_factors
+            """
+        )
+        connection.register(
+            "target_weights",
+            pa.Table.from_pylist([
+                {
+                    "cell_id": 1, "commune_code": "a", "ind": 1.0,
+                    "ind_0_3": 1.0, "ind_4_5": 3.0, "men": 1.0,
+                },
+                {
+                    "cell_id": 2, "commune_code": "a", "ind": 3.0,
+                    "ind_0_3": 3.0, "ind_4_5": 1.0, "men": 3.0,
+                },
+                {
+                    "cell_id": 3, "commune_code": "b", "ind": 1.0,
+                    "ind_0_3": 1.0, "ind_4_5": 1.0, "men": 1.0,
+                },
+                {
+                    "cell_id": 4, "commune_code": "b", "ind": 3.0,
+                    "ind_0_3": 1.0, "ind_4_5": 3.0, "men": 3.0,
+                },
+            ]),
+        )
+        connection.register(
+            "target_cells",
+            pa.Table.from_pylist([
+                {"cell_id": 1, "natural_cell_id": "a", "natural_cell_size_m": 400},
+                {"cell_id": 2, "natural_cell_id": "a", "natural_cell_size_m": 400},
+                {"cell_id": 3, "natural_cell_id": "b", "natural_cell_size_m": 400},
+                {"cell_id": 4, "natural_cell_id": "b", "natural_cell_size_m": 400},
+            ]),
+        )
+        output = tmp_path / "origins.parquet"
+        summary = tmp_path / "origins.json"
+        report = write_temporal_product(
+            connection,
+            base_relation="base_controls",
+            growth_relation="growth_factors",
+            weights_relation="target_weights",
+            target_cells_relation="target_cells",
+            variables=("ind", "ind_0_3", "ind_4_5", "men"),
+            age_variables=("ind_0_3", "ind_4_5"),
+            output_path=output,
+            summary_path=summary,
+            variant="a",
+        )
+        rows = connection.execute(
+            "SELECT * FROM read_parquet(?) ORDER BY cell_id", [str(output)]
+        ).to_arrow_table().to_pylist()
+
+    assert [row["cell_id"] for row in rows] == [1, 2, 3, 4]
+    expected_individuals = 10 * (120 / 90) ** (1 / 3) + 20
+    expected_households = 5 * (110 / 100) ** (1 / 3) + 12
+    assert sum(row["ind"] for row in rows) == pytest.approx(expected_individuals)
+    assert sum(row["ind_0_3"] + row["ind_4_5"] for row in rows) == pytest.approx(
+        expected_individuals
+    )
+    assert sum(row["men"] for row in rows) == pytest.approx(expected_households)
+    assert report["totals"]["ind"] == pytest.approx(expected_individuals)
+    assert growth_report["matched_growth_units"] == 2
+    assert report["unmatched_communes"] == {
+        "base": 0, "target": 0,
+    }
+    written_summary = json.loads(summary.read_text(encoding="utf-8"))
+    assert written_summary["totals"]["ind"] == pytest.approx(expected_individuals)
+    assert written_summary["age_margin_adjustment"]["adjusted_units"] == 1

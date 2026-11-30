@@ -1,5 +1,19 @@
 # Landgrid origins
 
+## 2026-11-30 — Step 3 temporal 2019–2021 comparison
+
+- Added `python -m landgrid.origins.temporal --base 2019 --target 2021
+  --variant a|b`; variant a uses geometric 2015–2021 census growth projected
+  over two years, variant b uses Fichiers fonciers main-residence growth.
+- Base controls are shared across communes by 2021 FF residence counts;
+  target weights use 2022 FF cells and cell-commune residence shares.
+- Refit composition weights on 2019 inputs, apply them to 2022 FF features,
+  rescale age margins, and run natural-cell age IPF.
+- Outputs include the 200 m Parquet and JSON totals, multi-commune units,
+  fallback counts, unmatched communes, and age-margin adjustments.
+- Synthetic two-commune acceptance test: 1 passed; Ruff passed. No real-data
+  build was run.
+
 ## 2026-11-30 — Step 3 FF stage performance
 
 - Select pilot natural cells and neighbouring departments directly from the
