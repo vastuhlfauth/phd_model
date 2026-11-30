@@ -71,7 +71,7 @@ The corresponding 2023 census selectors are:
 
 | Measure | `ID_TAB` / `DS` | `TAB_MEASURE` |
 |---|---|---|
-| Population in households | `POP_T1` / `DS_RP_POPULATION_PRINC` | `POP` |
+| Population in main residences (individuals) | `LOG_T4` / `DS_RP_SERIE_HISTORIQUE` | `DWELLINGS_POPSIZE_OCS_DW_MAIN` |
 | Ages under 15 | `POP_T1` / `DS_RP_POPULATION_PRINC` | `POP_AGE_Y_LT15` |
 | Ages 25-39 | `POP_T1` / `DS_RP_POPULATION_PRINC` | `POP_AGE_Y25T39` |
 | Ages 40-54 | `POP_T1` / `DS_RP_POPULATION_PRINC` | `POP_AGE_Y40T54` |
@@ -84,7 +84,10 @@ The corresponding 2023 census selectors are:
 | Ages 18-24 | `FOR_T1` / `DS_RP_EDUCATION_PRINC` | `POP_AGE_Y18T24` |
 
 The 2023 series is filtered to `GEO_OBJECT=COM` and `TIME_PERIOD=2023`; values
-are in `OBS_VALUE`. Household growth uses the main-residence measure
+are in `OBS_VALUE`. `DWELLINGS_POPSIZE_OCS_DW_MAIN` measures the population
+living in main residences and is the 2023 counterpart to `P21_PMEN`.
+`POP` is total population, not population in main residences, so it is not used
+for individuals growth. Household growth uses the main-residence count
 `DWELLINGS_OCS_DW_MAIN` from the housing selectors above.
 
 ## Metadata dimensions

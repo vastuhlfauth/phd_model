@@ -103,9 +103,9 @@ census:
       vacant: "DWELLINGS_OCS_DW_VAC"
     temporal_measures:
       individuals:
-        table_id: "POP_T1"
-        dataset_id: "DS_RP_POPULATION_PRINC"
-        measure: "POP"
+        table_id: "LOG_T4"
+        dataset_id: "DS_RP_SERIE_HISTORIQUE"
+        measure: "DWELLINGS_POPSIZE_OCS_DW_MAIN"
       households:
         table_id: "LOG_T1"
         dataset_id: "DS_RP_SERIE_HISTORIQUE"

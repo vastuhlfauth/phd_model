@@ -54,7 +54,7 @@ decisions in `decisions.md`, and the step row, assumptions and open points below
 | 2c | Audit of the remaining 12 excluded community GTFS resources | merged | `data/source-urls` | Checked, for each of the 12 datasets with a community-tagged excluded GTFS resource, whether that dataset keeps another producer GTFS resource; all 12 do (true duplicates), so none needed a TCL-Lyon-style override. Added a `discover_gtfs` safeguard that logs a warning if a community exclusion would ever leave a dataset with zero producer GTFS resources, so a future case is caught automatically. Ruff clean; 68 tests pass. |
 | 2d | France OSM sizes, resilient acquisition batches and reruns | merged | `fix/osm-size` | France uses HEAD sizes without MD5 sidecars; OSM discovery refreshes all 28 extracts. Failed acquisitions no longer abort the batch; summary counts/reasons and exit 1 on failures. Recorded matching files skip network requests and preserve verification/date. Tests first; Ruff clean; 81 tests pass. |
 | 2e | Acquisition robustness, own GTFS archives, offline feed checks, Filosofi 2019 | merged | `fix/acquire-robustness` | Per-file atomic manifest persistence; Windows replacement retries and short-lived readers; strict latest-own-archive fallback; offline GTFS inventory command; covered-resource exclusions; both Filosofi 2019 archives acquired. Tests first; Ruff clean; 108 tests pass. Offline check: 551 downloaded, 536 passing feeds, 47 expired, 15 invalid/unusable, 18 flex indicators; no files deleted. |
-| 3 | `landgrid/origins` | in progress | `step/landgrid-origins` | 2021→2023 census-growth command and synthetic test implemented; the existing 2021 composition signature is stale against current FF2022, so rebuild it before the real run. FF/COG coverage verification and report review remain. |
+| 3 | `landgrid/origins` | in progress | `step/landgrid-origins` | 2021→2023 census-growth command; run-scoped diagnostics, per-variable census/grid growth, and corrected main-residence population selector. Temporal tests: 33 passed. The 2021 composition signature is stale against current FF2022; rebuild it before the real run, then verify FF/COG coverage and review the report. |
 | 4 | `landgrid/jobs` | not started | | |
 | 5 | `landgrid/services`, `nature`, `social`, `destinations` | not started | | |
 | 6 | `mobgrid/osm` | in progress | `step/mobgrid-osm` | OSRM queries complete; fit stalled, calibration disabled by default; report rerun pending |
@@ -100,9 +100,12 @@ Status values: not started, in progress, review, merged.
   in a cell may share a growth unit; their residence counts are summed.
   Both builds completed; the report needs rerunning.
 - 2026-11-30, step 3: the 2021-to-2023 temporal command uses direct 2021/2023
-  census measures aggregated by the configured stable COG units; 2021 FF
-  cell-commune residences weight natural-cell growth and 2024 FF cells split
-  the product. Synthetic acceptance passed; the real build remains pending.
+  census measures aggregated by the configured stable COG units. Individuals
+  use the 2023 main-residence population selector matching `P21_PMEN`, not
+  total-population `POP`. Growth diagnostics are scoped to run-cell units;
+  national counts and per-variable census/grid growth are reported separately.
+  2021 FF cell-commune residences weight natural-cell growth and 2024 FF cells
+  split the product. Synthetic acceptance passed; the real build remains pending.
 - 2026-11-27, step 3: within-cell Poisson is an experimental exception to
   section 6.3 pending cross-validation; existing FF cleaning is unchanged.
 - 2026-11-27, step 3: `dnbniv` uses the 80 plausibility bound; `dniv` is not

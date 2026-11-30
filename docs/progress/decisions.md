@@ -1,5 +1,11 @@
 ## Decisions taken while coding
 
+- 2026-11-30, step 3: 2023 temporal individuals use the population of main
+  residences (`LOG_T4` / `DS_RP_SERIE_HISTORIQUE` /
+  `DWELLINGS_POPSIZE_OCS_DW_MAIN`), matching `P21_PMEN`, not total-population
+  `POP`. Scope growth diagnostics to run-cell units and retain full-input
+  diagnostics separately under `national`; compare census-measure and grid
+  growth for every variable.
 - 2026-11-30, step 3: 2023 FF cells use the base Filosofi grid year for their
   natural-cell assignments when no target-year Filosofi grid exists. Reject
   stale 2021 composition outputs whose FF signature differs from current

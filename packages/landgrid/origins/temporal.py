@@ -407,6 +407,7 @@ def build_unit_growth_factors(
     source_relation: str,
     target_relation: str,
     code_units_relation: str,
+    scope_relation: str | None = None,
     variables: Sequence[str],
     measure_by_variable: Mapping[str, str | None],
     denominator_by_variable: Mapping[str, str],
@@ -480,6 +481,18 @@ def build_unit_growth_factors(
             raise ValueError("FF growth fallback lacks required columns")
     else:
         quoted_fallback = None
+    quoted_scope = (
+        _quoted_identifier(scope_relation) if scope_relation is not None else None
+    )
+    if quoted_scope is not None:
+        scope_columns = {
+            str(row[0])
+            for row in connection.execute(
+                f"DESCRIBE SELECT * FROM {quoted_scope}"
+            ).fetchall()
+        }
+        if "unit_id" not in scope_columns:
+            raise ValueError("growth-unit scope lacks unit_id")
 
     def aggregate_measure(alias: str, name: str, prefix: str) -> str:
         value = f"try_cast({alias}.{_quoted_identifier(name)} AS DOUBLE)"
@@ -590,24 +603,6 @@ def build_unit_growth_factors(
             f"AS {_quoted_identifier(variable)}"
         )
 
-    fallback_to_individual_by_variable: dict[str, int] = {}
-    if fallback_missing_to_individual:
-        for variable in variables:
-            measure = measure_by_variable[variable]
-            if measure is None:
-                measure = denominator_by_variable[variable]
-            if measure == "individuals":
-                continue
-            fallback_to_individual_by_variable[variable] = int(
-                connection.execute(
-                    f"""
-                    SELECT count(*) FROM _temporal_growth_inputs
-                    WHERE ({raw_factor(measure)}) IS NULL
-                        AND ({individual_factor}) IS NOT NULL
-                    """
-                ).fetchone()[0]
-            )
-
     factor_fields = ",\n".join(
         factor_for_variable(variable) for variable in variables
     )
@@ -631,15 +626,65 @@ def build_unit_growth_factors(
         WHERE NOT ({invalid_factors})
         """
     )
-    invalid_units = int(connection.execute(
-        f"""
-        SELECT count(*) FROM _temporal_growth_candidates
-        WHERE {invalid_factors}
-        """
-    ).fetchone()[0])
-    matched_units = int(connection.execute(
-        "SELECT count(*) FROM _temporal_growth_factors"
-    ).fetchone()[0])
+
+    def diagnostics(scope_join: str = "") -> dict[str, object]:
+        scope_sql = f" {scope_join}" if scope_join else ""
+        incomplete = int(connection.execute(
+            f"""
+            SELECT count(*) FROM _temporal_growth_candidates c
+            {scope_sql}
+            WHERE {invalid_factors}
+            """
+        ).fetchone()[0])
+        matched = int(connection.execute(
+            f"""
+            SELECT count(*) FROM _temporal_growth_factors f
+            {scope_sql}
+            """
+        ).fetchone()[0])
+        individual_fallback_units = 0
+        if quoted_fallback is not None:
+            individual_fallback_units = int(connection.execute(
+                f"""
+                SELECT count(*) FROM _temporal_growth_inputs i
+                {scope_sql}
+                WHERE ({individual_raw}) IS NULL
+                    AND isfinite(fallback_individual_growth)
+                    AND fallback_individual_growth >= 0
+                """
+            ).fetchone()[0])
+        fallback_to_individual_by_variable: dict[str, int] = {}
+        if fallback_missing_to_individual:
+            for variable in variables:
+                measure = measure_by_variable[variable]
+                if measure is None:
+                    measure = denominator_by_variable[variable]
+                if measure == "individuals":
+                    continue
+                fallback_to_individual_by_variable[variable] = int(
+                    connection.execute(
+                        f"""
+                        SELECT count(*) FROM _temporal_growth_inputs i
+                        {scope_sql}
+                        WHERE ({raw_factor(measure)}) IS NULL
+                            AND ({individual_factor}) IS NOT NULL
+                        """
+                    ).fetchone()[0]
+                )
+        return {
+            "matched_growth_units": matched,
+            "incomplete_growth_units": incomplete,
+            "individual_from_ff_units": individual_fallback_units,
+            "fallback_to_individual_by_variable": (
+                fallback_to_individual_by_variable
+            ),
+        }
+
+    national_diagnostics = diagnostics()
+    scoped_diagnostics = (
+        diagnostics(f"SEMI JOIN {quoted_scope} USING (unit_id)")
+        if quoted_scope is not None else None
+    )
     unmatched_source_codes = int(connection.execute(
         f"""
         SELECT count(*) FROM {quoted_source} s
@@ -654,24 +699,14 @@ def build_unit_growth_factors(
         WHERE m.unit_id IS NULL
         """
     ).fetchone()[0])
-    individual_fallback_units = 0
-    if quoted_fallback is not None:
-        individual_fallback_units = int(connection.execute(
-            f"""
-            SELECT count(*) FROM _temporal_growth_inputs
-            WHERE ({individual_raw}) IS NULL
-                AND isfinite(fallback_individual_growth)
-                AND fallback_individual_growth >= 0
-            """
-        ).fetchone()[0])
     return {
-        "matched_growth_units": matched_units,
-        "incomplete_growth_units": invalid_units,
+        **national_diagnostics,
         "unmatched_source_codes": unmatched_source_codes,
         "unmatched_target_codes": unmatched_target_codes,
-        "individual_from_ff_units": individual_fallback_units,
-        "fallback_to_individual_by_variable": (
-            fallback_to_individual_by_variable
+        "national": national_diagnostics,
+        **(
+            {"run_scope": scoped_diagnostics}
+            if scoped_diagnostics is not None else {}
         ),
     }
 
@@ -1216,6 +1251,16 @@ def _natural_age_adjustment_distribution(
     }
 
 
+def _natural_downscale_fallback_cell_counts(
+    fallback_summary: Mapping[str, Mapping[str, int | float]],
+) -> dict[str, int]:
+    """Count only cells using dwellings or Filosofi household fallback weights."""
+    return {
+        method: int(fallback_summary.get(method, {}).get("cells", 0))
+        for method in ("dwellings", "filosofi_households")
+    }
+
+
 def write_temporal_product(
     connection: duckdb.DuckDBPyConnection,
     *,
@@ -1231,7 +1276,8 @@ def write_temporal_product(
     allocation: str = "commune",
     config_path: str | Path = "config/origins.yaml",
     units_with_several_communes: int = 0,
-    fallbacks: Mapping[str, int] | None = None,
+    fallbacks: Mapping[str, object] | None = None,
+    national: Mapping[str, int] | None = None,
     unmatched_communes: Mapping[str, int] | None = None,
     base_year: int | None = None,
     target_year: int | None = None,
@@ -1418,9 +1464,23 @@ def write_temporal_product(
             for name in variables
         }
     if growth_sources is not None:
-        summary["growth_sources"] = {
-            name: dict(source) for name, source in growth_sources.items()
-        }
+        source_summaries = {}
+        for name, source in growth_sources.items():
+            summary_source = dict(source)
+            if base_totals is not None:
+                base_total = float(base_totals[name])
+                target_total = totals[name]
+                summary_source["grid_growth"] = {
+                    f"base_{base_year}": base_total,
+                    f"target_{target_year}": target_total,
+                    "factor": (
+                        target_total / base_total if base_total > 0 else None
+                    ),
+                }
+            source_summaries[name] = summary_source
+        summary["growth_sources"] = source_summaries
+    if national is not None:
+        summary["national"] = dict(national)
     if unmatched_communes is not None:
         summary["unmatched_communes"] = {
             **summary["unmatched_communes"],
@@ -1583,6 +1643,48 @@ def _temporal_census_source_label(
         f"{source_columns[measure]} -> {selector['measure']} "
         f"({selector['table_id']} / {selector['dataset_id']})"
     )
+
+
+def _temporal_census_growth_summary(
+    connection: duckdb.DuckDBPyConnection,
+    *,
+    measure: str,
+    scope_relation: str,
+) -> dict[str, int | float | None]:
+    """Summarize valid census growth for one measure over the run's units."""
+    source_column = _quoted_identifier(f"source_{measure}")
+    target_column = _quoted_identifier(f"target_{measure}")
+    valid_pair = (
+        f"isfinite(i.{source_column}) AND isfinite(i.{target_column}) "
+        f"AND i.{source_column} > 0 AND i.{target_column} >= 0"
+    )
+    run_units = int(connection.execute(
+        f"SELECT count(*) FROM {_quoted_identifier(scope_relation)}"
+    ).fetchone()[0])
+    row = connection.execute(
+        f"""
+        SELECT count(*) FILTER (WHERE {valid_pair}),
+            sum(i.{source_column}) FILTER (WHERE {valid_pair}),
+            sum(i.{target_column}) FILTER (WHERE {valid_pair})
+        FROM _temporal_growth_inputs i
+        SEMI JOIN {_quoted_identifier(scope_relation)} USING (unit_id)
+        """
+    ).fetchone()
+    valid_units = int(row[0] or 0)
+    source_total = float(row[1]) if row[1] is not None else None
+    target_total = float(row[2]) if row[2] is not None else None
+    return {
+        "run_units": run_units,
+        "valid_units": valid_units,
+        "source_total": source_total,
+        "target_total": target_total,
+        "factor": (
+            target_total / source_total
+            if source_total is not None and source_total > 0
+            and target_total is not None
+            else None
+        ),
+    }
 
 
 def _load_stable_temporal_code_units(
@@ -1935,6 +2037,16 @@ def build_temporal_origins(
             """,
             [str(target_ff_cells_path)],
         )
+        connection.execute(
+            """
+            CREATE OR REPLACE TEMP TABLE _temporal_run_growth_units AS
+            SELECT DISTINCT c.growth_unit AS unit_id
+            FROM read_parquet(?) c
+            JOIN _temporal_target_scope t USING (cell_id)
+            WHERE c.growth_unit IS NOT NULL AND trim(c.growth_unit) <> ''
+            """,
+            [str(target_cell_communes_path)],
+        )
         if allocation == "commune":
             connection.execute(
                 f"""
@@ -2077,6 +2189,7 @@ def build_temporal_origins(
                     source_relation=census_tables[source_census_year],
                     target_relation=target_census_relation,
                     code_units_relation="_temporal_code_units",
+                    scope_relation="_temporal_run_growth_units",
                     variables=variables,
                     measure_by_variable=measure_by_variable,
                     denominator_by_variable=denominator_by_variable,
@@ -2108,13 +2221,51 @@ def build_temporal_origins(
                     "unmatched_source_codes": 0,
                     "unmatched_target_codes": 0,
                 }
+            national_growth = growth_report.get("national", growth_report)
+            run_growth = growth_report.get("run_scope", {})
+            national_fallback_counts = national_growth.get(
+                "fallback_to_individual_by_variable", {}
+            )
+            run_fallback_counts = run_growth.get(
+                "fallback_to_individual_by_variable", {}
+            )
+            run_ff_units_without_source = int(connection.execute(
+                """
+                SELECT count(*) FROM _temporal_ff_unit_growth f
+                SEMI JOIN _temporal_run_growth_units s USING (unit_id)
+                WHERE coalesce(f.source_residences, 0) <= 0
+                """
+            ).fetchone()[0])
+            national_growth_counts = {
+                "growth_individual_from_ff_units": int(
+                    national_growth.get("individual_from_ff_units", 0)
+                ),
+                "incomplete_growth_units": int(
+                    national_growth.get("incomplete_growth_units", 0)
+                ),
+                "ff_units_without_source": ff_units_without_source,
+                **{
+                    f"growth_to_individual_{name}": int(count)
+                    for name, count in national_fallback_counts.items()
+                },
+            }
+            run_growth_counts = {
+                "growth_individual_from_ff_units": int(
+                    run_growth.get("individual_from_ff_units", 0)
+                ),
+                "incomplete_growth_units": int(
+                    run_growth.get("incomplete_growth_units", 0)
+                ),
+                "ff_units_without_source": run_ff_units_without_source,
+                **{
+                    f"growth_to_individual_{name}": int(count)
+                    for name, count in run_fallback_counts.items()
+                },
+            }
             temporal_growth_sources: dict[str, dict[str, object]] | None = None
             if target_year == 2023:
                 target_selectors = config.census[2023].temporal_measures
                 source_columns = config.temporal_census_columns[2021]
-                fallback_counts = growth_report[
-                    "fallback_to_individual_by_variable"
-                ]
                 temporal_growth_sources = {}
                 for name in variables:
                     measure = measure_by_variable[name]
@@ -2124,17 +2275,18 @@ def build_temporal_origins(
                         "source": _temporal_census_source_label(
                             basis, source_columns, target_selectors
                         ),
+                        "census_growth": _temporal_census_growth_summary(
+                            connection,
+                            measure=basis,
+                            scope_relation="_temporal_run_growth_units",
+                        ),
                         "fallback": (
                             "individuals" if basis != "individuals" else None
                         ),
-                        "fallback_units": int(fallback_counts.get(name, 0)),
+                        "fallback_units": int(
+                            run_fallback_counts.get(name, 0)
+                        ),
                     }
-            growth_to_individual_fallbacks = {
-                f"growth_to_individual_{name}": int(count)
-                for name, count in growth_report.get(
-                    "fallback_to_individual_by_variable", {}
-                ).items()
-            }
             connection.execute(
                 """
                 CREATE OR REPLACE TEMP TABLE _temporal_growth_for_allocation AS
@@ -2240,9 +2392,10 @@ def build_temporal_origins(
                         "equal_growth_weight_cells": (
                             natural_growth_report["equal_growth_weight_cells"]
                         ),
-                        "natural_downscale_fallback_cells": sum(
-                            int(values["cells"])
-                            for values in downscale_fallbacks.values()
+                        "natural_downscale_fallback_cells": (
+                            _natural_downscale_fallback_cell_counts(
+                                downscale_fallbacks
+                            )
                         ),
                         "direct_weight_fallback_cells": sum(
                             int(value) for value in direct_fallbacks.values()
@@ -2256,19 +2409,9 @@ def build_temporal_origins(
                             and "fallback_reason" not in report
                             for report in model_reports.values()
                         ),
-                        "growth_individual_from_ff_units": int(
-                            growth_report.get("individual_from_ff_units", 0)
-                        ),
-                        "incomplete_growth_units": int(
-                            growth_report.get("incomplete_growth_units", 0)
-                        ),
-                        "ff_units_without_source": int(
-                            growth_report.get(
-                                "ff_units_without_source", ff_units_without_source
-                            )
-                        ),
-                        **growth_to_individual_fallbacks,
+                        **run_growth_counts,
                     },
+                    national=national_growth_counts,
                     unmatched_communes={
                         "growth_source": int(
                             growth_report.get("unmatched_source_codes", 0)
@@ -2286,6 +2429,7 @@ def build_temporal_origins(
                     "totals": summary["totals"],
                     "units_with_several_communes": units_with_several_communes,
                     "fallbacks": summary["fallbacks"],
+                    "national": summary.get("national"),
                     "unmatched_communes": summary["unmatched_communes"],
                     "age_margin_adjustment": summary["age_margin_adjustment"],
                     "totals_by_variable": summary.get("totals_by_variable"),
@@ -2502,23 +2646,13 @@ def build_temporal_origins(
                         and "fallback_reason" not in report
                         for report in model_reports.values()
                     ),
-                    "growth_individual_from_ff_units": int(
-                        growth_report.get("individual_from_ff_units", 0)
-                    ),
-                    "incomplete_growth_units": int(
-                        growth_report.get("incomplete_growth_units", 0)
-                    ),
-                    "ff_units_without_source": int(
-                        growth_report.get(
-                            "ff_units_without_source", ff_units_without_source
-                        )
-                    ),
-                    **growth_to_individual_fallbacks,
+                    **run_growth_counts,
                     **{
                         f"zero_weight_units_{name}": count
                         for name, count in weight_fallbacks.items()
                     },
                 },
+                national=national_growth_counts,
                 unmatched_communes={
                     "growth_source": int(
                         growth_report.get("unmatched_source_codes", 0)
@@ -2536,6 +2670,7 @@ def build_temporal_origins(
             "totals": summary["totals"],
             "units_with_several_communes": units_with_several_communes,
             "fallbacks": summary["fallbacks"],
+            "national": summary.get("national"),
             "unmatched_communes": summary["unmatched_communes"],
             "age_margin_adjustment": summary["age_margin_adjustment"],
             "totals_by_variable": summary.get("totals_by_variable"),

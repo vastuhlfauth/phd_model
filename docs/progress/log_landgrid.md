@@ -1,5 +1,16 @@
 # Landgrid origins
 
+## 2026-11-30 — Step 3 scoped temporal growth diagnostics
+
+- Use the main-residence population selector `LOG_T4` /
+  `DS_RP_SERIE_HISTORIQUE` / `DWELLINGS_POPSIZE_OCS_DW_MAIN` for 2023
+  individuals, matching `P21_PMEN`; `POP` is total population.
+- Limit growth fallback and incomplete-unit counts to run-cell growth units;
+  retain full-input counts under the JSON `national` key.
+- Separate dwelling and Filosofi-household downscale fallback cell counts;
+  report each variable's census-measure growth beside grid growth.
+- Synthetic temporal module: 33 passed; Ruff passed. No real-data build run.
+
 ## 2026-11-30 — Step 3 temporal FF grid metadata
 
 - The real command rejected `ff_cells_2024` because its metadata records grid

@@ -351,6 +351,102 @@ def test_growth_factors_use_age_and_denominator_fallbacks() -> None:
     assert fallbacks == {"age_to_individual": 1, "denominator": 2}
 
 
+def test_growth_diagnostics_are_scoped_to_run_units() -> None:
+    from landgrid.origins.temporal import (
+        _natural_downscale_fallback_cell_counts,
+        build_unit_growth_factors,
+    )
+
+    source = pa.Table.from_pylist([
+        {
+            "commune_code": code,
+            "individuals": individuals,
+            "households": 10.0,
+            "age_65_79": 5.0,
+        }
+        for code, individuals in (
+            ("01001", 10.0),
+            ("01002", 0.0),
+            ("01003", 0.0),
+            ("01004", 0.0),
+        )
+    ])
+    target = pa.Table.from_pylist([
+        {
+            "commune_code": code,
+            "individuals": 12.0,
+            "households": 12.0,
+            "age_65_79": age_65_79,
+        }
+        for code, age_65_79 in (
+            ("01001", 6.0),
+            ("01002", None),
+            ("01003", None),
+            ("01004", None),
+        )
+    ])
+    code_units = pa.Table.from_pylist([
+        {"commune_code": code, "unit_id": code}
+        for code in ("01001", "01002", "01003", "01004")
+    ])
+    ff_fallback = pa.Table.from_pylist([
+        {"unit_id": "01002", "fallback_individual_growth": 1.2},
+        {"unit_id": "01004", "fallback_individual_growth": 1.1},
+    ])
+    run_units = pa.Table.from_pylist([
+        {"unit_id": "01001"},
+        {"unit_id": "01002"},
+    ])
+
+    with duckdb.connect() as connection:
+        connection.register("census_source", source)
+        connection.register("census_target", target)
+        connection.register("code_units", code_units)
+        connection.register("ff_fallback", ff_fallback)
+        connection.register("run_units", run_units)
+        report = build_unit_growth_factors(
+            connection,
+            source_relation="census_source",
+            target_relation="census_target",
+            code_units_relation="code_units",
+            variables=("ind", "ind_65_79", "men"),
+            measure_by_variable={
+                "ind": "individuals",
+                "ind_65_79": "age_65_79",
+                "men": "households",
+            },
+            denominator_by_variable={
+                "ind": "individuals",
+                "ind_65_79": "individuals",
+                "men": "households",
+            },
+            observed_years=2,
+            projected_years=2,
+            fallback_relation="ff_fallback",
+            fallback_missing_to_individual=True,
+            scope_relation="run_units",
+        )
+
+    assert report["run_scope"] == {
+        "matched_growth_units": 2,
+        "incomplete_growth_units": 0,
+        "individual_from_ff_units": 1,
+        "fallback_to_individual_by_variable": {"ind_65_79": 1, "men": 0},
+    }
+    assert report["national"] == {
+        "matched_growth_units": 3,
+        "incomplete_growth_units": 1,
+        "individual_from_ff_units": 2,
+        "fallback_to_individual_by_variable": {"ind_65_79": 2, "men": 0},
+    }
+    assert _natural_downscale_fallback_cell_counts({
+        "natural_200m": {"cells": 7},
+        "main_residences": {"cells": 6},
+        "dwellings": {"cells": 2},
+        "filosofi_households": {"cells": 3},
+    }) == {"dwellings": 2, "filosofi_households": 3}
+
+
 def test_individual_growth_uses_ff_fallback_when_census_base_is_zero() -> None:
     from landgrid.origins.temporal import calculate_growth_factors
 
@@ -1350,7 +1446,11 @@ def test_temporal_2021_to_2023_uses_census_and_writes_comparison(
         archive.writestr("dossier_complet.csv", csv_text(source_rows, ";"))
 
     temporal_measures = {
-        "individuals": ("POP_T1", "DS_RP_POPULATION_PRINC", "POP"),
+        "individuals": (
+            "LOG_T4",
+            "DS_RP_SERIE_HISTORIQUE",
+            "DWELLINGS_POPSIZE_OCS_DW_MAIN",
+        ),
         "households": (
             "LOG_T1", "DS_RP_SERIE_HISTORIQUE", "DWELLINGS_OCS_DW_MAIN"
         ),
@@ -1455,6 +1555,20 @@ def test_temporal_2021_to_2023_uses_census_and_writes_comparison(
     assert summary["growth_sources"]["men"]["fallback"] == "individuals"
     assert summary["growth_sources"]["ind_65_79"]["fallback_units"] == 1
     assert summary["fallbacks"]["growth_to_individual_ind_65_79"] == 1
+    assert summary["fallbacks"]["incomplete_growth_units"] == 0
+    assert summary["national"]["incomplete_growth_units"] == 0
+    assert summary["fallbacks"]["natural_downscale_fallback_cells"] == {
+        "dwellings": 0,
+        "filosofi_households": 0,
+    }
+    assert summary["growth_sources"]["ind"]["census_growth"]["factor"] == 1.5
+    assert (
+        summary["growth_sources"]["ind"]["grid_growth"]["factor"] == 1.5
+    )
+    assert (
+        "DWELLINGS_POPSIZE_OCS_DW_MAIN"
+        in summary["growth_sources"]["ind"]["source"]
+    )
     (output / "origins_2021_composition.json").write_text(json.dumps({
         "completed": True, "ff_signature": "stale",
     }), encoding="utf-8")
