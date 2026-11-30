@@ -132,6 +132,153 @@ and `nbnivssol`. Neither inspected schema has `geomloc`.
 Omitted: this restricted dataset is documented with schema and aggregate
 counts only.
 
+## Step 4: non-residential premises (2026-11-30)
+
+The following checks use the department-33 `pb0010_local` partitions for
+2022 and 2024. `dteloc = '4'` defines the professional-premises universe:
+93,640 and 100,698 rows respectively. Surface sums are in m². Counts below
+50 are `<50`; their associated surface and distribution are withheld.
+No row-level values are reported.
+
+### Fields and null shares
+
+| Field | DuckDB type | 2022 null share | 2024 null share |
+|---|---|---:|---:|
+| `cconac` | `VARCHAR` | 43.9374% | 45.2303% |
+| `typeact` | `VARCHAR` | 9.4500% | 8.7390% |
+| `cconlc`, `dteloc`, `catpro2` | `VARCHAR` | 0% each | 0% each |
+| `sprincp`, `stoth`, `stotdsueic`, `stotd`, `ssecp`, `ssecncp`, `sparkp`, `sparkncp`, `slocal` | `INTEGER` | 0% each | 0% each |
+| `X`, `Y` | `DOUBLE` | 0.0812% each | 0% each |
+
+These are field-presence and null checks, not a claim that every surface
+field is a usable professional surface. The 2021 and 2025 department-33
+schemas also contain all fields in this table with the same types; no
+2021/2025 data values were inspected.
+
+### Counts and main surface
+
+| `dteloc` | 2022 count | 2022 `sprincp` | 2024 count | 2024 `sprincp` |
+|---|---:|---:|---:|---:|
+| `1` | 563,829 | 0 | 572,372 | 0 |
+| `2` | 384,261 | 0 | 395,203 | 0 |
+| `3` | 724,877 | 0 | 761,947 | 0 |
+| `4` | 93,640 | 29,932,022 | 100,698 | 30,830,934 |
+
+For `dteloc = '4'`, grouped by `cconlc`:
+
+| Code | 2022 count / m² | 2024 count / m² |
+|---|---:|---:|
+| `CB` | 84,791 / 29,932,022 | 91,898 / 30,830,934 |
+| `UE` | 6,477 / 0 | 6,460 / 0 |
+| `U` | 1,719 / 0 | 1,696 / 0 |
+| `AT` | 317 / 0 | 315 / 0 |
+| `ME` | 209 / 0 | 202 / 0 |
+| `AU` | 76 / 0 | 76 / 0 |
+| `UG`, `PP`, `UN`, `SM` | each `<50` / withheld | each `<50` / withheld |
+
+For `dteloc = '4'`, grouped by `typeact`:
+
+| Code | 2022 count / m² | 2024 count / m² |
+|---|---:|---:|
+| null | 8,849 / 0 | 8,800 / 0 |
+| `ATE1` | 4,283 / 1,110,958 | 4,414 / 1,145,681 |
+| `ATE2` | 2,539 / 1,506,292 | 2,589 / 1,524,025 |
+| `ATE3` | 70 / 14,351 | 67 / 14,397 |
+| `BUR1` | 16,350 / 3,421,145 | 16,189 / 3,347,186 |
+| `BUR2` | 7,094 / 1,997,646 | 7,701 / 2,183,327 |
+| `BUR3` | 781 / 189,136 | 788 / 206,878 |
+| `CLI1` | 146 / 273,292 | 150 / 277,091 |
+| `CLI2` | 595 / 280,851 | 675 / 299,121 |
+| `CLI3` | 2,735 / 530,819 | 3,279 / 574,135 |
+| `CLI4` | 119 / 50,506 | 142 / 63,764 |
+| `DEP1` | 657 / 2,056,300 | 653 / 2,065,520 |
+| `DEP2` | 8,663 / 5,017,306 | 9,005 / 5,209,957 |
+| `DEP3` | 2,295 / 1,502 | 4,155 / 1,502 |
+| `DEP4` | 1,632 / 1,068 | 2,427 / 1,068 |
+| `DEP5` | 186 / 238,699 | 193 / 241,592 |
+| `ENS1` | 513 / 563,462 | 540 / 659,474 |
+| `ENS2` | 319 / 257,694 | 341 / 263,155 |
+| `EXC1` | 207 / 0 | 234 / 0 |
+| `HOT1` | 94 / 160,832 | 107 / 186,649 |
+| `HOT2` | 1,004 / 268,947 | 1,008 / 277,723 |
+| `HOT3` | 222 / 73,214 | 214 / 70,689 |
+| `HOT4` | 565 / 128,715 | 478 / 138,004 |
+| `HOT5` | 5,874 / 341,285 | 8,333 / 436,512 |
+| `IND1` | 180 / 277,257 | 179 / 283,755 |
+| `IND2` | `<50` / withheld | `<50` / withheld |
+| `MAG1` | 19,572 / 1,728,533 | 19,700 / 1,745,497 |
+| `MAG2` | 1,263 / 150,120 | 1,315 / 154,782 |
+| `MAG3` | 2,102 / 214,216 | 2,205 / 230,904 |
+| `MAG4` | 1,737 / 1,577,473 | 1,761 / 1,593,114 |
+| `MAG5` | 232 / 1,204,817 | 241 / 1,263,670 |
+| `MAG6` | 361 / 128,277 | 359 / 141,027 |
+| `MAG7` | 516 / 44,740 | 480 / 44,071 |
+| `SPE1` | 267 / 241,436 | 282 / 256,037 |
+| `SPE2` | 570 / 476,415 | 604 / 513,884 |
+| `SPE3` | 348 / 151,243 | 389 / 161,768 |
+| `SPE4` | 130 / 3,847,728 | 129 / 3,837,253 |
+| `SPE5` | 82 / 811,242 | 82 / 811,242 |
+| `SPE6` | 125 / 26,376 | 123 / 24,236 |
+| `SPE7` | 350 / 150,175 | 353 / 153,790 |
+
+### Activity and sector
+
+Every non-null `cconac` has five characters. In 2022, 47,136 have four digits
+and a letter and 5,361 are all digits; in 2024 the respective counts are
+49,995 and 5,157. Examples at aggregate level include `5510Z`, `86211`,
+and `86901`. The first format resembles undotted NAF subclass codes; the
+all-digit codes are not safely asserted to be NAF Rev. 2 subclasses. No
+local Cerema nomenclature or revision crosswalk was found. Consequently a
+fully verified NAF revision, subclass mapping and exact valid-code coverage
+remain open.
+
+The following is a **provisional two-digit division-prefix** aggregation to
+the census NA5 sectors, not a validated code-by-code crosswalk: 01–03 `AZ`,
+05–39 `BE`, 41–43 `FZ`, 45–83 and 90–99 `GU`, 84–88 `OQ`. It accepts both
+letter and numeric endings and does not validate subclasses. It assigns
+99.9467% and 99.9565% of non-null codes by row in 2022 and 2024 respectively;
+the non-null unassigned group has `<50` rows in each year. Across all
+professional premises, assigned shares are 56.0327% and 54.7459%.
+
+| Year | Sector | Premises | `sprincp` sum m² | Median m² | P99 m² | Maximum m² |
+|---|---|---:|---:|---:|---:|---:|
+| 2022 | `AZ` | 206 | 70,768 | 149.5 | 3,355.15 | 10,000 |
+| 2022 | `BE` | 5,679 | 2,004,461 | 35 | 4,041.58 | 334,512 |
+| 2022 | `FZ` | 3,315 | 1,189,436 | 138 | 2,966.66 | 125,786 |
+| 2022 | `GU` | 36,906 | 15,160,474 | 80 | 4,846.65 | 195,000 |
+| 2022 | `OQ` | 6,363 | 1,020,407 | 50 | 2,604.26 | 17,872 |
+| 2024 | `AZ` | 224 | 73,988 | 150 | 3,578.71 | 10,000 |
+| 2024 | `BE` | 6,590 | 2,152,602 | 0 | 3,741.32 | 334,512 |
+| 2024 | `FZ` | 3,497 | 1,283,121 | 150 | 2,951.12 | 125,786 |
+| 2024 | `GU` | 37,988 | 16,189,296 | 80 | 5,251.56 | 195,000 |
+| 2024 | `OQ` | 6,829 | 1,096,365 | 49 | 2,613.44 | 17,872 |
+
+Percentiles include zero surfaces; `sprincp` is non-null for this universe.
+Zero shares are 13.8477% in 2022 and 15.4919% in 2024; null shares are 0%.
+The large maxima are observed values, not verified or cleaned.
+
+### Ownership, vacancy proxy and location
+
+The requested owner set is `P1`–`P6`, `R0`–`R7`, `E1`–`E3`,
+`S1`, `S2`, `F1`, `F2`, `M2`. Exact SQL `catpro2 IN (...)` selects 15,728
+premises / 5,052,747 m² in 2022 and 16,188 / 5,412,629 m² in 2024.
+`catpro2` can contain space-separated combined codes; strict membership
+does **not** include such combinations. There are 2,576 and 2,536 combined
+values in the professional universe, respectively. Their classification
+needs a decision rather than silently treating them as single codes.
+
+With the same strict set, the other project's vacancy proxy
+`dteloc = '4' AND cconlc = 'CB' AND catpro2 NOT IN (...) AND cconac IS NULL`
+selects 29,051 premises / 6,770,072 m² in 2022 and 33,943 / 6,089,437 m²
+in 2024. It is a proxy, not independently verified actual vacancy.
+
+Both `X` and `Y` are present for 93,564 (99.9188%) in 2022 and 100,698
+(100%) in 2024. Using the union of the 2026 Gironde commune contours,
+transformed from WGS84 to EPSG:3035 and `covers` including the boundary,
+`<50` located premises are outside in each year (less than 0.0534% and
+0.0497% of the respective located universes). Missing coordinates are
+excluded, not counted outside.
+
 ## Step 3b aggregate checks (2026-11-25)
 
 These are aggregate-only checks on the restricted département-33 partitions.
