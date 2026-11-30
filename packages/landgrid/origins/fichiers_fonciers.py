@@ -95,6 +95,7 @@ class DownscaleConfig:
     ff_vintage: int
     cell_resolution_m: int
     output_pattern: str
+    output_1km_pattern: str
     metadata_pattern: str
     composition_output_pattern: str
     composition_report_pattern: str
@@ -149,6 +150,13 @@ class GridYearConfig:
 
 
 @dataclass(frozen=True)
+class OutputFieldConfig:
+    count_mapping: dict[str, str]
+    ff_mapping: dict[str, str]
+    ratio_fields: dict[str, tuple[str, str]]
+
+
+@dataclass(frozen=True)
 class OriginsConfig:
     filosofi_200m_archive: str
     filosofi_natural_archive: str
@@ -159,6 +167,7 @@ class OriginsConfig:
     temporal_census_columns: dict[int, dict[str, str]]
     report: ReportConfig
     downscale: DownscaleConfig
+    output_fields: OutputFieldConfig
     validation: ValidationConfig
     jobs: JobConfig
     logh: str
@@ -286,6 +295,36 @@ def load_origins_config(path: str | Path = "config/origins.yaml") -> OriginsConf
     ):
         raise ValueError("invalid composition model or IPF configuration")
     validation = raw["validation"]
+    output_fields = raw["output_fields"]
+    count_mapping = {
+        str(source): str(target)
+        for source, target in output_fields["count_mapping"].items()
+    }
+    ff_mapping = {
+        str(source): str(target)
+        for source, target in output_fields["ff_mapping"].items()
+    }
+    ratio_fields = {
+        str(name): (str(values[0]), str(values[1]))
+        for name, values in output_fields["ratio_fields"].items()
+    }
+    output_names = [
+        *count_mapping.values(),
+        *ff_mapping.values(),
+        *ratio_fields,
+    ]
+    available_output_names = set(count_mapping.values()) | set(ff_mapping.values())
+    if (
+        not count_mapping
+        or not ff_mapping
+        or len(output_names) != len(set(output_names))
+        or any(
+            numerator not in available_output_names
+            or denominator not in available_output_names
+            for numerator, denominator in ratio_fields.values()
+        )
+    ):
+        raise ValueError("invalid output field mapping")
     grid_years = {
         int(year): GridYearConfig(int(value["ff_vintage"]), str(value["source"]))
         for year, value in raw["filosofi"]["grid_years"].items()
@@ -381,6 +420,7 @@ def load_origins_config(path: str | Path = "config/origins.yaml") -> OriginsConf
             ff_vintage=grid_years[int(downscale["output_year"])].ff_vintage,
             cell_resolution_m=int(raw["downscale"]["cell_resolution_m"]),
             output_pattern=raw["downscale"]["output_pattern"],
+            output_1km_pattern=raw["downscale"]["output_1km_pattern"],
             metadata_pattern=raw["downscale"]["metadata_pattern"],
             composition_output_pattern=raw["downscale"]["composition_output_pattern"],
             composition_report_pattern=raw["downscale"]["composition_report_pattern"],
@@ -416,6 +456,11 @@ def load_origins_config(path: str | Path = "config/origins.yaml") -> OriginsConf
             fixed_methods=dict(downscale["fixed_methods"]),
             ipf_tolerance=float(raw["downscale"]["ipf_tolerance"]),
             ipf_max_iterations=int(raw["downscale"]["ipf_max_iterations"]),
+        ),
+        output_fields=OutputFieldConfig(
+            count_mapping=count_mapping,
+            ff_mapping=ff_mapping,
+            ratio_fields=ratio_fields,
         ),
         validation=ValidationConfig(
             eurostat_grid=validation["eurostat_grid"],

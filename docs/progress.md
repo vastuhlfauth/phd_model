@@ -57,7 +57,7 @@ decisions in `decisions.md`, and the step row, assumptions and open points below
 | 2c | Audit of the remaining 12 excluded community GTFS resources | merged | `data/source-urls` | Checked, for each of the 12 datasets with a community-tagged excluded GTFS resource, whether that dataset keeps another producer GTFS resource; all 12 do (true duplicates), so none needed a TCL-Lyon-style override. Added a `discover_gtfs` safeguard that logs a warning if a community exclusion would ever leave a dataset with zero producer GTFS resources, so a future case is caught automatically. Ruff clean; 68 tests pass. |
 | 2d | France OSM sizes, resilient acquisition batches and reruns | merged | `fix/osm-size` | France uses HEAD sizes without MD5 sidecars; OSM discovery refreshes all 28 extracts. Failed acquisitions no longer abort the batch; summary counts/reasons and exit 1 on failures. Recorded matching files skip network requests and preserve verification/date. Tests first; Ruff clean; 81 tests pass. |
 | 2e | Acquisition robustness, own GTFS archives, offline feed checks, Filosofi 2019 | merged | `fix/acquire-robustness` | Per-file atomic manifest persistence; Windows replacement retries and short-lived readers; strict latest-own-archive fallback; offline GTFS inventory command; covered-resource exclusions; both Filosofi 2019 archives acquired. Tests first; Ruff clean; 108 tests pass. Offline check: 551 downloaded, 536 passing feeds, 47 expired, 15 invalid/unusable, 18 flex indicators; no files deleted. |
-| 3 | `landgrid/origins` | in progress | `step/landgrid-origins` | Proportional wins within tolerance of the best regression; otherwise the lower-error regression wins. Rebuild choices, both compositions and temporal products, then review clipping, growth fallbacks and the variant-a report. |
+| 3 | `landgrid/origins` | in progress | `step/landgrid-origins` | Proportional wins within tolerance of the best regression; otherwise the lower-error regression wins. Configured section 6.6 1 km aliases, FF stocks and derived ratios are implemented; run the 2021/2023 commands. Eurostat mapping is an approved exception pending a spec update. |
 | 4 | `landgrid/jobs` | not started | | |
 | 5 | `landgrid/services`, `nature`, `social`, `destinations` | not started | | |
 | 6 | `mobgrid/osm` | in progress | `step/mobgrid-osm` | OSRM queries complete; fit stalled, calibration disabled by default; report rerun pending |
@@ -85,6 +85,15 @@ Status values: not started, in progress, review, merged.
 
 - 2026-11-30, step 3: the method-choice rule is an approved section 6.3
   step 4 exception pending a spec update; review rebuilt cross-validation choices.
+- 2026-11-30, step 3: section 6.6 1 km outputs sum current 200 m numeric origin
+  measures through the configured source/output aliases, add vintage-matched
+  FF dwelling stocks, then derive household size and mean SNV income. In 2021,
+  `residential_change` is Eurostat `CHG_IN + CHG_OUT`,
+  `residential_change_abroad` is `CHG_OUT`, and `eurostat_population` is `T`;
+  null/negative values remain missing and affected cells are counted. These
+  Eurostat fields are absent in 2023; `active`, cars, `imputed` and
+  `natural_cell_id` are absent from 1 km outputs. Zero-denominator ratios are
+  null. The Eurostat mapping is an approved exception pending a spec update.
 - 2026-11-30, step 3: training-range clipping is an approved section 6.3
   step 4 exception pending a spec update; review clipped-cell counts after
   rebuilding the compositions.

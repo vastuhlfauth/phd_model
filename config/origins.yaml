@@ -207,6 +207,7 @@ downscale:
   output_year: 2021
   cell_resolution_m: 200
   output_pattern: "origins_{year}_200m.parquet"
+  output_1km_pattern: "origins_{year}_1km.parquet"
   metadata_pattern: "origins_{year}_200m.json"
   composition_output_pattern: "origins_{year}_200m_composition.parquet"
   composition_report_pattern: "origins_{year}_composition_report.md"
@@ -234,6 +235,46 @@ downscale:
     ind_inc: proportional
   ipf_tolerance: 1.0e-9
   ipf_max_iterations: 1000
+
+output_fields:
+  count_mapping:
+    ind: individuals
+    men: households
+    men_prop: households_owner
+    men_mais: households_house
+    men_coll: households_flat
+    men_1ind: households_one_person
+    men_5ind: households_five_plus
+    men_fmp: households_single_parent
+    men_pauv: households_poor
+    log_av45: dwellings_before_1945
+    log_45_70: dwellings_1945_1969
+    log_70_90: dwellings_1970_1989
+    log_ap90: dwellings_1990_after
+    log_inc: dwellings_period_unknown
+    log_soc: dwellings_social
+    ind_0_3: age_0_3
+    ind_4_5: age_4_5
+    ind_6_10: age_6_10
+    ind_11_17: age_11_17
+    ind_18_24: age_18_24
+    ind_25_39: age_25_39
+    ind_40_54: age_40_54
+    ind_55_64: age_55_64
+    ind_65_79: age_65_79
+    ind_80p: age_80_plus
+    ind_inc: age_unknown
+    ind_snv: income_snv_sum
+  ff_mapping:
+    dwellings: dwellings
+    main_residences: dwellings_main
+    second_homes: dwellings_second
+    vacant: dwellings_vacant
+    houses: dwellings_house
+    flats: dwellings_flat
+  ratio_fields:
+    household_size: [individuals, households]
+    income_snv_mean: [income_snv_sum, individuals]
 
 validation:
   eurostat_grid: "data/raw/eurostat_grid/Eurostat_Census-GRID_2021_V3/ESTAT_Census_2021_V3.parquet"

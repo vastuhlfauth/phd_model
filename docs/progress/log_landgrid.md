@@ -1,5 +1,22 @@
 # Landgrid origins
 
+## 2026-11-30 — Section 6.6 1 km origins outputs
+
+- Add `python -m landgrid.origins.outputs --year 2021` or `--year 2023` to
+  map current 200 m counts to section 6.6 names and sum by nested 1 km cell.
+- Use the vintage-matched FF cell table for dwelling stocks; calculate household
+  size and mean SNV income after summing, leaving zero-denominator ratios null.
+- For 2021, join Eurostat `CHG_IN`, `CHG_OUT` and `T`; null/negative inputs
+  remain missing and affected output-cell counts are reported. Do not join
+  these 2020–2021 measures to 2023.
+- Keep `active`, cars, `imputed` and `natural_cell_id` absent from 1 km output.
+- Section 6.6 exception pending a spec update: `residential_change` is
+  `CHG_IN + CHG_OUT`, `residential_change_abroad` is `CHG_OUT`, and
+  `eurostat_population` is `T`. Reusable source-to-output maps are in
+  `config/origins.yaml`.
+- Focused origins outputs/config tests: 36 passed; Ruff passed. No real-data
+  output was built.
+
 ## 2026-11-30 — Step 3 method-choice exception
 
 - Keep proportional within the configured tolerance of the best regression;

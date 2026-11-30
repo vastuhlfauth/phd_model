@@ -1,5 +1,16 @@
 ## Decisions taken while coding
 
+- 2026-11-30, step 3: pending a section 6.6 spec update, set the 2021
+  `residential_change` output to Eurostat `CHG_IN + CHG_OUT` (residents whose
+  2020 residence differed, whether in France or abroad), retain `CHG_OUT` as
+  `residential_change_abroad`, and retain `T` as `eurostat_population`.
+  Null/negative Eurostat values stay null and are counted; omit all three
+  fields in 2023 because no post-2021 source is available. Configure the
+  source/output field maps for reuse by the eventual 200 m output; sum the
+  vintage-matched FF stocks at 1 km and derive household size/SNV mean income
+  after summation. Zero-denominator ratios are null. Do not synthesize `active`
+  or car-ownership fields; omit 1 km-only-inappropriate `imputed` and
+  `natural_cell_id`.
 - 2026-11-30, step 3: approved exception to section 6.3 step 4 pending a
   spec update: retain proportional when its pooled error is within 0.5 points
   of the better regression; otherwise select the regression with lower pooled
