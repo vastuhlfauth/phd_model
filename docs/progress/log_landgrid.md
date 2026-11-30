@@ -1,5 +1,15 @@
 # Landgrid origins
 
+## 2026-11-30 — Step 4 OSM source selection fix
+
+- Both snapshot commands stopped before scanning: the manifest contains 14 OSM
+  extracts per vintage, including neighbouring countries and regions.
+- Select the national `osm-{year}` entry and verify source type and vintage;
+  missing or mismatched entries remain explicit errors.
+- Tests cover both actual manifest snapshots, invalid source metadata, and the
+  CLI up to the extraction boundary. Verified the configured input paths exist.
+- France runs and the deferred OSM jobs inventory remain pending.
+
 ## 2026-11-30 — Step 4 item A: OSM jobs extractor
 
 - Implement one-pass, checkpointed OSM candidate extraction for 2022 and 2024,

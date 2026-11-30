@@ -1,5 +1,8 @@
 ## Decisions taken while coding
 
+- 2026-11-30, step 4: select national OSM snapshots by manifest ID
+  `osm-{year}`, checking their source type and vintage. Do not select solely
+  by vintage because neighbouring extracts share those dates.
 - 2026-11-30, step 4: item A extracts each OSM snapshot in one `ST_ReadOSM`
   pass, retaining target features and geometry members for 2026 EPCIs
   containing département 33 plus the configured margin. Build and checkpoint

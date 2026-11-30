@@ -3,12 +3,15 @@ from __future__ import annotations
 from pathlib import Path
 
 import duckdb
+import landgrid.jobs.osm_public as osm_public
 import pytest
+from acquire.manifest import load_manifest
 from landgrid.jobs.osm_public import (
     AreaGeometry,
     _candidate_stage_query,
     _feature_tag_filter,
     _node_tag_filter,
+    _source_for_year,
     _write_features,
     build_pilot_area,
 )
@@ -172,6 +175,79 @@ def test_candidate_query_reads_the_pbf_once() -> None:
     query = _candidate_stage_query("fixture.pbf")
 
     assert query.count("ST_ReadOSM(") == 1
+
+
+@pytest.mark.parametrize("year", [2022, 2024])
+def test_source_selection_uses_france_not_neighbouring_extracts(year: int) -> None:
+    sources = load_manifest(Path("config") / "sources.yaml")
+
+    source = _source_for_year(sources, year)
+
+    assert source.id == f"osm-{year}"
+    assert Path(source.local_path).name.startswith("france-")
+
+
+def test_source_selection_rejects_missing_or_mismatched_france_source() -> None:
+    sources = load_manifest(Path("config") / "sources.yaml")
+    without_france = [source for source in sources if source.id != "osm-2022"]
+    with_wrong_vintage = [
+        source.model_copy(update={"vintage": "2024-01-01"})
+        if source.id == "osm-2022"
+        else source
+        for source in sources
+    ]
+
+    for invalid_sources in (without_france, with_wrong_vintage):
+        with pytest.raises(ValueError, match="2022"):
+            _source_for_year(invalid_sources, 2022)
+
+
+@pytest.mark.parametrize("year", [2022, 2024])
+def test_cli_passes_national_source_to_extractor(
+    year: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    expected_year = year
+    sources = load_manifest(Path("config") / "sources.yaml")
+    expected_path = Path(_source_for_year(sources, year).local_path)
+
+    class ExtractionReached(Exception):
+        pass
+
+    def stop_before_scan(
+        _connection: duckdb.DuckDBPyConnection,
+        pbf_path: Path,
+        _checkpoint_directory: Path,
+        _output_path: Path,
+        _area: AreaGeometry,
+        *,
+        year: int,
+    ) -> None:
+        assert pbf_path == expected_path
+        assert year == expected_year
+        raise ExtractionReached
+
+    monkeypatch.setattr(osm_public, "_configure_logging", lambda _path: None)
+    monkeypatch.setattr(
+        osm_public,
+        "_source_path",
+        lambda sources, source_id: Path(
+            next(source.local_path for source in sources if source.id == source_id)
+        ),
+    )
+    monkeypatch.setattr(
+        osm_public, "build_pilot_area", lambda *_args, **_kwargs: AreaGeometry(b"", 1)
+    )
+    monkeypatch.setattr(osm_public, "extract_osm_pbf", stop_before_scan)
+
+    with pytest.raises(ExtractionReached):
+        osm_public.main([
+            "--year",
+            str(year),
+            "--manifest",
+            "config/sources.yaml",
+            "--pilot-config",
+            "config/pilot.yaml",
+        ])
 
 
 def test_filters_keep_public_building_nodes_and_construction_landuse() -> None:

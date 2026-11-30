@@ -686,14 +686,19 @@ def _source_path(sources: list[SourceFile], source_id: str) -> Path:
 
 
 def _source_for_year(sources: list[SourceFile], year: int) -> SourceFile:
+    """Select the national OSM manifest entry for a snapshot year."""
+    source_id = f"osm-{year}"
     matches = [
         source
         for source in sources
-        if source.source == "osm" and source.vintage[:4] == str(year)
+        if source.id == source_id
+        and source.source == "osm"
+        and source.vintage[:4] == str(year)
     ]
     if len(matches) != 1:
         raise ValueError(
-            f"expected one OSM source for year {year}, found {len(matches)}"
+            f"expected one national OSM source {source_id!r} with vintage "
+            f"{year}, found {len(matches)}"
         )
     return matches[0]
 
