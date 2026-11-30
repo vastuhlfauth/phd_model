@@ -138,6 +138,100 @@ def test_filosofi_parquet_lookup_preserves_pilot_scope(tmp_path: Path) -> None:
         assert derived_departments_for_pilot(connection, "33") == {"17", "33", "34"}
 
 
+def test_fast_pilot_selection_and_natural_map_match_previous(
+    tmp_path: Path,
+) -> None:
+    import landgrid.origins.fichiers_fonciers as ff
+
+    natural_ids = [
+        "CRS3035RES1000mN2400000E4000000",
+        "CRS3035RES200mN2400000E4001000",
+        "CRS3035RES2000mN2400000E4002000",
+    ]
+    cells = tmp_path / "cells.parquet"
+    pq.write_table(pa.Table.from_pylist([
+        {"idcar_200m": "CRS3035RES200mN2400000E4000000",
+         "idcar_nat": natural_ids[0], "lcog_geo": "1700133001"},
+        {"idcar_200m": "CRS3035RES200mN2400200E4000000",
+         "idcar_nat": natural_ids[0], "lcog_geo": "24001, 33002"},
+        {"idcar_200m": natural_ids[1],
+         "idcar_nat": natural_ids[1], "lcog_geo": "33003"},
+        {"idcar_200m": "CRS3035RES200mN2400000E4002000",
+         "idcar_nat": natural_ids[2], "lcog_geo": "40001"},
+    ]), cells)
+    pilot = tmp_path / "pilot.yaml"
+    pilot.write_text('department: "33"\n', encoding="utf-8")
+    cache = tmp_path / "selection.json"
+    partition = tmp_path / "dwellings.parquet"
+    pq.write_table(pa.Table.from_pylist([
+        {"X": 4_000_000.0, "Y": 2_400_000.0},
+        {"X": 4_000_999.9, "Y": 2_400_999.9},
+        {"X": 4_001_000.0, "Y": 2_400_000.0},
+        {"X": 4_002_400.0, "Y": 2_400_200.0},
+        {"X": 4_004_000.0, "Y": 2_400_000.0},
+        {"X": None, "Y": 2_400_000.0},
+        {"X": float("inf"), "Y": 2_400_000.0},
+    ]), partition)
+    lookup = build_natural_cell_lookup(natural_ids)
+    mapping = {
+        row["idcar_200m"]: ",".join(
+            [row["lcog_geo"][i:i + 5] for i in range(0, len(row["lcog_geo"]), 5)]
+        ) if row["lcog_geo"] == "1700133001" else row["lcog_geo"]
+        for row in pq.read_table(cells).to_pylist()
+    }
+    with duckdb.connect() as connection:
+        ff._register_lookup_tables(connection, mapping, lookup)
+        expected_departments = derived_departments_for_pilot(connection, "33")
+        selected, departments = ff._pilot_selection(connection, cells, pilot, cache)
+        assert selected == set(natural_ids[:2])
+        assert departments == expected_departments == {"17", "24", "33"}
+        assert ff._pilot_selection(connection, cells, pilot, cache) == (
+            selected, departments
+        )
+        old_map = connection.execute(
+            """
+            WITH grid_cells AS (
+                SELECT DISTINCT CAST(floor(Y / 200) * 200 AS BIGINT) AS n,
+                    CAST(floor(X / 200) * 200 AS BIGINT) AS e
+                FROM read_parquet(?)
+                WHERE X IS NOT NULL AND Y IS NOT NULL
+                    AND isfinite(X) AND isfinite(Y) AND X >= 0 AND Y >= 0
+            )
+            SELECT CAST(floor(p.n / 200) AS BIGINT) * 100000
+                    + CAST(floor(p.e / 200) AS BIGINT) AS cell_id,
+                min(n.natural_cell_id), count(*)
+            FROM grid_cells p
+            CROSS JOIN (SELECT DISTINCT resolution_m FROM _natural_cells) r
+            JOIN _natural_cells n ON n.resolution_m = r.resolution_m
+                AND n.northing_m = floor(p.n / r.resolution_m) * r.resolution_m
+                AND n.easting_m = floor(p.e / r.resolution_m) * r.resolution_m
+            GROUP BY cell_id ORDER BY cell_id
+            """,
+            [str(partition)],
+        ).fetchall()
+        ff._create_natural_cell_map(connection, [partition])
+        assert connection.execute(
+            "SELECT * FROM _ff_cell_map ORDER BY cell_id"
+        ).fetchall() == old_map
+        pilot.write_text('department: "40"\n', encoding="utf-8")
+        assert ff._pilot_selection(connection, cells, pilot, cache) == (
+            {natural_ids[2]}, {"40"}
+        )
+        pq.write_table(pa.Table.from_pylist([
+            {"idcar_200m": "CRS3035RES200mN2400000E4002000",
+             "idcar_nat": natural_ids[2], "lcog_geo": "40001,47001"},
+        ]), cells)
+        assert ff._pilot_selection(connection, cells, pilot, cache) == (
+            {natural_ids[2]}, {"40", "47"}
+        )
+        connection.execute(
+            "INSERT INTO _natural_cells VALUES (?, ?, ?, ?)",
+            ["CRS3035RES200mN2400000E4000000", 200, 2_400_000, 4_000_000],
+        )
+        with pytest.raises(ValueError, match="multiple natural-level cells"):
+            ff._create_natural_cell_map(connection, [partition])
+
+
 def test_aggregates_cell_weights_by_main_residence_commune() -> None:
     rows = pa.Table.from_pylist([
         {

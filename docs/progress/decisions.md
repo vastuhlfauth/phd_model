@@ -1,5 +1,8 @@
 ## Decisions taken while coding
 
+- 2026-11-30, step 3: derive pilot scope from each Filosofi 200 m row's
+  natural identifier and commune list; cache by Parquet and pilot signatures.
+  Preserve FF map semantics using materialized resolution/corner equality keys.
 - 2026-11-29, step 3: retain vintage `idcom` for reporting and attach a
   stable `growth_unit` connecting configured FF vintage, previous-year and
   grid-year passage edges to 2026. A source split stays a combined unit. Select the

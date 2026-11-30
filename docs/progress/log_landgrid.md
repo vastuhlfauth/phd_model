@@ -1,5 +1,19 @@
 # Landgrid origins
 
+## 2026-11-30 — Step 3 FF stage performance
+
+- Select pilot natural cells and neighbouring departments directly from the
+  Filosofi 200 m natural identifiers and commune lists; cache both by Parquet
+  and pilot configuration signatures.
+- Materialize FF grid keys before the DuckDB natural-cell equality join;
+  preserve missing-location and overlapping-natural-cell checks.
+- Synthetic equivalence and cache invalidation: 35 FF module tests passed;
+  Ruff passed.
+- Isolated 2022 real-data check: selection 0.163 s, map 0.265 s; five
+  departments as before. All 233,038 previous output cell assignments match.
+  The selected 3,953 natural cells match the old geometric selection.
+- No complete FF build run; full output and rebuild timings remain unverified.
+
 ## 2026-11-29 — Step 3 FF cell-commune growth units
 
 - Each FF build writes original `idcom`, common stable `growth_unit` and main

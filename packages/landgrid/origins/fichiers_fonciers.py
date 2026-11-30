@@ -912,7 +912,7 @@ def _create_natural_cell_map(
     connection.execute(
         f"""
         CREATE OR REPLACE TEMP TABLE _ff_cell_map AS
-        WITH grid_cells AS (
+        WITH grid_cells AS MATERIALIZED (
             SELECT DISTINCT
                 CAST(floor(Y / 200) * 200 AS BIGINT) AS northing_m,
                 CAST(floor(X / 200) * 200 AS BIGINT) AS easting_m
@@ -920,23 +920,29 @@ def _create_natural_cell_map(
             WHERE X IS NOT NULL AND Y IS NOT NULL
                 AND isfinite(X) AND isfinite(Y) AND X >= 0 AND Y >= 0
         ),
-        matches AS (
+        keys AS MATERIALIZED (
             SELECT
-                    CAST(floor(p.northing_m / 200) AS BIGINT)
+                CAST(floor(p.northing_m / 200) AS BIGINT)
                     * 100000
                     + CAST(floor(p.easting_m / 200) AS BIGINT)
                     AS cell_id,
-                n.natural_cell_id
+                resolutions.resolution_m,
+                CAST(floor(p.northing_m / resolutions.resolution_m)
+                    * resolutions.resolution_m AS BIGINT) AS northing_m,
+                CAST(floor(p.easting_m / resolutions.resolution_m)
+                    * resolutions.resolution_m AS BIGINT) AS easting_m
             FROM grid_cells AS p
             CROSS JOIN (
                 SELECT DISTINCT resolution_m FROM _natural_cells
             ) AS resolutions
+        ),
+        matches AS (
+            SELECT keys.cell_id, n.natural_cell_id
+            FROM keys
             JOIN _natural_cells AS n
-              ON n.resolution_m = resolutions.resolution_m
-             AND n.northing_m = floor(p.northing_m / resolutions.resolution_m)
-                * resolutions.resolution_m
-             AND n.easting_m = floor(p.easting_m / resolutions.resolution_m)
-                * resolutions.resolution_m
+              ON n.resolution_m = keys.resolution_m
+             AND n.northing_m = keys.northing_m
+             AND n.easting_m = keys.easting_m
         )
         SELECT cell_id,
             min(natural_cell_id) AS natural_cell_id,
@@ -1031,6 +1037,80 @@ def _pilot_department(path: str | Path = "config/pilot.yaml") -> str:
     if not department:
         raise ValueError("config/pilot.yaml has an empty department")
     return department
+
+
+def _pilot_selection(
+    connection: duckdb.DuckDBPyConnection,
+    cells: Path,
+    pilot_path: Path,
+    cache: Path,
+) -> tuple[set[str], set[str]]:
+    """Select pilot natural cells and their departments from Filosofi (6.3)."""
+    department = _pilot_department(pilot_path)
+    signature = {
+        "version": 1,
+        "cells": _file_signature(cells),
+        "pilot": _file_signature(pilot_path),
+    }
+    if cache.is_file():
+        payload = json.loads(cache.read_text(encoding="utf-8"))
+        if payload.get("signature") == signature:
+            ids = payload["natural_cell_ids"]
+            departments = payload["departments"]
+            if (
+                not isinstance(ids, list)
+                or not ids
+                or not all(isinstance(value, str) and value for value in ids)
+                or not isinstance(departments, list)
+                or not all(isinstance(value, str) and value for value in departments)
+                or department not in departments
+            ):
+                raise ValueError(f"invalid pilot selection cache: {cache}")
+            return set(ids), set(departments)
+
+    expression = commune_codes_sql("lcog_geo")
+    row = connection.execute(
+        f"""
+        WITH cells AS MATERIALIZED (
+            SELECT idcar_nat, {expression} AS codes FROM read_parquet(?)
+        ),
+        pilot AS MATERIALIZED (
+            SELECT DISTINCT idcar_nat FROM cells
+            WHERE list_count(list_filter(
+                codes, code -> left(code, length(?)) = ?
+            )) > 0
+        ),
+        selected AS (
+            SELECT cells.codes FROM cells SEMI JOIN pilot USING (idcar_nat)
+        )
+        SELECT (SELECT list(idcar_nat ORDER BY idcar_nat) FROM pilot),
+            list(DISTINCT CASE
+                WHEN upper(left(commune.code, 2)) IN ('2A', '2B')
+                THEN upper(left(commune.code, 2))
+                ELSE left(commune.code, 2) END)
+        FROM selected CROSS JOIN UNNEST(codes) AS commune(code)
+        """,
+        [str(cells), department, department],
+    ).fetchone()
+    ids, departments = row
+    if (
+        not ids
+        or any(not isinstance(value, str) or not value for value in ids)
+        or not departments
+        or department not in departments
+    ):
+        raise ValueError(
+            f"Filosofi 200 m map does not reach pilot department {department!r}"
+        )
+    result = {
+        "signature": signature,
+        "natural_cell_ids": sorted(ids),
+        "departments": sorted(departments),
+    }
+    temporary = cache.with_suffix(".tmp.json")
+    temporary.write_text(json.dumps(result, sort_keys=True), encoding="utf-8")
+    temporary.replace(cache)
+    return set(ids), set(departments)
 
 
 def build_department_ff_cells(
@@ -1885,10 +1965,11 @@ def build_ff_cells(
                     time.perf_counter() - stage_started)
         stage_started = time.perf_counter()
         if departments is None:
-            pilot_department = _pilot_department(pilot_config_path)
-            resolved_departments = sorted(
-                derived_departments_for_pilot(connection, pilot_department)
+            _, selected_departments = _pilot_selection(
+                connection, cached_cells, pilot_path,
+                cached_cells.with_suffix(".pilot.json"),
             )
+            resolved_departments = sorted(selected_departments)
         else:
             resolved_departments = sorted({str(value).strip() for value in departments})
         if not resolved_departments or any(not value for value in resolved_departments):
