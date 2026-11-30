@@ -80,7 +80,16 @@ def test_weighted_poisson_fits_rates_and_reports_cross_validation() -> None:
     )
     assert model.deviance_explained == pytest.approx(1.0, abs=1e-8)
     assert len(model.cross_validation_errors) == 5
-    assert max(model.cross_validation_errors) < 1e-6
+    assignments = np.random.default_rng(17).permutation(len(y)) % 5
+    for fold, error in enumerate(model.cross_validation_errors):
+        train = assignments != fold
+        test = ~train
+        clipped = np.clip(x[test, 0], x[train, 0].min(), x[train, 0].max())
+        expected = np.average(
+            np.abs(households[test] * np.exp(0.2 + 0.05 * clipped) - y[test]),
+            weights=households[test],
+        )
+        assert error == pytest.approx(expected, abs=1e-6)
     assert all(value >= 0 for value in model.standard_errors)
 
 
@@ -97,6 +106,38 @@ def test_poisson_imputes_missing_covariates_with_indicator() -> None:
     assert model.missing_counts == {"surface_median": 1}
     assert "surface_median_missing" in model.feature_names
     assert np.isfinite(model.predict_rate(x)).all()
+
+
+def test_poisson_predictions_clip_to_training_range() -> None:
+    """Section 6.3 exception: extreme cells use the training-edge rate."""
+    from landgrid.origins.composition import (
+        _clipped_counts,
+        fit_poisson,
+        fit_within_poisson,
+    )
+
+    x = np.tile(np.array([0.0, 1.0, 2.0]), 8)[:, None]
+    exposure = np.ones(len(x))
+    y = np.exp(0.3 * x[:, 0])
+    models = (
+        fit_poisson(
+            x, y, exposure, exposure, ("x",), folds=3, seed=3,
+            tolerance=1e-10, max_iterations=100,
+        ),
+        fit_within_poisson(
+            x, y, exposure, np.repeat(np.arange(8), 3), ("x",),
+            standardization_weights=exposure, tolerance=1e-10, max_iterations=100,
+        ),
+    )
+    prediction = np.array([[-100.0], [0.0], [2.0], [100.0], [np.nan]])
+    for model in models:
+        rates = model.predict_rate(prediction)
+        assert rates[0] == pytest.approx(rates[1])
+        assert rates[3] == pytest.approx(rates[2])
+        assert rates[4] == pytest.approx(model.predict_rate(model.means[None, :])[0])
+        assert _clipped_counts(prediction, model) == {"x": 2}
+        with pytest.raises(ValueError, match="infinite"):
+            model.predict_rate(np.array([[np.inf]]))
 
 
 def test_within_poisson_recovers_split_despite_group_intercepts() -> None:
@@ -163,6 +204,7 @@ def test_within_poisson_records_covariates_without_within_group_variation() -> N
     assert set(model.dropped_features) == {
         "group", "absent", "x_missing", "group_missing", "absent_missing"
     }
+    assert np.isfinite(model.predict_rate(x)).all()
 
 
 def test_method_choices_config_override_and_missing_file_warning(
@@ -258,6 +300,7 @@ def test_within_poisson_line_search_is_stable_when_counts_are_rescaled() -> None
 def guard_model() -> PoissonModel:
     return PoissonModel(
         input_names=("density",), means=np.zeros(1), scales=np.ones(1),
+        minima=np.zeros(1), maxima=np.ones(1),
         selected=(0, 1), feature_names=("intercept", "density"),
         coefficients=np.array([12.0, 10.0]), standard_errors=np.zeros(2),
         deviance_explained=0.0, cross_validation_errors=(), missing_counts={},
@@ -397,6 +440,7 @@ def test_fit_and_apply_composition_models_individuals_before_ages() -> None:
     assert result[1]["ind_0_3"] > result[0]["ind_0_3"]
     assert reports["ind"]["training_cell_count"] == 12
     assert reports["ind"]["training_missing_counts"]["owner_share"] == 1
+    assert reports["ind"]["prediction_clipped_counts"]["main_residences_per_200m"] == 12
     assert reports["ind_inc"]["method"] == "proportional"
     assert "coefficients" not in reports["ind_inc"]
     for row in result:
@@ -459,7 +503,7 @@ def test_within_models_train_on_base_grid_and_predict_on_target_grid() -> None:
         {**base[1], "natural_cell_id": "target-zone"},
     ]
     target_ff = [
-        {**base_ff[0], "owner_share": 1.0},
+        {**base_ff[0], "owner_share": 10.0},
         {**base_ff[1], "owner_share": 0.0},
     ]
     methods = dict.fromkeys(REGRESSION_VARIABLES, "proportional")
@@ -499,6 +543,8 @@ def test_within_models_train_on_base_grid_and_predict_on_target_grid() -> None:
             )
     assert reports["men_1ind"]["training_cell_count"] == 4
     assert reports["men_1ind"]["training_group_count"] == 2
+    assert reports["men_1ind"]["prediction_clipped_counts"]["owner_share"] == 1
+    assert reports["men_1ind"]["training_covariate_ranges"]["owner_share"] == [0, 1]
     assert result[0][0] == pytest.approx(4.0)
     assert result[1][0] == pytest.approx(2.0)
     assert sum(row[0] for row in result) == pytest.approx(6.0)
@@ -719,6 +765,7 @@ def test_composition_build_writes_separate_output_and_reuses_checkpoint(
     )
     assert reports["men_1ind"]["method"] == "within"
     assert reports["men_1ind"]["training_cell_count"] == 22
+    assert "owner_share" in reports["men_1ind"]["prediction_clipped_counts"]
     assert reports["men_5ind"]["method"] == "proportional"
     assert len(reports["ind"]["cross_validation_weighted_mae"]) == (
         0 if year == 2019 else 5
@@ -727,6 +774,7 @@ def test_composition_build_writes_separate_output_and_reuses_checkpoint(
     assert sum(row["men_1ind"] for row in built[:2]) == pytest.approx(4.0)
     text = (output / f"origins_{output_year}_composition_report.md").read_text()
     assert "Dispersion:" in text and "Dropped features:" in text
+    assert "Prediction cells clipped per covariate:" in text
     assert built[0]["ind"] != built[1]["ind"]
     assert sum(built[0][name] for name in AGE_VARIABLES) == pytest.approx(
         built[0]["ind"], rel=1e-8

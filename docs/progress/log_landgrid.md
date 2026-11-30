@@ -1,5 +1,17 @@
 # Landgrid origins
 
+## 2026-11-30 — Step 3 regression covariate clipping
+
+- Both regression models clip observed prediction covariates to their fitted
+  training ranges; missing values retain mean imputation and indicators.
+- Cross-validation uses each fold's training ranges; composition reports
+  clipped-cell counts per modelled variable and covariate.
+- Invalidate prior composition and cross-validation checkpoints; rebuild the
+  choices and compositions before the temporal products.
+- Synthetic composition and cross-validation tests: 32 passed; Ruff passed.
+- Section 6.3 step 4 exception approved pending a spec update; real rebuilds
+  and temporal report remain for the user to run.
+
 ## 2026-11-30 — Step 3 small-count temporal growth
 
 - For both variant-a periods, require configured minimum counts of 50 in both

@@ -1,5 +1,10 @@
 ## Decisions taken while coding
 
+- 2026-11-30, step 3: approved exception to section 6.3 step 4, pending a
+  spec update: clip each prediction covariate to the fitted model's observed
+  training range before standardisation, including within each cross-validation
+  fold. Keep mean imputation and missing indicators; report clipped-cell counts
+  by modelled variable and covariate.
 - 2026-11-30, step 3: approved exception to section 6.3 step 7, pending the
   user's spec update: derived census counts below configured `min_growth_count`
   in either year use département growth for the same measure, falling back to

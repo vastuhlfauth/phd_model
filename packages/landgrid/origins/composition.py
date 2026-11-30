@@ -69,6 +69,8 @@ class PoissonModel:
     input_names: tuple[str, ...]
     means: FloatArray
     scales: FloatArray
+    minima: FloatArray
+    maxima: FloatArray
     selected: tuple[int, ...]
     feature_names: tuple[str, ...]
     coefficients: FloatArray
@@ -79,7 +81,10 @@ class PoissonModel:
 
     def predict_rate(self, covariates: FloatArray) -> FloatArray:
         """Predict dimensionless category rates for each cell."""
-        matrix = _design_matrix(covariates, self.means, self.scales)
+        matrix = _design_matrix(
+            _clip_covariates(covariates, self.minima, self.maxima),
+            self.means, self.scales,
+        )
         linear = matrix[:, self.selected] @ self.coefficients
         if not np.isfinite(linear).all():
             raise ValueError("non-finite Poisson linear predictor")
@@ -91,8 +96,11 @@ class PoissonModel:
 class WithinPoissonModel:
     """Conditional Poisson split model with natural-cell fixed effects (6.3)."""
 
+    input_names: tuple[str, ...]
     means: FloatArray
     scales: FloatArray
+    minima: FloatArray
+    maxima: FloatArray
     selected: tuple[int, ...]
     feature_names: tuple[str, ...]
     dropped_features: tuple[str, ...]
@@ -105,7 +113,10 @@ class WithinPoissonModel:
 
     def predict_rate(self, covariates: FloatArray) -> FloatArray:
         """Return relative, dimensionless cell rates without fixed effects."""
-        matrix = _design_matrix(covariates, self.means, self.scales)
+        matrix = _design_matrix(
+            _clip_covariates(covariates, self.minima, self.maxima),
+            self.means, self.scales,
+        )
         linear = matrix[:, self.selected] @ self.coefficients
         if not np.isfinite(linear).all():
             raise ValueError("non-finite within-cell Poisson predictor")
@@ -318,14 +329,47 @@ def fit_within_poisson(
         errors = np.sqrt(np.diag(np.linalg.inv(information)) * dispersion)
     else:
         errors = np.empty(0)
+    minima, maxima = _covariate_bounds(x)
     return WithinPoissonModel(
-        means=means, scales=scales, selected=tuple(selected),
+        input_names=names, means=means, scales=scales,
+        minima=minima, maxima=maxima,
+        selected=tuple(selected),
         feature_names=tuple(all_names[index] for index in selected),
         dropped_features=dropped_features,
         coefficients=beta, standard_errors=errors, dispersion=dispersion,
         zero_offset_count=zero_offset_count, training_cell_count=len(y),
         training_group_count=n_groups,
     )
+
+
+def _covariate_bounds(x: FloatArray) -> tuple[FloatArray, FloatArray]:
+    """Return observed training bounds; entirely missing columns have no bounds."""
+    missing = np.isnan(x)
+    minima = np.min(np.where(missing, np.inf, x), axis=0)
+    maxima = np.max(np.where(missing, -np.inf, x), axis=0)
+    absent = missing.all(axis=0)
+    minima[absent], maxima[absent] = -np.inf, np.inf
+    return minima, maxima
+
+
+def _clip_covariates(
+    x: FloatArray, minima: FloatArray, maxima: FloatArray,
+) -> FloatArray:
+    """Clip observed values while preserving missing values and rejecting infinities."""
+    if np.isinf(x).any():
+        raise ValueError("covariates contain infinite values")
+    return np.clip(x, minima, maxima)
+
+
+def _clipped_counts(
+    x: FloatArray, model: PoissonModel | WithinPoissonModel,
+) -> dict[str, int]:
+    """Count prediction cells outside each covariate's training range."""
+    counts = ((x < model.minima) | (x > model.maxima)).sum(axis=0)
+    return {
+        name: int(count)
+        for name, count in zip(model.input_names, counts, strict=True)
+    }
 
 
 def _design_matrix(x: FloatArray, means: FloatArray, scales: FloatArray) -> FloatArray:
@@ -416,10 +460,13 @@ def _fit_poisson_once(
     null_deviance = _poisson_deviance(y, baseline, weights)
     deviance = _poisson_deviance(y, mu, weights)
     explained = 1.0 - deviance / null_deviance if null_deviance > 0 else 0.0
+    minima, maxima = _covariate_bounds(x)
     return PoissonModel(
         input_names=names,
         means=means,
         scales=scales,
+        minima=minima,
+        maxima=maxima,
         selected=tuple(selected),
         feature_names=tuple(all_names[index] for index in selected),
         coefficients=coefficients,
@@ -847,9 +894,23 @@ def apply_models(
                 if checkpoint is not None:
                     checkpoint(reports)
                 continue
+            clipped_counts = _clipped_counts(prediction_x, model)
+            bounds = {
+                name: (
+                    [float(low), float(high)] if np.isfinite(low) else None
+                )
+                for name, low, high in zip(
+                    model.input_names, model.minima, model.maxima, strict=True
+                )
+            }
             if isinstance(model, WithinPoissonModel):
                 reports[variable] = {
                     "method": method,
+                    "training_covariate_ranges": bounds,
+                    "prediction_clipped_counts": clipped_counts,
+                    "input_names": list(model.input_names),
+                    "means": model.means.tolist(),
+                    "scales": model.scales.tolist(),
                     "feature_names": list(model.feature_names),
                     "dropped_features": list(model.dropped_features),
                     "coefficients": model.coefficients.tolist(),
@@ -864,6 +925,8 @@ def apply_models(
                 continue
             reports[variable] = {
                 "method": method,
+                "training_covariate_ranges": bounds,
+                "prediction_clipped_counts": clipped_counts,
                 "feature_names": list(model.feature_names),
                 "input_names": list(model.input_names),
                 "means": model.means.tolist(),
@@ -1115,7 +1178,7 @@ def composition_input_signature(
     """Fingerprint composition inputs to reject stale checkpoints and outputs."""
     return hashlib.sha256(json.dumps(
         {
-            "version": 2, "inputs": [_file_signature(path) for path in inputs],
+            "version": 3, "inputs": [_file_signature(path) for path in inputs],
             "choice": (
                 _file_signature(choice_path) if choice_path and choice_path.is_file()
                 else None
@@ -1141,7 +1204,8 @@ def _render_composition_report(
         "# Experimental composition models",
         "",
         "Natural-cell and within-cell Poisson covariates use household-weighted "
-        "standardisation and mean imputation with missing indicators.",
+        "standardisation, training-range clipping and mean imputation with "
+        "missing indicators.",
         "",
         "## Direct-weight household fallbacks",
         "",
@@ -1161,6 +1225,11 @@ def _render_composition_report(
             lines.append(str(report["status"]))
             continue
         lines.append(f"Training cells: {count(int(report['training_cell_count']))}")
+        lines.extend(["", "Prediction cells clipped per covariate:", ""])
+        lines.extend(
+            f"- {name}: {count(int(value))}"
+            for name, value in report["prediction_clipped_counts"].items()
+        )
         if report["method"] == "within":
             lines.append(f"Dispersion: {float(report['dispersion']):.6g}")
             lines.append(

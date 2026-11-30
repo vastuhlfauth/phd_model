@@ -1008,7 +1008,7 @@ def build_cross_validation(
     signature = hashlib.sha256(
         json.dumps(
             {
-                "version": 3,
+                "version": 4,
                 "inputs": [_file_signature(path) for path in inputs],
                 "folds": options.crossval_folds,
                 "seed": options.crossval_seed,
