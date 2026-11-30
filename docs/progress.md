@@ -17,6 +17,8 @@ This file holds the current state only. Search the history for your step; don't 
   - Mode-cell report: CLI and synthetic integration (2026-11-20)
   - Mode-cell report: reference energy calculations (2026-11-20)
 - `docs/progress/log_landgrid.md`: step 3. Latest entries:
+  - Step 3 temporal report vintage boundaries (2026-11-30)
+  - Step 3 temporal growth-unit key fix (2026-11-30)
   - Step 3 natural-cell temporal allocation (2026-11-30)
   - Step 3 FF stage performance (2026-11-30)
   - Step 3 FF cell-commune growth units (2026-11-29)
@@ -52,7 +54,7 @@ decisions in `decisions.md`, and the step row, assumptions and open points below
 | 2c | Audit of the remaining 12 excluded community GTFS resources | merged | `data/source-urls` | Checked, for each of the 12 datasets with a community-tagged excluded GTFS resource, whether that dataset keeps another producer GTFS resource; all 12 do (true duplicates), so none needed a TCL-Lyon-style override. Added a `discover_gtfs` safeguard that logs a warning if a community exclusion would ever leave a dataset with zero producer GTFS resources, so a future case is caught automatically. Ruff clean; 68 tests pass. |
 | 2d | France OSM sizes, resilient acquisition batches and reruns | merged | `fix/osm-size` | France uses HEAD sizes without MD5 sidecars; OSM discovery refreshes all 28 extracts. Failed acquisitions no longer abort the batch; summary counts/reasons and exit 1 on failures. Recorded matching files skip network requests and preserve verification/date. Tests first; Ruff clean; 81 tests pass. |
 | 2e | Acquisition robustness, own GTFS archives, offline feed checks, Filosofi 2019 | merged | `fix/acquire-robustness` | Per-file atomic manifest persistence; Windows replacement retries and short-lived readers; strict latest-own-archive fallback; offline GTFS inventory command; covered-resource exclusions; both Filosofi 2019 archives acquired. Tests first; Ruff clean; 108 tests pass. Offline check: 551 downloaded, 536 passing feeds, 47 expired, 15 invalid/unusable, 18 flex indicators; no files deleted. |
-| 3 | `landgrid/origins` | in progress | `step/landgrid-origins` | Natural-cell temporal allocation is the default; commune allocation remains available. Both variant-a allocations and their report need real runs/review. FF rebuild and COG coverage verification, and the 2023 grid remain. |
+| 3 | `landgrid/origins` | in progress | `step/landgrid-origins` | Both variant-a allocations completed; report needs rerun after vintage-boundary fix, then review. FF rebuild and COG coverage verification, and the 2023 grid remain. |
 | 4 | `landgrid/jobs` | not started | | |
 | 5 | `landgrid/services`, `nature`, `social`, `destinations` | not started | | |
 | 6 | `mobgrid/osm` | in progress | `step/mobgrid-osm` | OSRM queries complete; fit stalled, calibration disabled by default; report rerun pending |
@@ -86,14 +88,17 @@ Status values: not started, in progress, review, merged.
   The section-6.3 step-7 exception still needs comparison and specification
   follow-up.
 - 2026-11-30, step 3: the temporal report compares the configured growth
-  variant's commune and natural allocations with direct 2021. Pilot cells
-  without target FF are zero-filled; excluded predictions and full-scope
-  diagnostics are identified separately. Real runs remain pending.
+  variant's commune and natural allocations with direct 2021 using 2021
+  natural boundaries. Whole 2021 natural cells without complete 2019-based
+  natural predictions are excluded and counted. Missing commune predictions
+  without target FF are zero-filled; full-scope diagnostics are identified
+  separately. Real report rerun remains pending.
 - 2026-11-30, step 3: temporal variant a uses census growth by default
   (`growth_2023: census`). Natural-cell margins are grown by commune factors
   weighted with base-vintage FF main residences, then split with the direct
-  builder; commune allocation remains selectable. The new synthetic weighted
-  200 m control test passes; real builds and report remain pending.
+  builder; commune allocation remains selectable. Distinct original communes
+  in a cell may share a growth unit; their residence counts are summed.
+  Both builds completed; the report needs rerunning.
 - 2026-11-27, step 3: within-cell Poisson is an experimental exception to
   section 6.3 pending cross-validation; existing FF cleaning is unchanged.
 - 2026-11-27, step 3: `dnbniv` uses the 80 plausibility bound; `dniv` is not
@@ -190,9 +195,8 @@ Status values: not started, in progress, review, merged.
 
 Each item stays open until a value is decided; the value goes into `config/`.
 
-- [ ] Step 3: run variant a with commune and natural allocation, then
-  `python -m landgrid.origins.temporal report`; review both against Filosofi
-  2021 and the direct 2021 grid.
+- [ ] Step 3: rerun `python -m landgrid.origins.temporal report --variant a`;
+  review both allocations against Filosofi 2021 and the direct 2021 grid.
 - [x] Step 3: integrate within-cell fitting, grouped cross-validation,
   dispersion and zero-offset reporting, per-variable choice-file handling and
   aggregate cross-validation reporting.

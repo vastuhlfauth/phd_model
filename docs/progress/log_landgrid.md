@@ -1,5 +1,26 @@
 # Landgrid origins
 
+## 2026-11-30 — Step 3 temporal report vintage boundaries
+
+- The real natural allocation completed, but the report rejected differing
+  2019 and 2021 natural-cell assignments.
+- Match temporal predictions by 200 m cell and aggregate on 2021 boundaries.
+  Exclude and count entire 2021 natural cells lacking complete base-year
+  natural-allocation coverage for every product and reference metric.
+- Report reassignment and excluded values; preserve existing missing-FF and
+  departmental reference checks. Do not change or rescale build products.
+- Synthetic temporal module: 31 passed; Ruff passed. Real report needs rerun.
+
+## 2026-11-30 — Step 3 temporal growth-unit key fix
+
+- The real variant-a commune allocation completed; the natural allocation
+  rejected distinct base communes sharing a growth unit in a 200 m cell.
+- Validate the FF cell-commune key using `cell_id` and original `idcom`;
+  aggregate their main residences by natural cell and growth unit as before.
+- Synthetic regression verifies weighted totals for two communes in one unit
+  and rejection of duplicate original cell-commune rows.
+- Temporal module: 30 passed; Ruff passed. Natural build and report need reruns.
+
 ## 2026-11-30 — Step 3 natural-cell temporal allocation
 
 - Add a natural-level allocation using base natural-cell totals and growth

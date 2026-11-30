@@ -964,7 +964,7 @@ def allocate_natural_controls(
     growth = _quoted_identifier(growth_relation)
     for relation, required in (
         (base, ("cell_id", "natural_cell_id", *variables)),
-        (communes, ("cell_id", "growth_unit", "main_residences")),
+        (communes, ("cell_id", "idcom", "growth_unit", "main_residences")),
         (growth, ("commune_code", *variables)),
     ):
         columns = {
@@ -1002,17 +1002,19 @@ def allocate_natural_controls(
     duplicate_commune_cells = connection.execute(
         f"""
         SELECT count(*) FROM (
-            SELECT cell_id, growth_unit FROM {communes}
-            GROUP BY cell_id, growth_unit HAVING count(*) > 1
+            SELECT cell_id, idcom FROM {communes}
+            GROUP BY cell_id, idcom HAVING count(*) > 1
         )
         """
     ).fetchone()[0]
     if duplicate_commune_cells:
-        raise ValueError("duplicate base cell-commune growth units")
+        raise ValueError("duplicate base cell-commune rows")
     invalid_residences = connection.execute(
         f"""
         SELECT count(*) FROM {communes}
-        WHERE cell_id IS NULL OR growth_unit IS NULL
+        WHERE cell_id IS NULL OR idcom IS NULL
+            OR trim(CAST(idcom AS VARCHAR)) = ''
+            OR growth_unit IS NULL
             OR trim(CAST(growth_unit AS VARCHAR)) = ''
             OR try_cast(main_residences AS DOUBLE) IS NULL
             OR NOT isfinite(try_cast(main_residences AS DOUBLE))
@@ -2364,12 +2366,82 @@ def _temporal_report_total(value: float, threshold: int) -> str:
     return f"<{threshold}" if abs(value) < threshold else f"{value:,.1f}"
 
 
+def _temporal_shared_report_scope(
+    connection: duckdb.DuckDBPyConnection,
+    direct_path: Path,
+    natural_path: Path,
+    output_path: Path,
+) -> dict[str, int | float]:
+    """Keep complete 2021 natural cells covered by the 2019-based product."""
+    for path in (direct_path, natural_path):
+        invalid = connection.execute(
+            """
+            SELECT count(*) FROM (
+                SELECT cell_id FROM read_parquet(?)
+                GROUP BY cell_id HAVING cell_id IS NULL OR count(*) > 1
+            )
+            """,
+            [str(path)],
+        ).fetchone()[0]
+        if invalid:
+            raise ValueError(f"{path} has null or duplicate cell ids")
+        invalid_natural = connection.execute(
+            """
+            SELECT count(*) FROM read_parquet(?)
+            WHERE natural_cell_id IS NULL OR natural_cell_id = ''
+                OR natural_cell_size_m IS NULL OR natural_cell_size_m <= 0
+            """,
+            [str(path)],
+        ).fetchone()[0]
+        if invalid_natural:
+            raise ValueError(f"{path} has invalid natural-cell assignments")
+    connection.execute(
+        """
+        CREATE OR REPLACE TEMP TABLE _report_incomplete_natural_cells AS
+        SELECT DISTINCT d.natural_cell_id
+        FROM read_parquet(?) d
+        ANTI JOIN read_parquet(?) p USING (cell_id)
+        """,
+        [str(direct_path), str(natural_path)],
+    )
+    excluded = connection.execute(
+        """
+        SELECT count(DISTINCT d.natural_cell_id), count(*),
+            coalesce(sum(d.ind), 0.0), coalesce(sum(d.men), 0.0)
+        FROM read_parquet(?) d
+        SEMI JOIN _report_incomplete_natural_cells x USING (natural_cell_id)
+        """,
+        [str(direct_path)],
+    ).fetchone()
+    connection.execute(
+        """
+        CREATE OR REPLACE TEMP TABLE _report_shared_direct AS
+        SELECT d.* FROM read_parquet(?) d
+        ANTI JOIN _report_incomplete_natural_cells x USING (natural_cell_id)
+        """,
+        [str(direct_path)],
+    )
+    if not connection.execute(
+        "SELECT count(*) FROM _report_shared_direct"
+    ).fetchone()[0]:
+        raise ValueError("no complete 2021 natural cells have base-year coverage")
+    write_parquet(connection, "SELECT * FROM _report_shared_direct", output_path)
+    return {
+        "natural_cells": int(excluded[0]),
+        "cells": int(excluded[1]),
+        "individuals": float(excluded[2]),
+        "households": float(excluded[3]),
+    }
+
+
 def _scope_temporal_report_product(
     connection: duckdb.DuckDBPyConnection,
     direct_path: Path,
     temporal_path: Path,
     ff_path: Path,
     output_path: Path,
+    *,
+    allow_natural_reassignment: bool = False,
 ) -> dict[str, int | float]:
     """Align temporal predictions to the 2021 pilot cells for section 6.5."""
     for relation, path in (
@@ -2414,7 +2486,7 @@ def _scope_temporal_report_product(
            OR d.natural_cell_size_m IS DISTINCT FROM p.natural_cell_size_m
         """
     ).fetchone()[0]
-    if mismatch:
+    if mismatch and not allow_natural_reassignment:
         raise ValueError("temporal and direct natural-cell assignments differ")
     unexpected = connection.execute(
         """
@@ -2425,7 +2497,7 @@ def _scope_temporal_report_product(
         WHERE d.cell_id IS NULL
         """
     ).fetchone()[0]
-    if unexpected:
+    if unexpected and not allow_natural_reassignment:
         raise ValueError("temporal product has cells missing from the pilot grid")
     missing_ff = connection.execute(
         """
@@ -2450,8 +2522,7 @@ def _scope_temporal_report_product(
         SELECT count(*), count(DISTINCT p.natural_cell_id),
             coalesce(sum(p.ind), 0.0), coalesce(sum(p.men), 0.0)
         FROM _report_temporal p
-        ANTI JOIN (SELECT DISTINCT natural_cell_id FROM _report_direct) s
-            USING (natural_cell_id)
+        ANTI JOIN _report_direct d USING (cell_id)
         """
     ).fetchone()
     fields = ", ".join(
@@ -2469,6 +2540,7 @@ def _scope_temporal_report_product(
     write_parquet(connection, "SELECT * FROM _report_scoped_temporal", output_path)
     return {
         "zero_filled_cells": int(missing),
+        "reassigned_cells": int(mismatch),
         "outside_cells": int(outside[0]),
         "outside_natural_cells": int(outside[1]),
         "outside_individuals": float(outside[2]),
@@ -2568,20 +2640,47 @@ def build_temporal_test_report(
     report_path.parent.mkdir(parents=True, exist_ok=True)
     connection, spill = open_restricted_connection(output_directory)
     try:
-        baseline_path = products["2021 direct"]
         with tempfile.TemporaryDirectory(
             prefix="temporal_test_report_", dir=output_directory
         ) as directory_name:
             directory = Path(directory_name)
+            baseline_path = directory / "shared_direct.parquet"
+            exclusions = _temporal_shared_report_scope(
+                connection, direct_path, allocation_paths["natural"], baseline_path
+            )
+            products["2021 direct"] = baseline_path
             coverage = {}
             for allocation, path in allocation_paths.items():
                 scoped_path = directory / f"scoped_{allocation}.parquet"
                 coverage[allocation] = _scope_temporal_report_product(
-                    connection, baseline_path, path, target_ff_path, scoped_path
+                    connection, baseline_path, path, target_ff_path, scoped_path,
+                    allow_natural_reassignment=allocation == "natural",
                 )
                 products[f"Variant {variant} / {allocation}"] = scoped_path
             reference_csv = _extract_filosofi_200m(
                 reference_archive, directory
+            )
+            scoped_reference = directory / "shared_reference.parquet"
+            connection.execute(
+                """
+                CREATE OR REPLACE TEMP TABLE _report_shared_reference AS
+                SELECT i.* FROM read_csv_auto(?) i
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM _report_incomplete_natural_cells x
+                    WHERE i.idcar_nat = x.natural_cell_id
+                )
+                AND EXISTS (
+                    SELECT 1 FROM UNNEST(string_split(
+                        CAST(i.lcog_geo AS VARCHAR), ','
+                    )) AS commune(code)
+                    WHERE left(trim(commune.code), length(?)) = ?
+                )
+                """,
+                [str(reference_csv), department, department],
+            )
+            write_parquet(
+                connection, "SELECT * FROM _report_shared_reference",
+                scoped_reference,
             )
             natural_csv = source_csv(
                 natural_archive, "carreaux_nivNaturel_met.csv", directory
@@ -2631,7 +2730,7 @@ def build_temporal_test_report(
                 metrics_200m, _, eurostat_reasons = calculate_validation_metrics(
                     connection,
                     path,
-                    reference_csv,
+                    scoped_reference,
                     target_ff_path,
                     eurostat_path,
                     department=department,
@@ -2673,23 +2772,42 @@ def build_temporal_test_report(
             "section uses the validation module's non-imputed cells, metrics, "
             "density classes, natural-cell-size breakdowns and suppression rules.",
             "",
-            "Temporal cells outside the direct grid's natural-cell scope are "
-            "excluded. Missing pilot cells are assigned zero only when no target "
-            "FF cell exists; no predictions are rescaled.",
+            "The 2019 and 2021 natural-cell boundaries can differ. Predictions "
+            "are matched by 200 m cell and aggregated using 2021 boundaries. "
+            "Entire 2021 natural cells with any missing natural-allocation "
+            "prediction are excluded from all products and reference metrics. "
+            "Missing commune predictions are zero-filled only when no target "
+            "FF cell exists. Excluded natural-cell counts refer to the product's "
+            "own boundaries and can overlap the retained scope. "
+            "No predictions are rescaled.",
             "",
-            "| Allocation | Zero-filled pilot cells | Excluded 200 m cells | "
+            "Incomplete-coverage exclusions from the direct 2021 grid: "
+            f"{_temporal_report_count(int(exclusions['natural_cells']), threshold)} "
+            "natural cells, "
+            f"{_temporal_report_count(int(exclusions['cells']), threshold)} "
+            "200 m cells, "
+            f"{_temporal_report_total(float(exclusions['individuals']), threshold)} "
+            "individuals and "
+            f"{_temporal_report_total(float(exclusions['households']), threshold)} "
+            "households.",
+            "",
+            "| Allocation | Zero-filled pilot cells | Reassigned 200 m cells | "
+            "Excluded 200 m cells | "
             "Excluded natural cells | Excluded individuals | Excluded households |",
-            "|---|---:|---:|---:|---:|---:|",
+            "|---|---:|---:|---:|---:|---:|---:|",
         ]
         for allocation, values in coverage.items():
             lines.append(
                 (
-                    "| {allocation} | {zero} | {cells} | {natural} | "
+                    "| {allocation} | {zero} | {reassigned} | {cells} | {natural} | "
                     "{ind} | {men} |"
                 ).format(
                     allocation=allocation,
                     zero=_temporal_report_count(
                         int(values["zero_filled_cells"]), threshold
+                    ),
+                    reassigned=_temporal_report_count(
+                        int(values["reassigned_cells"]), threshold
                     ),
                     cells=_temporal_report_count(
                         int(values["outside_cells"]), threshold

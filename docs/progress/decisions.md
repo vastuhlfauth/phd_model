@@ -1,5 +1,11 @@
 ## Decisions taken while coding
 
+- 2026-11-30, step 3: compare temporal predictions by 200 m cell using 2021
+  natural boundaries. Exclude whole 2021 natural cells missing any 2019-based
+  natural prediction from every product and reference; disclose exclusions.
+- 2026-11-30, step 3: validate base FF cell-commune uniqueness by `cell_id`
+  and `idcom`, not growth unit; distinct communes may share a stable unit
+  and their main residences contribute to that unit's natural-cell weight.
 - 2026-11-30, step 3: default temporal allocation grows each base natural-cell
   control by growth factors averaged across its growth units using base-vintage
   FF main residences, then reuses direct-build weights and models to split it.

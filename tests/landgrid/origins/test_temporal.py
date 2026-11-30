@@ -219,11 +219,15 @@ def test_200m_natural_cell_control_uses_residence_weighted_growth() -> None:
             "base_communes",
             pa.Table.from_pylist([
                 {
-                    "cell_id": 1, "growth_unit": "a",
-                    "main_residences": 3.0,
+                    "cell_id": 1, "idcom": "01001", "growth_unit": "a",
+                    "main_residences": 1.0,
                 },
                 {
-                    "cell_id": 1, "growth_unit": "b",
+                    "cell_id": 1, "idcom": "01002", "growth_unit": "a",
+                    "main_residences": 2.0,
+                },
+                {
+                    "cell_id": 1, "idcom": "01003", "growth_unit": "b",
                     "main_residences": 1.0,
                 },
             ]),
@@ -256,6 +260,43 @@ def test_200m_natural_cell_control_uses_residence_weighted_growth() -> None:
         "natural_cells": 1,
         "equal_growth_weight_cells": 0,
     }
+
+
+def test_natural_controls_reject_duplicate_cell_commune_rows() -> None:
+    from landgrid.origins.temporal import allocate_natural_controls
+
+    with duckdb.connect() as connection:
+        connection.register(
+            "base",
+            pa.Table.from_pylist([{
+                "cell_id": 1, "natural_cell_id": "CRS3035RES200mN0E0",
+                "ind": 10.0,
+            }]),
+        )
+        connection.register(
+            "base_communes",
+            pa.Table.from_pylist([
+                {"cell_id": 1, "idcom": "01001", "growth_unit": "a",
+                 "main_residences": 1.0},
+                {"cell_id": 1, "idcom": "01001", "growth_unit": "b",
+                 "main_residences": 2.0},
+            ]),
+        )
+        connection.register(
+            "growth",
+            pa.Table.from_pylist([
+                {"commune_code": "a", "ind": 1.0},
+                {"commune_code": "b", "ind": 1.0},
+            ]),
+        )
+        with pytest.raises(ValueError, match="duplicate base cell-commune"):
+            allocate_natural_controls(
+                connection,
+                base_relation="base",
+                base_cell_communes_relation="base_communes",
+                growth_relation="growth",
+                variables=("ind",),
+            )
 
 
 def test_derives_approved_census_age_bands() -> None:
@@ -909,6 +950,7 @@ def test_report_aligns_sparse_predictions_to_pilot_scope(tmp_path) -> None:
     assert next(row for row in rows if row["cell_id"] == 2)["age"] == 0.0
     assert coverage == {
         "zero_filled_cells": 1,
+        "reassigned_cells": 0,
         "outside_cells": 1,
         "outside_natural_cells": 1,
         "outside_individuals": 2.0,
@@ -960,6 +1002,67 @@ def test_report_rejects_conflicting_natural_cell_assignments(tmp_path) -> None:
             )
 
 
+def test_report_remaps_base_natural_cells_and_uses_complete_target_scope(
+    tmp_path,
+) -> None:
+    from landgrid.origins.temporal import (
+        _scope_temporal_report_product,
+        _temporal_shared_report_scope,
+    )
+
+    def write(name, rows):
+        path = tmp_path / name
+        pq.write_table(pa.Table.from_pylist(rows), path)
+        return path
+
+    direct = write("direct.parquet", [
+        {"cell_id": 1, "natural_cell_id": "target-a", "natural_cell_size_m": 400,
+         "ind": 8.0, "men": 4.0},
+        {"cell_id": 2, "natural_cell_id": "target-a", "natural_cell_size_m": 400,
+         "ind": 2.0, "men": 1.0},
+        {"cell_id": 3, "natural_cell_id": "target-b", "natural_cell_size_m": 400,
+         "ind": 6.0, "men": 3.0},
+        {"cell_id": 4, "natural_cell_id": "target-b", "natural_cell_size_m": 400,
+         "ind": 4.0, "men": 2.0},
+    ])
+    temporal = write("temporal.parquet", [
+        {"cell_id": 1, "natural_cell_id": "base-a", "natural_cell_size_m": 200,
+         "ind": 9.0, "men": 4.5},
+        {"cell_id": 2, "natural_cell_id": "base-b", "natural_cell_size_m": 400,
+         "ind": 3.0, "men": 1.5},
+        {"cell_id": 3, "natural_cell_id": "base-b", "natural_cell_size_m": 400,
+         "ind": 7.0, "men": 3.5},
+        {"cell_id": 5, "natural_cell_id": "base-b", "natural_cell_size_m": 400,
+         "ind": 1.0, "men": 0.5},
+    ])
+    ff = write("ff.parquet", [{"cell_id": i} for i in range(1, 6)])
+    shared = tmp_path / "shared.parquet"
+    scoped = tmp_path / "scoped.parquet"
+    with duckdb.connect() as connection:
+        exclusions = _temporal_shared_report_scope(
+            connection, direct, temporal, shared
+        )
+        coverage = _scope_temporal_report_product(
+            connection, shared, temporal, ff, scoped,
+            allow_natural_reassignment=True,
+        )
+
+    assert exclusions == {
+        "natural_cells": 1, "cells": 2, "individuals": 10.0, "households": 5.0,
+    }
+    rows = sorted(pq.read_table(scoped).to_pylist(), key=lambda row: row["cell_id"])
+    assert rows == [
+        {"cell_id": 1, "natural_cell_id": "target-a", "natural_cell_size_m": 400,
+         "ind": 9.0, "men": 4.5},
+        {"cell_id": 2, "natural_cell_id": "target-a", "natural_cell_size_m": 400,
+         "ind": 3.0, "men": 1.5},
+    ]
+    assert coverage["reassigned_cells"] == 2
+    assert coverage["zero_filled_cells"] == 0
+    assert coverage["outside_cells"] == 2
+    assert coverage["outside_individuals"] == pytest.approx(8.0)
+
+
 def test_report_command_compares_sparse_variants_on_pilot(
     tmp_path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -970,7 +1073,8 @@ def test_report_command_compares_sparse_variants_on_pilot(
     output = tmp_path / "interim"
     output.mkdir()
     natural_id = "CRS3035RES1000mN2400000E4000000"
-    outside_id = "CRS3035RES1000mN2400000E4001000"
+    incomplete_id = "CRS3035RES1000mN2400000E4001000"
+    outside_id = "CRS3035RES1000mN2400000E4002000"
     first_cell = (2400000 // 200) * 100000 + (4000000 // 200)
     values = {
         "ind": 10.0, "men": 5.0, "ind_0_3": 1.0, "ind_4_5": 1.0,
@@ -980,10 +1084,15 @@ def test_report_command_compares_sparse_variants_on_pilot(
         {"cell_id": first_cell + i, "natural_cell_id": natural_id,
          "natural_cell_size_m": 1000, **values}
         for i in range(2)
+    ] + [
+        {"cell_id": first_cell + i, "natural_cell_id": incomplete_id,
+         "natural_cell_size_m": 1000, **values}
+        for i in (5, 6)
     ]
     variant = [
         direct[0],
-        {**direct[0], "cell_id": first_cell + 5, "natural_cell_id": outside_id},
+        *direct[2:],
+        {**direct[0], "cell_id": first_cell + 10, "natural_cell_id": outside_id},
     ]
     ff = [
         {"cell_id": row["cell_id"], "main_residences": 1.0}
@@ -1007,8 +1116,16 @@ def test_report_command_compares_sparse_variants_on_pilot(
         "below_0_5": 0, "above_2": 0,
     }
     for allocation in ("commune", "natural"):
+        allocation_rows = variant if allocation == "commune" else [
+            {**direct[0], "natural_cell_id": "CRS3035RES200mN2400000E4000000",
+             "natural_cell_size_m": 200},
+            {**direct[1], "natural_cell_id": "CRS3035RES200mN2400000E4000200",
+             "natural_cell_size_m": 200, "ind": 0.0, "men": 0.0},
+            direct[2],
+            variant[-1],
+        ]
         pq.write_table(
-            pa.Table.from_pylist(variant),
+            pa.Table.from_pylist(allocation_rows),
             output / f"origins_2021_from_2019_a_{allocation}_200m.parquet",
         )
         (output / f"origins_2021_from_2019_a_{allocation}_200m.json").write_text(
@@ -1033,10 +1150,20 @@ def test_report_command_compares_sparse_variants_on_pilot(
             "lcog_geo": "33001", "i_est_200": 0, **values,
         }
         for i in range(2)
+    ] + [
+        {
+            "idcar_200m": f"CRS3035RES200mN2400000E{4000000 + 200 * i}",
+            "idcar_1km": incomplete_id, "idcar_nat": incomplete_id,
+            "lcog_geo": "33001", "i_est_200": 0, **values,
+        }
+        for i in (5, 6)
     ]
-    natural = [{"idcar_nat": natural_id, "tmaille": 1000, **{
-        name: value * 2 for name, value in values.items()
-    }}]
+    natural = [
+        {"idcar_nat": cell, "tmaille": 1000, **{
+            name: value * 2 for name, value in values.items()
+        }}
+        for cell in (natural_id, incomplete_id)
+    ]
     reference_zip = tmp_path / "reference.zip"
     natural_zip = tmp_path / "natural.zip"
     census_zip = tmp_path / "census.zip"
@@ -1080,8 +1207,13 @@ def test_report_command_compares_sparse_variants_on_pilot(
     monkeypatch.setattr(report, "_load_department_boundary", load_boundary)
     path = temporal.build_temporal_test_report(pilot_config_path=pilot)
     content = path.read_text(encoding="utf-8")
-    assert "| commune | 1 | 1 | 1 | 10.0 | 5.0 |" in content
-    assert "| natural | 1 | 1 | 1 | 10.0 | 5.0 |" in content
+    assert (
+        "Incomplete-coverage exclusions from the direct 2021 grid: 1 natural "
+        "cells, 2 200 m cells, 20.0 individuals and 10.0 households."
+        in content
+    )
+    assert "| commune | 1 | 0 | 3 | 2 | 30.0 | 15.0 |" in content
+    assert "| natural | 0 | 2 | 2 | 2 | 20.0 | 10.0 |" in content
     assert (
         "| Variant a / natural | 1000 | individuals | 1 | 1 | 10.0 | 20.0 |"
         in content
@@ -1090,3 +1222,12 @@ def test_report_command_compares_sparse_variants_on_pilot(
         "| Variant a / commune | individuals | 1000 | <300 | 2 | 2 | 5.000 |"
         in content
     )
+    reference.append({
+        **reference[0],
+        "idcar_200m": "CRS3035RES200mN2400000E4004000",
+        "idcar_nat": "CRS3035RES1000mN2400000E4004000",
+    })
+    with zipfile.ZipFile(reference_zip, "w") as zipped:
+        zipped.writestr("carreaux_200m_met.csv", csv_text(reference))
+    with pytest.raises(ValueError, match="non-imputed INSEE cells"):
+        temporal.build_temporal_test_report(pilot_config_path=pilot)
