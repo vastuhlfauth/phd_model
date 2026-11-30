@@ -13,7 +13,7 @@ import sys
 import tempfile
 import time
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -49,6 +49,7 @@ class CensusVintageConfig:
     path: str
     geography_column: str
     measures: dict[str, str]
+    temporal_measures: dict[str, dict[str, str]] = field(default_factory=dict)
     member: str | None = None
     delimiter: str | None = None
     geography_type_column: str | None = None
@@ -60,6 +61,7 @@ class CensusVintageConfig:
     dataset_column: str | None = None
     dataset_id: str | None = None
     measure_column: str | None = None
+    observation_value_column: str | None = None
 
 
 @dataclass(frozen=True)
@@ -220,6 +222,7 @@ def load_origins_config(path: str | Path = "config/origins.yaml") -> OriginsConf
             path=value["path"],
             geography_column=value["geography_column"],
             measures=value["measures"],
+            temporal_measures=value.get("temporal_measures", {}),
             member=value.get("member"),
             delimiter=value.get("delimiter"),
             geography_type_column=value.get("geography_type_column"),
@@ -231,9 +234,26 @@ def load_origins_config(path: str | Path = "config/origins.yaml") -> OriginsConf
             dataset_column=value.get("dataset_column"),
             dataset_id=value.get("dataset_id"),
             measure_column=value.get("measure_column"),
+            observation_value_column=value.get("observation_value_column"),
         )
         for vintage, value in raw["census"].items()
     }
+    temporal_selector_names = {
+        "individuals", "households", "under_15", "age_6_10", "age_11_14",
+        "age_15_17", "age_18_24", "age_25_39", "age_40_54", "age_55_64",
+        "age_65_79", "age_80p",
+    }
+    if (
+        2023 not in census
+        or set(census[2023].temporal_measures) != temporal_selector_names
+        or any(
+            set(selector) != {"table_id", "dataset_id", "measure"}
+            or any(not value for value in selector.values())
+            for selector in census[2023].temporal_measures.values()
+        )
+        or not census[2023].observation_value_column
+    ):
+        raise ValueError("invalid 2023 temporal census selectors")
     report = raw["report"]
     periods = tuple(
         int(value) for value in raw["cleaning"]["construction_period_starts"]

@@ -1,5 +1,10 @@
 ## Decisions taken while coding
 
+- 2026-11-30, step 3: build the 2021-to-2023 temporal product from 2021
+  composition/Filosofi controls, census 2021-to-2023 measures on stable COG
+  units, 2021 FF cell-commune growth weights and 2024 FF split cells. Keep
+  natural allocation as the default and report variable totals, sources and
+  fallback counts beside the standard 2023 output.
 - 2026-11-30, step 3: compare temporal predictions by 200 m cell using 2021
   natural boundaries. Exclude whole 2021 natural cells missing any 2019-based
   natural prediction from every product and reference; disclose exclusions.

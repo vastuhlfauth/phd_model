@@ -1231,3 +1231,227 @@ def test_report_command_compares_sparse_variants_on_pilot(
         zipped.writestr("carreaux_200m_met.csv", csv_text(reference))
     with pytest.raises(ValueError, match="non-imputed INSEE cells"):
         temporal.build_temporal_test_report(pilot_config_path=pilot)
+
+
+def test_temporal_2021_to_2023_uses_census_and_writes_comparison(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import landgrid.origins.temporal as temporal
+    from landgrid.origins.composition import AGE_VARIABLES, COVARIATES, DIRECT_WEIGHTS
+
+    output = tmp_path / "interim"
+    output.mkdir()
+    zone = "CRS3035RES400mN0E0"
+    controls = {
+        "ind": 20.0,
+        "men": 20.0,
+        "men_1ind": 6.0,
+        "men_5ind": 2.0,
+        "men_fmp": 2.0,
+        "men_pauv": 2.0,
+        "ind_snv": 2000.0,
+        **dict.fromkeys(DIRECT_WEIGHTS, 2.0),
+        **dict.fromkeys(AGE_VARIABLES, 20.0 / len(AGE_VARIABLES)),
+    }
+    base = [
+        {
+            "cell_id": cell_id,
+            "natural_cell_id": zone,
+            "natural_cell_size_m": 400,
+            **{name: value / 2 for name, value in controls.items()},
+        }
+        for cell_id in (0, 1)
+    ]
+    ff_features = dict.fromkeys(COVARIATES, 1.0)
+    base_ff = [
+        {
+            "cell_id": cell_id,
+            "natural_cell_id": zone,
+            "main_residences": 10.0,
+            "dwellings": 10.0,
+            **ff_features,
+            **dict.fromkeys(DIRECT_WEIGHTS.values(), 1.0),
+        }
+        for cell_id in (0, 1)
+    ]
+    target_ff = [
+        {
+            **row,
+            "main_residences": 15.0,
+            "social_housing_main_residences": 0.0,
+        }
+        for row in base_ff
+    ]
+    base_communes = [
+        {
+            "cell_id": cell_id,
+            "idcom": code,
+            "growth_unit": "01001",
+            "main_residences": 10.0,
+        }
+        for cell_id, code in zip((0, 1), ("01001", "01002"), strict=True)
+    ]
+    target_communes = [
+        {
+            "cell_id": cell_id,
+            "idcom": "01003",
+            "growth_unit": "01001",
+            "main_residences": 15.0,
+        }
+        for cell_id in (0, 1)
+    ]
+    for filename, rows in (
+        ("origins_2021_200m_composition.parquet", base),
+        ("ff_cells_2022.parquet", base_ff),
+        ("ff_cells_2024.parquet", target_ff),
+        ("ff_natural_2022.parquet", [
+            {"natural_cell_id": zone, **dict.fromkeys(COVARIATES, 1.0)}
+        ]),
+        ("ff_cell_communes_2022.parquet", base_communes),
+        ("ff_cell_communes_2024.parquet", target_communes),
+    ):
+        pq.write_table(pa.Table.from_pylist(rows), output / filename)
+    for vintage, year, second_home_source in (
+        (2022, 2021, "hybrid_2024"),
+        (2024, 2023, "own"),
+    ):
+        (output / f"ff_cells_{vintage}.json").write_text(json.dumps({
+            "grid_year": year,
+            "signature": f"ff-{vintage}",
+            "second_home_source": second_home_source,
+        }), encoding="utf-8")
+    (output / "origins_2021_composition.json").write_text(json.dumps({
+        "ff_signature": "ff-2022", "completed": True,
+    }), encoding="utf-8")
+    (output / "composition_method_choice_2021.json").write_text(json.dumps({
+        "year": 2021, "chosen_methods": {},
+    }), encoding="utf-8")
+
+    def csv_text(rows: list[dict], delimiter: str = ",") -> str:
+        buffer = StringIO(newline="")
+        writer = csv.DictWriter(buffer, fieldnames=list(rows[0]), delimiter=delimiter)
+        writer.writeheader()
+        writer.writerows(rows)
+        return buffer.getvalue()
+
+    raw = yaml.safe_load(
+        (Path("config") / "origins.yaml").read_text(encoding="utf-8")
+    )
+    base_columns = raw["filosofi"]["temporal_census_columns"][2021]
+    source_rows = []
+    for code in ("01001", "01002"):
+        row = {"CODGEO": code}
+        for measure, column in base_columns.items():
+            row[column] = 50 if measure in {"individuals", "households"} else 10
+        row[base_columns["under_15"]] = 30
+        source_rows.append(row)
+    census_2021 = tmp_path / "census_2021.zip"
+    with zipfile.ZipFile(census_2021, "w") as archive:
+        archive.writestr("dossier_complet.csv", csv_text(source_rows, ";"))
+
+    temporal_measures = {
+        "individuals": ("POP_T1", "DS_RP_POPULATION_PRINC", "POP"),
+        "households": (
+            "LOG_T1", "DS_RP_SERIE_HISTORIQUE", "DWELLINGS_OCS_DW_MAIN"
+        ),
+        "under_15": ("POP_T1", "DS_RP_POPULATION_PRINC", "POP_AGE_Y_LT15"),
+        "age_6_10": ("FOR_T1", "DS_RP_EDUCATION_PRINC", "POP_AGE_Y6T10"),
+        "age_11_14": ("FOR_T1", "DS_RP_EDUCATION_PRINC", "POP_AGE_Y11T14"),
+        "age_15_17": ("FOR_T1", "DS_RP_EDUCATION_PRINC", "POP_AGE_Y15T17"),
+        "age_18_24": ("FOR_T1", "DS_RP_EDUCATION_PRINC", "POP_AGE_Y18T24"),
+        "age_25_39": ("POP_T1", "DS_RP_POPULATION_PRINC", "POP_AGE_Y25T39"),
+        "age_40_54": ("POP_T1", "DS_RP_POPULATION_PRINC", "POP_AGE_Y40T54"),
+        "age_55_64": ("POP_T1", "DS_RP_POPULATION_PRINC", "POP_AGE_Y55T64"),
+        "age_65_79": ("POP_T1", "DS_RP_POPULATION_PRINC", "POP_AGE_Y65T79"),
+        "age_80p": ("POP_T1", "DS_RP_POPULATION_PRINC", "POP_AGE_Y_GE80"),
+    }
+    target_values = {
+        "individuals": 150.0,
+        "households": 130.0,
+        "under_15": 45.0,
+        "age_6_10": 15.0,
+        "age_11_14": 15.0,
+        "age_15_17": 15.0,
+    }
+    census_rows = []
+    for measure, (table, dataset, selector) in temporal_measures.items():
+        if measure == "age_65_79":
+            continue
+        census_rows.append({
+            "GEO": "01003",
+            "GEO_OBJECT": "COM",
+            "TIME_PERIOD": "2023",
+            "ID_TAB": table,
+            "DS": dataset,
+            "TAB_MEASURE": selector,
+            "OBS_VALUE": target_values.get(measure, 10.0),
+        })
+    census_2023 = tmp_path / "census_2023.parquet"
+    pq.write_table(pa.Table.from_pylist(census_rows), census_2023)
+
+    natural = [{"idcar_nat": zone, "tmaille": 400, **controls}]
+    reference = [
+        {
+            "idcar_200m": f"CRS3035RES200mN0E{cell_id * 200}",
+            "idcar_nat": zone,
+            "i_est_200": 0,
+            **{name: value / 2 for name, value in controls.items()},
+        }
+        for cell_id in (0, 1)
+    ]
+    for archive_path, member, rows in (
+        (tmp_path / "filosofi_natural.zip", "carreaux_nivNaturel_met.csv", natural),
+        (tmp_path / "filosofi_200m.zip", "carreaux_200m_met.csv", reference),
+    ):
+        with zipfile.ZipFile(archive_path, "w") as archive:
+            archive.writestr(member, csv_text(rows))
+
+    raw["filosofi"]["natural_archive"] = str(tmp_path / "filosofi_natural.zip")
+    raw["filosofi"]["200m_archive"] = str(tmp_path / "filosofi_200m.zip")
+    raw["census"][2021]["path"] = str(census_2021)
+    raw["census"][2023]["path"] = str(census_2023)
+    raw["census"][2023]["temporal_measures"] = {
+        name: {
+            "table_id": table,
+            "dataset_id": dataset,
+            "measure": selector,
+        }
+        for name, (table, dataset, selector) in temporal_measures.items()
+    }
+    raw["cog"]["passage_path"] = str(tmp_path / "passage.zip")
+    raw["report"]["interim_directory"] = str(output)
+    raw["report"]["output_directory"] = str(output)
+    raw["jobs"]["log_directory"] = str(tmp_path / "logs")
+    raw["downscale"]["default_method"] = "proportional"
+    config_path = tmp_path / "config.yaml"
+    config_path.write_text(yaml.safe_dump(raw), encoding="utf-8")
+
+    def passage_edges(_path, *, source_year, target_year):
+        assert target_year == 2026
+        return tuple(
+            (code, "01001")
+            for code in ("01001", "01002", "01003")
+        )
+
+    monkeypatch.setattr(temporal, "load_cog_passage_edges", passage_edges)
+
+    assert temporal.main([
+        "--base", "2021", "--target", "2023", "--config", str(config_path),
+    ]) == 0
+    product = output / "origins_2023_200m.parquet"
+    summary = json.loads(product.with_suffix(".json").read_text(encoding="utf-8"))
+    rows = pq.read_table(product).to_pylist()
+
+    assert {row["cell_id"] for row in rows} == {0, 1, 100000, 100001}
+    assert sum(row["ind"] for row in rows) == pytest.approx(30.0)
+    assert sum(row["men"] for row in rows) == pytest.approx(26.0)
+    assert summary["totals_by_variable"]["ind"] == {
+        "base_2021": 20.0, "target_2023": 30.0, "change": 10.0,
+    }
+    assert summary["totals_by_variable"]["men"] == {
+        "base_2021": 20.0, "target_2023": 26.0, "change": 6.0,
+    }
+    assert "P21_PMEN" in summary["growth_sources"]["ind"]["source"]
+    assert summary["growth_sources"]["men"]["fallback"] == "individuals"
+    assert summary["growth_sources"]["ind_65_79"]["fallback_units"] == 1
+    assert summary["fallbacks"]["growth_to_individual_ind_65_79"] == 1

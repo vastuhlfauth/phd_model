@@ -20,6 +20,7 @@ import pyarrow as pa
 from common.duckdb_io import write_parquet
 
 from landgrid.origins.fichiers_fonciers import (
+    OriginsConfig,
     _quoted_identifier,
     load_origins_config,
 )
@@ -413,7 +414,7 @@ def build_unit_growth_factors(
     projected_years: float,
     fallback_relation: str | None = None,
     fallback_missing_to_individual: bool = False,
-) -> dict[str, int]:
+) -> dict[str, object]:
     """Aggregate census measures to stable units before computing growth."""
     variables = tuple(variables)
     if (
@@ -480,14 +481,19 @@ def build_unit_growth_factors(
     else:
         quoted_fallback = None
 
+    def aggregate_measure(alias: str, name: str, prefix: str) -> str:
+        value = f"try_cast({alias}.{_quoted_identifier(name)} AS DOUBLE)"
+        return (
+            f"CASE WHEN count(*) FILTER (WHERE {value} IS NULL) = 0 "
+            f"THEN sum({value}) END AS {_quoted_identifier(prefix + name)}"
+        )
+
     source_fields = ",\n".join(
-        f"sum(try_cast(s.{_quoted_identifier(name)} AS DOUBLE)) "
-        f"AS {_quoted_identifier('source_' + name)}"
+        aggregate_measure("s", name, "source_")
         for name in sorted(measures)
     )
     target_fields = ",\n".join(
-        f"sum(try_cast(t.{_quoted_identifier(name)} AS DOUBLE)) "
-        f"AS {_quoted_identifier('target_' + name)}"
+        aggregate_measure("t", name, "target_")
         for name in sorted(measures)
     )
     connection.execute(
@@ -584,6 +590,24 @@ def build_unit_growth_factors(
             f"AS {_quoted_identifier(variable)}"
         )
 
+    fallback_to_individual_by_variable: dict[str, int] = {}
+    if fallback_missing_to_individual:
+        for variable in variables:
+            measure = measure_by_variable[variable]
+            if measure is None:
+                measure = denominator_by_variable[variable]
+            if measure == "individuals":
+                continue
+            fallback_to_individual_by_variable[variable] = int(
+                connection.execute(
+                    f"""
+                    SELECT count(*) FROM _temporal_growth_inputs
+                    WHERE ({raw_factor(measure)}) IS NULL
+                        AND ({individual_factor}) IS NOT NULL
+                    """
+                ).fetchone()[0]
+            )
+
     factor_fields = ",\n".join(
         factor_for_variable(variable) for variable in variables
     )
@@ -646,6 +670,9 @@ def build_unit_growth_factors(
         "unmatched_source_codes": unmatched_source_codes,
         "unmatched_target_codes": unmatched_target_codes,
         "individual_from_ff_units": individual_fallback_units,
+        "fallback_to_individual_by_variable": (
+            fallback_to_individual_by_variable
+        ),
     }
 
 
@@ -1206,6 +1233,10 @@ def write_temporal_product(
     units_with_several_communes: int = 0,
     fallbacks: Mapping[str, int] | None = None,
     unmatched_communes: Mapping[str, int] | None = None,
+    base_year: int | None = None,
+    target_year: int | None = None,
+    base_totals: Mapping[str, float] | None = None,
+    growth_sources: Mapping[str, Mapping[str, object]] | None = None,
 ) -> dict[str, object]:
     """Split grown controls and write the temporal product."""
     variables = tuple(variables)
@@ -1375,6 +1406,21 @@ def write_temporal_product(
             **natural_adjustment,
         },
     }
+    if base_totals is not None:
+        if base_year is None or target_year is None:
+            raise ValueError("temporal total comparison requires both years")
+        summary["totals_by_variable"] = {
+            name: {
+                f"base_{base_year}": float(base_totals[name]),
+                f"target_{target_year}": totals[name],
+                "change": totals[name] - float(base_totals[name]),
+            }
+            for name in variables
+        }
+    if growth_sources is not None:
+        summary["growth_sources"] = {
+            name: dict(source) for name, source in growth_sources.items()
+        }
     if unmatched_communes is not None:
         summary["unmatched_communes"] = {
             **summary["unmatched_communes"],
@@ -1386,6 +1432,223 @@ def write_temporal_product(
     )
     temporary_summary.replace(summary_path)
     return summary
+
+
+def _load_temporal_census_2023(
+    connection: duckdb.DuckDBPyConnection,
+    config: OriginsConfig,
+) -> str:
+    """Load configured 2023 census selectors into normalized commune measures."""
+    census = config.census[2023]
+    required = (
+        census.geography_type_column,
+        census.geography_type,
+        census.time_period_column,
+        census.time_period,
+        census.table_column,
+        census.dataset_column,
+        census.measure_column,
+        census.observation_value_column,
+    )
+    if census.format != "parquet" or any(value is None for value in required):
+        raise ValueError("incomplete 2023 temporal census configuration")
+    selectors = census.temporal_measures
+    expected = {
+        "individuals", "households", "under_15", "age_6_10", "age_11_14",
+        "age_15_17", "age_18_24", "age_25_39", "age_40_54", "age_55_64",
+        "age_65_79", "age_80p",
+    }
+    if set(selectors) != expected:
+        raise ValueError("incomplete 2023 temporal census measure selectors")
+
+    table_column = _quoted_identifier(census.table_column)
+    dataset_column = _quoted_identifier(census.dataset_column)
+    measure_column = _quoted_identifier(census.measure_column)
+    selector_conditions = [
+        f"(CAST({table_column} AS VARCHAR) = ? "
+        f"AND CAST({dataset_column} AS VARCHAR) = ? "
+        f"AND CAST({measure_column} AS VARCHAR) = ?)"
+        for _ in selectors
+    ]
+    selector_parameters = [
+        value
+        for name in selectors
+        for value in (
+            selectors[name]["table_id"],
+            selectors[name]["dataset_id"],
+            selectors[name]["measure"],
+        )
+    ]
+    case_expression = " ".join(
+        f"WHEN {condition} THEN '{name}'"
+        for name, condition in zip(
+            selectors, selector_conditions, strict=True
+        )
+    )
+    where_selectors = " OR ".join(selector_conditions)
+    geography = _quoted_identifier(census.geography_column)
+    geography_type = _quoted_identifier(census.geography_type_column)
+    period = _quoted_identifier(census.time_period_column)
+    value_column = _quoted_identifier(census.observation_value_column)
+    connection.execute(
+        f"""
+        CREATE OR REPLACE TEMP TABLE _temporal_census_2023_rows AS
+        SELECT regexp_extract(
+                CAST({geography} AS VARCHAR), '([0-9A-Z]{{5}})$', 1
+            ) AS commune_code,
+            CASE {case_expression} END AS measure_name,
+            try_cast({value_column} AS DOUBLE) AS value
+        FROM read_parquet(?)
+        WHERE CAST({geography_type} AS VARCHAR) = ?
+            AND CAST({period} AS VARCHAR) = ?
+            AND ({where_selectors})
+        """,
+        [
+            *selector_parameters,
+            census.path,
+            census.geography_type,
+            census.time_period,
+            *selector_parameters,
+        ],
+    )
+    duplicates = int(connection.execute(
+        """
+        SELECT count(*) FROM (
+            SELECT commune_code, measure_name
+            FROM _temporal_census_2023_rows
+            WHERE commune_code <> ''
+            GROUP BY commune_code, measure_name
+            HAVING count(*) > 1
+        )
+        """
+    ).fetchone()[0])
+    if duplicates:
+        raise ValueError(
+            "2023 temporal census selectors must yield one row per "
+            "commune and measure"
+        )
+    projections = ", ".join(
+        f"max(value) FILTER (WHERE measure_name = '{name}') "
+        f"AS {_quoted_identifier(name)}"
+        for name in selectors
+    )
+    connection.execute(
+        f"""
+        CREATE OR REPLACE TEMP TABLE _temporal_census_2023_selected AS
+        SELECT commune_code, {projections}
+        FROM _temporal_census_2023_rows
+        WHERE commune_code <> ''
+        GROUP BY commune_code
+        """
+    )
+    connection.execute(
+        """
+        CREATE OR REPLACE TEMP TABLE _temporal_census_2023 AS
+        SELECT commune_code, individuals, households,
+            under_15 - age_6_10 - age_11_14 AS age_0_5,
+            age_6_10,
+            age_11_14 + age_15_17 AS age_11_17,
+            age_18_24, age_25_39, age_40_54, age_55_64,
+            age_65_79, age_80p
+        FROM _temporal_census_2023_selected
+        """
+    )
+    return "_temporal_census_2023"
+
+
+def _temporal_census_source_label(
+    measure: str,
+    source_columns: Mapping[str, str],
+    target_selectors: Mapping[str, Mapping[str, str]],
+) -> str:
+    """Describe the configured 2021-to-2023 census measures for one basis."""
+    derived = {
+        "age_0_5": (("under_15", "age_6_10", "age_11_14"), "-"),
+        "age_11_17": (("age_11_14", "age_15_17"), "+"),
+    }
+    if measure in derived:
+        parts, operator = derived[measure]
+        source = f" {operator} ".join(source_columns[name] for name in parts)
+        target_parts = [
+            f"{target_selectors[name]['measure']} "
+            f"({target_selectors[name]['table_id']} / "
+            f"{target_selectors[name]['dataset_id']})"
+            for name in parts
+        ]
+        return f"{source} -> {f' {operator} '.join(target_parts)}"
+    if measure not in source_columns or measure not in target_selectors:
+        raise ValueError(f"no census source label for measure {measure}")
+    selector = target_selectors[measure]
+    return (
+        f"{source_columns[measure]} -> {selector['measure']} "
+        f"({selector['table_id']} / {selector['dataset_id']})"
+    )
+
+
+def _load_stable_temporal_code_units(
+    connection: duckdb.DuckDBPyConnection,
+    *,
+    config: OriginsConfig,
+    base_cell_communes_path: Path,
+) -> None:
+    """Build the same COG-connected unit map used by FF cell-commune outputs."""
+    years = sorted(
+        {
+            year
+            for vintage in config.vintages
+            for year in (vintage - 1, vintage)
+        }
+        | set(config.grid_years)
+    )
+    edges = tuple(
+        edge
+        for year in years
+        for edge in load_cog_passage_edges(
+            config.cog_passage_path,
+            source_year=year,
+            target_year=config.cog_target_year,
+        )
+    )
+    code_to_unit = build_stable_growth_units(edges).code_to_unit
+    connection.register("_temporal_cog_units_input", pa.table({
+        "commune_code": list(code_to_unit),
+        "unit_id": list(code_to_unit.values()),
+    }))
+    try:
+        unmapped = int(connection.execute(
+            """
+            SELECT count(DISTINCT idcom)
+            FROM read_parquet(?) c
+            LEFT JOIN _temporal_cog_units_input m
+                ON c.idcom = m.commune_code
+            WHERE m.commune_code IS NULL
+            """,
+            [str(base_cell_communes_path)],
+        ).fetchone()[0])
+        mismatched = int(connection.execute(
+            """
+            SELECT count(DISTINCT c.idcom)
+            FROM read_parquet(?) c
+            JOIN _temporal_cog_units_input m
+                ON c.idcom = m.commune_code
+            WHERE c.growth_unit <> m.unit_id
+            """,
+            [str(base_cell_communes_path)],
+        ).fetchone()[0])
+        if unmapped or mismatched:
+            raise ValueError(
+                "COG stable units do not match ff_cell_communes base codes "
+                f"({unmapped} unmapped, {mismatched} conflicting)"
+            )
+        connection.execute(
+            """
+            CREATE OR REPLACE TEMP TABLE _temporal_code_units AS
+            SELECT commune_code, unit_id
+            FROM _temporal_cog_units_input
+            """
+        )
+    finally:
+        connection.unregister("_temporal_cog_units_input")
 
 
 def build_temporal_origins(
@@ -1400,15 +1663,27 @@ def build_temporal_origins(
     config = load_origins_config(config_path)
     if variant is None:
         variant = "a" if config.growth_2023 == "census" else "b"
-    if (base_year, target_year) != (2019, 2021):
-        raise ValueError("the temporal comparison supports base 2019 and target 2021")
+    if (base_year, target_year) not in {(2019, 2021), (2021, 2023)}:
+        raise ValueError(
+            "the temporal comparison supports base 2019/target 2021 "
+            "or base 2021/target 2023"
+        )
     if variant not in {"a", "b"}:
         raise ValueError("temporal variant must be 'a' or 'b'")
+    if (base_year, target_year) == (2021, 2023) and variant != "a":
+        raise ValueError("the 2021-to-2023 temporal comparison uses census growth")
     if allocation not in {"commune", "natural"}:
         raise ValueError("temporal allocation must be 'commune' or 'natural'")
     output_directory = Path(config.report.output_directory)
     base_vintage = config.grid_years[base_year].ff_vintage
-    target_vintage = config.grid_years[target_year].ff_vintage
+    target_vintages = [
+        vintage
+        for vintage, census_year in config.report.ff_vintage_to_census.items()
+        if census_year == target_year
+    ]
+    if len(target_vintages) != 1:
+        raise ValueError(f"no unique FF vintage configured for {target_year}")
+    target_vintage = target_vintages[0]
     base_path = output_directory / config.downscale.composition_output_pattern.format(
         year=base_year
     )
@@ -1455,8 +1730,10 @@ def build_temporal_origins(
     if (
         base_ff_metadata.get("grid_year") != base_year
         or target_ff_metadata.get("grid_year") != target_year
-        or base_ff_metadata.get("second_home_source") != "hybrid_2024"
-        or target_ff_metadata.get("second_home_source") != "hybrid_2024"
+        or base_ff_metadata.get("second_home_source")
+        != config.vintages[base_vintage].second_home_source
+        or target_ff_metadata.get("second_home_source")
+        != config.vintages[target_vintage].second_home_source
         or not base_ff_metadata.get("signature")
         or not target_ff_metadata.get("signature")
         or base_composition_metadata.get("completed") is not True
@@ -1484,6 +1761,8 @@ def build_temporal_origins(
     census_archive = Path(census_config.path)
     if not census_archive.is_file() or not census_config.member:
         raise FileNotFoundError(census_archive)
+    if target_year == 2023 and not Path(config.census[2023].path).is_file():
+        raise FileNotFoundError(config.census[2023].path)
 
     from landgrid.origins.composition import (
         AGE_VARIABLES,
@@ -1494,8 +1773,12 @@ def build_temporal_origins(
     )
     from landgrid.origins.filosofi import source_csv
 
-    output_path = output_directory / (
-        f"origins_{target_year}_from_{base_year}_{variant}_{allocation}_200m.parquet"
+    output_path = (
+        output_directory / config.downscale.output_pattern.format(year=target_year)
+        if (base_year, target_year) == (2021, 2023)
+        else output_directory / (
+            f"origins_{target_year}_from_{base_year}_{variant}_{allocation}_200m.parquet"
+        )
     )
     summary_path = output_path.with_suffix(".json")
     connection, spill = open_restricted_connection(output_directory)
@@ -1561,6 +1844,21 @@ def build_temporal_origins(
             "SELECT * FROM read_parquet(?)",
             [str(base_path)],
         )
+        base_totals: dict[str, float] | None = None
+        if target_year == 2023:
+            row = connection.execute(
+                "SELECT "
+                + ", ".join(
+                    f"sum({_quoted_identifier(name)}) "
+                    f"AS {_quoted_identifier(name)}"
+                    for name in variables
+                )
+                + " FROM _temporal_base_origins"
+            ).fetchone()
+            base_totals = {
+                name: float(value or 0.0)
+                for name, value in zip(variables, row, strict=True)
+            }
         connection.execute(
             "CREATE OR REPLACE TEMP TABLE _temporal_base_cell_communes AS "
             "SELECT * FROM read_parquet(?)",
@@ -1652,7 +1950,19 @@ def build_temporal_origins(
             code_column = _quoted_identifier(census_config.geography_column)
             census_delimiter = (census_config.delimiter or ";").replace("'", "''")
             census_tables: dict[int, str] = {}
-            for year in (2015, 2021):
+            source_census_year = max(
+                year for year in config.temporal_census_columns
+                if year <= base_year
+            )
+            target_census_year = (
+                target_year
+                if target_year in config.temporal_census_columns
+                else 2023
+            )
+            census_years = {source_census_year}
+            if target_census_year in config.temporal_census_columns:
+                census_years.add(target_census_year)
+            for year in sorted(census_years):
                 mapped_columns = config.temporal_census_columns[year]
                 selected = ", ".join(
                     f"try_cast(nullif(replace(trim(CAST("
@@ -1684,14 +1994,25 @@ def build_temporal_origins(
                 )
                 census_tables[year] = f"_temporal_census_{year}"
 
-            connection.execute(
-                """
-                CREATE OR REPLACE TEMP TABLE _temporal_code_units AS
-                SELECT DISTINCT idcom AS commune_code, growth_unit AS unit_id
-                FROM read_parquet(?)
-                """,
-                [str(base_cell_communes_path)],
-            )
+            if target_year == 2023:
+                target_census_relation = _load_temporal_census_2023(
+                    connection, config
+                )
+                _load_stable_temporal_code_units(
+                    connection,
+                    config=config,
+                    base_cell_communes_path=base_cell_communes_path,
+                )
+            else:
+                target_census_relation = census_tables[target_census_year]
+                connection.execute(
+                    """
+                    CREATE OR REPLACE TEMP TABLE _temporal_code_units AS
+                    SELECT DISTINCT idcom AS commune_code, growth_unit AS unit_id
+                    FROM read_parquet(?)
+                    """,
+                    [str(base_cell_communes_path)],
+                )
             connection.execute(
                 """
                 CREATE OR REPLACE TEMP TABLE _temporal_ff_unit_growth AS
@@ -1724,15 +2045,17 @@ def build_temporal_origins(
             if variant == "a":
                 growth_report = build_unit_growth_factors(
                     connection,
-                    source_relation=census_tables[2015],
-                    target_relation=census_tables[2021],
+                    source_relation=census_tables[source_census_year],
+                    target_relation=target_census_relation,
                     code_units_relation="_temporal_code_units",
                     variables=variables,
                     measure_by_variable=measure_by_variable,
                     denominator_by_variable=denominator_by_variable,
-                    observed_years=6,
-                    projected_years=2,
-                    fallback_relation="_temporal_ff_unit_growth",
+                    observed_years=target_census_year - source_census_year,
+                    projected_years=target_year - base_year,
+                    fallback_relation=(
+                        "_temporal_ff_unit_growth" if target_year == 2021 else None
+                    ),
                     fallback_missing_to_individual=True,
                 )
             else:
@@ -1756,6 +2079,33 @@ def build_temporal_origins(
                     "unmatched_source_codes": 0,
                     "unmatched_target_codes": 0,
                 }
+            temporal_growth_sources: dict[str, dict[str, object]] | None = None
+            if target_year == 2023:
+                target_selectors = config.census[2023].temporal_measures
+                source_columns = config.temporal_census_columns[2021]
+                fallback_counts = growth_report[
+                    "fallback_to_individual_by_variable"
+                ]
+                temporal_growth_sources = {}
+                for name in variables:
+                    measure = measure_by_variable[name]
+                    basis = measure or denominator_by_variable[name]
+                    temporal_growth_sources[name] = {
+                        "measure": basis,
+                        "source": _temporal_census_source_label(
+                            basis, source_columns, target_selectors
+                        ),
+                        "fallback": (
+                            "individuals" if basis != "individuals" else None
+                        ),
+                        "fallback_units": int(fallback_counts.get(name, 0)),
+                    }
+            growth_to_individual_fallbacks = {
+                f"growth_to_individual_{name}": int(count)
+                for name, count in growth_report.get(
+                    "fallback_to_individual_by_variable", {}
+                ).items()
+            }
             connection.execute(
                 """
                 CREATE OR REPLACE TEMP TABLE _temporal_growth_for_allocation AS
@@ -1852,6 +2202,10 @@ def build_temporal_origins(
                     allocation="natural",
                     config_path=config_path,
                     units_with_several_communes=units_with_several_communes,
+                    base_year=base_year if base_totals is not None else None,
+                    target_year=target_year if base_totals is not None else None,
+                    base_totals=base_totals,
+                    growth_sources=temporal_growth_sources,
                     fallbacks={
                         "natural_cells": natural_growth_report["natural_cells"],
                         "equal_growth_weight_cells": (
@@ -1884,6 +2238,7 @@ def build_temporal_origins(
                                 "ff_units_without_source", ff_units_without_source
                             )
                         ),
+                        **growth_to_individual_fallbacks,
                     },
                     unmatched_communes={
                         "growth_source": int(
@@ -1904,6 +2259,8 @@ def build_temporal_origins(
                     "fallbacks": summary["fallbacks"],
                     "unmatched_communes": summary["unmatched_communes"],
                     "age_margin_adjustment": summary["age_margin_adjustment"],
+                    "totals_by_variable": summary.get("totals_by_variable"),
+                    "growth_sources": summary.get("growth_sources"),
                 }
             model_reports = apply_models(
                 connection,
@@ -2099,6 +2456,10 @@ def build_temporal_origins(
                 allocation="commune",
                 config_path=config_path,
                 units_with_several_communes=units_with_several_communes,
+                base_year=base_year if base_totals is not None else None,
+                target_year=target_year if base_totals is not None else None,
+                base_totals=base_totals,
+                growth_sources=temporal_growth_sources,
                 fallbacks={
                     "base_cells_equal_commune_split": base_equal_splits,
                     "target_cells_equal_commune_split": target_equal_splits,
@@ -2123,6 +2484,7 @@ def build_temporal_origins(
                             "ff_units_without_source", ff_units_without_source
                         )
                     ),
+                    **growth_to_individual_fallbacks,
                     **{
                         f"zero_weight_units_{name}": count
                         for name, count in weight_fallbacks.items()
@@ -2147,6 +2509,8 @@ def build_temporal_origins(
             "fallbacks": summary["fallbacks"],
             "unmatched_communes": summary["unmatched_communes"],
             "age_margin_adjustment": summary["age_margin_adjustment"],
+            "totals_by_variable": summary.get("totals_by_variable"),
+            "growth_sources": summary.get("growth_sources"),
         }
     finally:
         connection.close()
@@ -2993,9 +3357,9 @@ def build_temporal_test_report(
 
 
 def main(argv: Sequence[str] | None = None) -> int:
-    """Run the section-6.3 temporal comparison."""
+    """Build a temporal origins product or compare the 2019 pilot variants."""
     parser = argparse.ArgumentParser(
-        description="Build temporal origins from 2019 to 2021"
+        description="Build temporal origins grids"
     )
     subparsers = parser.add_subparsers(dest="command")
     report_parser = subparsers.add_parser(

@@ -1,5 +1,16 @@
 # Landgrid origins
 
+## 2026-11-30 — Step 3 2021-to-2023 temporal origins
+
+- Add the default census path from the 2021 composition/Filosofi natural cells
+  to the 2023 product, using stable COG units and the configured census selectors.
+- Weight natural-cell growth with `ff_cell_communes_2022`; split with
+  `ff_cells_2024`. Write `origins_2023_200m.parquet` and a JSON comparison
+  of base/target totals, growth sources and fallback counts.
+- Synthetic end-to-end test covers stable-unit aggregation and a missing-age
+  fallback. Focused origins tests: 76 passed; Ruff passed.
+- The real-data build was not run; see the command in the task report.
+
 ## 2026-11-30 — Step 3 temporal report vintage boundaries
 
 - The real natural allocation completed, but the report rejected differing

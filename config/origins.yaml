@@ -86,6 +86,7 @@ census:
     format: "parquet"
     path: "data/raw/census/2023/dossier_complet.parquet"
     geography_column: "GEO"
+    observation_value_column: "OBS_VALUE"
     geography_type_column: "GEO_OBJECT"
     geography_type: "COM"
     time_period_column: "TIME_PERIOD"
@@ -100,6 +101,55 @@ census:
       main_residences: "DWELLINGS_OCS_DW_MAIN"
       second_homes: "DWELLINGS_OCS_DW_SEC_DW_OCC"
       vacant: "DWELLINGS_OCS_DW_VAC"
+    temporal_measures:
+      individuals:
+        table_id: "POP_T1"
+        dataset_id: "DS_RP_POPULATION_PRINC"
+        measure: "POP"
+      households:
+        table_id: "LOG_T1"
+        dataset_id: "DS_RP_SERIE_HISTORIQUE"
+        measure: "DWELLINGS_OCS_DW_MAIN"
+      under_15:
+        table_id: "POP_T1"
+        dataset_id: "DS_RP_POPULATION_PRINC"
+        measure: "POP_AGE_Y_LT15"
+      age_6_10:
+        table_id: "FOR_T1"
+        dataset_id: "DS_RP_EDUCATION_PRINC"
+        measure: "POP_AGE_Y6T10"
+      age_11_14:
+        table_id: "FOR_T1"
+        dataset_id: "DS_RP_EDUCATION_PRINC"
+        measure: "POP_AGE_Y11T14"
+      age_15_17:
+        table_id: "FOR_T1"
+        dataset_id: "DS_RP_EDUCATION_PRINC"
+        measure: "POP_AGE_Y15T17"
+      age_18_24:
+        table_id: "FOR_T1"
+        dataset_id: "DS_RP_EDUCATION_PRINC"
+        measure: "POP_AGE_Y18T24"
+      age_25_39:
+        table_id: "POP_T1"
+        dataset_id: "DS_RP_POPULATION_PRINC"
+        measure: "POP_AGE_Y25T39"
+      age_40_54:
+        table_id: "POP_T1"
+        dataset_id: "DS_RP_POPULATION_PRINC"
+        measure: "POP_AGE_Y40T54"
+      age_55_64:
+        table_id: "POP_T1"
+        dataset_id: "DS_RP_POPULATION_PRINC"
+        measure: "POP_AGE_Y55T64"
+      age_65_79:
+        table_id: "POP_T1"
+        dataset_id: "DS_RP_POPULATION_PRINC"
+        measure: "POP_AGE_Y65T79"
+      age_80p:
+        table_id: "POP_T1"
+        dataset_id: "DS_RP_POPULATION_PRINC"
+        measure: "POP_AGE_Y_GE80"
 
 report:
   interim_directory: "data/interim"
