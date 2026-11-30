@@ -728,19 +728,38 @@ def allocate_commune_controls(
         key_checks.append(
             "trim(CAST(commune_code AS VARCHAR)) = ''"
         )
-        values = " OR ".join(
-            f"{_quoted_identifier(name)} IS NULL "
-            f"OR NOT isfinite(try_cast({_quoted_identifier(name)} AS DOUBLE)) "
-            f"OR try_cast({_quoted_identifier(name)} AS DOUBLE) < 0"
+        value_checks = {
+            name: (
+                f"try_cast({_quoted_identifier(name)} AS DOUBLE) IS NULL "
+                f"OR NOT isfinite(try_cast({_quoted_identifier(name)} AS DOUBLE)) "
+                f"OR try_cast({_quoted_identifier(name)} AS DOUBLE) < 0"
+            )
             for name in variables
-        )
+        }
+        values = " OR ".join(value_checks.values())
         invalid_count = connection.execute(
             f"SELECT count(*) FROM {relation} WHERE "
             f"{' OR '.join(key_checks)} "
             f"OR {values}"
         ).fetchone()[0]
         if invalid_count:
-            raise ValueError(f"invalid numeric values in temporal input {relation}")
+            counts = connection.execute(
+                "SELECT "
+                + ", ".join(
+                    f"count(*) FILTER (WHERE {condition})"
+                    for condition in value_checks.values()
+                )
+                + f" FROM {relation}"
+            ).fetchone()
+            invalid_columns = ", ".join(
+                f"{name}: {count}"
+                for name, count in zip(variables, counts, strict=True)
+                if count
+            )
+            raise ValueError(
+                f"invalid numeric values or keys in temporal input {relation} "
+                f"({invalid_count} rows; columns: {invalid_columns or 'none'})"
+            )
 
     grown = ",\n".join(
         f"CAST(b.{_quoted_identifier(name)} AS DOUBLE) "
@@ -928,6 +947,218 @@ def allocate_commune_controls(
     }
 
 
+def allocate_natural_controls(
+    connection: duckdb.DuckDBPyConnection,
+    *,
+    base_relation: str,
+    base_cell_communes_relation: str,
+    growth_relation: str,
+    variables: Sequence[str],
+) -> dict[str, int]:
+    """Apply residence-weighted commune growth to base natural-cell controls."""
+    variables = tuple(variables)
+    if not variables or len(variables) != len(set(variables)):
+        raise ValueError("invalid temporal natural-cell variables")
+    base = _quoted_identifier(base_relation)
+    communes = _quoted_identifier(base_cell_communes_relation)
+    growth = _quoted_identifier(growth_relation)
+    for relation, required in (
+        (base, ("cell_id", "natural_cell_id", *variables)),
+        (communes, ("cell_id", "growth_unit", "main_residences")),
+        (growth, ("commune_code", *variables)),
+    ):
+        columns = {
+            str(row[0])
+            for row in connection.execute(
+                f"DESCRIBE SELECT * FROM {relation}"
+            ).fetchall()
+        }
+        missing = set(required) - columns
+        if missing:
+            raise ValueError(
+                f"temporal input {relation} lacks columns: "
+                f"{', '.join(sorted(missing))}"
+            )
+    duplicate_growth = connection.execute(
+        f"""
+        SELECT count(*) FROM (
+            SELECT commune_code FROM {growth}
+            GROUP BY commune_code HAVING count(*) > 1
+        )
+        """
+    ).fetchone()[0]
+    if duplicate_growth:
+        raise ValueError("duplicate commune growth factors")
+    duplicate_base_cells = connection.execute(
+        f"""
+        SELECT count(*) FROM (
+            SELECT cell_id FROM {base}
+            GROUP BY cell_id HAVING count(*) > 1
+        )
+        """
+    ).fetchone()[0]
+    if duplicate_base_cells:
+        raise ValueError("duplicate base natural-cell controls by cell")
+    duplicate_commune_cells = connection.execute(
+        f"""
+        SELECT count(*) FROM (
+            SELECT cell_id, growth_unit FROM {communes}
+            GROUP BY cell_id, growth_unit HAVING count(*) > 1
+        )
+        """
+    ).fetchone()[0]
+    if duplicate_commune_cells:
+        raise ValueError("duplicate base cell-commune growth units")
+    invalid_residences = connection.execute(
+        f"""
+        SELECT count(*) FROM {communes}
+        WHERE cell_id IS NULL OR growth_unit IS NULL
+            OR trim(CAST(growth_unit AS VARCHAR)) = ''
+            OR try_cast(main_residences AS DOUBLE) IS NULL
+            OR NOT isfinite(try_cast(main_residences AS DOUBLE))
+            OR try_cast(main_residences AS DOUBLE) < 0
+        """
+    ).fetchone()[0]
+    if invalid_residences:
+        raise ValueError("invalid base-year cell-commune residence weights")
+    invalid_controls = " OR ".join(
+        f"try_cast({_quoted_identifier(name)} AS DOUBLE) IS NULL "
+        f"OR NOT isfinite(try_cast({_quoted_identifier(name)} AS DOUBLE)) "
+        f"OR try_cast({_quoted_identifier(name)} AS DOUBLE) < 0"
+        for name in variables
+    )
+    invalid_base = connection.execute(
+        f"""
+        SELECT count(*) FROM {base}
+        WHERE cell_id IS NULL OR natural_cell_id IS NULL
+            OR trim(CAST(natural_cell_id AS VARCHAR)) = ''
+            OR {invalid_controls}
+        """
+    ).fetchone()[0]
+    if invalid_base:
+        raise ValueError("invalid base natural-cell controls")
+    connection.execute(
+        f"""
+        CREATE OR REPLACE TEMP TABLE _temporal_natural_growth_weights AS
+        SELECT b.natural_cell_id,
+            c.growth_unit AS commune_code,
+            sum(try_cast(c.main_residences AS DOUBLE)) AS main_residences
+        FROM {base} b
+        JOIN {communes} c USING (cell_id)
+        GROUP BY b.natural_cell_id, c.growth_unit
+        """
+    )
+    missing_growth = int(connection.execute(
+        f"""
+        SELECT count(*) FROM _temporal_natural_growth_weights w
+        LEFT JOIN {growth} g USING (commune_code)
+        WHERE g.commune_code IS NULL
+        """
+    ).fetchone()[0])
+    if missing_growth:
+        raise ValueError(
+            f"{missing_growth} base natural-cell growth units lack growth factors"
+        )
+    growth_checks = " OR ".join(
+        f"try_cast({_quoted_identifier(name)} AS DOUBLE) IS NULL "
+        f"OR NOT isfinite(try_cast({_quoted_identifier(name)} AS DOUBLE)) "
+        f"OR try_cast({_quoted_identifier(name)} AS DOUBLE) < 0"
+        for name in variables
+    )
+    if connection.execute(
+        f"SELECT count(*) FROM {growth} WHERE {growth_checks}"
+    ).fetchone()[0]:
+        raise ValueError("invalid natural-cell growth factors")
+    factors = ",\n".join(
+        f"CASE WHEN sum(w.main_residences) > 0 "
+        f"THEN sum(w.main_residences * try_cast("
+        f"g.{_quoted_identifier(name)} AS DOUBLE)) / sum(w.main_residences) "
+        f"ELSE avg(try_cast(g.{_quoted_identifier(name)} AS DOUBLE)) END "
+        f"AS {_quoted_identifier(name)}"
+        for name in variables
+    )
+    connection.execute(
+        f"""
+        CREATE OR REPLACE TEMP TABLE _temporal_natural_growth_factors AS
+        SELECT w.natural_cell_id, {factors},
+            sum(w.main_residences) AS base_main_residences
+        FROM _temporal_natural_growth_weights w
+        JOIN {growth} g USING (commune_code)
+        GROUP BY w.natural_cell_id
+        """
+    )
+    base_totals = ",\n".join(
+        f"sum(try_cast({_quoted_identifier(name)} AS DOUBLE)) "
+        f"AS {_quoted_identifier(name)}"
+        for name in variables
+    )
+    target_values = ",\n".join(
+        f"b.{_quoted_identifier(name)} * "
+        f"f.{_quoted_identifier(name)} AS {_quoted_identifier(name)}"
+        for name in variables
+    )
+    connection.execute(
+        f"""
+        CREATE OR REPLACE TEMP TABLE _temporal_natural_controls AS
+        WITH base AS (
+            SELECT natural_cell_id,
+                try_cast(regexp_extract(
+                    natural_cell_id, 'RES([0-9]+)m', 1
+                ) AS BIGINT) AS natural_cell_size_m,
+                {base_totals}
+            FROM {base}
+            GROUP BY natural_cell_id
+        )
+        SELECT b.natural_cell_id, b.natural_cell_size_m, {target_values}
+        FROM base b
+        JOIN _temporal_natural_growth_factors f USING (natural_cell_id)
+        """
+    )
+    missing_factors = int(connection.execute(
+        f"""
+        SELECT count(*) FROM (
+            SELECT DISTINCT natural_cell_id FROM {base}
+        ) b
+        LEFT JOIN _temporal_natural_growth_factors f USING (natural_cell_id)
+        WHERE f.natural_cell_id IS NULL
+        """
+    ).fetchone()[0])
+    if missing_factors:
+        raise ValueError(
+            f"{missing_factors} base natural cells lack commune growth weights"
+        )
+    invalid_size = int(connection.execute(
+        """
+        SELECT count(*) FROM _temporal_natural_controls
+        WHERE natural_cell_size_m IS NULL OR natural_cell_size_m <= 0
+        """
+    ).fetchone()[0])
+    if invalid_size:
+        raise ValueError("base natural cells have invalid resolutions")
+    invalid_targets = " OR ".join(
+        f"NOT isfinite({_quoted_identifier(name)}) "
+        f"OR {_quoted_identifier(name)} < 0"
+        for name in variables
+    )
+    if connection.execute(
+        "SELECT count(*) FROM _temporal_natural_controls "
+        f"WHERE {invalid_targets}"
+    ).fetchone()[0]:
+        raise ValueError("grown natural-cell controls are not finite")
+    unweighted_cells = int(connection.execute(
+        """
+        SELECT count(*) FROM _temporal_natural_growth_factors
+        WHERE base_main_residences = 0
+        """
+    ).fetchone()[0])
+    return {
+        "natural_cells": int(connection.execute(
+            "SELECT count(*) FROM _temporal_natural_controls"
+        ).fetchone()[0]),
+        "equal_growth_weight_cells": unweighted_cells,
+    }
+
+
 def _natural_age_adjustment_distribution(
     connection: duckdb.DuckDBPyConnection,
 ) -> dict[str, object]:
@@ -968,15 +1199,18 @@ def write_temporal_product(
     output_path: Path,
     summary_path: Path,
     variant: str,
+    allocation: str = "commune",
     config_path: str | Path = "config/origins.yaml",
     units_with_several_communes: int = 0,
     fallbacks: Mapping[str, int] | None = None,
     unmatched_communes: Mapping[str, int] | None = None,
 ) -> dict[str, object]:
-    """Allocate grown unit controls to target cells and write the temporal product."""
+    """Split grown controls and write the temporal product."""
     variables = tuple(variables)
     if variant not in {"a", "b"}:
         raise ValueError("temporal variant must be 'a' or 'b'")
+    if allocation not in {"commune", "natural"}:
+        raise ValueError("temporal allocation must be 'commune' or 'natural'")
     target_columns = {
         str(row[0])
         for row in connection.execute(
@@ -987,28 +1221,49 @@ def write_temporal_product(
         "cell_id", "natural_cell_id", "natural_cell_size_m"
     }.issubset(target_columns):
         raise ValueError("temporal target cells lack required keys")
-    allocation = allocate_commune_controls(
-        connection,
-        base_relation=base_relation,
-        growth_relation=growth_relation,
-        weights_relation=weights_relation,
-        variables=variables,
-        age_variables=age_variables,
-    )
-    fields = ", ".join(
-        f"coalesce(a.{_quoted_identifier(name)}, 0.0) "
-        f"AS {_quoted_identifier(name)}"
-        for name in variables
-    )
-    connection.execute(
-        f"""
-        CREATE OR REPLACE TEMP TABLE _composition_origins AS
-        SELECT t.cell_id, t.natural_cell_id, t.natural_cell_size_m, {fields}
-        FROM {_quoted_identifier(target_cells_relation)} t
-        LEFT JOIN _temporal_target_cells a USING (cell_id)
-        ORDER BY t.cell_id
-        """
-    )
+    if allocation == "commune":
+        allocation_report = allocate_commune_controls(
+            connection,
+            base_relation=base_relation,
+            growth_relation=growth_relation,
+            weights_relation=weights_relation,
+            variables=variables,
+            age_variables=age_variables,
+        )
+        fields = ", ".join(
+            f"coalesce(a.{_quoted_identifier(name)}, 0.0) "
+            f"AS {_quoted_identifier(name)}"
+            for name in variables
+        )
+        connection.execute(
+            f"""
+            CREATE OR REPLACE TEMP TABLE _composition_origins AS
+            SELECT t.cell_id, t.natural_cell_id, t.natural_cell_size_m, {fields}
+            FROM {_quoted_identifier(target_cells_relation)} t
+            LEFT JOIN _temporal_target_cells a USING (cell_id)
+            ORDER BY t.cell_id
+            """
+        )
+    else:
+        columns = {
+            str(row[0])
+            for row in connection.execute(
+                "DESCRIBE SELECT * FROM _composition_origins"
+            ).fetchall()
+        }
+        missing = {"cell_id", "natural_cell_id", *variables} - columns
+        if missing:
+            raise ValueError(
+                "natural temporal allocation lacks columns: "
+                + ", ".join(sorted(missing))
+            )
+        allocation_report = {
+            "unmatched_base_communes": 0,
+            "unmatched_target_communes": 0,
+            "age_adjusted_communes": 0,
+            "age_adjustment_min": 1.0,
+            "age_adjustment_max": 1.0,
+        }
     natural_adjustment = {
         "adjusted_natural_cells": 0,
         "minimum": 1.0,
@@ -1103,17 +1358,18 @@ def write_temporal_product(
     temporary_output.replace(output_path)
     summary: dict[str, object] = {
         "variant": variant,
+        "allocation": allocation,
         "totals": totals,
         "units_with_several_communes": units_with_several_communes,
         "fallbacks": dict(fallbacks or {}),
         "unmatched_communes": {
-            "base": allocation["unmatched_base_communes"],
-            "target": allocation["unmatched_target_communes"],
+            "base": allocation_report["unmatched_base_communes"],
+            "target": allocation_report["unmatched_target_communes"],
         },
         "age_margin_adjustment": {
-            "adjusted_units": allocation["age_adjusted_communes"],
-            "unit_minimum": allocation["age_adjustment_min"],
-            "unit_maximum": allocation["age_adjustment_max"],
+            "adjusted_units": allocation_report["age_adjusted_communes"],
+            "unit_minimum": allocation_report["age_adjustment_min"],
+            "unit_maximum": allocation_report["age_adjustment_max"],
             **natural_adjustment,
         },
     }
@@ -1134,15 +1390,20 @@ def build_temporal_origins(
     *,
     base_year: int,
     target_year: int,
-    variant: str,
+    variant: str | None = None,
+    allocation: str = "natural",
     config_path: str | Path = "config/origins.yaml",
 ) -> dict[str, object]:
     """Build the 200 m temporal origins comparison from configured inputs."""
     config = load_origins_config(config_path)
+    if variant is None:
+        variant = "a" if config.growth_2023 == "census" else "b"
     if (base_year, target_year) != (2019, 2021):
         raise ValueError("the temporal comparison supports base 2019 and target 2021")
     if variant not in {"a", "b"}:
         raise ValueError("temporal variant must be 'a' or 'b'")
+    if allocation not in {"commune", "natural"}:
+        raise ValueError("temporal allocation must be 'commune' or 'natural'")
     output_directory = Path(config.report.output_directory)
     base_vintage = config.grid_years[base_year].ff_vintage
     target_vintage = config.grid_years[target_year].ff_vintage
@@ -1232,7 +1493,7 @@ def build_temporal_origins(
     from landgrid.origins.filosofi import source_csv
 
     output_path = output_directory / (
-        f"origins_{target_year}_from_{base_year}_{variant}_200m.parquet"
+        f"origins_{target_year}_from_{base_year}_{variant}_{allocation}_200m.parquet"
     )
     summary_path = output_path.with_suffix(".json")
     connection, spill = open_restricted_connection(output_directory)
@@ -1294,21 +1555,30 @@ def build_temporal_origins(
             for name in variables
         }
         connection.execute(
+            "CREATE OR REPLACE TEMP TABLE _temporal_base_origins AS "
+            "SELECT * FROM read_parquet(?)",
+            [str(base_path)],
+        )
+        connection.execute(
+            "CREATE OR REPLACE TEMP TABLE _temporal_base_cell_communes AS "
+            "SELECT * FROM read_parquet(?)",
+            [str(base_cell_communes_path)],
+        )
+        connection.execute(
             """
             CREATE OR REPLACE TEMP TABLE _temporal_base_shares AS
             WITH cells AS (
                 SELECT cell_id, growth_unit, main_residences,
                     sum(main_residences) OVER (PARTITION BY cell_id) AS cell_residences,
                     count(*) OVER (PARTITION BY cell_id) AS commune_count
-                FROM read_parquet(?)
+                FROM _temporal_base_cell_communes
             )
             SELECT cell_id, growth_unit,
                 CASE WHEN cell_residences > 0
                     THEN main_residences / cell_residences
                     ELSE 1.0 / commune_count END AS share
             FROM cells
-            """,
-            [str(base_cell_communes_path)],
+            """
         )
         connection.execute(
             f"""
@@ -1319,15 +1589,14 @@ def build_temporal_origins(
                     f"AS {_quoted_identifier(name)}"
                     for name in variables
                 )}
-            FROM read_parquet(?) b
+            FROM _temporal_base_origins b
             JOIN _temporal_base_shares s USING (cell_id)
             GROUP BY s.growth_unit
-            """,
-            [str(base_path)],
+            """
         )
         connection.execute(
             """
-            CREATE OR REPLACE TEMP TABLE _temporal_target_cells AS
+            CREATE OR REPLACE TEMP TABLE _temporal_target_scope AS
             SELECT cell_id, natural_cell_id,
                 try_cast(regexp_extract(
                     natural_cell_id, 'RES([0-9]+)m', 1
@@ -1337,22 +1606,23 @@ def build_temporal_origins(
             """,
             [str(target_ff_cells_path)],
         )
-        connection.execute(
-            f"""
-            CREATE OR REPLACE TEMP TABLE _composition_origins AS
-            SELECT f.cell_id, f.natural_cell_id, f.natural_cell_size_m,
-                {", ".join(
-                    f"coalesce(try_cast(b.{_quoted_identifier(name)} AS DOUBLE), 0.0) "
-                    f"AS {_quoted_identifier(name)}"
-                    for name in variables
-                )}
-            FROM _temporal_target_cells f
-            LEFT JOIN read_parquet(?) b USING (cell_id)
-            """,
-            [str(base_path)],
-        )
+        if allocation == "commune":
+            connection.execute(
+                f"""
+                CREATE OR REPLACE TEMP TABLE _composition_origins AS
+                SELECT f.cell_id, f.natural_cell_id, f.natural_cell_size_m,
+                    {", ".join(
+                        f"coalesce(try_cast(b.{_quoted_identifier(name)} "
+                        "AS DOUBLE), 0.0) "
+                        f"AS {_quoted_identifier(name)}"
+                        for name in variables
+                    )}
+                FROM _temporal_target_scope f
+                LEFT JOIN _temporal_base_origins b USING (cell_id)
+                """
+            )
         if connection.execute(
-            "SELECT count(*) FROM _temporal_target_cells "
+            "SELECT count(*) FROM _temporal_target_scope "
             "WHERE natural_cell_size_m IS NULL"
         ).fetchone()[0]:
             raise ValueError("target FF cells have invalid natural-cell sizes")
@@ -1494,6 +1764,145 @@ def build_temporal_origins(
             methods = load_method_choices(
                 method_choice_path, config.downscale
             )
+            if allocation == "natural":
+                natural_growth_report = allocate_natural_controls(
+                    connection,
+                    base_relation="_temporal_base_origins",
+                    base_cell_communes_relation="_temporal_base_cell_communes",
+                    growth_relation="_temporal_growth_for_allocation",
+                    variables=variables,
+                )
+                natural_controls = connection.execute(
+                    "SELECT natural_cell_id AS idcar_nat, "
+                    "natural_cell_size_m AS tmaille, "
+                    + ", ".join(_quoted_identifier(name) for name in variables)
+                    + " FROM _temporal_natural_controls ORDER BY natural_cell_id"
+                ).to_arrow_table()
+                natural_cell_ids = natural_controls.column(
+                    "idcar_nat"
+                ).to_pylist()
+                from landgrid.origins.composition import apply_direct_weights
+                from landgrid.origins.downscale import downscale_natural_cells
+
+                downscale_fallbacks = downscale_natural_cells(
+                    connection,
+                    natural_controls,
+                    target_ff_cells_path,
+                    reference_csv,
+                    natural_cell_ids,
+                    config.downscale.cell_resolution_m,
+                )
+                connection.execute(
+                    f"""
+                    CREATE OR REPLACE TEMP TABLE _composition_origins AS
+                    SELECT cell_id, natural_cell_id, natural_cell_size_m,
+                        {", ".join(
+                            _quoted_identifier(name) for name in variables
+                        )}
+                    FROM _downscaled_origins
+                    """
+                )
+                direct_fallbacks = apply_direct_weights(
+                    connection,
+                    target_ff_cells_path,
+                    config.downscale.cell_resolution_m,
+                )
+                model_reports = apply_models(
+                    connection,
+                    natural_csv,
+                    base_ff_natural_path,
+                    base_ff_cells_path,
+                    config.downscale,
+                    methods=methods,
+                    reference_200m=reference_csv,
+                    cross_validate=False,
+                    training_origins=base_path,
+                    prediction_ff_cells=target_ff_cells_path,
+                )
+                connection.execute(
+                    """
+                    CREATE OR REPLACE TEMP TABLE _temporal_natural_scope AS
+                    SELECT cell_id, natural_cell_id, natural_cell_size_m
+                    FROM _composition_origins
+                    """
+                )
+                units_with_several_communes = int(connection.execute(
+                    """
+                    SELECT count(*) FROM (
+                        SELECT growth_unit
+                        FROM _temporal_base_cell_communes
+                        GROUP BY growth_unit
+                        HAVING count(DISTINCT idcom) > 1
+                    )
+                    """
+                ).fetchone()[0])
+                summary = write_temporal_product(
+                    connection,
+                    base_relation="_temporal_base_controls",
+                    growth_relation="_temporal_growth_for_allocation",
+                    weights_relation="_temporal_weights_for_allocation",
+                    target_cells_relation="_temporal_natural_scope",
+                    variables=variables,
+                    age_variables=age_variables,
+                    output_path=output_path,
+                    summary_path=summary_path,
+                    variant=variant,
+                    allocation="natural",
+                    config_path=config_path,
+                    units_with_several_communes=units_with_several_communes,
+                    fallbacks={
+                        "natural_cells": natural_growth_report["natural_cells"],
+                        "equal_growth_weight_cells": (
+                            natural_growth_report["equal_growth_weight_cells"]
+                        ),
+                        "natural_downscale_fallback_cells": sum(
+                            int(values["cells"])
+                            for values in downscale_fallbacks.values()
+                        ),
+                        "direct_weight_fallback_cells": sum(
+                            int(value) for value in direct_fallbacks.values()
+                        ),
+                        "model_regression_fallbacks": sum(
+                            "fallback_reason" in report
+                            for report in model_reports.values()
+                        ),
+                        "configured_proportional_variables": sum(
+                            report.get("method") == "proportional"
+                            and "fallback_reason" not in report
+                            for report in model_reports.values()
+                        ),
+                        "growth_individual_from_ff_units": int(
+                            growth_report.get("individual_from_ff_units", 0)
+                        ),
+                        "incomplete_growth_units": int(
+                            growth_report.get("incomplete_growth_units", 0)
+                        ),
+                        "ff_units_without_source": int(
+                            growth_report.get(
+                                "ff_units_without_source", ff_units_without_source
+                            )
+                        ),
+                    },
+                    unmatched_communes={
+                        "growth_source": int(
+                            growth_report.get("unmatched_source_codes", 0)
+                        ),
+                        "growth_target": int(
+                            growth_report.get("unmatched_target_codes", 0)
+                        ),
+                    },
+                )
+                return {
+                    "output": str(output_path),
+                    "summary": str(summary_path),
+                    "variant": variant,
+                    "allocation": allocation,
+                    "totals": summary["totals"],
+                    "units_with_several_communes": units_with_several_communes,
+                    "fallbacks": summary["fallbacks"],
+                    "unmatched_communes": summary["unmatched_communes"],
+                    "age_margin_adjustment": summary["age_margin_adjustment"],
+                }
             model_reports = apply_models(
                 connection,
                 natural_csv,
@@ -1504,6 +1913,7 @@ def build_temporal_origins(
                 reference_200m=reference_csv,
                 cross_validate=False,
                 weight_relation="_temporal_model_weights",
+                training_origins=base_path,
                 prediction_ff_cells=target_ff_cells_path,
             )
             model_columns = {
@@ -1563,11 +1973,20 @@ def build_temporal_origins(
                 CREATE OR REPLACE TEMP TABLE _temporal_cell_weights AS
                 SELECT f.cell_id, {", ".join(model_weight_expressions)}
                 FROM read_parquet(?) f
+                JOIN _temporal_target_scope scope USING (cell_id)
                 LEFT JOIN _temporal_model_weights w USING (cell_id)
                 LEFT JOIN read_parquet(?) b USING (cell_id)
                 """,
                 [str(target_ff_cells_path), str(base_path)],
             )
+            target_outside_scope = int(connection.execute(
+                """
+                SELECT count(*) FROM read_parquet(?) f
+                LEFT JOIN _temporal_target_scope s USING (cell_id)
+                WHERE s.cell_id IS NULL
+                """,
+                [str(target_ff_cells_path)],
+            ).fetchone()[0])
             target_equal_splits = int(connection.execute(
                 """
                 SELECT count(DISTINCT cell_id) FROM (
@@ -1610,7 +2029,7 @@ def build_temporal_origins(
                     JOIN _temporal_cell_weights w USING (cell_id)
                 )
                 SELECT cell_id, commune_code,
-                    sum(main_residences * share) AS _main_weight,
+                    sum(main_residences) AS _main_weight,
                     sum(share) AS _equal_weight,
                     {", ".join(
                         f"sum({_quoted_identifier('cell_' + name)} * share) "
@@ -1645,7 +2064,8 @@ def build_temporal_origins(
                         f"CASE WHEN sum({_quoted_identifier(name)}) OVER "
                         "(PARTITION BY commune_code) > 0 "
                         f"THEN {_quoted_identifier(name)} "
-                        "ELSE coalesce(nullif(_main_weight, 0.0), _equal_weight) "
+                        "WHEN sum(_main_weight) OVER (PARTITION BY commune_code) > 0 "
+                        "THEN _main_weight ELSE _equal_weight "
                         f"END AS {_quoted_identifier(name)}"
                         for name in variables
                     )}
@@ -1668,17 +2088,19 @@ def build_temporal_origins(
                 base_relation="_temporal_base_controls",
                 growth_relation="_temporal_growth_for_allocation",
                 weights_relation="_temporal_weights_for_allocation",
-                target_cells_relation="_temporal_target_cells",
+                target_cells_relation="_temporal_target_scope",
                 variables=variables,
                 age_variables=age_variables,
                 output_path=output_path,
                 summary_path=summary_path,
                 variant=variant,
+                allocation="commune",
                 config_path=config_path,
                 units_with_several_communes=units_with_several_communes,
                 fallbacks={
                     "base_cells_equal_commune_split": base_equal_splits,
                     "target_cells_equal_commune_split": target_equal_splits,
+                    "target_ff_cells_outside_scope": target_outside_scope,
                     "model_regression_fallbacks": sum(
                         "fallback_reason" in report
                         for report in model_reports.values()
@@ -1716,6 +2138,8 @@ def build_temporal_origins(
         return {
             "output": str(output_path),
             "summary": str(summary_path),
+            "variant": variant,
+            "allocation": allocation,
             "totals": summary["totals"],
             "units_with_several_communes": units_with_several_communes,
             "fallbacks": summary["fallbacks"],
@@ -1940,13 +2364,130 @@ def _temporal_report_total(value: float, threshold: int) -> str:
     return f"<{threshold}" if abs(value) < threshold else f"{value:,.1f}"
 
 
+def _scope_temporal_report_product(
+    connection: duckdb.DuckDBPyConnection,
+    direct_path: Path,
+    temporal_path: Path,
+    ff_path: Path,
+    output_path: Path,
+) -> dict[str, int | float]:
+    """Align temporal predictions to the 2021 pilot cells for section 6.5."""
+    for relation, path in (
+        ("_report_direct", direct_path),
+        ("_report_temporal", temporal_path),
+    ):
+        connection.execute(
+            f"CREATE OR REPLACE TEMP VIEW {relation} AS SELECT * FROM read_parquet("
+            + "'" + str(path.resolve()).replace("'", "''") + "')"
+        )
+        invalid = connection.execute(
+            f"""
+            SELECT count(*) FROM (
+                SELECT cell_id FROM {relation}
+                GROUP BY cell_id HAVING cell_id IS NULL OR count(*) > 1
+            )
+            """
+        ).fetchone()[0]
+        if invalid:
+            raise ValueError(f"{path} has null or duplicate cell ids")
+        invalid_natural = connection.execute(
+            f"""
+            SELECT count(*) FROM {relation}
+            WHERE natural_cell_id IS NULL OR natural_cell_id = ''
+                OR natural_cell_size_m IS NULL OR natural_cell_size_m <= 0
+            """
+        ).fetchone()[0]
+        if invalid_natural:
+            raise ValueError(f"{path} has invalid natural-cell assignments")
+    keys = {"cell_id", "natural_cell_id", "natural_cell_size_m"}
+    columns = [
+        str(row[0])
+        for row in connection.execute("DESCRIBE _report_temporal").fetchall()
+    ]
+    if not keys.union({"ind", "men"}).issubset(columns):
+        raise ValueError("temporal product lacks required report columns")
+    mismatch = connection.execute(
+        """
+        SELECT count(*) FROM _report_direct d
+        JOIN _report_temporal p USING (cell_id)
+        WHERE d.natural_cell_id IS DISTINCT FROM p.natural_cell_id
+           OR d.natural_cell_size_m IS DISTINCT FROM p.natural_cell_size_m
+        """
+    ).fetchone()[0]
+    if mismatch:
+        raise ValueError("temporal and direct natural-cell assignments differ")
+    unexpected = connection.execute(
+        """
+        SELECT count(*) FROM _report_temporal p
+        JOIN (SELECT DISTINCT natural_cell_id FROM _report_direct) s
+            USING (natural_cell_id)
+        LEFT JOIN _report_direct d USING (cell_id)
+        WHERE d.cell_id IS NULL
+        """
+    ).fetchone()[0]
+    if unexpected:
+        raise ValueError("temporal product has cells missing from the pilot grid")
+    missing_ff = connection.execute(
+        """
+        SELECT count(*) FROM _report_direct d
+        LEFT JOIN _report_temporal p USING (cell_id)
+        SEMI JOIN read_parquet(?) f ON d.cell_id = f.cell_id
+        WHERE p.cell_id IS NULL
+        """,
+        [str(ff_path)],
+    ).fetchone()[0]
+    if missing_ff:
+        raise ValueError("temporal predictions missing for pilot FF cells")
+    missing = connection.execute(
+        """
+        SELECT count(*) FROM _report_direct d
+        LEFT JOIN _report_temporal p USING (cell_id)
+        WHERE p.cell_id IS NULL
+        """
+    ).fetchone()[0]
+    outside = connection.execute(
+        """
+        SELECT count(*), count(DISTINCT p.natural_cell_id),
+            coalesce(sum(p.ind), 0.0), coalesce(sum(p.men), 0.0)
+        FROM _report_temporal p
+        ANTI JOIN (SELECT DISTINCT natural_cell_id FROM _report_direct) s
+            USING (natural_cell_id)
+        """
+    ).fetchone()
+    fields = ", ".join(
+        f"CASE WHEN p.cell_id IS NULL THEN 0.0 "
+        f"ELSE p.{_quoted_identifier(name)} END AS {_quoted_identifier(name)}"
+        for name in columns if name not in keys
+    )
+    connection.execute(
+        f"""
+        CREATE OR REPLACE TEMP TABLE _report_scoped_temporal AS
+        SELECT d.cell_id, d.natural_cell_id, d.natural_cell_size_m, {fields}
+        FROM _report_direct d LEFT JOIN _report_temporal p USING (cell_id)
+        """
+    )
+    write_parquet(connection, "SELECT * FROM _report_scoped_temporal", output_path)
+    return {
+        "zero_filled_cells": int(missing),
+        "outside_cells": int(outside[0]),
+        "outside_natural_cells": int(outside[1]),
+        "outside_individuals": float(outside[2]),
+        "outside_households": float(outside[3]),
+    }
+
+
 def build_temporal_test_report(
     *,
+    variant: str | None = None,
     config_path: str | Path = "config/origins.yaml",
     pilot_config_path: str | Path = "config/pilot.yaml",
 ) -> Path:
-    """Compare temporal origins variants with the direct 2021 Filosofi grid."""
+    """Compare temporal allocations with the direct 2021 Filosofi grid."""
     config = load_origins_config(config_path)
+    if variant is None:
+        variant = "a" if config.growth_2023 == "census" else "b"
+    if variant not in {"a", "b"}:
+        raise ValueError("temporal variant must be 'a' or 'b'")
     output_directory = Path(config.report.output_directory)
     direct_path = output_directory / (
         config.downscale.composition_output_pattern.format(year=2021)
@@ -1967,17 +2508,18 @@ def build_temporal_test_report(
     target_ff_path = output_directory / config.report.ff_cells_pattern.format(
         vintage=config.grid_years[2021].ff_vintage
     )
-    variant_paths = {
-        variant: output_directory
-        / f"origins_2021_from_2019_{variant}_200m.parquet"
-        for variant in ("a", "b")
+    allocation_paths = {
+        allocation: output_directory
+        / f"origins_2021_from_2019_{variant}_{allocation}_200m.parquet"
+        for allocation in ("commune", "natural")
     }
     products = {"2021 direct": direct_path, **{
-        f"Variant {variant}": path for variant, path in variant_paths.items()
+        f"Variant {variant} / {allocation}": path
+        for allocation, path in allocation_paths.items()
     }}
     summary_paths = {
-        variant: path.with_suffix(".json")
-        for variant, path in variant_paths.items()
+        allocation: path.with_suffix(".json")
+        for allocation, path in allocation_paths.items()
     }
     required_paths = (
         base_path, base_communes_path, target_communes_path, target_ff_path,
@@ -1987,10 +2529,10 @@ def build_temporal_test_report(
         if not path.is_file():
             raise FileNotFoundError(path)
     summaries = {
-        variant: json.loads(path.read_text(encoding="utf-8"))
-        for variant, path in summary_paths.items()
+        allocation: json.loads(path.read_text(encoding="utf-8"))
+        for allocation, path in summary_paths.items()
     }
-    for variant, summary in summaries.items():
+    for allocation, summary in summaries.items():
         distribution = summary.get("age_margin_adjustment", {}).get(
             "cell_distribution"
         )
@@ -1998,8 +2540,8 @@ def build_temporal_test_report(
             "median", "deciles", "below_0_5", "above_2",
         }:
             raise ValueError(
-                f"{summary_paths[variant]} lacks per-cell age adjustment "
-                "distribution; rebuild both temporal variants before reporting"
+                f"{summary_paths[allocation]} lacks per-cell age adjustment "
+                "distribution; rebuild both allocations before reporting"
             )
 
     reference_archive, natural_archive = config.filosofi_sources(2021)
@@ -2027,49 +2569,17 @@ def build_temporal_test_report(
     connection, spill = open_restricted_connection(output_directory)
     try:
         baseline_path = products["2021 direct"]
-        connection.execute(
-            """
-            CREATE OR REPLACE TEMP TABLE _temporal_report_baseline_scope AS
-            SELECT cell_id, natural_cell_id
-            FROM read_parquet(?)
-            """,
-            [str(baseline_path)],
-        )
-        for label, path in products.items():
-            duplicate_cells = connection.execute(
-                """
-                SELECT count(*) FROM (
-                    SELECT cell_id FROM read_parquet(?)
-                    GROUP BY cell_id HAVING count(*) > 1
-                )
-                """,
-                [str(path)],
-            ).fetchone()[0]
-            if duplicate_cells:
-                raise ValueError(f"{label} product has duplicate cell ids")
-            scope_mismatch = connection.execute(
-                """
-                SELECT count(*) FROM (
-                    SELECT b.cell_id AS baseline_cell_id, p.cell_id AS product_cell_id,
-                        b.natural_cell_id AS baseline_natural_cell_id,
-                        p.natural_cell_id AS product_natural_cell_id
-                    FROM _temporal_report_baseline_scope b
-                    FULL JOIN read_parquet(?) p USING (cell_id)
-                    WHERE b.cell_id IS NULL OR p.cell_id IS NULL
-                        OR p.natural_cell_id IS DISTINCT FROM b.natural_cell_id
-                )
-                """,
-                [str(path)],
-            ).fetchone()[0]
-            if scope_mismatch:
-                raise ValueError(
-                    f"{label} product does not match the direct 2021 cell scope"
-                )
-
         with tempfile.TemporaryDirectory(
             prefix="temporal_test_report_", dir=output_directory
         ) as directory_name:
             directory = Path(directory_name)
+            coverage = {}
+            for allocation, path in allocation_paths.items():
+                scoped_path = directory / f"scoped_{allocation}.parquet"
+                coverage[allocation] = _scope_temporal_report_product(
+                    connection, baseline_path, path, target_ff_path, scoped_path
+                )
+                products[f"Variant {variant} / {allocation}"] = scoped_path
             reference_csv = _extract_filosofi_200m(
                 reference_archive, directory
             )
@@ -2100,11 +2610,12 @@ def build_temporal_test_report(
                     connection, base_path, base_communes_path
                 ),
                 **{
-                    f"Target 2021 variant {variant}":
+                    f"Variant {variant} / {allocation}":
                     _temporal_equal_split_summary(
-                        connection, variant_paths[variant], target_communes_path
+                        connection, allocation_paths[allocation],
+                        target_communes_path,
                     )
-                    for variant in ("a", "b")
+                    for allocation in allocation_paths
                 },
             }
             natural_metrics = {
@@ -2155,11 +2666,46 @@ def build_temporal_test_report(
         lines = [
             "# Temporal origins test — Filosofi 2021",
             "",
-            "The 2021 direct composition grid and temporal variants a and b are "
+            f"The 2021 direct composition grid and temporal variant {variant} "
+            "under commune and natural-cell allocation are "
             "compared with the metropolitan Filosofi 2021 reference. Natural-cell "
             "statistics use cells in the shared pilot output scope. The 200 m "
             "section uses the validation module's non-imputed cells, metrics, "
             "density classes, natural-cell-size breakdowns and suppression rules.",
+            "",
+            "Temporal cells outside the direct grid's natural-cell scope are "
+            "excluded. Missing pilot cells are assigned zero only when no target "
+            "FF cell exists; no predictions are rescaled.",
+            "",
+            "| Allocation | Zero-filled pilot cells | Excluded 200 m cells | "
+            "Excluded natural cells | Excluded individuals | Excluded households |",
+            "|---|---:|---:|---:|---:|---:|",
+        ]
+        for allocation, values in coverage.items():
+            lines.append(
+                (
+                    "| {allocation} | {zero} | {cells} | {natural} | "
+                    "{ind} | {men} |"
+                ).format(
+                    allocation=allocation,
+                    zero=_temporal_report_count(
+                        int(values["zero_filled_cells"]), threshold
+                    ),
+                    cells=_temporal_report_count(
+                        int(values["outside_cells"]), threshold
+                    ),
+                    natural=_temporal_report_count(
+                        int(values["outside_natural_cells"]), threshold
+                    ),
+                    ind=_temporal_report_total(
+                        float(values["outside_individuals"]), threshold
+                    ),
+                    men=_temporal_report_total(
+                        float(values["outside_households"]), threshold
+                    ),
+                )
+            )
+        lines.extend([
             "",
             "## Natural-level cells",
             "",
@@ -2167,7 +2713,7 @@ def build_temporal_test_report(
             "Prediction total | Filosofi total | Total ratio | Mean absolute "
             "error | Median absolute relative error |",
             "|---|---:|---|---:|---:|---:|---:|---:|---:|---:|",
-        ]
+        ])
         for label, metrics in natural_metrics.items():
             for row in metrics:
                 median = row["median_absolute_relative_error"]
@@ -2207,8 +2753,8 @@ def build_temporal_test_report(
             f"Pilot department: {department}. All counts below {threshold} "
             "are suppressed. Median absolute relative error excludes "
             "zero-reference cells; the within-tolerance share includes them. "
-            "Equal-split is omitted here because this report compares the three "
-            "named prediction products.",
+            "Equal-split is omitted here because this report compares the direct "
+            "grid and the two temporal allocations.",
             "",
         ])
         for label, section in validation_sections.items():
@@ -2239,15 +2785,18 @@ def build_temporal_test_report(
             "the shared pilot natural-cell scope. Census communes outside that "
             "scope are counted separately and are not treated as unmatched.",
             "",
-            "| Temporal variant | Unmatched base communes | "
-            "Unmatched target communes |",
+            "The following allocation diagnostics are growth-unit counts from "
+            "the full temporal builds, not pilot-only commune counts:",
+            "",
+            "| Allocation | Unmatched base units | "
+            "Unmatched target units |",
             "|---|---:|---:|",
         ])
-        for variant, summary in summaries.items():
+        for allocation, summary in summaries.items():
             unmatched = summary["unmatched_communes"]
             lines.append(
-                "| {variant} | {base} | {target} |".format(
-                    variant=variant,
+                "| {allocation} | {base} | {target} |".format(
+                    allocation=allocation,
                     base=_temporal_report_count(int(unmatched["base"]), threshold),
                     target=_temporal_report_count(
                         int(unmatched["target"]), threshold
@@ -2261,7 +2810,8 @@ def build_temporal_test_report(
             "",
             "Totals are for cells intersecting multiple communes whose combined "
             "Fichiers fonciers main-residence count is zero; those cells use "
-            "equal commune shares.",
+            "equal commune shares. Target totals cover the full temporal output, "
+            "including cells outside the comparison scope.",
             "",
             "| Stage | Cells | Commune rows | Households | Individuals |",
             "|---|---:|---:|---:|---:|",
@@ -2287,20 +2837,22 @@ def build_temporal_test_report(
             "## Natural-cell age-margin adjustment",
             "",
             "Adjustment is individuals divided by the summed pre-IPF age margin "
-            "for each natural cell; outliers are strictly below 0.5 or above 2.",
+            "for each natural cell across the entire temporal output scope, "
+            "including cells outside the pilot; outliers are strictly below 0.5 "
+            "or above 2.",
             "",
-            "| Variant | Median | p10 | p20 | p30 | p40 | p50 | p60 | p70 | "
+            "| Allocation | Median | p10 | p20 | p30 | p40 | p50 | p60 | p70 | "
             "p80 | p90 | Below 0.5 | Above 2 |",
             "|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
         ])
-        for variant, summary in summaries.items():
+        for allocation, summary in summaries.items():
             distribution = summary["age_margin_adjustment"]["cell_distribution"]
             deciles = distribution["deciles"]
             lines.append(
-                "| {variant} | {median:.4f} | {p10:.4f} | {p20:.4f} | "
+                "| {allocation} | {median:.4f} | {p10:.4f} | {p20:.4f} | "
                 "{p30:.4f} | {p40:.4f} | {p50:.4f} | {p60:.4f} | "
                 "{p70:.4f} | {p80:.4f} | {p90:.4f} | {below} | {above} |".format(
-                    variant=variant,
+                    allocation=allocation,
                     median=float(distribution["median"]),
                     **{name: float(value) for name, value in deciles.items()},
                     below=_temporal_report_count(
@@ -2337,9 +2889,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     report_parser.add_argument(
         "--pilot-config", type=Path, default=Path("config/pilot.yaml")
     )
+    report_parser.add_argument("--variant", choices=("a", "b"))
     parser.add_argument("--base", type=int)
     parser.add_argument("--target", type=int)
     parser.add_argument("--variant", choices=("a", "b"))
+    parser.add_argument(
+        "--allocation", choices=("commune", "natural"), default="natural"
+    )
     parser.add_argument("--config", type=Path, default=Path("config/origins.yaml"))
     args = parser.parse_args(argv)
     from landgrid.origins.job import logged_job
@@ -2356,6 +2912,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             config.report.count_suppression_threshold,
         ) as job:
             report_path = build_temporal_test_report(
+                variant=args.variant,
                 config_path=args.config,
                 pilot_config_path=args.pilot_config,
             )
@@ -2363,10 +2920,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         result = {"report": str(report_path)}
         print(json.dumps(result, indent=2))
         return 0
-    if args.base is None or args.target is None or args.variant is None:
-        parser.error("build mode requires --base, --target and --variant")
+    if args.base is None or args.target is None:
+        parser.error("build mode requires --base and --target")
     config = load_origins_config(args.config)
-    task = f"origins_temporal_{args.variant}"
+    variant = args.variant or (
+        "a" if config.growth_2023 == "census" else "b"
+    )
+    task = f"origins_temporal_{variant}_{args.allocation}"
     with logged_job(
         Path(config.jobs.log_directory),
         task,
@@ -2376,7 +2936,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         result = build_temporal_origins(
             base_year=args.base,
             target_year=args.target,
-            variant=args.variant,
+            variant=variant,
+            allocation=args.allocation,
             config_path=args.config,
         )
         job.outputs.extend((str(result["output"]), str(result["summary"])))

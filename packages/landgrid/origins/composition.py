@@ -552,6 +552,7 @@ def apply_models(
     checkpoint: Callable[[dict[str, dict[str, object]]], None] | None = None,
     cross_validate: bool = True,
     weight_relation: str | None = None,
+    training_origins: pa.Table | Path | None = None,
     prediction_ff_cells: pa.Table | Path | None = None,
 ) -> dict[str, dict[str, object]]:
     """Fit natural-cell models and apply them to 200 m cells (section 6.3)."""
@@ -565,6 +566,13 @@ def apply_models(
         if is_registered:
             registered.append(f"_model_{name}")
     natural_relation, ff_natural_relation, ff_cells_relation = sources
+    training_relation = "_composition_origins"
+    if training_origins is not None:
+        training_relation, is_registered = _relation(
+            connection, "_model_training_origins", training_origins
+        )
+        if is_registered:
+            registered.append("_model_training_origins")
     prediction_relation = ff_cells_relation
     if prediction_ff_cells is not None:
         prediction_relation, is_registered = _relation(
@@ -645,7 +653,7 @@ def apply_models(
             f"""
             SELECT {controls}, {features}
             FROM {natural_relation} n
-            JOIN (SELECT DISTINCT natural_cell_id FROM _composition_origins) scope
+            JOIN (SELECT DISTINCT natural_cell_id FROM {training_relation}) scope
               ON n.idcar_nat = scope.natural_cell_id
             LEFT JOIN {ff_natural_relation} f ON n.idcar_nat = f.natural_cell_id
             ORDER BY n.idcar_nat
@@ -681,7 +689,7 @@ def apply_models(
                 CREATE OR REPLACE TEMP TABLE _within_training AS
                 SELECT d.cell_id, d.natural_cell_id, i.idcar_nat AS reference_group,
                     {target_sql}, {features}
-                FROM _composition_origins d
+                FROM {training_relation} d
                 JOIN {reference_relation} i ON i.idcar_200m = {code}
                 LEFT JOIN {ff_cells_relation} f USING (cell_id)
                 WHERE i.i_est_200 = 0

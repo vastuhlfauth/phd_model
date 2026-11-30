@@ -150,6 +150,7 @@ class GridYearConfig:
 class OriginsConfig:
     filosofi_200m_archive: str
     filosofi_natural_archive: str
+    growth_2023: str
     vintages: dict[int, VintageConfig]
     census: dict[int, CensusVintageConfig]
     temporal_census_columns: dict[int, dict[str, str]]
@@ -277,6 +278,9 @@ def load_origins_config(path: str | Path = "config/origins.yaml") -> OriginsConf
     if int(downscale["output_year"]) not in grid_years:
         raise ValueError("default grid year has no pairing")
     temporal = raw["filosofi"]["temporal_2019"]
+    growth_2023 = str(raw.get("growth_2023", "census"))
+    if growth_2023 not in {"census", "fichiers_fonciers"}:
+        raise ValueError("growth_2023 must be census or fichiers_fonciers")
     temporal_census_columns = {
         int(year): {str(measure): str(column) for measure, column in values.items()}
         for year, values in raw["filosofi"]["temporal_census_columns"].items()
@@ -309,6 +313,7 @@ def load_origins_config(path: str | Path = "config/origins.yaml") -> OriginsConf
     return OriginsConfig(
         filosofi_200m_archive=raw["filosofi"]["200m_archive"],
         filosofi_natural_archive=raw["filosofi"]["natural_archive"],
+        growth_2023=growth_2023,
         vintages=vintages,
         census=census,
         temporal_census_columns=temporal_census_columns,

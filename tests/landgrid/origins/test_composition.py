@@ -411,6 +411,99 @@ def test_fit_and_apply_composition_models_individuals_before_ages() -> None:
     }
 
 
+def test_within_models_train_on_base_grid_and_predict_on_target_grid() -> None:
+    from landgrid.origins.composition import (
+        AGE_VARIABLES,
+        COVARIATES,
+        REGRESSION_VARIABLES,
+        apply_models,
+    )
+    from landgrid.origins.fichiers_fonciers import load_origins_config
+
+    natural, ff_natural, base, base_ff, reference = [], [], [], [], []
+    for zone_index in range(2):
+        zone = f"base-{zone_index}"
+        controls = {
+            "ind": 20.0, "men": 20.0, "men_1ind": 6.0,
+            "men_5ind": 2.0, "men_fmp": 2.0, "men_pauv": 2.0,
+            "ind_snv": 2000.0,
+            **dict.fromkeys(AGE_VARIABLES, 20.0 / len(AGE_VARIABLES)),
+        }
+        natural.append({"idcar_nat": zone, **controls})
+        ff_natural.append({
+            "natural_cell_id": zone, **dict.fromkeys(COVARIATES, 1.0),
+        })
+        for cell_index in range(2):
+            cell_id = zone_index * 100000 + cell_index
+            features = dict.fromkeys(COVARIATES, 1.0)
+            features["owner_share"] = float(cell_index)
+            base.append({
+                "cell_id": cell_id, "natural_cell_id": zone,
+                "natural_cell_size_m": 400,
+                **{name: value / 2 for name, value in controls.items()},
+            })
+            base_ff.append({"cell_id": cell_id, **features})
+            reference.append({
+                "idcar_200m": (
+                    f"CRS3035RES200mN{zone_index * 200}E{cell_index * 200}"
+                ),
+                "idcar_nat": zone,
+                "i_est_200": 0,
+                "men": 10.0,
+                "ind": 10.0,
+                "men_1ind": 2.0 if cell_index == 0 else 4.0,
+            })
+
+    target = [
+        {**base[0], "natural_cell_id": "target-zone"},
+        {**base[1], "natural_cell_id": "target-zone"},
+    ]
+    target_ff = [
+        {**base_ff[0], "owner_share": 1.0},
+        {**base_ff[1], "owner_share": 0.0},
+    ]
+    methods = dict.fromkeys(REGRESSION_VARIABLES, "proportional")
+    methods["men_1ind"] = "within"
+    with duckdb.connect() as connection:
+        connection.register("target", pa.Table.from_pylist(target))
+        connection.execute(
+            "CREATE TEMP TABLE _composition_origins AS SELECT * FROM target"
+        )
+        reports = apply_models(
+            connection,
+            pa.Table.from_pylist(natural),
+            pa.Table.from_pylist(ff_natural),
+            pa.Table.from_pylist(base_ff),
+            load_origins_config().downscale,
+            methods=methods,
+            reference_200m=pa.Table.from_pylist(reference),
+            training_origins=pa.Table.from_pylist(base),
+            prediction_ff_cells=pa.Table.from_pylist(target_ff),
+            cross_validate=False,
+        )
+        result = connection.execute(
+            "SELECT men_1ind FROM _composition_origins ORDER BY cell_id"
+        ).fetchall()
+        with pytest.raises(ValueError, match="duplicate or mismatched INSEE"):
+            apply_models(
+                connection,
+                pa.Table.from_pylist(natural),
+                pa.Table.from_pylist(ff_natural),
+                pa.Table.from_pylist(base_ff),
+                load_origins_config().downscale,
+                methods=methods,
+                reference_200m=pa.Table.from_pylist([*reference, reference[0]]),
+                training_origins=pa.Table.from_pylist(base),
+                prediction_ff_cells=pa.Table.from_pylist(target_ff),
+                cross_validate=False,
+            )
+    assert reports["men_1ind"]["training_cell_count"] == 4
+    assert reports["men_1ind"]["training_group_count"] == 2
+    assert result[0][0] == pytest.approx(4.0)
+    assert result[1][0] == pytest.approx(2.0)
+    assert sum(row[0] for row in result) == pytest.approx(6.0)
+
+
 def test_ipf_balances_both_margins_and_reports_infeasible_cells() -> None:
     from landgrid.origins.composition import balance_age_groups
 

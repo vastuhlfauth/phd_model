@@ -1,5 +1,14 @@
 ## Decisions taken while coding
 
+- 2026-11-30, step 3: default temporal allocation grows each base natural-cell
+  control by growth factors averaged across its growth units using base-vintage
+  FF main residences, then reuses direct-build weights and models to split it.
+  Keep the previous commune allocation selectable. Set `growth_2023: census`
+  as the configured default (variant a); retain variant b.
+- 2026-11-30, step 3: align sparse temporal report products to the direct
+  pilot grid. Treat a missing prediction as zero only when no target FF cell
+  exists; disclose excluded outside-pilot values without rescaling. Report
+  full-build age-adjustment and target equal-split diagnostics as such.
 - 2026-11-30, step 3: compare temporal variants a/b and the direct 2021
   composition grid on the shared pilot cell scope; reuse section-6.5
   non-imputed 200 m metrics. Count missing census commune codes only within

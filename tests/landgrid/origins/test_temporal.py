@@ -1,11 +1,15 @@
+import csv
 import json
 import zipfile
-from io import BytesIO
+from dataclasses import replace
+from io import BytesIO, StringIO
+from pathlib import Path
 
 import duckdb
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
+import yaml
 
 
 def test_projects_census_growth_over_a_shorter_interval() -> None:
@@ -170,6 +174,88 @@ def test_commune_allocation_rejects_positive_totals_without_target_weights() -> 
                 variables=("ind",),
                 age_variables=(),
             )
+
+
+def test_commune_allocation_identifies_invalid_weight_columns() -> None:
+    from landgrid.origins.temporal import allocate_commune_controls
+
+    with duckdb.connect() as connection:
+        connection.register(
+            "base", pa.Table.from_pylist([{"commune_code": "a", "ind": 1.0}])
+        )
+        connection.register(
+            "growth", pa.Table.from_pylist([{"commune_code": "a", "ind": 1.0}])
+        )
+        connection.register(
+            "weights",
+            pa.Table.from_pylist([{
+                "cell_id": 1, "commune_code": "a", "ind": "not-a-number",
+            }]),
+        )
+        with pytest.raises(ValueError, match=r"weights.*1 rows; columns: ind: 1"):
+            allocate_commune_controls(
+                connection,
+                base_relation="base",
+                growth_relation="growth",
+                weights_relation="weights",
+                variables=("ind",),
+                age_variables=(),
+            )
+
+
+def test_200m_natural_cell_control_uses_residence_weighted_growth() -> None:
+    from landgrid.origins.temporal import allocate_natural_controls
+
+    natural_cell_id = "CRS3035RES200mN0E0"
+    with duckdb.connect() as connection:
+        connection.register(
+            "base",
+            pa.Table.from_pylist([{
+                "cell_id": 1, "natural_cell_id": natural_cell_id,
+                "ind": 40.0, "men": 20.0,
+            }]),
+        )
+        connection.register(
+            "base_communes",
+            pa.Table.from_pylist([
+                {
+                    "cell_id": 1, "growth_unit": "a",
+                    "main_residences": 3.0,
+                },
+                {
+                    "cell_id": 1, "growth_unit": "b",
+                    "main_residences": 1.0,
+                },
+            ]),
+        )
+        connection.register(
+            "growth",
+            pa.Table.from_pylist([
+                {"commune_code": "a", "ind": 1.2, "men": 1.5},
+                {"commune_code": "b", "ind": 2.4, "men": 0.5},
+            ]),
+        )
+        report = allocate_natural_controls(
+            connection,
+            base_relation="base",
+            base_cell_communes_relation="base_communes",
+            growth_relation="growth",
+            variables=("ind", "men"),
+        )
+        target = connection.execute(
+            "SELECT * FROM _temporal_natural_controls"
+        ).to_arrow_table().to_pylist()
+
+    assert target == [{
+        "natural_cell_id": natural_cell_id,
+        "natural_cell_size_m": 200,
+        "ind": 60.0,
+        "men": 25.0,
+    }]
+    assert report == {
+        "natural_cells": 1,
+        "equal_growth_weight_cells": 0,
+    }
 
 
 def test_derives_approved_census_age_bands() -> None:
@@ -550,6 +636,166 @@ def test_writes_temporal_origins_for_two_communes(tmp_path) -> None:
     assert cell_distribution["above_2"] == 0
 
 
+@pytest.mark.parametrize("variant", ["a", "b"])
+@pytest.mark.parametrize("allocation", ["commune", "natural"])
+def test_temporal_command_with_out_of_scope_ff_cells(
+    tmp_path, variant, allocation
+) -> None:
+    from landgrid.origins.composition import AGE_VARIABLES, COVARIATES, DIRECT_WEIGHTS
+    from landgrid.origins.temporal import main
+
+    output = tmp_path / "interim"
+    output.mkdir()
+    natural, ff_natural, base, base_ff = [], [], [], []
+    target_ff, communes, target_communes, reference = [], [], [], []
+    for zone_index in range(2):
+        zone = f"CRS3035RES400mN{zone_index * 400}E0"
+        controls = {
+            "ind": 20.0, "men": 20.0, "men_1ind": 6.0,
+            "men_5ind": 2.0, "men_fmp": 2.0, "men_pauv": 2.0,
+            "ind_snv": 2000.0, **dict.fromkeys(DIRECT_WEIGHTS, 2.0),
+            **dict.fromkeys(AGE_VARIABLES, 20.0 / len(AGE_VARIABLES)),
+        }
+        natural.append({"idcar_nat": zone, **controls})
+        ff_natural.append({
+            "natural_cell_id": zone, **dict.fromkeys(COVARIATES, 1.0),
+        })
+        for cell_index in range(2):
+            cell_id = zone_index * 200000 + cell_index
+            features = dict.fromkeys(COVARIATES, 1.0)
+            features["owner_share"] = float(cell_index)
+            base.append({
+                "cell_id": cell_id, "natural_cell_id": zone,
+                "natural_cell_size_m": 400,
+                **{name: value / 2 for name, value in controls.items()},
+            })
+            ff_cell = {
+                "cell_id": cell_id, "natural_cell_id": zone,
+                "main_residences": 10.0, "dwellings": 10.0, **features,
+                **dict.fromkeys(DIRECT_WEIGHTS.values(), 1.0),
+            }
+            base_ff.append(ff_cell)
+            target_ff.append({
+                **ff_cell,
+                "natural_cell_id": (
+                    "" if zone_index == 1 and cell_index == 1 else zone
+                ),
+                "main_residences": 15.0 if zone_index == 0 else 10.0,
+                "social_housing_main_residences": 0.0 if zone_index == 0 else 1.0,
+            })
+            code = f"0100{zone_index + 1}"
+            communes.append({
+                "cell_id": cell_id, "idcom": code, "growth_unit": code,
+                "main_residences": 10.0,
+            })
+            target_communes.append({
+                **communes[-1],
+                "main_residences": 15.0 if zone_index == 0 else 10.0,
+            })
+            reference.append({
+                "idcar_200m": (
+                    f"CRS3035RES200mN{zone_index * 400}E{cell_index * 200}"
+                ),
+                "idcar_nat": zone, "i_est_200": 0, "men": 10.0, "ind": 10.0,
+                "men_1ind": 2.0 if cell_index == 0 else 4.0,
+            })
+    for filename, rows in (
+        ("origins_2019_200m_composition.parquet", base),
+        ("ff_cells_2021.parquet", base_ff),
+        ("ff_cells_2022.parquet", target_ff),
+        ("ff_natural_2021.parquet", ff_natural),
+        ("ff_cell_communes_2021.parquet", communes),
+        ("ff_cell_communes_2022.parquet", target_communes),
+    ):
+        pq.write_table(pa.Table.from_pylist(rows), output / filename)
+    for vintage, year in ((2021, 2019), (2022, 2021)):
+        (output / f"ff_cells_{vintage}.json").write_text(json.dumps({
+            "grid_year": year, "signature": f"ff-{vintage}",
+            "second_home_source": "hybrid_2024",
+        }), encoding="utf-8")
+    (output / "origins_2019_composition.json").write_text(json.dumps({
+        "ff_signature": "ff-2021", "completed": True,
+    }), encoding="utf-8")
+    (output / "composition_method_choice_2021.json").write_text(json.dumps({
+        "year": 2021, "chosen_methods": {"men_1ind": "within"},
+    }), encoding="utf-8")
+
+    def csv_text(rows: list[dict], delimiter: str = ",") -> str:
+        buffer = StringIO(newline="")
+        writer = csv.DictWriter(buffer, fieldnames=list(rows[0]), delimiter=delimiter)
+        writer.writeheader()
+        writer.writerows(rows)
+        return buffer.getvalue()
+
+    (tmp_path / "carreaux_nivNaturel_met.csv").write_text(
+        csv_text(natural), encoding="utf-8", newline=""
+    )
+    (tmp_path / "carreaux_200m_met.csv").write_text(
+        csv_text(reference), encoding="utf-8", newline=""
+    )
+    raw = yaml.safe_load(
+        (Path("config") / "origins.yaml").read_text(encoding="utf-8")
+    )
+    columns = raw["filosofi"]["temporal_census_columns"]
+    census = []
+    for zone_index in range(2):
+        row = {"CODGEO": f"0100{zone_index + 1}"}
+        for measures in columns.values():
+            row.update({column: 100 for column in measures.values()})
+            row[measures["under_15"]] = 300
+        if zone_index == 0:
+            row[columns[2021]["individuals"]] = 133.1
+            row[columns[2021]["households"]] = 172.8
+        census.append(row)
+    census_zip = tmp_path / "census.zip"
+    with zipfile.ZipFile(census_zip, "w") as archive:
+        archive.writestr("dossier_complet.csv", csv_text(census, ";"))
+    raw["report"]["interim_directory"] = str(output)
+    raw["report"]["output_directory"] = str(output)
+    raw["jobs"]["log_directory"] = str(tmp_path / "logs")
+    raw["filosofi"]["temporal_2019"]["natural_destination"] = str(tmp_path)
+    raw["filosofi"]["temporal_2019"]["200m_destination"] = str(tmp_path)
+    raw["census"][2021]["path"] = str(census_zip)
+    raw["downscale"]["default_method"] = "proportional"
+    config = tmp_path / "config.yaml"
+    config.write_text(yaml.safe_dump(raw), encoding="utf-8")
+
+    assert main([
+        "--base", "2019", "--target", "2021", "--variant", variant,
+        "--allocation", allocation,
+        "--config", str(config),
+    ]) == 0
+    product = output / (
+        f"origins_2021_from_2019_{variant}_{allocation}_200m.parquet"
+    )
+    rows = pq.read_table(product).to_pylist()
+    expected_cells = (
+        {0, 1, 100000, 100001, 200000, 200001, 300000, 300001}
+        if allocation == "natural" else {0, 1, 200000}
+    )
+    assert {row["cell_id"] for row in rows} == expected_cells
+    expected_ind = 42.0 if variant == "a" else 50.0
+    expected_men = 44.0 if variant == "a" else 50.0
+    assert sum(row["ind"] for row in rows) == pytest.approx(expected_ind)
+    assert sum(row["men"] for row in rows) == pytest.approx(expected_men)
+    assert sum(row["ind"] for row in rows if row["cell_id"] < 200000) == (
+        pytest.approx(expected_ind - 20)
+    )
+    assert sum(row["men"] for row in rows if row["cell_id"] < 200000) == (
+        pytest.approx(expected_men - 20)
+    )
+    for row in rows:
+        assert sum(row[name] for name in AGE_VARIABLES) == pytest.approx(row["ind"])
+    summary = json.loads(product.with_suffix(".json").read_text(encoding="utf-8"))
+    assert summary["totals"]["ind"] == pytest.approx(expected_ind)
+    assert summary["allocation"] == allocation
+    if allocation == "commune":
+        assert summary["fallbacks"]["target_ff_cells_outside_scope"] == 1
+        assert summary["fallbacks"]["zero_weight_units_log_soc"] == 1
+    else:
+        assert summary["fallbacks"]["natural_cells"] == 2
+
+
 def test_temporal_report_aggregates_natural_and_equal_split_cells(tmp_path) -> None:
     from landgrid.origins.temporal import (
         _temporal_equal_split_summary,
@@ -628,3 +874,219 @@ def test_temporal_report_aggregates_natural_and_equal_split_cells(tmp_path) -> N
         "unmatched_pilot_communes": 1,
         "outside_pilot_communes": 2,
     }
+
+
+def test_report_aligns_sparse_predictions_to_pilot_scope(tmp_path) -> None:
+    from landgrid.origins.temporal import _scope_temporal_report_product
+
+    def write(name, rows):
+        path = tmp_path / name
+        pq.write_table(pa.Table.from_pylist(rows), path)
+        return path
+
+    base_rows = [
+        {"cell_id": 1, "natural_cell_id": "pilot", "natural_cell_size_m": 400,
+         "ind": 8.0, "men": 4.0, "age": 3.0},
+        {"cell_id": 2, "natural_cell_id": "pilot", "natural_cell_size_m": 400,
+         "ind": 2.0, "men": 1.0, "age": 1.0},
+    ]
+    base = write("direct.parquet", base_rows)
+    temporal = write("temporal.parquet", [
+        {**base_rows[0], "ind": 7.0},
+        {**base_rows[0], "cell_id": 3, "natural_cell_id": "outside",
+         "ind": 2.0, "men": 1.0},
+    ])
+    ff = write("ff.parquet", [{"cell_id": 1}, {"cell_id": 3}])
+    output = tmp_path / "scoped.parquet"
+    with duckdb.connect() as connection:
+        coverage = _scope_temporal_report_product(
+            connection, base, temporal, ff, output
+        )
+    rows = pq.read_table(output).to_pylist()
+    assert sorted((row["cell_id"], row["ind"]) for row in rows) == [
+        (1, 7.0), (2, 0.0),
+    ]
+    assert next(row for row in rows if row["cell_id"] == 2)["age"] == 0.0
+    assert coverage == {
+        "zero_filled_cells": 1,
+        "outside_cells": 1,
+        "outside_natural_cells": 1,
+        "outside_individuals": 2.0,
+        "outside_households": 1.0,
+    }
+
+
+def test_report_rejects_missing_prediction_when_ff_cell_exists(tmp_path) -> None:
+    from landgrid.origins.temporal import _scope_temporal_report_product
+
+    base = tmp_path / "direct.parquet"
+    temporal = tmp_path / "temporal.parquet"
+    ff = tmp_path / "ff.parquet"
+    rows = [
+        {"cell_id": 1, "natural_cell_id": "pilot", "natural_cell_size_m": 400,
+         "ind": 1.0, "men": 1.0},
+        {"cell_id": 2, "natural_cell_id": "pilot", "natural_cell_size_m": 400,
+         "ind": 1.0, "men": 1.0},
+    ]
+    pq.write_table(pa.Table.from_pylist(rows), base)
+    pq.write_table(pa.Table.from_pylist(rows[:1]), temporal)
+    pq.write_table(pa.Table.from_pylist([{"cell_id": 1}, {"cell_id": 2}]), ff)
+    with duckdb.connect() as connection:
+        with pytest.raises(ValueError, match="missing.*FF"):
+            _scope_temporal_report_product(
+                connection, base, temporal, ff, tmp_path / "scoped.parquet"
+            )
+
+
+def test_report_rejects_conflicting_natural_cell_assignments(tmp_path) -> None:
+    from landgrid.origins.temporal import _scope_temporal_report_product
+
+    row = {
+        "cell_id": 1, "natural_cell_id": "pilot", "natural_cell_size_m": 400,
+        "ind": 1.0, "men": 1.0,
+    }
+    direct, temporal, ff = (tmp_path / name for name in (
+        "direct.parquet", "temporal.parquet", "ff.parquet"
+    ))
+    pq.write_table(pa.Table.from_pylist([row]), direct)
+    pq.write_table(
+        pa.Table.from_pylist([{**row, "natural_cell_id": "other"}]), temporal
+    )
+    pq.write_table(pa.Table.from_pylist([{"cell_id": 1}]), ff)
+    with duckdb.connect() as connection:
+        with pytest.raises(ValueError, match="natural-cell assignments differ"):
+            _scope_temporal_report_product(
+                connection, direct, temporal, ff, tmp_path / "scoped.parquet"
+            )
+
+
+def test_report_command_compares_sparse_variants_on_pilot(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import landgrid.origins.report as report
+    import landgrid.origins.temporal as temporal
+    from landgrid.origins.fichiers_fonciers import load_origins_config
+
+    output = tmp_path / "interim"
+    output.mkdir()
+    natural_id = "CRS3035RES1000mN2400000E4000000"
+    outside_id = "CRS3035RES1000mN2400000E4001000"
+    first_cell = (2400000 // 200) * 100000 + (4000000 // 200)
+    values = {
+        "ind": 10.0, "men": 5.0, "ind_0_3": 1.0, "ind_4_5": 1.0,
+        "ind_6_10": 1.0, "ind_11_17": 1.0, "ind_65_79": 1.0, "ind_80p": 1.0,
+    }
+    direct = [
+        {"cell_id": first_cell + i, "natural_cell_id": natural_id,
+         "natural_cell_size_m": 1000, **values}
+        for i in range(2)
+    ]
+    variant = [
+        direct[0],
+        {**direct[0], "cell_id": first_cell + 5, "natural_cell_id": outside_id},
+    ]
+    ff = [
+        {"cell_id": row["cell_id"], "main_residences": 1.0}
+        for row in variant
+    ]
+    communes = [
+        {"cell_id": row["cell_id"], "idcom": "33001",
+         "main_residences": 1.0}
+        for row in variant
+    ]
+    for name, rows in (
+        ("origins_2021_200m_composition.parquet", direct),
+        ("origins_2019_200m_composition.parquet", direct),
+        ("ff_cells_2022.parquet", ff),
+        ("ff_cell_communes_2021.parquet", communes),
+        ("ff_cell_communes_2022.parquet", communes),
+    ):
+        pq.write_table(pa.Table.from_pylist(rows), output / name)
+    distribution = {
+        "median": 1.0, "deciles": {f"p{i}": 1.0 for i in range(10, 100, 10)},
+        "below_0_5": 0, "above_2": 0,
+    }
+    for allocation in ("commune", "natural"):
+        pq.write_table(
+            pa.Table.from_pylist(variant),
+            output / f"origins_2021_from_2019_a_{allocation}_200m.parquet",
+        )
+        (output / f"origins_2021_from_2019_a_{allocation}_200m.json").write_text(
+            json.dumps({
+                "age_margin_adjustment": {"cell_distribution": distribution},
+                "unmatched_communes": {"base": 0, "target": 0},
+            }),
+            encoding="utf-8",
+        )
+
+    def csv_text(rows):
+        stream = StringIO(newline="")
+        writer = csv.DictWriter(stream, fieldnames=rows[0].keys())
+        writer.writeheader()
+        writer.writerows(rows)
+        return stream.getvalue()
+
+    reference = [
+        {
+            "idcar_200m": f"CRS3035RES200mN2400000E{4000000 + 200 * i}",
+            "idcar_1km": natural_id, "idcar_nat": natural_id,
+            "lcog_geo": "33001", "i_est_200": 0, **values,
+        }
+        for i in range(2)
+    ]
+    natural = [{"idcar_nat": natural_id, "tmaille": 1000, **{
+        name: value * 2 for name, value in values.items()
+    }}]
+    reference_zip = tmp_path / "reference.zip"
+    natural_zip = tmp_path / "natural.zip"
+    census_zip = tmp_path / "census.zip"
+    for archive, member, content in (
+        (reference_zip, "carreaux_200m_met.csv", csv_text(reference)),
+        (natural_zip, "carreaux_nivNaturel_met.csv", csv_text(natural)),
+        (census_zip, "dossier_complet.csv", "CODGEO;P21_PMEN\n33001;20\n"),
+    ):
+        with zipfile.ZipFile(archive, "w") as zipped:
+            zipped.writestr(member, content)
+    eurostat = tmp_path / "eurostat.parquet"
+    pq.write_table(pa.Table.from_pylist([
+        {"GRD_ID": natural_id, "T": 20.0, "LAND_SURFACE": 1.0},
+    ]), eurostat)
+    pilot = tmp_path / "pilot.yaml"
+    pilot.write_text('department: "33"\n', encoding="utf-8")
+    config = load_origins_config()
+    config = replace(
+        config,
+        filosofi_200m_archive=str(reference_zip),
+        filosofi_natural_archive=str(natural_zip),
+        census={**config.census, 2021: replace(
+            config.census[2021], path=str(census_zip)
+        )},
+        report=replace(
+            config.report, output_directory=str(output),
+            count_suppression_threshold=0,
+        ),
+        validation=replace(config.validation, eurostat_grid=str(eurostat)),
+    )
+    monkeypatch.setattr(temporal, "load_origins_config", lambda *args: config)
+
+    def load_boundary(connection, *_args):
+        connection.execute("LOAD spatial")
+        connection.execute(
+            "CREATE TEMP TABLE department_boundary AS SELECT "
+            "ST_GeomFromText('POLYGON ((4000000 2400000,4001000 2400000,"
+            "4001000 2401000,4000000 2401000,4000000 2400000))') AS geom"
+        )
+
+    monkeypatch.setattr(report, "_load_department_boundary", load_boundary)
+    path = temporal.build_temporal_test_report(pilot_config_path=pilot)
+    content = path.read_text(encoding="utf-8")
+    assert "| commune | 1 | 1 | 1 | 10.0 | 5.0 |" in content
+    assert "| natural | 1 | 1 | 1 | 10.0 | 5.0 |" in content
+    assert (
+        "| Variant a / natural | 1000 | individuals | 1 | 1 | 10.0 | 20.0 |"
+        in content
+    )
+    assert (
+        "| Variant a / commune | individuals | 1000 | <300 | 2 | 2 | 5.000 |"
+        in content
+    )

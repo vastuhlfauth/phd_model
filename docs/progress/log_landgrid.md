@@ -1,5 +1,32 @@
 # Landgrid origins
 
+## 2026-11-30 — Step 3 natural-cell temporal allocation
+
+- Add a natural-level allocation using base natural-cell totals and growth
+  factors weighted by base-vintage Fichiers fonciers main residences.
+- Reuse the direct builder's natural downscaling, direct weights, and
+  base-coefficient model functions; retain commune allocation as an option.
+- Census growth is the configured default (`growth_2023: census`, variant a);
+  variant b remains available. The temporal report compares both allocations
+  with direct 2021.
+- A synthetic 200 m natural-cell control verifies exact base-total × weighted
+  growth; focused temporal tests passed before the final test parametrization.
+  Ruff findings were corrected, but final validation was not rerun.
+- Real variant-a builds and the report were not run.
+
+## 2026-11-30 — Step 3 temporal report scope fix
+
+- Both real temporal variants completed; the report rejected their sparse
+  2022 FF cell scopes against the direct 2021 pilot grid.
+- Compare on direct pilot cells, filling absent predictions only when the cell
+  is absent from target FF; reject assignment conflicts and missing FF-cell
+  predictions. Excluded outside-pilot cells and totals are reported.
+- Age-adjustment and target equal-split diagnostics retain the full temporal
+  scope and are labelled accordingly. Original allocation unmatched counts
+  are growth-unit counts, separate from pilot commune matching.
+- Synthetic end-to-end report and scope regressions pass; the real report
+  remains to be rerun and reviewed.
+
 ## 2026-11-30 — Step 3 temporal test report
 
 - Added `python -m landgrid.origins.temporal report` to compare temporal
@@ -11,6 +38,28 @@
   and counts below 0.5 and above 2 so the report uses pre-IPF values.
 - Temporal module tests and Ruff pass; the real report was not run. Existing
   variants must be rebuilt to add the adjustment distribution.
+
+## 2026-11-30 — Step 3 temporal allocation-scope fix
+
+- Both real variants progressed past model training but failed on invalid
+  temporal weights. A synthetic full-command fixture reproduces the error
+  when FF cells lie outside the target natural-cell scope.
+- Restrict allocation weights to target cells; count excluded FF cells in the
+  summary. Preserve the target scope when allocation creates cell totals.
+- Use unit-wide main-residence fallback weights and identify invalid columns.
+- Full synthetic commands for both growth variants, including model fitting,
+  age IPF and zero-direct-weight fallback, pass. Affected modules: 44 passed;
+  Ruff passed. Real-data completion remains unverified.
+
+## 2026-11-30 — Step 3 temporal training-cell fix
+
+- Both temporal variants failed during the 2019 within-cell training check.
+- Train on the 2019 composition grid and 2021 FF covariates, independently
+  of the 2022 prediction grid and its natural-cell assignments.
+- Synthetic regression verifies different natural-cell assignments, training
+  cells absent from the target, target covariates and duplicate rejection.
+- Composition and temporal module tests: 41 passed; Ruff passed.
+- The real temporal builds were not rerun; their completion remains unverified.
 
 ## 2026-11-30 — Step 3 temporal 2019–2021 comparison
 
