@@ -1,5 +1,18 @@
 # Landgrid origins
 
+## 2026-11-30 — Step 3 small-count temporal growth
+
+- For both variant-a periods, require configured minimum counts of 50 in both
+  census years after deriving age bands; otherwise use the same measure's
+  département growth, then individual growth if unavailable.
+- Département totals use all available census communes, not pilot units;
+  report affected units and their 2021 main-residence population by variable.
+- Weight the 2023 census-growth check by each unit's 2022 FF main-residence
+  share in the run cells. Missing shares and census populations are disclosed.
+- Synthetic temporal and FF tests: 73 passed; Ruff passed. No real-data runs.
+- The section 6.3 exception is approved pending the user's spec update; rebuild
+  both composition grids, temporal products and the variant-a report.
+
 ## 2026-11-30 — Step 3 scoped temporal growth diagnostics
 
 - Use the main-residence population selector `LOG_T4` /

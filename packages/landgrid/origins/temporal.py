@@ -413,10 +413,12 @@ def build_unit_growth_factors(
     denominator_by_variable: Mapping[str, str],
     observed_years: float,
     projected_years: float,
+    min_growth_count: float,
     fallback_relation: str | None = None,
     fallback_missing_to_individual: bool = False,
+    population_2021_relation: str | None = None,
 ) -> dict[str, object]:
-    """Aggregate census measures to stable units before computing growth."""
+    """Compute unit and department census growth, with 2021 population (6.3)."""
     variables = tuple(variables)
     if (
         not variables
@@ -427,6 +429,8 @@ def build_unit_growth_factors(
         or projected_years <= 0
         or not math.isfinite(observed_years)
         or not math.isfinite(projected_years)
+        or not math.isfinite(min_growth_count)
+        or min_growth_count <= 0
     ):
         raise ValueError("invalid unit growth inputs")
     measures = {
@@ -527,9 +531,70 @@ def build_unit_growth_factors(
         GROUP BY m.unit_id
         """
     )
+    # Census communes, not the pilot unit mapping, define department totals.
+    def department(alias: str) -> str:
+        code = f"trim(CAST({alias}.commune_code AS VARCHAR))"
+        return (
+            f"CASE WHEN left({code}, 2) IN ('97', '98') "
+            f"THEN left({code}, 3) ELSE left({code}, 2) END"
+        )
+
+    for relation, alias, prefix in (
+        (quoted_source, "s", "source_"),
+        (quoted_target, "t", "target_"),
+    ):
+        fields = ", ".join(
+            aggregate_measure(alias, name, prefix) for name in sorted(measures)
+        )
+        connection.execute(
+            f"""
+            CREATE OR REPLACE TEMP TABLE _temporal_{prefix}departments AS
+            SELECT {department(alias)} AS department, {fields}
+            FROM {relation} {alias}
+            GROUP BY department
+            """
+        )
+    connection.execute(
+        f"""
+        CREATE OR REPLACE TEMP TABLE _temporal_unit_departments AS
+        WITH target AS (
+            SELECT m.unit_id, min({department("t")}) AS department,
+                count(DISTINCT {department("t")}) AS department_count
+            FROM {quoted_target} t JOIN {quoted_mapping} m USING (commune_code)
+            GROUP BY m.unit_id
+        ), source AS (
+            SELECT m.unit_id, min({department("s")}) AS department,
+                count(DISTINCT {department("s")}) AS department_count
+            FROM {quoted_source} s JOIN {quoted_mapping} m USING (commune_code)
+            GROUP BY m.unit_id
+        )
+        SELECT unit_id, coalesce(t.department, s.department) AS department,
+            coalesce(t.department_count, s.department_count) AS department_count
+        FROM target t FULL OUTER JOIN source s USING (unit_id)
+        """
+    )
+    if connection.execute(
+        "SELECT count(*) FROM _temporal_unit_departments WHERE department_count > 1"
+    ).fetchone()[0]:
+        raise ValueError("stable growth unit spans multiple census departments")
+    population_relation = _quoted_identifier(
+        population_2021_relation or source_relation
+    )
+    connection.execute(
+        f"""
+        CREATE OR REPLACE TEMP TABLE _temporal_population_2021 AS
+        SELECT m.unit_id, {aggregate_measure("p", "individuals", "population_2021_")}
+        FROM {population_relation} p JOIN {quoted_mapping} m USING (commune_code)
+        GROUP BY m.unit_id
+        """
+    )
     joined_fields = ",\n".join(
         f"s.{_quoted_identifier('source_' + name)}, "
-        f"t.{_quoted_identifier('target_' + name)}"
+        f"t.{_quoted_identifier('target_' + name)}, "
+        f"ds.{_quoted_identifier('source_' + name)} AS "
+        f"{_quoted_identifier('department_source_' + name)}, "
+        f"dt.{_quoted_identifier('target_' + name)} AS "
+        f"{_quoted_identifier('department_target_' + name)}"
         for name in sorted(measures)
     )
     fallback_join = (
@@ -544,36 +609,53 @@ def build_unit_growth_factors(
         f"""
         CREATE OR REPLACE TEMP TABLE _temporal_growth_inputs AS
         SELECT coalesce(s.unit_id, t.unit_id) AS unit_id, {joined_fields},
-            {fallback_field} AS fallback_individual_growth
+            {fallback_field} AS fallback_individual_growth,
+            p.population_2021_individuals AS population_2021
         FROM _temporal_source_units s
         FULL OUTER JOIN _temporal_target_units t USING (unit_id)
+        LEFT JOIN _temporal_unit_departments u USING (unit_id)
+        LEFT JOIN _temporal_source_departments ds USING (department)
+        LEFT JOIN _temporal_target_departments dt USING (department)
+        LEFT JOIN _temporal_population_2021 p USING (unit_id)
         {fallback_join}
         """
     )
 
     exponent = projected_years / observed_years
 
-    def raw_factor(measure: str) -> str:
-        start = _quoted_identifier("source_" + measure)
-        end = _quoted_identifier("target_" + measure)
+    def raw_factor(measure: str, *, department_level: bool = False) -> str:
+        prefix = "department_" if department_level else ""
+        start = _quoted_identifier(prefix + "source_" + measure)
+        end = _quoted_identifier(prefix + "target_" + measure)
+        threshold = (
+            "" if department_level else
+            f" AND {start} >= {min_growth_count!r} AND {end} >= {min_growth_count!r}"
+        )
         return (
             f"CASE WHEN isfinite({start}) AND isfinite({end}) "
-            f"AND {start} > 0 AND {end} >= 0 "
+            f"AND {start} > 0 AND {end} >= 0{threshold} "
             f"THEN pow({end} / {start}, {exponent!r}) END"
         )
 
     individual_raw = raw_factor("individuals")
+    individual_department = raw_factor("individuals", department_level=True)
     individual_factor = (
         "coalesce("
-        + individual_raw
+        + individual_raw + ", " + individual_department
         + ", CASE WHEN isfinite(fallback_individual_growth) "
         "AND fallback_individual_growth >= 0 "
         "THEN fallback_individual_growth END)"
-        if quoted_fallback is not None else individual_raw
+        if quoted_fallback is not None
+        else f"coalesce({individual_raw}, {individual_department})"
     )
     household_raw = (
         raw_factor("households") if "households" in measures else "NULL::DOUBLE"
     )
+    household_department = (
+        raw_factor("households", department_level=True)
+        if "households" in measures else "NULL::DOUBLE"
+    )
+    household_raw = f"coalesce({household_raw}, {household_department})"
     household_factor = (
         f"coalesce({household_raw}, {individual_factor})"
         if fallback_missing_to_individual else household_raw
@@ -589,7 +671,10 @@ def build_unit_growth_factors(
             return individual_factor
         if measure == "households":
             return household_factor
-        factor = raw_factor(measure)
+        factor = (
+            f"coalesce({raw_factor(measure)}, "
+            f"{raw_factor(measure, department_level=True)})"
+        )
         if measure in age_measures or fallback_missing_to_individual:
             return f"coalesce({factor}, {individual_factor})"
         return factor
@@ -648,12 +733,31 @@ def build_unit_growth_factors(
                 f"""
                 SELECT count(*) FROM _temporal_growth_inputs i
                 {scope_sql}
-                WHERE ({individual_raw}) IS NULL
+                WHERE ({individual_raw}) IS NULL AND ({individual_department}) IS NULL
                     AND isfinite(fallback_individual_growth)
                     AND fallback_individual_growth >= 0
                 """
             ).fetchone()[0])
         fallback_to_individual_by_variable: dict[str, int] = {}
+        department_fallback_by_variable: dict[str, dict[str, int | float | None]] = {}
+        for variable in variables:
+            measure = measure_by_variable[variable] or denominator_by_variable[variable]
+            row = connection.execute(
+                f"""
+                SELECT count(*), sum(population_2021),
+                    count(*) FILTER (WHERE population_2021 IS NULL)
+                FROM _temporal_growth_inputs i {scope_sql}
+                WHERE ({raw_factor(measure)}) IS NULL
+                    AND ({raw_factor(measure, department_level=True)}) IS NOT NULL
+                """
+            ).fetchone()
+            department_fallback_by_variable[variable] = {
+                "units": int(row[0]),
+                "population_2021": (
+                    None if row[2] else float(row[1] or 0)
+                ),
+                "missing_population_units": int(row[2]),
+            }
         if fallback_missing_to_individual:
             for variable in variables:
                 measure = measure_by_variable[variable]
@@ -667,6 +771,7 @@ def build_unit_growth_factors(
                         SELECT count(*) FROM _temporal_growth_inputs i
                         {scope_sql}
                         WHERE ({raw_factor(measure)}) IS NULL
+                            AND ({raw_factor(measure, department_level=True)}) IS NULL
                             AND ({individual_factor}) IS NOT NULL
                         """
                     ).fetchone()[0]
@@ -675,6 +780,7 @@ def build_unit_growth_factors(
             "matched_growth_units": matched,
             "incomplete_growth_units": incomplete,
             "individual_from_ff_units": individual_fallback_units,
+            "department_fallback_by_variable": department_fallback_by_variable,
             "fallback_to_individual_by_variable": (
                 fallback_to_individual_by_variable
             ),
@@ -1656,7 +1762,8 @@ def _temporal_census_growth_summary(
     target_column = _quoted_identifier(f"target_{measure}")
     valid_pair = (
         f"isfinite(i.{source_column}) AND isfinite(i.{target_column}) "
-        f"AND i.{source_column} > 0 AND i.{target_column} >= 0"
+        f"AND i.{source_column} >= 0 AND i.{target_column} >= 0 "
+        "AND isfinite(s.share) AND s.share >= 0 AND s.share <= 1"
     )
     run_units = int(connection.execute(
         f"SELECT count(*) FROM {_quoted_identifier(scope_relation)}"
@@ -1664,10 +1771,11 @@ def _temporal_census_growth_summary(
     row = connection.execute(
         f"""
         SELECT count(*) FILTER (WHERE {valid_pair}),
-            sum(i.{source_column}) FILTER (WHERE {valid_pair}),
-            sum(i.{target_column}) FILTER (WHERE {valid_pair})
+            sum(i.{source_column} * s.share) FILTER (WHERE {valid_pair}),
+            sum(i.{target_column} * s.share) FILTER (WHERE {valid_pair}),
+            count(*) FILTER (WHERE s.share IS NULL)
         FROM _temporal_growth_inputs i
-        SEMI JOIN {_quoted_identifier(scope_relation)} USING (unit_id)
+        JOIN {_quoted_identifier(scope_relation)} s USING (unit_id)
         """
     ).fetchone()
     valid_units = int(row[0] or 0)
@@ -1676,6 +1784,7 @@ def _temporal_census_growth_summary(
     return {
         "run_units": run_units,
         "valid_units": valid_units,
+        "missing_residence_share_units": int(row[3]),
         "source_total": source_total,
         "target_total": target_total,
         "factor": (
@@ -2041,12 +2150,26 @@ def build_temporal_origins(
             """
             CREATE OR REPLACE TEMP TABLE _temporal_run_growth_units AS
             SELECT DISTINCT c.growth_unit AS unit_id
-            FROM read_parquet(?) c
-            JOIN _temporal_target_scope t USING (cell_id)
+            FROM _temporal_base_cell_communes c
+            JOIN _temporal_base_origins b USING (cell_id)
             WHERE c.growth_unit IS NOT NULL AND trim(c.growth_unit) <> ''
-            """,
-            [str(target_cell_communes_path)],
+            """
         )
+        if target_year == 2023:
+            connection.execute(
+                """
+                CREATE OR REPLACE TEMP TABLE _temporal_run_residence_shares AS
+                SELECT c.growth_unit AS unit_id,
+                    CASE WHEN sum(c.main_residences) > 0 THEN
+                        sum(c.main_residences) FILTER (WHERE b.cell_id IS NOT NULL)
+                            / sum(c.main_residences)
+                    END AS share
+                FROM _temporal_base_cell_communes c
+                LEFT JOIN _temporal_base_origins b USING (cell_id)
+                GROUP BY c.growth_unit
+                HAVING count(b.cell_id) > 0
+                """
+            )
         if allocation == "commune":
             connection.execute(
                 f"""
@@ -2199,6 +2322,8 @@ def build_temporal_origins(
                         "_temporal_ff_unit_growth" if target_year == 2021 else None
                     ),
                     fallback_missing_to_individual=True,
+                    min_growth_count=config.min_growth_count,
+                    population_2021_relation=census_tables[2021],
                 )
             else:
                 connection.execute(
@@ -2250,6 +2375,9 @@ def build_temporal_origins(
                 },
             }
             run_growth_counts = {
+                "department_growth_by_variable": run_growth.get(
+                    "department_fallback_by_variable", {}
+                ),
                 "growth_individual_from_ff_units": int(
                     run_growth.get("individual_from_ff_units", 0)
                 ),
@@ -2278,14 +2406,18 @@ def build_temporal_origins(
                         "census_growth": _temporal_census_growth_summary(
                             connection,
                             measure=basis,
-                            scope_relation="_temporal_run_growth_units",
+                            scope_relation="_temporal_run_residence_shares",
                         ),
                         "fallback": (
-                            "individuals" if basis != "individuals" else None
+                            "department, then individuals"
+                            if basis != "individuals" else "department"
                         ),
                         "fallback_units": int(
                             run_fallback_counts.get(name, 0)
                         ),
+                        "department_fallback": run_growth.get(
+                            "department_fallback_by_variable", {}
+                        ).get(name),
                     }
             connection.execute(
                 """
@@ -3477,6 +3609,38 @@ def build_temporal_test_report(
                     ),
                 )
             )
+
+        if variant == "a":
+            lines.extend([
+                "",
+                "## Department growth fallbacks",
+                "",
+                "Run-scope growth units and their full 2021 census population "
+                "in main residences; population is unavailable if any selected "
+                "unit lacks a 2021 count.",
+                "",
+                "| Allocation | Variable | Units | 2021 population | "
+                "Units missing population |",
+                "|---|---|---:|---:|---:|",
+            ])
+            for allocation, summary in summaries.items():
+                department_fallbacks = summary.get("fallbacks", {}).get(
+                    "department_growth_by_variable", {}
+                )
+                for variable, values in department_fallbacks.items():
+                    population = values["population_2021"]
+                    population_text = (
+                        "NA" if population is None
+                        else _temporal_report_total(population, threshold)
+                    )
+                    missing = _temporal_report_count(
+                        values["missing_population_units"], threshold
+                    )
+                    lines.append(
+                        f"| {allocation} | {variable} | "
+                        f"{_temporal_report_count(values['units'], threshold)} | "
+                        f"{population_text} | {missing} |"
+                    )
 
         lines.extend([
             "",

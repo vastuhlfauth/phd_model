@@ -1,5 +1,12 @@
 ## Decisions taken while coding
 
+- 2026-11-30, step 3: approved exception to section 6.3 step 7, pending the
+  user's spec update: derived census counts below configured `min_growth_count`
+  in either year use département growth for the same measure, falling back to
+  unit individual growth only when département growth is unavailable. The same
+  approved exception covers T5c covariate clipping, if implemented separately.
+  The 2023 census-growth check weights unit counts by 2022 FF main-residence
+  shares inside the run's cells.
 - 2026-11-30, step 3: 2023 temporal individuals use the population of main
   residences (`LOG_T4` / `DS_RP_SERIE_HISTORIQUE` /
   `DWELLINGS_POPSIZE_OCS_DW_MAIN`), matching `P21_PMEN`, not total-population

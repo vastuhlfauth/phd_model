@@ -62,10 +62,18 @@ to 2021 applied for two years.
 
 For `ind_11_17`, sum ages 11-14 and 15-17 before calculating growth. Derive
 ages 0-5 as under-15 minus ages 6-10 minus ages 11-14; this factor applies to
-both `ind_0_3` and `ind_4_5`. If an age measure is unavailable, use population-
-in-households growth. For 2021-to-2023 growth, use the matching 2021 and 2023
-census measures directly; variables without a census counterpart use the
-growth of their denominator.
+both `ind_0_3` and `ind_4_5`. As an approved exception pending the section 6.3
+specification update, a stable unit uses its own measure only if both derived
+counts meet `min_growth_count` in `config/origins.yaml` (default 50). Otherwise
+use the growth of the same measure summed across the département's census
+communes, and only if that is unavailable use the unit's individual growth.
+For 2021-to-2023 growth, use the matching 2021 and 2023 census measures
+directly; variables without a census counterpart use their denominator.
+Department totals require non-missing values for the measure in the available
+commune records. The 2023 census/grid check weights each stable unit's census
+counts by its share of located 2022 FF main residences in the run's cells.
+Unit counts and their full 2021 main-residence population are reported for
+each département fallback; missing population and residence shares are disclosed.
 
 The corresponding 2023 census selectors are:
 

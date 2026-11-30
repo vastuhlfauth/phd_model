@@ -366,9 +366,9 @@ def test_growth_diagnostics_are_scoped_to_run_units() -> None:
         }
         for code, individuals in (
             ("01001", 10.0),
-            ("01002", 0.0),
-            ("01003", 0.0),
-            ("01004", 0.0),
+            ("02002", 0.0),
+            ("03003", 0.0),
+            ("04004", 0.0),
         )
     ])
     target = pa.Table.from_pylist([
@@ -380,22 +380,22 @@ def test_growth_diagnostics_are_scoped_to_run_units() -> None:
         }
         for code, age_65_79 in (
             ("01001", 6.0),
-            ("01002", None),
-            ("01003", None),
-            ("01004", None),
+            ("02002", None),
+            ("03003", None),
+            ("04004", None),
         )
     ])
     code_units = pa.Table.from_pylist([
         {"commune_code": code, "unit_id": code}
-        for code in ("01001", "01002", "01003", "01004")
+        for code in ("01001", "02002", "03003", "04004")
     ])
     ff_fallback = pa.Table.from_pylist([
-        {"unit_id": "01002", "fallback_individual_growth": 1.2},
-        {"unit_id": "01004", "fallback_individual_growth": 1.1},
+        {"unit_id": "02002", "fallback_individual_growth": 1.2},
+        {"unit_id": "04004", "fallback_individual_growth": 1.1},
     ])
     run_units = pa.Table.from_pylist([
         {"unit_id": "01001"},
-        {"unit_id": "01002"},
+        {"unit_id": "02002"},
     ])
 
     with duckdb.connect() as connection:
@@ -422,6 +422,7 @@ def test_growth_diagnostics_are_scoped_to_run_units() -> None:
             },
             observed_years=2,
             projected_years=2,
+            min_growth_count=50,
             fallback_relation="ff_fallback",
             fallback_missing_to_individual=True,
             scope_relation="run_units",
@@ -432,12 +433,26 @@ def test_growth_diagnostics_are_scoped_to_run_units() -> None:
         "incomplete_growth_units": 0,
         "individual_from_ff_units": 1,
         "fallback_to_individual_by_variable": {"ind_65_79": 1, "men": 0},
+        "department_fallback_by_variable": {
+            "ind": {"units": 1, "population_2021": 10.0, "missing_population_units": 0},
+            "men": {"units": 2, "population_2021": 10.0, "missing_population_units": 0},
+            "ind_65_79": {
+                "units": 1, "population_2021": 10.0, "missing_population_units": 0,
+            },
+        },
     }
     assert report["national"] == {
         "matched_growth_units": 3,
         "incomplete_growth_units": 1,
         "individual_from_ff_units": 2,
         "fallback_to_individual_by_variable": {"ind_65_79": 2, "men": 0},
+        "department_fallback_by_variable": {
+            "ind": {"units": 1, "population_2021": 10.0, "missing_population_units": 0},
+            "men": {"units": 4, "population_2021": 10.0, "missing_population_units": 0},
+            "ind_65_79": {
+                "units": 1, "population_2021": 10.0, "missing_population_units": 0,
+            },
+        },
     }
     assert _natural_downscale_fallback_cell_counts({
         "natural_200m": {"cells": 7},
@@ -556,6 +571,155 @@ def test_builds_stable_units_for_merges_splits_and_chains() -> None:
     }
 
 
+@pytest.mark.parametrize("observed_years,projected_years", [(2, 2), (6, 2)])
+def test_small_growth_counts_use_department_before_individuals(
+    observed_years: int, projected_years: int
+) -> None:
+    from landgrid.origins.temporal import build_unit_growth_factors
+
+    source = pa.Table.from_pylist([
+        {"commune_code": "33001", "individuals": 100.0, "age_0_5": 1.8e-15},
+        {"commune_code": "33002", "individuals": 200.0, "age_0_5": 100.0},
+        {"commune_code": "33003", "individuals": 300.0, "age_0_5": 100.0},
+    ])
+    target = pa.Table.from_pylist([
+        {"commune_code": "33001", "individuals": 120.0, "age_0_5": 4.0},
+        {"commune_code": "33002", "individuals": 210.0, "age_0_5": 150.0},
+        {"commune_code": "33003", "individuals": 330.0, "age_0_5": 246.0},
+    ])
+    mapping = pa.Table.from_pylist([
+        {"commune_code": code, "unit_id": code}
+        for code in ("33001", "33002")
+    ])
+    with duckdb.connect() as connection:
+        connection.register("census_source", source)
+        connection.register("census_target", target)
+        connection.register("code_units", mapping)
+        report = build_unit_growth_factors(
+            connection,
+            source_relation="census_source",
+            target_relation="census_target",
+            code_units_relation="code_units",
+            variables=("ind", "child"),
+            measure_by_variable={"ind": "individuals", "child": "age_0_5"},
+            denominator_by_variable={"ind": "individuals", "child": "individuals"},
+            observed_years=observed_years,
+            projected_years=projected_years,
+            min_growth_count=50,
+            population_2021_relation=(
+                "census_source" if observed_years == 2 else "census_target"
+            ),
+        )
+        factors = {
+            unit: factor for unit, factor in connection.execute(
+                "SELECT unit_id, child FROM _temporal_growth_factors"
+            ).fetchall()
+        }
+    exponent = projected_years / observed_years
+    assert factors["33001"] == pytest.approx(2.0**exponent)
+    assert factors["33002"] == pytest.approx(1.5**exponent)
+    assert report["department_fallback_by_variable"]["child"] == {
+        "units": 1,
+        "population_2021": 100.0 if observed_years == 2 else 120.0,
+        "missing_population_units": 0,
+    }
+
+
+def test_census_growth_summary_weights_counts_by_run_residences() -> None:
+    from landgrid.origins.temporal import _temporal_census_growth_summary
+
+    with duckdb.connect() as connection:
+        connection.execute(
+            "CREATE TEMP TABLE _temporal_growth_inputs AS SELECT * FROM (VALUES "
+            "('33001', 100.0, 200.0), ('24001', 900.0, 900.0)) "
+            "t(unit_id, source_individuals, target_individuals)"
+        )
+        connection.execute(
+            "CREATE TEMP TABLE shares AS SELECT * FROM (VALUES "
+            "('33001', 1.0), ('24001', 0.1)) t(unit_id, share)"
+        )
+        summary = _temporal_census_growth_summary(
+            connection, measure="individuals", scope_relation="shares"
+        )
+    assert summary["source_total"] == pytest.approx(190.0)
+    assert summary["target_total"] == pytest.approx(290.0)
+    assert summary["factor"] == pytest.approx(290 / 190)
+
+
+def test_growth_threshold_checks_both_derived_counts() -> None:
+    from landgrid.origins.temporal import build_unit_growth_factors, derive_age_measures
+
+    negative = derive_age_measures({
+        "under_15": 9.0, "age_6_10": 5.0, "age_11_14": 5.0,
+    })["age_0_5"]
+    source = pa.Table.from_pylist([
+        {"commune_code": code, "individuals": 100.0, "age_0_5": age}
+        for code, age in (
+            ("33001", 50.0), ("33002", 70.0), ("33003", negative),
+            ("33004", 100.0),
+        )
+    ])
+    target = pa.Table.from_pylist([
+        {"commune_code": code, "individuals": 120.0, "age_0_5": age}
+        for code, age in (
+            ("33001", 50.0), ("33002", 49.0), ("33003", 100.0),
+            ("33004", 150.0),
+        )
+    ])
+    mapping = pa.Table.from_pylist([
+        {"commune_code": code, "unit_id": code}
+        for code in ("33001", "33002", "33003", "33004")
+    ])
+    with duckdb.connect() as connection:
+        connection.register("source", source)
+        connection.register("target", target)
+        connection.register("mapping", mapping)
+        report = build_unit_growth_factors(
+            connection, source_relation="source", target_relation="target",
+            code_units_relation="mapping", variables=("child",),
+            measure_by_variable={"child": "age_0_5"},
+            denominator_by_variable={"child": "individuals"},
+            observed_years=2, projected_years=2, min_growth_count=50,
+        )
+        factors = dict(connection.execute(
+            "SELECT unit_id, child FROM _temporal_growth_factors"
+        ).fetchall())
+    assert factors["33001"] == pytest.approx(1.0)
+    assert factors["33002"] == pytest.approx(349 / 219)
+    assert factors["33003"] == pytest.approx(349 / 219)
+    assert report["department_fallback_by_variable"]["child"]["units"] == 2
+
+
+def test_missing_unit_target_uses_department_growth() -> None:
+    from landgrid.origins.temporal import build_unit_growth_factors
+
+    with duckdb.connect() as connection:
+        connection.execute(
+            "CREATE TEMP TABLE source AS SELECT * FROM (VALUES "
+            "('33001', 100.0), ('33002', 200.0)) t(commune_code, individuals)"
+        )
+        connection.execute(
+            "CREATE TEMP TABLE target AS SELECT * FROM (VALUES "
+            "('33002', 600.0)) t(commune_code, individuals)"
+        )
+        connection.execute(
+            "CREATE TEMP TABLE mapping AS SELECT * FROM (VALUES "
+            "('33001', '33001'), ('33002', '33002')) t(commune_code, unit_id)"
+        )
+        build_unit_growth_factors(
+            connection, source_relation="source", target_relation="target",
+            code_units_relation="mapping", variables=("ind",),
+            measure_by_variable={"ind": "individuals"},
+            denominator_by_variable={"ind": "individuals"},
+            observed_years=2, projected_years=2, min_growth_count=50,
+        )
+        factors = dict(connection.execute(
+            "SELECT unit_id, ind FROM _temporal_growth_factors"
+        ).fetchall())
+    assert factors["33001"] == pytest.approx(2.0)
+    assert factors["33002"] == pytest.approx(3.0)
+
+
 def test_aggregates_census_growth_over_stable_units_before_ratios() -> None:
     from landgrid.origins.temporal import build_unit_growth_factors
 
@@ -604,6 +768,7 @@ def test_aggregates_census_growth_over_stable_units_before_ratios() -> None:
             },
             observed_years=2,
             projected_years=2,
+            min_growth_count=1,
         )
         factors = connection.execute(
             "SELECT * FROM _temporal_growth_factors"
@@ -692,6 +857,7 @@ def test_writes_temporal_origins_for_two_communes(tmp_path) -> None:
             },
             observed_years=6,
             projected_years=2,
+            min_growth_count=50,
         )
         connection.execute(
             """
@@ -1228,6 +1394,12 @@ def test_report_command_compares_sparse_variants_on_pilot(
             json.dumps({
                 "age_margin_adjustment": {"cell_distribution": distribution},
                 "unmatched_communes": {"base": 0, "target": 0},
+                "fallbacks": {"department_growth_by_variable": {
+                    "ind_0_3": {
+                        "units": 1, "population_2021": 100.0,
+                        "missing_population_units": 0,
+                    },
+                }},
             }),
             encoding="utf-8",
         )
@@ -1303,6 +1475,7 @@ def test_report_command_compares_sparse_variants_on_pilot(
     monkeypatch.setattr(report, "_load_department_boundary", load_boundary)
     path = temporal.build_temporal_test_report(pilot_config_path=pilot)
     content = path.read_text(encoding="utf-8")
+    assert "| natural | ind_0_3 | 1 | 100.0 |" in content
     assert (
         "Incomplete-coverage exclusions from the direct 2021 grid: 1 natural "
         "cells, 2 200 m cells, 20.0 individuals and 10.0 households."
@@ -1387,6 +1560,10 @@ def test_temporal_2021_to_2023_uses_census_and_writes_comparison(
         }
         for cell_id, code in zip((0, 1), ("01001", "01002"), strict=True)
     ]
+    base_communes.append({
+        "cell_id": 999, "idcom": "01001", "growth_unit": "01001",
+        "main_residences": 20.0,
+    })
     target_communes = [
         {
             "cell_id": cell_id,
@@ -1552,7 +1729,9 @@ def test_temporal_2021_to_2023_uses_census_and_writes_comparison(
         "base_2021": 20.0, "target_2023": 26.0, "change": 6.0,
     }
     assert "P21_PMEN" in summary["growth_sources"]["ind"]["source"]
-    assert summary["growth_sources"]["men"]["fallback"] == "individuals"
+    assert (
+        summary["growth_sources"]["men"]["fallback"] == "department, then individuals"
+    )
     assert summary["growth_sources"]["ind_65_79"]["fallback_units"] == 1
     assert summary["fallbacks"]["growth_to_individual_ind_65_79"] == 1
     assert summary["fallbacks"]["incomplete_growth_units"] == 0
@@ -1562,6 +1741,11 @@ def test_temporal_2021_to_2023_uses_census_and_writes_comparison(
         "filosofi_households": 0,
     }
     assert summary["growth_sources"]["ind"]["census_growth"]["factor"] == 1.5
+    assert summary["growth_sources"]["ind"]["census_growth"]["source_total"] == 50
+    assert summary["growth_sources"]["ind"]["census_growth"]["target_total"] == 75
+    assert summary["growth_sources"]["ind_0_3"]["department_fallback"] == {
+        "units": 1, "population_2021": 100.0, "missing_population_units": 0,
+    }
     assert (
         summary["growth_sources"]["ind"]["grid_growth"]["factor"] == 1.5
     )

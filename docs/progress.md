@@ -17,6 +17,7 @@ This file holds the current state only. Search the history for your step; don't 
   - Mode-cell report: CLI and synthetic integration (2026-11-20)
   - Mode-cell report: reference energy calculations (2026-11-20)
 - `docs/progress/log_landgrid.md`: step 3. Latest entries:
+  - Step 3 small-count temporal growth (2026-11-30)
   - Step 3 temporal report vintage boundaries (2026-11-30)
   - Step 3 temporal growth-unit key fix (2026-11-30)
   - Step 3 natural-cell temporal allocation (2026-11-30)
@@ -54,7 +55,7 @@ decisions in `decisions.md`, and the step row, assumptions and open points below
 | 2c | Audit of the remaining 12 excluded community GTFS resources | merged | `data/source-urls` | Checked, for each of the 12 datasets with a community-tagged excluded GTFS resource, whether that dataset keeps another producer GTFS resource; all 12 do (true duplicates), so none needed a TCL-Lyon-style override. Added a `discover_gtfs` safeguard that logs a warning if a community exclusion would ever leave a dataset with zero producer GTFS resources, so a future case is caught automatically. Ruff clean; 68 tests pass. |
 | 2d | France OSM sizes, resilient acquisition batches and reruns | merged | `fix/osm-size` | France uses HEAD sizes without MD5 sidecars; OSM discovery refreshes all 28 extracts. Failed acquisitions no longer abort the batch; summary counts/reasons and exit 1 on failures. Recorded matching files skip network requests and preserve verification/date. Tests first; Ruff clean; 81 tests pass. |
 | 2e | Acquisition robustness, own GTFS archives, offline feed checks, Filosofi 2019 | merged | `fix/acquire-robustness` | Per-file atomic manifest persistence; Windows replacement retries and short-lived readers; strict latest-own-archive fallback; offline GTFS inventory command; covered-resource exclusions; both Filosofi 2019 archives acquired. Tests first; Ruff clean; 108 tests pass. Offline check: 551 downloaded, 536 passing feeds, 47 expired, 15 invalid/unusable, 18 flex indicators; no files deleted. |
-| 3 | `landgrid/origins` | in progress | `step/landgrid-origins` | 2021→2023 census-growth command; run-scoped diagnostics, per-variable census/grid growth, and corrected main-residence population selector. Temporal tests: 33 passed. The 2021 composition signature is stale against current FF2022; rebuild it before the real run, then verify FF/COG coverage and review the report. |
+| 3 | `landgrid/origins` | in progress | `step/landgrid-origins` | Variant-a census growth now uses a small-count département fallback and residence-weighted census checks. Origins tests: 73 passed. Rebuild both compositions and temporal products, then review coverage, fallbacks and the variant-a report. |
 | 4 | `landgrid/jobs` | not started | | |
 | 5 | `landgrid/services`, `nature`, `social`, `destinations` | not started | | |
 | 6 | `mobgrid/osm` | in progress | `step/mobgrid-osm` | OSRM queries complete; fit stalled, calibration disabled by default; report rerun pending |
@@ -80,6 +81,10 @@ Status values: not started, in progress, review, merged.
 
 ## Assumptions to check
 
+- 2026-11-30, step 3: département-first growth for counts below the configured
+  threshold is an approved section-6.3 exception pending a spec update after
+  the rebuild and temporal test. The census comparison uses located 2022 FF
+  residence shares; review missing shares and affected-unit populations.
 - 2026-11-29, step 3: FF vintage-year COG is assumed unless available-partition
   coverage triggers the configured previous-year fallback; real counts await builds.
 - 2026-11-30, step 3: temporal variant a uses geometric census growth from
@@ -202,8 +207,9 @@ Status values: not started, in progress, review, merged.
 
 Each item stays open until a value is decided; the value goes into `config/`.
 
-- [ ] Step 3: rerun `python -m landgrid.origins.temporal report --variant a`;
-  review both allocations against Filosofi 2021 and the direct 2021 grid.
+- [ ] Step 3: rebuild both compositions, the 2023 grid and both variant-a
+  allocations, then rerun `python -m landgrid.origins.temporal report --variant a`;
+  review growth fallbacks and both allocations against the 2021 reference.
 - [x] Step 3: integrate within-cell fitting, grouped cross-validation,
   dispersion and zero-offset reporting, per-variable choice-file handling and
   aggregate cross-validation reporting.

@@ -201,6 +201,7 @@ cleaning:
 second_home_rescaling: null
 
 growth_2023: census
+min_growth_count: 50
 
 downscale:
   output_year: 2021

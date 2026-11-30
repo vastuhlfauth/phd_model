@@ -153,6 +153,7 @@ class OriginsConfig:
     filosofi_200m_archive: str
     filosofi_natural_archive: str
     growth_2023: str
+    min_growth_count: float
     vintages: dict[int, VintageConfig]
     census: dict[int, CensusVintageConfig]
     temporal_census_columns: dict[int, dict[str, str]]
@@ -301,6 +302,9 @@ def load_origins_config(path: str | Path = "config/origins.yaml") -> OriginsConf
     growth_2023 = str(raw.get("growth_2023", "census"))
     if growth_2023 not in {"census", "fichiers_fonciers"}:
         raise ValueError("growth_2023 must be census or fichiers_fonciers")
+    min_growth_count = float(raw["min_growth_count"])
+    if not math.isfinite(min_growth_count) or min_growth_count <= 0:
+        raise ValueError("min_growth_count must be finite and positive")
     temporal_census_columns = {
         int(year): {str(measure): str(column) for measure, column in values.items()}
         for year, values in raw["filosofi"]["temporal_census_columns"].items()
@@ -334,6 +338,7 @@ def load_origins_config(path: str | Path = "config/origins.yaml") -> OriginsConf
         filosofi_200m_archive=raw["filosofi"]["200m_archive"],
         filosofi_natural_archive=raw["filosofi"]["natural_archive"],
         growth_2023=growth_2023,
+        min_growth_count=min_growth_count,
         vintages=vintages,
         census=census,
         temporal_census_columns=temporal_census_columns,
