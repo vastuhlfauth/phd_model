@@ -16,6 +16,29 @@ This file holds the current state only. Search the history for your step; don't 
   - Spec: time per mode and the mobility model (2026-11-20)
   - Mode-cell report: CLI and synthetic integration (2026-11-20)
   - Mode-cell report: reference energy calculations (2026-11-20)
+- `docs/progress/log_landgrid.md`: step 3. Latest entries:
+  - Step 3 method-choice exception (2026-11-30)
+  - Step 3 regression covariate clipping (2026-11-30)
+  - Step 3 small-count temporal growth (2026-11-30)
+  - Step 3 temporal report vintage boundaries (2026-11-30)
+  - Step 3 temporal growth-unit key fix (2026-11-30)
+  - Step 3 natural-cell temporal allocation (2026-11-30)
+  - Step 3 FF stage performance (2026-11-30)
+  - Step 3 FF cell-commune growth units (2026-11-29)
+  - Step 3 commune parsing and FF performance (2026-11-27)
+  - Step 3 year-aware origins inputs (2026-11-27)
+  - Step 3 stable-unit census growth factors (2026-11-27)
+  - Step 3 temporal archive preparation (2026-11-27)
+  - Step 3 chosen composition and within covariates (2026-11-27)
+  - Step 3 verified separation and proportional guards (2026-11-27)
+  - Step 3 stable within-cell line search (2026-11-27)
+  - Step 3 within-cell convergence repair (2026-11-27)
+  - Step 3 grouped cross-validation integration (2026-11-27)
+  - Step 3 within-cell experiment groundwork (2026-11-27)
+  - Step 3 validation checkpoint serialization (2026-11-26)
+  - Step 3 experimental composition and age consistency (2026-11-26)
+  - Step 3 Eurostat validation missing-data handling (2026-11-26)
+  - Step 3 household downscaling and section 6.5 validation (2026-11-26)
 - `docs/progress/decisions.md`: decisions taken while coding, all steps.
 
 At the end of a task: one dated entry of at most 25 lines at the top of your area's log,
@@ -34,7 +57,7 @@ decisions in `decisions.md`, and the step row, assumptions and open points below
 | 2c | Audit of the remaining 12 excluded community GTFS resources | merged | `data/source-urls` | Checked, for each of the 12 datasets with a community-tagged excluded GTFS resource, whether that dataset keeps another producer GTFS resource; all 12 do (true duplicates), so none needed a TCL-Lyon-style override. Added a `discover_gtfs` safeguard that logs a warning if a community exclusion would ever leave a dataset with zero producer GTFS resources, so a future case is caught automatically. Ruff clean; 68 tests pass. |
 | 2d | France OSM sizes, resilient acquisition batches and reruns | merged | `fix/osm-size` | France uses HEAD sizes without MD5 sidecars; OSM discovery refreshes all 28 extracts. Failed acquisitions no longer abort the batch; summary counts/reasons and exit 1 on failures. Recorded matching files skip network requests and preserve verification/date. Tests first; Ruff clean; 81 tests pass. |
 | 2e | Acquisition robustness, own GTFS archives, offline feed checks, Filosofi 2019 | merged | `fix/acquire-robustness` | Per-file atomic manifest persistence; Windows replacement retries and short-lived readers; strict latest-own-archive fallback; offline GTFS inventory command; covered-resource exclusions; both Filosofi 2019 archives acquired. Tests first; Ruff clean; 108 tests pass. Offline check: 551 downloaded, 536 passing feeds, 47 expired, 15 invalid/unusable, 18 flex indicators; no files deleted. |
-| 3 | `landgrid/origins` | not started | | |
+| 3 | `landgrid/origins` | in progress | `step/landgrid-origins` | Proportional wins within tolerance of the best regression; otherwise the lower-error regression wins. Configured section 6.6 1 km aliases, FF stocks and derived ratios are implemented; run the 2021/2023 commands. Eurostat mapping is an approved exception pending a spec update. |
 | 4 | `landgrid/jobs` | not started | | |
 | 5 | `landgrid/services`, `nature`, `social`, `destinations` | not started | | |
 | 6 | `mobgrid/osm` | in progress | `step/mobgrid-osm` | OSRM queries complete; fit stalled, calibration disabled by default; report rerun pending |
@@ -53,9 +76,87 @@ Status values: not started, in progress, review, merged.
 - [Commune contours](data/commune_contours.md) (step 6)
 - [BD ALTI 25 m elevation grids](data/bdalti.md) (step 6)
 - [OSM directed edges, elevation and active costs](data/osm_edges.md) (step 6)
+- [Fichiers fonciers](data/fichiers_fonciers.md) (step 3)
+- [Filosofi grids](data/filosofi.md) (step 3)
+- [Eurostat census grid](data/eurostat_grid.md) (step 3)
+- [Census dossier complet](data/census_dossier_complet.md) (step 3)
 
 ## Assumptions to check
 
+- 2026-11-30, step 3: the method-choice rule is an approved section 6.3
+  step 4 exception pending a spec update; review rebuilt cross-validation choices.
+- 2026-11-30, step 3: section 6.6 1 km outputs sum current 200 m numeric origin
+  measures through the configured source/output aliases, add vintage-matched
+  FF dwelling stocks, then derive household size and mean SNV income. In 2021,
+  `residential_change` is Eurostat `CHG_IN + CHG_OUT`,
+  `residential_change_abroad` is `CHG_OUT`, and `eurostat_population` is `T`;
+  null/negative values remain missing and affected cells are counted. These
+  Eurostat fields are absent in 2023; `active`, cars, `imputed` and
+  `natural_cell_id` are absent from 1 km outputs. Zero-denominator ratios are
+  null. The Eurostat mapping is an approved exception pending a spec update.
+- 2026-11-30, step 3: training-range clipping is an approved section 6.3
+  step 4 exception pending a spec update; review clipped-cell counts after
+  rebuilding the compositions.
+- 2026-11-30, step 3: département-first growth for counts below the configured
+  threshold is an approved section-6.3 exception pending a spec update after
+  the rebuild and temporal test. The census comparison uses located 2022 FF
+  residence shares; review missing shares and affected-unit populations.
+- 2026-11-29, step 3: FF vintage-year COG is assumed unless available-partition
+  coverage triggers the configured previous-year fallback; real counts await builds.
+- 2026-11-30, step 3: temporal variant a uses geometric census growth from
+  2015–2021 projected over two years; variant b uses 2021–2022 FF main-
+  residence growth. Both real builds completed after the allocation-scope fix.
+  The section-6.3 step-7 exception still needs comparison and specification
+  follow-up.
+- 2026-11-30, step 3: the temporal report compares the configured growth
+  variant's commune and natural allocations with direct 2021 using 2021
+  natural boundaries. Whole 2021 natural cells without complete 2019-based
+  natural predictions are excluded and counted. Missing commune predictions
+  without target FF are zero-filled; full-scope diagnostics are identified
+  separately. Real report rerun remains pending.
+- 2026-11-30, step 3: temporal variant a uses census growth by default
+  (`growth_2023: census`). Natural-cell margins are grown by commune factors
+  weighted with base-vintage FF main residences, then split with the direct
+  builder; commune allocation remains selectable. Distinct original communes
+  in a cell may share a growth unit; their residence counts are summed.
+  Both builds completed; the report needs rerunning.
+- 2026-11-30, step 3: the 2021-to-2023 temporal command uses direct 2021/2023
+  census measures aggregated by the configured stable COG units. Individuals
+  use the 2023 main-residence population selector matching `P21_PMEN`, not
+  total-population `POP`. Growth diagnostics are scoped to run-cell units;
+  national counts and per-variable census/grid growth are reported separately.
+  2021 FF cell-commune residences weight natural-cell growth and 2024 FF cells
+  split the product. Synthetic acceptance passed; the real build remains pending.
+- 2026-11-27, step 3: within-cell Poisson is an experimental exception to
+  section 6.3 pending cross-validation; existing FF cleaning is unchanged.
+- 2026-11-27, step 3: `dnbniv` uses the 80 plausibility bound; `dniv` is not
+  used. The section 6.3 wording awaits correction.
+- 2026-11-26, step 3: experimental regressions use household-weighted
+  natural-cell means for standardisation and missing-covariate imputation;
+  linearly dependent predictors are omitted. Cross-validation reports
+  household-weighted natural-cell mean absolute errors.
+- 2026-11-26, step 3: use the section 6.3 adopted hybrid for 2021/2022;
+  2024 remains `own`. Fully contained natural cells are defined against the
+  dissolved 2021 commune contours in EPSG:3035.
+- 2026-11-26, step 3: test the broader second-home/occasional-dwelling
+  category as second homes plus disjoint non-vacant dwellings whose `ccthp`
+  is neither `P` nor `L`; report both including- and excluding-null variants.
+- 2026-11-26, step 3: validation density classes use Eurostat 2021 `T` divided
+  by positive `LAND_SURFACE`, or 1 km² otherwise. Unmatched and unavailable
+  populations have separate classes; median relative errors omit zero-reference
+  cells, while the within-tolerance share accepts only exact zero predictions.
+- 2026-11-25, step 3: verified 2023 census selectors are configured in
+  `config/origins.yaml`. For department 33, three housing totals differ from
+  2021 by at most 3.39%; second homes differ by +6.35%, which remains an
+  interpretation point for the real FF comparison.
+- 2026-11-25, step 3: follow specification sections 6.2-6.3 for `X`/`Y` in
+  EPSG:3035 and the vintage-specific occupied-stock fields. `ban_geom` EWKB
+  carries SRID 2154. `loghvac = 't'` and `ccthp = 'V'` agree in the
+  department-33 dwelling partition. Exact outside-bbox share remains open
+  because the full local commune-geometry scan exceeded one minute.
+  Departmental Filosofi totals use the official 200 m `lcog_geo`
+  commune-intersection list; natural-cell straddlers remain a lower bound,
+  and the Eurostat join is limited to linked 1 km ids.
 - 2026-11-24, step 6 OSRM: fit uses unrounded arc cruising seconds and
   directional control counts, but reported paths use Dial rounding. Standard
   errors and correlations are linearized and approximate at active bounds;
@@ -122,6 +223,27 @@ Status values: not started, in progress, review, merged.
 
 Each item stays open until a value is decided; the value goes into `config/`.
 
+- [ ] Step 3: rebuild both compositions, the 2023 grid and both variant-a
+  allocations, then rerun `python -m landgrid.origins.temporal report --variant a`;
+  review growth fallbacks and both allocations against the 2021 reference.
+- [x] Step 3: integrate within-cell fitting, grouped cross-validation,
+  dispersion and zero-offset reporting, per-variable choice-file handling and
+  aggregate cross-validation reporting.
+- [x] Step 3: apply per-variable choices to the final composition product;
+  keep the proportional output as the benchmark.
+- [ ] Step 3: run the grouped 2021 cross-validation command and review its
+  interim-only method choices and diagnostics. Actual `ind_inc` separation is
+  resolved by configured proportional individual weights; all five folds passed
+  separate capped checks. The full command was not run; old checkpoints are
+  invalidated by the changed fitting rules.
+- [ ] Step 3, sections 6.3 and 6.5: rebuild FF cell-commune outputs and inspect
+  COG coverage; rebuild the 2021 composition against current `ff_cells_2022`,
+  then run the 2021-to-2023 temporal command and review totals, fallbacks, age
+  reconciliation and comparison report. The synthetic command passes; the
+  real product and 1 km output were not run.
+- [ ] Step 3, section 6.5: run the documented aggregate validation on the
+  restricted pilot inputs and review composition/IPF failures and performance;
+  no real-data build or report was run during coding.
 - [ ] Step 6 OSRM: rerun the report with calibration disabled. Select a
   suitable reference before interpreting car holdout performance, parameter
   uncertainty or proposed values; the OSRM fit stalled. Foot strata unfilled after

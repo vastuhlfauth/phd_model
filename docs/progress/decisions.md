@@ -1,5 +1,164 @@
 ## Decisions taken while coding
 
+- 2026-11-30, step 3: pending a section 6.6 spec update, set the 2021
+  `residential_change` output to Eurostat `CHG_IN + CHG_OUT` (residents whose
+  2020 residence differed, whether in France or abroad), retain `CHG_OUT` as
+  `residential_change_abroad`, and retain `T` as `eurostat_population`.
+  Null/negative Eurostat values stay null and are counted; omit all three
+  fields in 2023 because no post-2021 source is available. Configure the
+  source/output field maps for reuse by the eventual 200 m output; sum the
+  vintage-matched FF stocks at 1 km and derive household size/SNV mean income
+  after summation. Zero-denominator ratios are null. Do not synthesize `active`
+  or car-ownership fields; omit 1 km-only-inappropriate `imputed` and
+  `natural_cell_id`.
+- 2026-11-30, step 3: approved exception to section 6.3 step 4 pending a
+  spec update: retain proportional when its pooled error is within 0.5 points
+  of the better regression; otherwise select the regression with lower pooled
+  error. Both regressions have the same weight form, so neither is simpler.
+  Failed or over-bound regression fits still force proportional.
+- 2026-11-30, step 3: approved exception to section 6.3 step 4, pending a
+  spec update: clip each prediction covariate to the fitted model's observed
+  training range before standardisation, including within each cross-validation
+  fold. Keep mean imputation and missing indicators; report clipped-cell counts
+  by modelled variable and covariate.
+- 2026-11-30, step 3: approved exception to section 6.3 step 7, pending the
+  user's spec update: derived census counts below configured `min_growth_count`
+  in either year use département growth for the same measure, falling back to
+  unit individual growth only when département growth is unavailable. The same
+  approved exception covers T5c covariate clipping, if implemented separately.
+  The 2023 census-growth check weights unit counts by 2022 FF main-residence
+  shares inside the run's cells.
+- 2026-11-30, step 3: 2023 temporal individuals use the population of main
+  residences (`LOG_T4` / `DS_RP_SERIE_HISTORIQUE` /
+  `DWELLINGS_POPSIZE_OCS_DW_MAIN`), matching `P21_PMEN`, not total-population
+  `POP`. Scope growth diagnostics to run-cell units and retain full-input
+  diagnostics separately under `national`; compare census-measure and grid
+  growth for every variable.
+- 2026-11-30, step 3: 2023 FF cells use the base Filosofi grid year for their
+  natural-cell assignments when no target-year Filosofi grid exists. Reject
+  stale 2021 composition outputs whose FF signature differs from current
+  `ff_cells_2022`; rebuild composition rather than bypassing that guard.
+- 2026-11-30, step 3: build the 2021-to-2023 temporal product from 2021
+  composition/Filosofi controls, census 2021-to-2023 measures on stable COG
+  units, 2021 FF cell-commune growth weights and 2024 FF split cells. Keep
+  natural allocation as the default and report variable totals, sources and
+  fallback counts beside the standard 2023 output.
+- 2026-11-30, step 3: compare temporal predictions by 200 m cell using 2021
+  natural boundaries. Exclude whole 2021 natural cells missing any 2019-based
+  natural prediction from every product and reference; disclose exclusions.
+- 2026-11-30, step 3: validate base FF cell-commune uniqueness by `cell_id`
+  and `idcom`, not growth unit; distinct communes may share a stable unit
+  and their main residences contribute to that unit's natural-cell weight.
+- 2026-11-30, step 3: default temporal allocation grows each base natural-cell
+  control by growth factors averaged across its growth units using base-vintage
+  FF main residences, then reuses direct-build weights and models to split it.
+  Keep the previous commune allocation selectable. Set `growth_2023: census`
+  as the configured default (variant a); retain variant b.
+- 2026-11-30, step 3: align sparse temporal report products to the direct
+  pilot grid. Treat a missing prediction as zero only when no target FF cell
+  exists; disclose excluded outside-pilot values without rescaling. Report
+  full-build age-adjustment and target equal-split diagnostics as such.
+- 2026-11-30, step 3: compare temporal variants a/b and the direct 2021
+  composition grid on the shared pilot cell scope; reuse section-6.5
+  non-imputed 200 m metrics. Count missing census commune codes only within
+  pilot scope and report outside-scope census communes separately. Summarize
+  age-margin adjustments before natural-cell IPF.
+- 2026-11-30, step 3: temporal variant a uses commune-level 2015–2021 census
+  measures aggregated to stable growth units, with the six-year geometric
+  rate projected over two years; variant b uses 2021–2022 FF main residences.
+  Refit 2019 composition coefficients on 2019 inputs, apply them to 2022 FF
+  features, split boundary cells by FF main residences, then rescale age
+  margins and run natural-cell IPF.
+- 2026-11-30, step 3: derive pilot scope from each Filosofi 200 m row's
+  natural identifier and commune list; cache by Parquet and pilot signatures.
+  Preserve FF map semantics using materialized resolution/corner equality keys.
+- 2026-11-29, step 3: retain vintage `idcom` for reporting and attach a
+  stable `growth_unit` connecting configured FF vintage, previous-year and
+  grid-year passage edges to 2026. A source split stays a combined unit. Select the
+  previous year's COG if over 10 distinct available-partition codes are absent
+  from the vintage year and over half of those occur in the previous year.
+- 2026-11-27, step 3: parse five-character `lcog_geo` codes as concatenated
+  in 2019 and comma-separated in 2021; retain leading zeroes and COG letters.
+- 2026-11-27, step 3: cache metropolitan Filosofi sources as Parquet by
+  grid year and source signature; check complete FF output signatures before
+  reading inputs. Recheck real build timings after rebuilding.
+- 2026-11-27, step 3: reuse the 2021 composition method choices for 2019;
+  refit on 2019 without cross-validation. Fail if the choice file is missing.
+- 2026-11-27, step 3: build temporal growth units as connected groups in the
+  year-specific COG passage table. Sum census and Filosofi values over a unit;
+  merges, splits and chains are never proportionally allocated. Apply one
+  growth factor to the unit and every target commune it contains, and report
+  combined-unit counts and household totals for both temporal products.
+- 2026-11-27, step 3: for the temporal experiment, carry the 2021 Filosofi
+  scope forward using census growth rather than absolute census margins as an
+  explicit section-6.3 step-7 exception, pending the temporal test and spec
+  update. Compare 2019-2021 geometric census growth and FF dwelling growth.
+  Use the approved census age-band combinations, reconcile age margins to
+  individuals, and split commune-crossing cells by FF main residences.
+- 2026-11-27, step 3: keep the configured 80 bound on `dnbniv` as a
+  plausibility check, without using `dniv`; correct section 6.3 wording later.
+- 2026-11-27, step 3: apply configured per-variable method overrides before
+  cross-validation choices, with the configured default as fallback. Mark
+  within-model INSEE comparisons in-sample; Eurostat remains independent.
+- 2026-11-27, step 3: `ind_inc` uses configured proportional individual
+  weights, not regressions or method choice; retain its age-IPF margin.
+  No boundary or penalized fits. Regression failures and standardized
+  non-intercept coefficients above the configured bound (10) fall back
+  to proportional, with fit/fold/reason in reports and choices.
+- 2026-11-27, step 3: compare within-cell Poisson likelihood increments
+  directly to avoid cancellation of large totals; retain the unpenalized
+  conditional model and configured tolerance.
+- 2026-11-27, step 3: assess within-cell Poisson convergence on the full
+  conditional predictor update, not absolute coefficient changes or damped
+  steps. Retain the unpenalized model and explicit failures for divergent fits.
+- 2026-11-27, step 3: compare proportional, composition and within-cell
+  predictions on the same non-imputed validation cells, grouped by natural
+  cell; originally, within 0.5 percentage points, choose the simpler method
+  (superseded by the 2026-11-30 method-choice exception above). Do not adopt the
+  experimental method until the real cross-validation results are reviewed.
+- 2026-11-27, step 3: keep the section-6.3 direct second-home rule. Adding
+  non-vacant dwellings that are neither owner-occupied nor let improves totals
+  but worsens median commune ratios to the census: 185% to 239% in 2022 and
+  118% to 184% in 2024. The extra category's `T` counts change from 18,067
+  to 6,411 and its `B` counts from 1,184 to 11,157 across vintages.
+- 2026-11-27, step 3: the within-natural-cell regression is an experimental
+  exception to section 6.3; retain the proportional benchmark and leave the
+  specification unchanged pending results.
+- 2026-11-26, step 3: test direct counterpart weights and individual-offset
+  age and standard-of-living regressions as an experimental override of
+  section 6.3; retain proportional downscaling as the benchmark and leave
+  the specification unchanged pending validation.
+- 2026-11-26, step 3: for section-6.5 density, use the full 1 km² cell area
+  when Eurostat `LAND_SURFACE` is null or non-positive. Retain unmatched
+  200 m validation cells and matched cells with unavailable populations in
+  separate density classes; exclude unavailable population from 1 km totals.
+- 2026-11-26, step 3: section-6.5 density strata use Eurostat population
+  divided by `LAND_SURFACE` when positive; median absolute relative errors omit zero
+  references, but the tolerance share includes them and requires exact zero
+  predictions. The equal-split baseline predicts zero when no main-residence
+  cell exists in a natural-level cell.
+- 2026-11-26, step 3: adopt `hybrid_2024` for 2021 and 2022 under section 6.3.
+  Join 2024 `rppo_rs` by `idlocal`; settled `RS`/`RPPO` override the earlier
+  status and other/missing statuses use the vintage's own `proba_rprs`.
+  Default hybrid builds use `data/interim/landgrid`; `own` comparisons use a
+  separate output directory. 2024 remains `own`.
+- 2026-11-25, step 3: use the verified 2023 census selectors in
+  `config/origins.yaml`: commune historical series `LOG_T1` /
+  `DS_RP_SERIE_HISTORIQUE`, with the four `TAB_MEASURE` mappings documented
+  in `docs/data/census_dossier_complet.md`.
+- 2026-11-25, step 3: keep 2021 and 2022 second-home classification in
+  `proba_rprs = 'RS'`, and 2024 in `rppo_rs = 'RS'`; recent transfers remain
+  main residences with `AC` or `MR` as a separate flag. Leave the section-6.3
+  step-7 second-home rescaling coefficient unconfirmed in config.
+- 2026-11-25, step 3: follow sections 6.2-6.3 for Fichiers fonciers locations
+  (`X`/`Y`, EPSG:3035) and the vintage-specific occupied-stock fields
+  (`proba_rprs` for 2022, `rppo_rs` for 2024).
+- 2026-11-25, step 3: document restricted Fichiers fonciers using aggregate
+  counts only; section 6.3 defines the occupied-stock rule and field meanings.
+- 2026-11-25, step 3d: write an `idcom` commune aggregate beside each FF cell
+  aggregate. Rank recent-transfer variants by the mean normalized absolute
+  count error for main residences and second homes; suppress displayed counts
+  below 50.
 - 2026-11-24, step 6: disable calibration by default (`reference: none`).
   Preserve and report last values of stalled or iteration-limited fits, flag
   bounds and omit unfinished holdout metrics rather than claiming convergence.
