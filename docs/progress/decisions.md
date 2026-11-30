@@ -1,5 +1,10 @@
 ## Decisions taken while coding
 
+- 2026-11-30, step 3: approved exception to section 6.3 step 4 pending a
+  spec update: retain proportional when its pooled error is within 0.5 points
+  of the better regression; otherwise select the regression with lower pooled
+  error. Both regressions have the same weight form, so neither is simpler.
+  Failed or over-bound regression fits still force proportional.
 - 2026-11-30, step 3: approved exception to section 6.3 step 4, pending a
   spec update: clip each prediction covariate to the fitted model's observed
   training range before standardisation, including within each cross-validation
@@ -97,8 +102,9 @@
   steps. Retain the unpenalized model and explicit failures for divergent fits.
 - 2026-11-27, step 3: compare proportional, composition and within-cell
   predictions on the same non-imputed validation cells, grouped by natural
-  cell; within 0.5 percentage points, choose the simpler method. Do not adopt
-  the experimental method until the real cross-validation results are reviewed.
+  cell; originally, within 0.5 percentage points, choose the simpler method
+  (superseded by the 2026-11-30 method-choice exception above). Do not adopt the
+  experimental method until the real cross-validation results are reviewed.
 - 2026-11-27, step 3: keep the section-6.3 direct second-home rule. Adding
   non-vacant dwellings that are neither owner-occupied nor let improves totals
   but worsens median commune ratios to the census: 185% to 239% in 2022 and

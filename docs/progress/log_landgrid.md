@@ -1,5 +1,14 @@
 # Landgrid origins
 
+## 2026-11-30 — Step 3 method-choice exception
+
+- Keep proportional within the configured tolerance of the best regression;
+  otherwise select the regression with lower pooled error.
+- Preserve proportional fallback for failed or over-bound fits. The section 6.3
+  step 4 exception is approved pending a spec update.
+- Synthetic validation and cross-validation tests: 22 passed; Ruff passed.
+- Rebuild choices, compositions and temporal products; no real-data run.
+
 ## 2026-11-30 — Step 3 regression covariate clipping
 
 - Both regression models clip observed prediction covariates to their fitted

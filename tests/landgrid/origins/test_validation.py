@@ -38,10 +38,14 @@ def test_method_choice_uses_pooled_medians_and_percentage_point_ties() -> None:
     medians = {
         "ind": {"proportional": 0.105, "composition": 0.101, "within": 0.100},
         "men_1ind": {"proportional": 0.20, "composition": 0.104, "within": 0.10},
+        "men_5ind": {"proportional": 0.20, "composition": 0.10, "within": 0.104},
         "ind_snv": {"proportional": 0.12, "composition": 0.11, "within": 0.10},
+        "men_fmp": {"proportional": 0.1051, "composition": 0.101, "within": 0.10},
+        "men_pauv": {"proportional": 0.09, "composition": 0.10, "within": 0.10},
     }
     assert choose_methods(medians, tolerance=0.005) == {
-        "ind": "proportional", "men_1ind": "composition", "ind_snv": "within",
+        "ind": "proportional", "men_1ind": "within", "men_5ind": "composition",
+        "ind_snv": "within", "men_fmp": "within", "men_pauv": "proportional",
     }
     with pytest.raises(ValueError, match="median"):
         choose_methods({"ind": {"proportional": None}}, tolerance=0.005)

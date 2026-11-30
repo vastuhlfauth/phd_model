@@ -53,7 +53,7 @@ def grouped_folds(
 def choose_methods(
     medians: dict[str, dict[str, float | None]], *, tolerance: float
 ) -> dict[str, str]:
-    """Choose from pooled relative-error medians using a fraction tolerance (6.5)."""
+    """Choose pooled-error weights with a proportional tolerance (6.3, 6.5)."""
     if not math.isfinite(tolerance) or tolerance < 0:
         raise ValueError("invalid median tolerance")
     priority = ("proportional", "composition", "within")
@@ -64,11 +64,18 @@ def choose_methods(
             for value in scores.values()
         ):
             raise ValueError(f"invalid or unavailable median for {variable}")
-        best = min(float(value) for value in scores.values() if value is not None)
-        choices[variable] = next(
-            method for method in priority
-            if float(scores[method]) - best <= tolerance
-            or math.isclose(float(scores[method]) - best, tolerance, abs_tol=1e-12)
+        valid_scores = {
+            method: value for method, value in scores.items() if value is not None
+        }
+        best_regression = min(
+            ("composition", "within"), key=valid_scores.__getitem__
+        )
+        difference = valid_scores["proportional"] - valid_scores[best_regression]
+        choices[variable] = (
+            "proportional"
+            if difference <= tolerance
+            or math.isclose(difference, tolerance, abs_tol=1e-12)
+            else best_regression
         )
     return choices
 
