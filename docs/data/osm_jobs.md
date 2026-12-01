@@ -1,0 +1,177 @@
+# OSM jobs features: Gironde
+
+## Sources and scope
+
+- France Geofabrik extracts: `osm-2022`, dated 2022-01-01
+  (`data/raw/osm/220101/france-220101.osm.pbf`, 4,138,048,011 bytes),
+  and `osm-2024`, dated 2024-01-01
+  (`data/raw/osm/240101/france-240101.osm.pbf`, 4,499,503,510 bytes).
+  They correspond to the 2021 and 2023 stocks respectively; licence ODbL.
+- The jobs extracts cover all 2026 EPCIs containing a Gironde commune plus
+  the configured 50 km halo. The tables below instead use the 2026 Gironde
+  boundary: the union of 534 commune contours. Features intersecting the
+  boundary are counted; areas are clipped to it, in EPSG:3035.
+- The existing `data/interim/osm/2021/pilot` cache is a transport-network
+  extract, not a complete jobs-feature clip. The `mobgrid/osm` extraction
+  patterns are reusable, but its filtered nodes and ways cannot provide this
+  inventory. No existing 2024 jobs clip was reused.
+- The buffered extracts contain 2,847,997 features in 2022 and 2,894,441
+  in 2024; these are not Gironde counts. Both have <50 relations with null
+  assembled geometry. Assembly uses way members, so this is not proof that
+  every multipolygon or nested relation was complete. Candidate selection
+  requires a way vertex in the buffered bounding box; an enormous feature
+  crossing it without any vertex inside can be missed.
+
+## Public-sector tags and footprints
+
+An amenity or office node is associated with a building polygon that covers
+it, including its outline. An amenity or office polygon is associated with
+building polygons it covers; a polygon carrying both tags matches itself.
+Building-tagged public features use the same matching rule. Unmatched public
+amenities are candidates for the section 7.2 default surface, not evidence that
+no building exists in reality. A line or other unsupported geometry would be
+unmatched; the public features in these two extracts are points or polygons.
+
+`Nodes`, `Ways`, and `Relations` are OSM element types. `With` and `Without`
+count tagged features with and without a matched footprint; `Buildings` counts
+distinct matched building features, not sites. `Area` sums their clipped
+footprints once per tag; `Levels` is the share of those buildings with a
+non-empty `building:levels` tag, not a validation that its value is numeric.
+Each building is counted once within a tag and in the overall total, but a
+building associated with different tags occurs in multiple rows. <50 exactly
+topologically equal footprint pairs were found among the matched buildings;
+overlapping but unequal polygons and unmapped buildings remain possible.
+
+Counts below 50 are shown as `<50`. `supp.` suppresses levels shares where
+either the tagged or untagged building count is below 50. Area is in m².
+
+### 2022
+
+| Tag | Nodes | Ways | Relations | With | Without | Buildings | Area m² | Levels |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `amenity=school` | 412 | 653 | <50 | 872 | 201 | 4,172 | 1,549,310 | 2.2% |
+| `amenity=college` | <50 | <50 | <50 | 72 | <50 | 380 | 227,993 | supp. |
+| `amenity=university` | <50 | <50 | <50 | <50 | <50 | 426 | 251,560 | 27.0% |
+| `amenity=kindergarten` | 51 | <50 | <50 | 76 | <50 | 98 | 44,831 | supp. |
+| `amenity=hospital` | <50 | <50 | <50 | <50 | <50 | 970 | 545,183 | supp. |
+| `amenity=clinic` | <50 | <50 | <50 | <50 | <50 | <50 | 26,313 | supp. |
+| `amenity=townhall` | 251 | 235 | <50 | 482 | <50 | 477 | 191,227 | supp. |
+| `amenity=courthouse` | <50 | <50 | <50 | <50 | <50 | <50 | 20,046 | supp. |
+| `amenity=police` | 68 | 51 | <50 | 104 | <50 | 149 | 42,850 | supp. |
+| `amenity=fire_station` | <50 | 78 | <50 | 76 | <50 | 212 | 83,166 | supp. |
+| `amenity=prison` | <50 | <50 | <50 | <50 | <50 | <50 | 14,311 | supp. |
+| `amenity=post_office` | 375 | 59 | <50 | 412 | <50 | 408 | 251,433 | supp. |
+| `amenity=post_depot` | <50 | <50 | <50 | <50 | <50 | <50 | 10,754 | supp. |
+| `amenity=library` | 104 | 55 | <50 | 146 | <50 | 147 | 115,564 | supp. |
+| `amenity=research_institute` | <50 | <50 | <50 | <50 | <50 | <50 | 26,897 | supp. |
+| `amenity=social_facility` | 171 | 126 | <50 | 282 | <50 | 885 | 500,783 | supp. |
+| `amenity=social_centre` | <50 | <50 | <50 | <50 | <50 | <50 | 19,927 | supp. |
+| `amenity=community_centre` | 120 | 219 | <50 | 333 | <50 | 390 | 195,302 | supp. |
+| `amenity=arts_centre` | <50 | <50 | <50 | 58 | <50 | 60 | 110,909 | supp. |
+| `amenity=baby_hatch` | <50 | <50 | <50 | <50 | <50 | <50 | 0 | supp. |
+| `amenity=ranger_station` | <50 | <50 | <50 | <50 | <50 | <50 | 0 | supp. |
+| `amenity=animal_shelter` | <50 | <50 | <50 | <50 | <50 | <50 | 110 | supp. |
+| `building=civic` | <50 | 72 | <50 | 74 | <50 | 74 | 50,211 | supp. |
+| `building=college` | <50 | <50 | <50 | <50 | <50 | <50 | 28,693 | supp. |
+| `building=fire_station` | <50 | 67 | <50 | 69 | <50 | 69 | 49,524 | supp. |
+| `building=government` | <50 | <50 | <50 | <50 | <50 | <50 | 10,374 | supp. |
+| `building=hospital` | <50 | <50 | <50 | 55 | <50 | 57 | 172,329 | supp. |
+| `building=kindergarten` | <50 | <50 | <50 | <50 | <50 | <50 | 13,641 | supp. |
+| `building=museum` | <50 | <50 | <50 | <50 | <50 | <50 | 0 | supp. |
+| `building=public` | <50 | 96 | <50 | 103 | <50 | 103 | 99,768 | supp. |
+| `building=school` | <50 | 354 | <50 | 371 | <50 | 372 | 361,297 | 13.7% |
+| `building=train_station` | <50 | <50 | <50 | <50 | <50 | <50 | 30,297 | supp. |
+| `building=university` | <50 | <50 | <50 | <50 | <50 | <50 | 67,642 | supp. |
+| `office=government` | 52 | 65 | <50 | 114 | <50 | 243 | 185,875 | supp. |
+
+### 2024
+
+| Tag | Nodes | Ways | Relations | With | Without | Buildings | Area m² | Levels |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| `amenity=school` | 410 | 699 | <50 | 923 | 199 | 4,424 | 1,696,878 | 3.5% |
+| `amenity=college` | <50 | <50 | <50 | 84 | <50 | 405 | 233,542 | supp. |
+| `amenity=university` | <50 | <50 | <50 | <50 | <50 | 437 | 287,471 | 30.7% |
+| `amenity=kindergarten` | 67 | <50 | <50 | 94 | <50 | 114 | 56,681 | supp. |
+| `amenity=hospital` | <50 | <50 | <50 | <50 | <50 | 947 | 546,530 | supp. |
+| `amenity=clinic` | <50 | <50 | <50 | <50 | <50 | <50 | 29,504 | supp. |
+| `amenity=townhall` | 315 | 243 | <50 | 553 | <50 | 552 | 209,637 | supp. |
+| `amenity=courthouse` | <50 | <50 | <50 | <50 | <50 | <50 | 20,046 | supp. |
+| `amenity=police` | 69 | 57 | <50 | 110 | <50 | 155 | 46,596 | supp. |
+| `amenity=fire_station` | <50 | 79 | <50 | 77 | <50 | 208 | 92,840 | supp. |
+| `amenity=prison` | <50 | <50 | <50 | <50 | <50 | <50 | 22,106 | supp. |
+| `amenity=post_office` | 361 | 59 | <50 | 398 | <50 | 395 | 240,557 | supp. |
+| `amenity=post_depot` | <50 | <50 | <50 | <50 | <50 | <50 | 36,159 | supp. |
+| `amenity=library` | 104 | 61 | <50 | 157 | <50 | 162 | 137,184 | supp. |
+| `amenity=research_institute` | <50 | <50 | <50 | <50 | <50 | <50 | 50,073 | supp. |
+| `amenity=social_facility` | 182 | 147 | <50 | 311 | <50 | 976 | 534,229 | supp. |
+| `amenity=social_centre` | <50 | <50 | <50 | <50 | <50 | <50 | 28,598 | supp. |
+| `amenity=community_centre` | 130 | 256 | <50 | 377 | <50 | 435 | 219,766 | supp. |
+| `amenity=arts_centre` | <50 | <50 | <50 | 63 | <50 | 65 | 115,565 | supp. |
+| `amenity=baby_hatch` | <50 | <50 | <50 | <50 | <50 | <50 | 0 | supp. |
+| `amenity=ranger_station` | <50 | <50 | <50 | <50 | <50 | <50 | 0 | supp. |
+| `amenity=animal_shelter` | <50 | <50 | <50 | <50 | <50 | <50 | 110 | supp. |
+| `building=civic` | <50 | 79 | <50 | 80 | <50 | 80 | 51,276 | supp. |
+| `building=college` | <50 | <50 | <50 | <50 | <50 | <50 | 53,960 | supp. |
+| `building=fire_station` | <50 | 71 | <50 | 73 | <50 | 73 | 56,675 | supp. |
+| `building=government` | <50 | <50 | <50 | <50 | <50 | <50 | 21,441 | supp. |
+| `building=hospital` | <50 | 69 | <50 | 79 | <50 | 81 | 186,979 | supp. |
+| `building=kindergarten` | <50 | 52 | <50 | 53 | <50 | 53 | 22,696 | supp. |
+| `building=museum` | <50 | <50 | <50 | <50 | <50 | <50 | 0 | supp. |
+| `building=public` | <50 | 110 | <50 | 136 | <50 | 136 | 119,513 | supp. |
+| `building=school` | <50 | 538 | <50 | 562 | <50 | 567 | 558,456 | 16.8% |
+| `building=train_station` | <50 | <50 | <50 | <50 | <50 | <50 | 35,828 | supp. |
+| `building=university` | <50 | 59 | <50 | 64 | <50 | 64 | 103,731 | supp. |
+| `office=government` | 71 | 71 | <50 | 139 | <50 | 270 | 199,334 | supp. |
+
+### Overall coverage and duplicate tagging
+
+Across all public tags, 9,189 distinct matched building features in 2022
+cover 4,430,615 m²; 352 have levels, **3.8%**. In 2024, 9,873 cover
+4,863,808 m²; 535 have levels, **5.4%**. These include buildings associated
+through amenities or offices, not only buildings with an explicit public tag.
+
+| Measure, distinct amenity/office features | 2022 | 2024 |
+|---|---:|---:|
+| All such features | 3,504 | 3,809 |
+| Amenities without a matched footprint | 330 | 342 |
+| Offices without a matched footprint | <50 | <50 |
+| Nodes on or inside a building | 1,456 | 1,586 |
+| Areas also tagged as a building | 937 | 1,024 |
+| Areas containing another building feature | 777 | 853 |
+| Areas in both preceding categories | <50 | <50 |
+
+The three duplication categories are feature counts, not deduplicated
+establishments. An area with both its own building tag and another contained
+building appears in both area categories. Site and building association is
+geometric, not a resolved one-site employment key.
+
+## Agriculture and construction
+
+Feature counts and summed areas by tag are below. Areas are clipped to the
+boundary; overlapping features and relation/member duplication are not removed,
+so these are mapped areas, not necessarily distinct hectares. Agricultural
+land-use nodes are not retained by the extractor; such points contribute no
+area. `highway=construction` and `railway=construction` often describe lines;
+their areas are not road or railway worksite footprints. The extractor treats
+closed ways as polygons, so a nonzero highway area need not be a mapped site.
+
+| Tag | 2022 features | 2022 m² | 2024 features | 2024 m² |
+|---|---:|---:|---:|---:|
+| `landuse=farmland` | 857 | 722,500,449 | 930 | 736,459,373 |
+| `landuse=vineyard` | 6,912 | 1,641,138,316 | 13,898 | 1,399,150,757 |
+| `landuse=orchard` | 86 | 11,599,368 | 221 | 11,788,549 |
+| `landuse=meadow` | 2,269 | 632,176,338 | 2,496 | 622,544,214 |
+| `landuse=farmyard` | 188 | 1,953,759 | 258 | 3,099,290 |
+| `landuse=greenhouse_horticulture` | <50 | 266,828 | <50 | 276,912 |
+| `landuse=plant_nursery` | <50 | 99,806 | <50 | 99,846 |
+| `building=farm_auxiliary` | <50 | 15,473 | 78 | 30,019 |
+| `building=barn` | <50 | 5,474 | <50 | 9,411 |
+| `building=greenhouse` | 148 | 309,329 | 172 | 359,459 |
+| `building=construction` | 91 | 235,920 | 105 | 106,712 |
+| `highway=construction` | 118 | 13,790 | 178 | 13,201 |
+| `landuse=construction` | 528 | 4,260,416 | 548 | 4,635,886 |
+| `railway=construction` | <50 | 0 | <50 | 0 |
+
+Land use is a section 7.2 agriculture comparison key, not the specified main
+key. Construction mapping is date-sensitive. Do not treat either table as a
+calibrated jobs allocation.

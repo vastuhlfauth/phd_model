@@ -1,5 +1,10 @@
 ## Decisions taken while coding
 
+- 2026-12-01, step 4: for the OSM inventory, count features intersecting the
+  2026 Gironde union and clip footprint areas to it. Match public nodes to
+  covering building polygons and public areas to contained building polygons;
+  count each matched building once per tag and in the overall levels share.
+  These spatial matches are not a deduplicated establishment allocation.
 - 2026-12-01, step 4: use named parameters for the Gironde boundary `COPY`
   query; the attempted positional form bound the department code as the source
   path. A synthetic GeoJSON smoke test verified the corrected query and reuse.

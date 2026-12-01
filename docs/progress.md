@@ -17,6 +17,7 @@ This file holds the current state only. Search the history for your step; don't 
   - Mode-cell report: CLI and synthetic integration (2026-11-20)
   - Mode-cell report: reference energy calculations (2026-11-20)
 - `docs/progress/log_landgrid.md`: steps 3 and 4. Latest entries:
+  - Step 4 Gironde OSM jobs inventory (2026-12-01)
   - Step 4 boundary command parameter fix (2026-12-01)
   - Step 4 OSM inventory boundary blocker (2026-12-01)
   - Step 4 three-pass OSM extraction (2026-12-01)
@@ -63,7 +64,7 @@ decisions in `decisions.md`, and the step row, assumptions and open points below
 | 2d | France OSM sizes, resilient acquisition batches and reruns | merged | `fix/osm-size` | France uses HEAD sizes without MD5 sidecars; OSM discovery refreshes all 28 extracts. Failed acquisitions no longer abort the batch; summary counts/reasons and exit 1 on failures. Recorded matching files skip network requests and preserve verification/date. Tests first; Ruff clean; 81 tests pass. |
 | 2e | Acquisition robustness, own GTFS archives, offline feed checks, Filosofi 2019 | merged | `fix/acquire-robustness` | Per-file atomic manifest persistence; Windows replacement retries and short-lived readers; strict latest-own-archive fallback; offline GTFS inventory command; covered-resource exclusions; both Filosofi 2019 archives acquired. Tests first; Ruff clean; 108 tests pass. Offline check: 551 downloaded, 536 passing feeds, 47 expired, 15 invalid/unusable, 18 flex indicators; no files deleted. |
 | 3 | `landgrid/origins` | merged | `step/landgrid-origins` | Proportional wins within tolerance of the best regression; otherwise the lower-error regression wins. Configured section 6.6 1 km aliases, FF stocks and derived ratios are implemented; run the 2021/2023 commands. Eurostat mapping is an approved exception pending a spec update. |
-| 4 | `landgrid/jobs` | in progress | `step/landgrid-jobs` | Both three-pass OSM pilot extracts completed. Gironde boundary preparation exceeded the query time limit, so the inventory remains pending. Geometry assembly needs major optimization before a national run. |
+| 4 | `landgrid/jobs` | in progress | `step/landgrid-jobs` | Both three-pass OSM pilot extracts and the Gironde jobs-feature inventory are complete. Geometry assembly needs major optimization before a national run. |
 | 5 | `landgrid/services`, `nature`, `social`, `destinations` | not started | | |
 | 6 | `mobgrid/osm` | merged | `step/mobgrid-osm` | OSRM queries complete; fit stalled, calibration disabled by default; report rerun pending |
 | 7 | `mobgrid/energy` | review | `step/mobgrid-energy` | Notes moved to `docs/progress/log_networks.md` (Step 7: notes from the steps table) |
@@ -87,15 +88,14 @@ Status values: not started, in progress, review, merged.
 - [Census dossier complet](data/census_dossier_complet.md) (step 3)
 - [Census workplace employment](data/census_jobs.md) (step 4)
 - [Overture places](data/overture_places.md) (step 4)
+- [OSM jobs features](data/osm_jobs.md) (step 4)
 
 ## Assumptions to check
 
 - 2026-12-01, step 4: item A extracts OSM candidates for the 2026 EPCIs
-  containing département 33 plus the configured halo. Both pilot extracts
-  completed, but preparing the Gironde boundary exceeded the query time limit.
-  The first user-side boundary command failed on parameter binding; its
-  corrected named-parameter command was tested on synthetic contours.
-  The inventory and Gironde public-building levels coverage remain pending.
+  containing département 33 plus the configured halo. Both pilot extracts and
+  the Gironde inventory are complete. Geometric footprint matches do not
+  resolve establishments or guarantee all buildings are mapped.
 - 2026-11-30, step 4: FF activity NA5 aggregation is provisional by division
   prefix; numeric-only `cconac` values do not match Cerema's documented NAF
   subclass format, and combined `catpro2` codes are excluded by strict membership.
@@ -243,7 +243,7 @@ Each item stays open until a value is decided; the value goes into `config/`.
   crosswalk; decide treatment of combined owner codes and zero surfaces.
 - [ ] Step 4: locate the cited Overture-to-NACE mapping; none is in the
   repository. Apply the 2021-to-2026 commune passage before EPCI joins.
-- [ ] Step 4: prepare the Gironde boundary and compile the inventory from
+- [x] Step 4: prepare the Gironde boundary and compile the inventory from
   both OSM pilot outputs, including public-building `building:levels` coverage.
 - [ ] Step 4: substantially accelerate OSM geometry assembly before a national
   run; the 2022 pilot spent about 1 h 47 min in this stage.

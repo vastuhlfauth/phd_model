@@ -1,5 +1,17 @@
 # Landgrid origins
 
+## 2026-12-01 — Step 4 Gironde OSM jobs inventory
+
+- Both dated pilot extracts are inventoried against the union of 534 Gironde
+  communes; per-tag counts, clipped footprint areas, missing footprints and
+  duplicate-tag measures are in `docs/data/osm_jobs.md`.
+- Of distinct matched public-building features, 3.8% in 2022 and 5.4% in
+  2024 have a non-empty `building:levels` tag. Small counts are suppressed.
+- Agriculture and construction areas remain mapped feature sums, not
+  deduplicated land areas or calibrated job keys.
+- No France PBF was read during the inventory; each analysis query stayed
+  below one minute. Geometry assembly still needs major speedup nationally.
+
 ## 2026-12-01 — Step 4 boundary command parameter fix
 
 - The user-side boundary command failed before reading contours: positional
