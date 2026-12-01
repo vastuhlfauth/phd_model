@@ -1,5 +1,15 @@
 # Landgrid origins
 
+## 2026-12-01 — Step 4 OSM inventory boundary blocker
+
+- Both buffered pilot extractions completed: 2022 has 2,847,997 features in
+  6,744.2 s; 2024 has 2,894,441 features in 22,503.1 s.
+- The Gironde commune-boundary union query was interrupted after 50 s, before
+  any feature inventory query, in accordance with the user time limit.
+- Buffered pilot totals are not Gironde totals. The requested inventory and
+  public-building `building:levels` share remain pending.
+- Geometry assembly must be much faster before a national run.
+
 ## 2026-12-01 — Step 4 three-pass OSM extraction
 
 - Replace the single-pass join with three filtered, checkpointed PBF passes;
