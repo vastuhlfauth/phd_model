@@ -1,5 +1,15 @@
 # Landgrid origins
 
+## 2026-12-01 — Step 4 three-pass OSM extraction
+
+- Replace the single-pass join with three filtered, checkpointed PBF passes;
+  candidate selection and its boundary limitation are recorded in decisions.
+- The 2022 buffered pilot completed: 2,847,997 features in 6,744.2 seconds.
+- User reports geometry assembly alone took about 1 h 47 min; it must be made
+  much faster before a national run.
+- The user is running 2024; defer the OSM jobs inventory until both outputs
+  are available, including the Gironde public-building `building:levels` share.
+
 ## 2026-11-30 — Step 4 OSM source selection fix
 
 - Both snapshot commands stopped before scanning: the manifest contains 14 OSM

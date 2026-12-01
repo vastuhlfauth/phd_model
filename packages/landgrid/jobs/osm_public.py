@@ -53,7 +53,7 @@ _AGRICULTURAL_LANDUSES = (
     "plant_nursery",
 )
 _FARM_BUILDINGS = ("farm_auxiliary", "barn", "greenhouse")
-_EXTRACTION_VERSION = 1
+_EXTRACTION_VERSION = 2
 _CANDIDATE_COLUMNS = {
     "kind",
     "id",
@@ -192,129 +192,286 @@ def build_pilot_area(
     return AreaGeometry(bytes(row[0]), int(row[1]))
 
 
-def _candidate_stage_query(pbf_path: str | Path) -> str:
-    """Create one PBF scan and retain only target features and geometry members."""
+BBox = tuple[float, float, float, float]
+
+
+def _area_bbox(
+    connection: duckdb.DuckDBPyConnection, margin_degrees: float = 0.01
+) -> BBox:
+    """Return the pilot area's WGS84 envelope (west, south, east, north)."""
+    row = connection.execute(
+        """
+        SELECT ST_XMin(bbox), ST_YMin(bbox), ST_XMax(bbox), ST_YMax(bbox)
+        FROM (
+            SELECT ST_Envelope(ST_Transform(
+                geom, 'EPSG:3035', 'EPSG:4326', true
+            )) AS bbox
+            FROM _osm_jobs_area
+        )
+        """
+    ).fetchone()
+    west, south, east, north = (float(value) for value in row)
+    return (
+        west - margin_degrees,
+        south - margin_degrees,
+        east + margin_degrees,
+        north + margin_degrees,
+    )
+
+
+def _bbox_filter(bbox: BBox, lon: str = "lon", lat: str = "lat") -> str:
+    west, south, east, north = bbox
+    return (
+        f"({lon} BETWEEN {west!r} AND {east!r} "
+        f"AND {lat} BETWEEN {south!r} AND {north!r})"
+    )
+
+
+def _seed_pass_query(pbf_path: str | Path, bbox: BBox) -> str:
+    """Pass 1: target multipolygon relations and the ids of nodes in the bbox.
+
+    A streaming filter with no joins, so memory stays flat on France-scale input.
+    """
     pbf = _sql_path(pbf_path)
-    feature_filter = _feature_tag_filter("tags")
-    node_filter = _node_tag_filter("n.tags")
     return f"""
-        WITH source_osm AS MATERIALIZED (
-            SELECT kind, id,
-                   CASE
-                       WHEN (kind = 'node' AND {_node_tag_filter('tags')})
-                         OR (kind IN ('way', 'relation')
-                             AND {_feature_tag_filter('tags')})
-                       THEN tags
-                       ELSE map()
-                   END AS tags,
-                   refs, lat, lon, ref_types, ref_roles
-            FROM ST_ReadOSM('{pbf}')
-            WHERE kind IN ('node', 'way')
-               OR (kind = 'relation'
-                   AND tags['type'] = 'multipolygon'
-                   AND {feature_filter})
-        ),
-        area_bbox AS (
-            SELECT ST_XMin(bbox) AS west, ST_YMin(bbox) AS south,
-                   ST_XMax(bbox) AS east, ST_YMax(bbox) AS north
+        SELECT kind::VARCHAR AS kind, id,
+               CASE WHEN kind = 'relation' THEN tags END AS tags,
+               CASE WHEN kind = 'relation' THEN refs END AS refs,
+               CASE WHEN kind = 'relation'
+                    THEN ref_types::VARCHAR[] END AS ref_types,
+               CASE WHEN kind = 'relation' THEN ref_roles END AS ref_roles
+        FROM ST_ReadOSM('{pbf}')
+        WHERE (kind = 'node' AND {_bbox_filter(bbox)})
+           OR (kind = 'relation'
+               AND tags['type'] = 'multipolygon'
+               AND {_feature_tag_filter('tags')})
+    """
+
+
+def _way_pass_query(pbf_path: str | Path, seed_path: str | Path) -> str:
+    """Pass 2: target ways plus member ways of the pass-1 relations.
+
+    Only the small relation-member id set is hashed; the PBF is streamed.
+    """
+    pbf = _sql_path(pbf_path)
+    seed = _sql_path(seed_path)
+    feature_filter = _feature_tag_filter("tags")
+    return f"""
+        WITH member_ways AS (
+            SELECT DISTINCT member_id AS id
             FROM (
-                SELECT ST_Envelope(ST_Transform(
-                    geom, 'EPSG:3035', 'EPSG:4326', true
-                )) AS bbox
-                FROM _osm_jobs_area
+                SELECT unnest(refs) AS member_id,
+                       unnest(ref_types) AS member_type
+                FROM read_parquet('{seed}')
+                WHERE kind = 'relation'
             )
+            WHERE member_type = 'way'
+        )
+        SELECT id,
+               CASE WHEN {feature_filter} THEN tags
+                    ELSE map()::MAP(VARCHAR, VARCHAR)
+               END AS tags,
+               refs,
+               coalesce({feature_filter}, false) AS is_feature
+        FROM ST_ReadOSM('{pbf}')
+        WHERE kind = 'way'
+          AND ({feature_filter} OR id IN (SELECT id FROM member_ways))
+    """
+
+
+def _selection_query(seed_path: str | Path, ways_path: str | Path) -> str:
+    """Pick candidate ways and relations from the staged passes (no PBF scan).
+
+    A target way is a candidate when one of its nodes lies in the area bbox; a
+    relation is a candidate when one of its member ways does, and then all its
+    member ways are kept so the multipolygon can be assembled.
+    """
+    seed = _sql_path(seed_path)
+    ways = _sql_path(ways_path)
+    return f"""
+        WITH bbox_nodes AS (
+            SELECT id FROM read_parquet('{seed}') WHERE kind = 'node'
+        ),
+        hit_ways AS (
+            SELECT DISTINCT w.id
+            FROM read_parquet('{ways}') w
+            CROSS JOIN UNNEST(w.refs) AS reference(node_id)
+            WHERE reference.node_id IN (SELECT id FROM bbox_nodes)
         ),
         relation_members AS (
-            SELECT r.id AS relation_id,
-                   list_extract(r.refs, member.ordinal) AS member_id,
-                   list_extract(r.ref_types, member.ordinal) AS member_type
-            FROM source_osm r
-            CROSS JOIN UNNEST(generate_series(1, len(r.refs)))
-                AS member(ordinal)
-            WHERE r.kind = 'relation'
-              AND list_extract(r.ref_types, member.ordinal) = 'way'
-        ),
-        direct_way_bounds AS (
-            SELECT w.id,
-                   min(n.lon) AS west, min(n.lat) AS south,
-                   max(n.lon) AS east, max(n.lat) AS north
-            FROM source_osm w
-            CROSS JOIN UNNEST(w.refs) AS reference(node_id)
-            JOIN source_osm n
-              ON n.kind = 'node' AND n.id = reference.node_id
-            WHERE w.kind = 'way' AND {_feature_tag_filter('w.tags')}
-            GROUP BY w.id
-        ),
-        candidate_direct_ways AS (
-            SELECT b.id
-            FROM direct_way_bounds b
-            CROSS JOIN area_bbox a
-            WHERE b.east >= a.west AND b.west <= a.east
-              AND b.north >= a.south AND b.south <= a.north
-        ),
-        relation_bounds AS (
-            SELECT r.id AS relation_id,
-                   min(n.lon) AS west, min(n.lat) AS south,
-                   max(n.lon) AS east, max(n.lat) AS north
-            FROM source_osm r
-            JOIN relation_members m ON m.relation_id = r.id
-            JOIN source_osm w
-              ON w.kind = 'way' AND w.id = m.member_id
-            CROSS JOIN UNNEST(w.refs) AS reference(node_id)
-            JOIN source_osm n
-              ON n.kind = 'node' AND n.id = reference.node_id
-            WHERE r.kind = 'relation'
-            GROUP BY r.id
+            SELECT relation_id, member_id
+            FROM (
+                SELECT id AS relation_id,
+                       unnest(refs) AS member_id,
+                       unnest(ref_types) AS member_type
+                FROM read_parquet('{seed}')
+                WHERE kind = 'relation'
+            )
+            WHERE member_type = 'way'
         ),
         candidate_relations AS (
-            SELECT b.relation_id
-            FROM relation_bounds b
-            CROSS JOIN area_bbox a
-            WHERE b.east >= a.west AND b.west <= a.east
-              AND b.north >= a.south AND b.south <= a.north
+            SELECT DISTINCT m.relation_id AS id
+            FROM relation_members m
+            JOIN hit_ways h ON h.id = m.member_id
         ),
-        candidate_way_ids AS (
-            SELECT id FROM candidate_direct_ways
+        candidate_ways AS (
+            SELECT w.id
+            FROM read_parquet('{ways}') w
+            JOIN hit_ways h ON h.id = w.id
+            WHERE w.is_feature
             UNION
             SELECT m.member_id
             FROM relation_members m
-            JOIN candidate_relations r ON r.relation_id = m.relation_id
-            WHERE m.member_type = 'way'
-        ),
-        candidate_node_ids AS (
-            SELECT unnest(w.refs) AS id
-            FROM source_osm w
-            JOIN candidate_way_ids c ON c.id = w.id
-            WHERE w.kind = 'way'
-            UNION
-            SELECT n.id
-            FROM source_osm n
-            CROSS JOIN _osm_jobs_area a
-            WHERE n.kind = 'node'
-              AND {node_filter}
-              AND ST_Covers(
-                  a.geom,
-                  ST_Transform(
-                      ST_Point(n.lon, n.lat),
-                      'EPSG:4326', 'EPSG:3035', true
-                  )
-              )
+            JOIN candidate_relations r ON r.id = m.relation_id
         )
-        SELECT kind, id, tags, refs, lat, lon, ref_types, ref_roles
-        FROM source_osm
-        WHERE kind = 'node'
-          AND id IN (SELECT id FROM candidate_node_ids)
+        SELECT 'way' AS kind, id FROM candidate_ways
         UNION ALL
-        SELECT kind, id, tags, refs, lat, lon, ref_types, ref_roles
-        FROM source_osm
-        WHERE kind = 'way'
-          AND id IN (SELECT id FROM candidate_way_ids)
-        UNION ALL
-        SELECT kind, id, tags, refs, lat, lon, ref_types, ref_roles
-        FROM source_osm
-        WHERE kind = 'relation'
-          AND id IN (SELECT relation_id FROM candidate_relations)
+        SELECT 'relation' AS kind, id FROM candidate_relations
     """
+
+
+def _node_pass_query(
+    pbf_path: str | Path,
+    ways_path: str | Path,
+    selection_path: str | Path,
+    bbox: BBox,
+) -> str:
+    """Pass 3: every node of a candidate way, plus target nodes in the bbox."""
+    pbf = _sql_path(pbf_path)
+    ways = _sql_path(ways_path)
+    selection = _sql_path(selection_path)
+    node_filter = _node_tag_filter("tags")
+    return f"""
+        WITH needed AS (
+            SELECT DISTINCT reference.node_id AS id
+            FROM read_parquet('{ways}') w
+            CROSS JOIN UNNEST(w.refs) AS reference(node_id)
+            WHERE w.id IN (
+                SELECT id FROM read_parquet('{selection}') WHERE kind = 'way'
+            )
+        )
+        SELECT id, tags, lat, lon, is_member
+        FROM (
+            SELECT id, lat, lon,
+                   CASE WHEN {node_filter} THEN tags
+                        ELSE map()::MAP(VARCHAR, VARCHAR)
+                   END AS tags,
+                   id IN (SELECT id FROM needed) AS is_member,
+                   {_bbox_filter(bbox)} AND coalesce({node_filter}, false)
+                       AS is_target_in_bbox
+            FROM ST_ReadOSM('{pbf}')
+            WHERE kind = 'node'
+        )
+        WHERE is_member OR is_target_in_bbox
+    """
+
+
+def _candidate_assembly_query(
+    seed_path: str | Path,
+    ways_path: str | Path,
+    selection_path: str | Path,
+    nodes_path: str | Path,
+) -> str:
+    """Combine the staged passes into the candidate checkpoint schema."""
+    seed = _sql_path(seed_path)
+    ways = _sql_path(ways_path)
+    selection = _sql_path(selection_path)
+    nodes = _sql_path(nodes_path)
+    return f"""
+        SELECT 'node' AS kind, n.id, n.tags,
+               NULL::BIGINT[] AS refs, n.lat, n.lon,
+               NULL::VARCHAR[] AS ref_types, NULL::VARCHAR[] AS ref_roles
+        FROM read_parquet('{nodes}') n
+        CROSS JOIN _osm_jobs_area a
+        WHERE n.is_member
+           OR ST_Covers(
+               a.geom,
+               ST_Transform(
+                   ST_Point(n.lon, n.lat), 'EPSG:4326', 'EPSG:3035', true
+               )
+           )
+        UNION ALL
+        SELECT 'way' AS kind, w.id, w.tags, w.refs,
+               NULL::DOUBLE AS lat, NULL::DOUBLE AS lon,
+               NULL::VARCHAR[] AS ref_types, NULL::VARCHAR[] AS ref_roles
+        FROM read_parquet('{ways}') w
+        WHERE w.id IN (
+            SELECT id FROM read_parquet('{selection}') WHERE kind = 'way'
+        )
+        UNION ALL
+        SELECT 'relation' AS kind, r.id, r.tags, r.refs,
+               NULL::DOUBLE AS lat, NULL::DOUBLE AS lon,
+               r.ref_types, r.ref_roles
+        FROM read_parquet('{seed}') r
+        WHERE r.kind = 'relation'
+          AND r.id IN (
+              SELECT id FROM read_parquet('{selection}')
+              WHERE kind = 'relation'
+          )
+    """
+
+
+def _run_stage(
+    connection: duckdb.DuckDBPyConnection,
+    checkpoint: Path,
+    name: str,
+    signature: str,
+    query: str,
+) -> Path:
+    """Write one Parquet stage, or reuse it if its marker matches the run."""
+    path = checkpoint / f"{name}.parquet"
+    marker = checkpoint / f"{name}.json"
+    if path.is_file() and marker.is_file():
+        metadata = json.loads(marker.read_text(encoding="utf-8"))
+        if metadata.get("signature") == signature:
+            logger.info("reusing stage %s", path)
+            return path
+    path.unlink(missing_ok=True)
+    marker.unlink(missing_ok=True)
+    started = time.perf_counter()
+    logger.info("writing stage %s", path)
+    _write_parquet_stage(connection, query, path)
+    _write_json(marker, {"signature": signature})
+    logger.info(
+        "stage %s done in %.1f seconds", name, time.perf_counter() - started
+    )
+    return path
+
+
+def _write_candidate_stage(
+    connection: duckdb.DuckDBPyConnection,
+    pbf: Path,
+    checkpoint: Path,
+    candidate_stage: Path,
+    signature: str,
+) -> None:
+    """Three filtered ST_ReadOSM passes, each a stream with small hash sides."""
+    bbox = _area_bbox(connection)
+    logger.info("pilot bbox (lon/lat): %s", bbox)
+    seed = _run_stage(
+        connection, checkpoint, "pass1_seed", signature,
+        _seed_pass_query(pbf, bbox),
+    )
+    ways = _run_stage(
+        connection, checkpoint, "pass2_ways", signature,
+        _way_pass_query(pbf, seed),
+    )
+    selection = _run_stage(
+        connection, checkpoint, "selection", signature,
+        _selection_query(seed, ways),
+    )
+    nodes = _run_stage(
+        connection, checkpoint, "pass3_nodes", signature,
+        _node_pass_query(pbf, ways, selection, bbox),
+    )
+    _write_parquet_stage(
+        connection,
+        _candidate_assembly_query(seed, ways, selection, nodes),
+        candidate_stage,
+    )
+    for name in ("pass1_seed", "pass2_ways", "selection", "pass3_nodes"):
+        (checkpoint / f"{name}.parquet").unlink(missing_ok=True)
+        (checkpoint / f"{name}.json").unlink(missing_ok=True)
 
 
 def _write_features(
@@ -588,7 +745,11 @@ def extract_osm_pbf(
     *,
     year: int,
 ) -> ExtractionSummary:
-    """Extract and assemble one snapshot in one ST_ReadOSM pass (section 7.2)."""
+    """Extract and assemble one snapshot in three filtered ST_ReadOSM passes.
+
+    Section 7.2. Every pass filters to the pilot bbox or to small id sets while
+    streaming, so no France-wide join or materialization is needed.
+    """
     started = time.perf_counter()
     pbf = Path(pbf_path)
     if not pbf.is_file():
@@ -603,6 +764,7 @@ def extract_osm_pbf(
     connection.execute(
         f"SET temp_directory = '{_sql_path(temporary_directory)}'"
     )
+    connection.execute("SET preserve_insertion_order = false")
     connection.execute(
         "CREATE OR REPLACE TEMP TABLE _osm_jobs_area AS "
         "SELECT ST_GeomFromWKB(?) AS geom",
@@ -634,11 +796,9 @@ def extract_osm_pbf(
     if not candidate_reused:
         candidate_stage.unlink(missing_ok=True)
         candidate_marker.unlink(missing_ok=True)
-        logger.info("scanning %s once with ST_ReadOSM", pbf)
-        _write_parquet_stage(
-            connection,
-            _candidate_stage_query(pbf),
-            candidate_stage,
+        logger.info("scanning %s in three filtered ST_ReadOSM passes", pbf)
+        _write_candidate_stage(
+            connection, pbf, checkpoint, candidate_stage, signature
         )
         _write_json(
             candidate_marker,

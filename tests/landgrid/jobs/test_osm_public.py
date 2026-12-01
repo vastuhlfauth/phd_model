@@ -8,10 +8,13 @@ import pytest
 from acquire.manifest import load_manifest
 from landgrid.jobs.osm_public import (
     AreaGeometry,
-    _candidate_stage_query,
     _feature_tag_filter,
+    _node_pass_query,
     _node_tag_filter,
+    _seed_pass_query,
+    _selection_query,
     _source_for_year,
+    _way_pass_query,
     _write_features,
     build_pilot_area,
 )
@@ -171,10 +174,62 @@ def test_monaco_pbf_extracts_and_checkpoints_public_features(
     ).fetchone()[0] > 0
 
 
-def test_candidate_query_reads_the_pbf_once() -> None:
-    query = _candidate_stage_query("fixture.pbf")
+def test_each_candidate_pass_reads_the_pbf_once() -> None:
+    bbox = (-1.0, 44.0, 0.0, 45.0)
+    queries = (
+        _seed_pass_query("fixture.pbf", bbox),
+        _way_pass_query("fixture.pbf", "seed.parquet"),
+        _node_pass_query("fixture.pbf", "ways.parquet", "sel.parquet", bbox),
+    )
 
-    assert query.count("ST_ReadOSM(") == 1
+    assert [query.count("ST_ReadOSM(") for query in queries] == [1, 1, 1]
+
+
+def test_selection_keeps_bbox_ways_and_whole_relations(tmp_path: Path) -> None:
+    connection = duckdb.connect()
+    seed = tmp_path / "seed.parquet"
+    ways = tmp_path / "ways.parquet"
+    connection.execute(
+        f"""
+        COPY (
+            SELECT * FROM (VALUES
+                ('node', 1, NULL, NULL, NULL),
+                ('node', 2, NULL, NULL, NULL),
+                ('relation', 200, map {{'type':'multipolygon'}},
+                 [104, 105], ['way', 'way']),
+                ('relation', 201, map {{'type':'multipolygon'}},
+                 [106], ['way'])
+            ) AS t(kind, id, tags, refs, ref_types)
+        ) TO '{seed}' (FORMAT PARQUET)
+        """
+    )
+    connection.execute(
+        f"""
+        COPY (
+            SELECT * FROM (VALUES
+                (100, [1, 2, 1], true),
+                (101, [4, 5, 4], true),
+                (102, [2, 7], true),
+                (103, [1, 2], false),
+                (104, [2, 7], false),
+                (105, [4, 6], false),
+                (106, [5, 9], false)
+            ) AS t(id, refs, is_feature)
+        ) TO '{ways}' (FORMAT PARQUET)
+        """
+    )
+
+    selected = connection.execute(
+        f"SELECT kind, id FROM ({_selection_query(seed, ways)}) ORDER BY ALL"
+    ).fetchall()
+
+    assert selected == [
+        ("relation", 200),
+        ("way", 100),
+        ("way", 102),
+        ("way", 104),
+        ("way", 105),
+    ]
 
 
 @pytest.mark.parametrize("year", [2022, 2024])

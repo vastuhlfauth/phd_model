@@ -1,5 +1,13 @@
 ## Decisions taken while coding
 
+- 2026-12-01, step 4: replace item A's single `ST_ReadOSM` pass with three
+  filtered passes (relations + pilot-bbox node ids; target and member ways;
+  nodes of candidate ways + target nodes in the bbox), each checkpointed. The
+  single pass joined every French feature way to every French node and
+  spilled 196 GiB before failing on both snapshots. A way or relation is now a
+  candidate when one of its (member) way nodes lies in the bbox, instead of
+  when its bounding box overlaps it; only features crossing the whole 50 km
+  margin without a vertex in it could differ. Extraction version 2.
 - 2026-11-30, step 4: select national OSM snapshots by manifest ID
   `osm-{year}`, checking their source type and vintage. Do not select solely
   by vintage because neighbouring extracts share those dates.
