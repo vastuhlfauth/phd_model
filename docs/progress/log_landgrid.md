@@ -1,5 +1,14 @@
 # Landgrid origins
 
+## 2026-12-01 — Step 4 boundary command parameter fix
+
+- The user-side boundary command failed before reading contours: positional
+  `COPY` parameters bound `33` as the `ST_Read` dataset.
+- A named-parameter version produced a valid non-empty geometry on a synthetic
+  GeoJSON and reused the completed checkpoint on its second invocation.
+- Rerun the corrected command on the 2026 contours; the Gironde inventory and
+  public-building levels share remain pending.
+
 ## 2026-12-01 — Step 4 OSM inventory boundary blocker
 
 - Both buffered pilot extractions completed: 2022 has 2,847,997 features in

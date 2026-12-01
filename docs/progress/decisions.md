@@ -1,5 +1,8 @@
 ## Decisions taken while coding
 
+- 2026-12-01, step 4: use named parameters for the Gironde boundary `COPY`
+  query; the attempted positional form bound the department code as the source
+  path. A synthetic GeoJSON smoke test verified the corrected query and reuse.
 - 2026-12-01, step 4: replace item A's single `ST_ReadOSM` pass with three
   filtered passes (relations + pilot-bbox node ids; target and member ways;
   nodes of candidate ways + target nodes in the bbox), each checkpointed. The

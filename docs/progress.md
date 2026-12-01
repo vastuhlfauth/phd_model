@@ -17,6 +17,7 @@ This file holds the current state only. Search the history for your step; don't 
   - Mode-cell report: CLI and synthetic integration (2026-11-20)
   - Mode-cell report: reference energy calculations (2026-11-20)
 - `docs/progress/log_landgrid.md`: steps 3 and 4. Latest entries:
+  - Step 4 boundary command parameter fix (2026-12-01)
   - Step 4 OSM inventory boundary blocker (2026-12-01)
   - Step 4 three-pass OSM extraction (2026-12-01)
   - Step 4 OSM source selection fix (2026-11-30)
@@ -92,6 +93,8 @@ Status values: not started, in progress, review, merged.
 - 2026-12-01, step 4: item A extracts OSM candidates for the 2026 EPCIs
   containing département 33 plus the configured halo. Both pilot extracts
   completed, but preparing the Gironde boundary exceeded the query time limit.
+  The first user-side boundary command failed on parameter binding; its
+  corrected named-parameter command was tested on synthetic contours.
   The inventory and Gironde public-building levels coverage remain pending.
 - 2026-11-30, step 4: FF activity NA5 aggregation is provisional by division
   prefix; numeric-only `cconac` values do not match Cerema's documented NAF
