@@ -67,7 +67,7 @@ decisions in `decisions.md`, and the step row, assumptions and open points below
 | 2d | France OSM sizes, resilient acquisition batches and reruns | merged | `fix/osm-size` | France uses HEAD sizes without MD5 sidecars; OSM discovery refreshes all 28 extracts. Failed acquisitions no longer abort the batch; summary counts/reasons and exit 1 on failures. Recorded matching files skip network requests and preserve verification/date. Tests first; Ruff clean; 81 tests pass. |
 | 2e | Acquisition robustness, own GTFS archives, offline feed checks, Filosofi 2019 | merged | `fix/acquire-robustness` | Per-file atomic manifest persistence; Windows replacement retries and short-lived readers; strict latest-own-archive fallback; offline GTFS inventory command; covered-resource exclusions; both Filosofi 2019 archives acquired. Tests first; Ruff clean; 108 tests pass. Offline check: 551 downloaded, 536 passing feeds, 47 expired, 15 invalid/unusable, 18 flex indicators; no files deleted. |
 | 3 | `landgrid/origins` | merged | `step/landgrid-origins` | Proportional wins within tolerance of the best regression; otherwise the lower-error regression wins. Configured section 6.6 1 km aliases, FF stocks and derived ratios are implemented; run the 2021/2023 commands. Eurostat mapping is an approved exception pending a spec update. |
-| 4 | `landgrid/jobs` | in progress | `step/landgrid-jobs` | J1 source selectors, all 38 NA38 codes, scoped totals, rounding and noise are corrected; both synthetic census paths pass. Rebuild both years into the configured landgrid directory; discard the earlier interim-root control products. Real control totals remain unverified. |
+| 4 | `landgrid/jobs` | in progress | `step/landgrid-jobs` | J1 complete: both full-scope control builds conserve NA38/group/NA5 totals, pass the Gironde rounded references, and map all selected communes. J2 remains. |
 | 5 | `landgrid/services`, `nature`, `social`, `destinations` | not started | | |
 | 6 | `mobgrid/osm` | merged | `step/mobgrid-osm` | OSRM queries complete; fit stalled, calibration disabled by default; report rerun pending |
 | 7 | `mobgrid/energy` | review | `step/mobgrid-energy` | Notes moved to `docs/progress/log_networks.md` (Step 7: notes from the steps table) |
@@ -96,8 +96,11 @@ Status values: not started, in progress, review, merged.
 ## Assumptions to check
 
 - 2026-12-02, step 4 J1: NA5 estimates are independent and may differ by
-  source rounding; differences are reported, not rescaled. Both real control
-  builds must be reviewed after the corrected census mapping and selectors.
+  source rounding; differences are reported, not rescaled. Both full-scope
+  builds conserve totals and match the rounded Gironde references: 2021
+  728,882.5843 scoped jobs and -0.000525 department-reference difference;
+  2023 763,295.8236 scoped jobs and -0.00445 difference. Neither difference
+  exceeds its configured tolerance; no selected pilot commune is unmapped.
 - 2026-12-01, step 4: item A extracts OSM candidates for the 2026 EPCIs
   containing département 33 plus the configured halo. Both pilot extracts and
   the Gironde inventory are complete. Geometric footprint matches do not

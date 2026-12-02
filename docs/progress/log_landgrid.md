@@ -1,5 +1,19 @@
 # Landgrid origins
 
+## 2026-12-02 - Step 4 J1 real control builds
+
+- Ran both year commands; current input/output signatures matched the
+  completed products, and the summaries report no warnings.
+- The 28 selected 2026 EPCIs include 536 member communes; no selected pilot
+  commune is unmapped. Counts include members outside Gironde.
+- 2021 scoped totals: 728,882.5843 jobs; NA38, groups and NA5 agree within
+  source precision. Gironde NA5 is 727,918.1295, within 0.005 of reference.
+- 2023 scoped totals: 763,295.8236 jobs; the independent NA5 difference is
+  within 0.01. Gironde NA5 is 762,345.72555, within 0.005 of reference.
+- Both years have identical observed NA38 and derived group codes.
+  EPCI-group counts below 50 are reported, not smoothed (4 in 2021, 1 in 2023).
+- Focused controls tests: 14 passed; Ruff passed. J1 verified; continue at J2.
+
 ## 2026-12-02 - Step 4 J1 scoped totals and census classification repair
 
 - Correct the NA38-to-12 mapping for industry (BZ, CA-CM, DZ, EZ) and
