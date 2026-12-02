@@ -1,5 +1,10 @@
 ## Decisions taken while coding
 
+- 2026-12-02, step 4: implement the approved section 7.2 AZ exception using
+  annual leave-one-EPCI-out scores and annual full-EPCI final fits. Farmyard
+  and building source areas are separately unioned, then summed. Forest/coast
+  rankings are not inferred from agricultural land; an independent source is
+  needed to name the largest EPCI for each.
 - 2026-12-02, step 4: the farm-land build clips OSM polygons to each selected
   2026-commune and 200 m cell before applying the approved land-type priority.
   Farmyard and farm-building areas are unioned separately per cell and commune;

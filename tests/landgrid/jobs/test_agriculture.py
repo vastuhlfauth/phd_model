@@ -101,6 +101,218 @@ def test_fits_enforce_nonnegative_weights() -> None:
     np.testing.assert_allclose(full, [0.0, 5.0])
 
 
+def test_agriculture_comparison_and_final_fit_conserve_controls() -> None:
+    con = duckdb.connect()
+    con.execute("""
+        CREATE TABLE controls AS SELECT * FROM (VALUES
+            ('E1', 'AZ', 100.0), ('E2', 'AZ', 200.0), ('E3', 'AZ', 300.0)
+        ) v(epci, sector, jobs);
+        CREATE TABLE commune_controls AS SELECT * FROM (VALUES
+            ('A', 'E1', 'group', 'AZ', 100.0),
+            ('B', 'E2', 'group', 'AZ', 200.0),
+            ('C', 'E3', 'group', 'AZ', 300.0)
+        ) v(commune, epci, classification, sector, jobs);
+        CREATE TABLE farm_land AS SELECT * FROM (VALUES
+            (1, 'A', 'E1', 10000.0, 0.0, 0.0, 0.0, 0.0, 5.0, 5.0),
+            (2, 'B', 'E2', 0.0, 10000.0, 0.0, 0.0, 0.0, 0.0, 0.0),
+            (3, 'C', 'E3', 10000.0, 10000.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+        ) v(cell_id, commune, epci, horticulture_m2, orchard_m2, vineyard_m2,
+            farmland_m2, meadow_m2, farmyard_m2, farm_building_m2);
+        CREATE TABLE premises AS SELECT 1 cell_id, 'A' commune, 'E1' epci,
+            'AZ' job_group, 1.0 weight;
+        CREATE TABLE premises_all AS SELECT * FROM (VALUES
+            (1, 'A', 'E1', 1.0), (2, 'B', 'E2', 1.0)
+        ) v(cell_id, commune, epci, weight);
+        CREATE TABLE population AS SELECT * FROM (VALUES
+            (1, 'A', 'E1', 1.0), (2, 'B', 'E2', 1.0),
+            (3, 'C', 'E3', 1.0)
+        ) v(cell_id, commune, epci, individuals)
+    """)
+    full, fits = agriculture.allocate_farm_keys(con, 1e-9, cross_validate=True)
+    np.testing.assert_allclose(full, [100, 200, 0, 0, 0], atol=1e-9)
+    np.testing.assert_allclose(fits["E3"], [100, 200, 0, 0, 0], atol=1e-9)
+    assert con.sql("""
+        SELECT method, epci, fallback FROM allocation_fallbacks
+        WHERE method IN ('farmyard', 'ff_group') AND epci IN ('E2', 'E3')
+        ORDER BY method, epci
+    """).fetchall() == [
+        ("farmyard", "E2", "all premises"),
+        ("farmyard", "E3", "individuals"),
+        ("ff_group", "E2", "all premises"),
+        ("ff_group", "E3", "individuals"),
+    ]
+    assert con.sql("""
+        SELECT count(*) FROM (
+            SELECT method, epci, sum(jobs) jobs FROM allocated GROUP BY ALL
+        ) a JOIN controls c USING (epci)
+        WHERE abs(a.jobs-c.jobs)>1e-9
+    """).fetchone()[0] == 0
+
+
+def test_agriculture_choice_and_cli_dispatch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from landgrid.jobs import allocate
+
+    scores = {
+        "AZ": {
+            method: ([0.1, 0.3] if method == "fitted_land" else [0.4, 0.4])
+            for method in agriculture.FARM_METHODS
+        }
+    }
+    choice = allocate._choice_payload(scores, agriculture.FARM_METHODS)
+    assert choice["chosen_methods"] == {"AZ": "fitted_land"}
+    calls = []
+
+    def build(year: int, root: Path, *, use_choice: bool) -> Path:
+        calls.append((year, use_choice))
+        return root
+
+    monkeypatch.setattr(agriculture, "build_farm_allocation", build)
+    monkeypatch.setattr(agriculture, "build_farm_choice", lambda root: root)
+    monkeypatch.setattr(allocate, "load_jobs_config", lambda _: load_jobs_config())
+    assert allocate.main([
+        "--root", str(tmp_path), "--year", "2021", "--groups", "AZ", "--ignore-choice"
+    ]) == 0
+    assert allocate.main([
+        "--root", str(tmp_path), "--year", "2023", "--groups", "AZ"
+    ]) == 0
+    assert allocate.main(["--root", str(tmp_path), "--choose", "--groups", "AZ"]) == 0
+    assert calls == [(2021, False), (2023, True)]
+
+
+def test_two_year_farm_workflow_and_full_fit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import shutil
+
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+    from landgrid.jobs import allocate
+
+    config = load_jobs_config()
+    directory = tmp_path / config.report.output_directory
+    directory.mkdir(parents=True)
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    shutil.copyfile(
+        Path("config") / "jobs_agriculture.yaml", config_dir / "jobs_agriculture.yaml"
+    )
+    for name in ("contours.geojson", "passage.zip"):
+        (tmp_path / name).write_bytes(b"synthetic")
+
+    def parquet(name: str, rows: list[dict]) -> None:
+        pq.write_table(pa.Table.from_pylist(rows), directory / name)
+
+    members = [(f"C{i}", f"E{(i - 1) // 2 + 1}") for i in range(1, 7)]
+    jobs = [100.0, 0.0, 0.0, 100.0, 70.0, 30.0]
+    land = [{
+        "cell_id": i, "commune": commune,
+        "horticulture_m2": 10000.0 if i % 2 else 0.0,
+        "orchard_m2": 10000.0 if i % 2 == 0 else 0.0,
+        "vineyard_m2": 0.0, "farmland_m2": 0.0, "meadow_m2": 0.0,
+        "farmyard_m2": 0.0, "farm_building_m2": 0.0,
+    } for i, (commune, _) in enumerate(members, 1)]
+    for year, vintage in ((2021, 2022), (2023, 2024)):
+        parquet(f"origins_{year}_200m.parquet", [
+            {"cell_id": i, "ind": 100.0} for i in range(1, 7)
+        ])
+        parquet(f"ff_cell_communes_{vintage}.parquet", [
+            {"cell_id": i, "idcom": commune, "main_residences": 1}
+            for i, (commune, _) in enumerate(members, 1)
+        ])
+        (directory / f"ff_cells_{vintage}.json").write_text(
+            json.dumps({"cog": {"source_year": vintage}}), encoding="utf-8"
+        )
+        parquet(f"jobs_farm_land_{year}.parquet", land)
+        parquet(f"jobs_ff_premises_{year}.parquet", [
+            {"cell_id": i, "commune": commune, "job_group": "AZ", "weight": 1.0}
+            for i, (commune, _) in enumerate(members, 1)
+        ])
+        parquet(f"jobs_ff_premises_{year}_all.parquet", [
+            {"cell_id": i, "commune": commune, "weight": 1.0}
+            for i, (commune, _) in enumerate(members, 1)
+        ])
+        refs = [
+            {"commune": commune, "epci": epci, "classification": classification,
+             "sector": sector, "jobs": jobs[i - 1]}
+            for i, (commune, epci) in enumerate(members, 1)
+            for classification, sector in (("group", "AZ"), ("NA5", "NA5:AZ"))
+        ]
+        parquet(f"jobs_controls_{year}_commune.parquet", refs)
+        parquet(f"jobs_controls_{year}_epci.parquet", [
+            {"epci": epci, "sector": "AZ", "classification": "group", "jobs": 100.0}
+            for epci in ("E1", "E2", "E3")
+        ])
+        for name in (
+            f"jobs_ff_premises_{year}_summary.json",
+            f"jobs_farm_land_{year}_checkpoint.json",
+        ):
+            (directory / name).write_text("{}", encoding="utf-8")
+    choice_path = directory / config.market.choice_file
+    choice_path.write_text(json.dumps({
+        "years": [2021, 2023],
+        "chosen_methods": dict.fromkeys(config.market.groups, "market"),
+        "dissimilarity": {}, "mean_dissimilarity": {}, "margin_to_next": {},
+    }), encoding="utf-8")
+    monkeypatch.setattr(agriculture, "load_jobs_config", lambda _: config)
+    monkeypatch.setattr(agriculture, "load_manifest", lambda _: [])
+    monkeypatch.setattr(agriculture, "_check_premises_source", lambda *_: None)
+    monkeypatch.setattr(agriculture, "_check_farm_source", lambda *_: None)
+    monkeypatch.setattr(agriculture, "load_origins_config", lambda _: SimpleNamespace(
+        report=SimpleNamespace(
+            output_directory=config.report.output_directory,
+            ff_cell_communes_pattern="ff_cell_communes_{vintage}.parquet",
+            metadata_pattern="ff_cells_{vintage}.json",
+        ),
+        downscale=SimpleNamespace(
+            output_pattern="origins_{year}_200m.parquet", cell_resolution_m=200,
+        ),
+    ))
+    monkeypatch.setattr(agriculture, "_source_path", lambda _, source: Path(
+        "contours.geojson" if source == config.market.contours_source else "passage.zip"
+    ))
+    monkeypatch.setattr("landgrid.jobs.controls._read_passage", lambda *_, **__: {
+        commune: commune for commune, _ in members
+    })
+    monkeypatch.setattr(allocate, "_centres", lambda con, *_: con.execute(
+        "CREATE TABLE centres(cell_id BIGINT, commune VARCHAR)"
+    ))
+    monkeypatch.setattr(
+        "landgrid.jobs.controls._stage_config_signature", lambda *_: {"synthetic": True}
+    )
+    for year in (2021, 2023):
+        agriculture.build_farm_allocation(year, tmp_path, use_choice=False)
+    scores = json.loads(
+        (directory / "jobs_2021_agriculture_scores.json").read_text(encoding="utf-8")
+    )
+    assert scores["AZ"]["fitted_land"] == pytest.approx(170 / 300)
+    assert scores["AZ"]["equal_land"] == pytest.approx(120 / 300)
+    agriculture.build_farm_choice(tmp_path)
+    choice = json.loads(choice_path.read_text(encoding="utf-8"))
+    assert choice["chosen_methods"]["AZ"] == "equal_land"
+    assert all(
+        choice["chosen_methods"][group] == "market" for group in config.market.groups
+    )
+    choice["chosen_methods"]["AZ"] = "fitted_land"
+    choice_path.write_text(json.dumps(choice), encoding="utf-8")
+    before = (directory / "jobs_2021_agriculture_scores.json").read_bytes()
+    result = agriculture.build_farm_allocation(2021, tmp_path)
+    values = duckdb.connect().execute(
+        "SELECT cell_id, jobs FROM read_parquet(?) ORDER BY cell_id", [str(result)]
+    ).fetchall()
+    assert dict(values)[1] == pytest.approx(170 / 300 * 100)
+    assert dict(values)[2] == pytest.approx(130 / 300 * 100)
+    assert (directory / "jobs_2021_agriculture_scores.json").read_bytes() == before
+    assert "Final all-EPCI fit validation" in (
+        directory / "jobs_2021_agriculture_validation.md"
+    ).read_text(encoding="utf-8")
+    score = directory / "jobs_2023_agriculture_scores.json"
+    score.write_bytes(score.read_bytes() + b" ")
+    with pytest.raises(ValueError, match="scores changed"):
+        agriculture.build_farm_allocation(2021, tmp_path)
+
+
 @pytest.mark.parametrize(
     ("areas", "jobs", "epcis"),
     [
@@ -234,3 +446,7 @@ def test_build_farm_land_from_osm_features_to_cell_table(
     assert type_rows["farmland"] == pytest.approx([10000, 3000], abs=0.1)
     assert "| 33 | `landuse=greenhouse_horticulture` |" in report_text
     assert "| 33 | `landuse=plant_nursery` |" in report_text
+    agriculture._check_farm_source(tmp_path, config, 2021)
+    osm_path.write_bytes(osm_path.read_bytes() + b"changed")
+    with pytest.raises(ValueError, match="farm land.*stale"):
+        agriculture._check_farm_source(tmp_path, config, 2021)

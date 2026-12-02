@@ -1,5 +1,17 @@
 # Landgrid origins
 
+## 2026-12-02 - Step 4 agricultural key choice and allocation
+
+- Compare six AZ keys with own, all-premises and individuals fallback;
+  leave-one-EPCI-out non-negative land fits score D for each year.
+- Extend the existing two-year choice; selected fitted land uses each year's
+  full-EPCI fit. Outputs, scores, weights and validation remain restricted.
+- Synthetic two-year choice, full fit, fallback and conservation tests pass.
+  Input checkpoint signatures for both years are current; no real comparison
+  or allocation was run.
+- Report forestry and oyster gaps, naming relevant EPCI. Forest/coast EPCI
+  rankings remain unverified: the available source contains neither layer.
+
 ## 2026-12-02 - Step 4 agricultural land build
 
 - Added the resumable 2021/2023 OSM farm-land build for selected EPCI members:

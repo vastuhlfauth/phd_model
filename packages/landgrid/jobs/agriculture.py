@@ -10,9 +10,11 @@ from pathlib import Path
 
 import duckdb
 import numpy as np
+import yaml
 from acquire.manifest import load_manifest
 from common.config import load_pilot_config
 from numpy.typing import NDArray
+from pydantic import BaseModel, ConfigDict, model_validator
 
 from landgrid.jobs.controls import (
     JobsConfig,
@@ -26,6 +28,41 @@ from landgrid.origins.fichiers_fonciers import load_origins_config
 from landgrid.origins.job import logged_job, open_restricted_connection
 
 _LAND_KINDS = ("horticulture", "orchard", "vineyard", "farmland", "meadow")
+FARM_METHODS = (
+    "equal_land", "farmyard", "fitted_land", "ff_group", "all premises",
+    "individuals",
+)
+
+
+class FarmAllocationConfig(BaseModel):
+    """Names of restricted agricultural comparison and allocation products."""
+
+    model_config = ConfigDict(extra="forbid")
+    output_pattern: str
+    validation_pattern: str
+    scores_pattern: str
+    checkpoint_pattern: str
+    minimum_class_communes: int
+
+    @model_validator(mode="after")
+    def validate_settings(self) -> FarmAllocationConfig:
+        if self.minimum_class_communes < 1:
+            raise ValueError("minimum class size must be positive")
+        for pattern in (
+            self.output_pattern, self.validation_pattern, self.scores_pattern,
+            self.checkpoint_pattern,
+        ):
+            if Path(pattern).name != pattern or "{year}" not in pattern:
+                raise ValueError("agricultural outputs must be local and year-specific")
+        return self
+
+
+def _allocation_config(root: Path) -> FarmAllocationConfig:
+    return FarmAllocationConfig.model_validate(
+        yaml.safe_load(
+            (root / "config" / "jobs_agriculture.yaml").read_text(encoding="utf-8")
+        )
+    )
 
 
 def classify_farm_pieces(
@@ -158,6 +195,166 @@ def fit_farm_weights(
         for epci in groups
     }
     return fits, _nonnegative_least_squares(areas, jobs)
+
+
+def allocate_farm_keys(
+    connection: duckdb.DuckDBPyConnection, tolerance: float, *, cross_validate: bool
+) -> tuple[NDArray[np.float64], dict[str, NDArray[np.float64]]]:
+    """Allocate AZ keys; land coefficients are jobs/hectare (sections 7.1, 7.2)."""
+    connection.execute("""
+        CREATE TEMP TABLE requested_groups AS SELECT 'AZ'::VARCHAR AS sector;
+        CREATE TEMP TABLE selected_controls AS
+        SELECT * FROM controls WHERE sector='AZ'
+    """)
+    if connection.sql("""
+        SELECT count(*) FROM selected_controls
+        WHERE epci IS NULL OR jobs IS NULL OR NOT isfinite(jobs) OR jobs < 0
+    """).fetchone()[0] or connection.sql("""
+        SELECT count(*) FROM (SELECT epci FROM selected_controls GROUP BY epci
+                              HAVING count(*) > 1)
+    """).fetchone()[0]:
+        raise ValueError("invalid or duplicate AZ EPCI controls")
+    if connection.sql("""
+        SELECT count(*) FROM commune_controls
+        WHERE classification='group' AND sector='AZ'
+          AND (epci IS NULL OR commune IS NULL OR jobs IS NULL
+               OR NOT isfinite(jobs) OR jobs < 0)
+    """).fetchone()[0] or connection.sql("""
+        SELECT count(*) FROM (
+            SELECT commune FROM commune_controls
+            WHERE classification='group' AND sector='AZ'
+            GROUP BY commune HAVING count(*) <> 1
+        )
+    """).fetchone()[0]:
+        raise ValueError("invalid or duplicate commune AZ controls")
+    if connection.execute("""
+        WITH sums AS (
+            SELECT epci, sum(jobs) AS jobs FROM commune_controls
+            WHERE classification='group' AND sector='AZ' GROUP BY epci
+        )
+        SELECT count(*) FROM selected_controls c FULL JOIN sums s USING (epci)
+        WHERE c.epci IS NULL OR s.epci IS NULL
+           OR abs(c.jobs-s.jobs)>?*greatest(1, abs(c.jobs))
+    """, [tolerance]).fetchone()[0]:
+        raise ValueError("commune AZ controls do not match EPCI controls")
+    for table, columns in (
+        ("farm_land", tuple(f"{kind}_m2" for kind in _LAND_KINDS)
+         + ("farmyard_m2", "farm_building_m2")),
+        ("premises", ("weight",)),
+        ("premises_all", ("weight",)),
+        ("population", ("individuals",)),
+    ):
+        conditions = " OR ".join(
+            f"{column} IS NULL OR NOT isfinite({column}) OR {column} < 0"
+            for column in columns
+        )
+        if connection.sql(
+            f"SELECT count(*) FROM {table} WHERE cell_id IS NULL OR commune IS NULL "
+            f"OR epci IS NULL OR {conditions}"
+        ).fetchone()[0]:
+            raise ValueError(f"invalid {table} weights")
+    area_sql = ", ".join(
+        f"coalesce(sum(f.{kind}_m2), 0) / 10000.0 AS {kind}"
+        for kind in _LAND_KINDS
+    )
+    rows = connection.sql(f"""
+        SELECT r.epci, r.commune, r.jobs, {area_sql}
+        FROM commune_controls r LEFT JOIN farm_land f USING (epci, commune)
+        WHERE r.classification='group' AND r.sector='AZ'
+        GROUP BY r.epci, r.commune, r.jobs ORDER BY r.epci, r.commune
+    """).fetchall()
+    if not rows:
+        raise ValueError("no commune AZ controls for fitting")
+    fits, full = fit_farm_weights(
+        np.array([row[3:] for row in rows], dtype=np.float64),
+        np.array([row[2] for row in rows], dtype=np.float64),
+        np.array([row[0] for row in rows], dtype=np.str_),
+    )
+    connection.execute("""
+        CREATE TEMP TABLE farm_coefficients(
+            epci VARCHAR, horticulture DOUBLE, orchard DOUBLE, vineyard DOUBLE,
+            farmland DOUBLE, meadow DOUBLE
+        )
+    """)
+    connection.executemany(
+        "INSERT INTO farm_coefficients VALUES (?, ?, ?, ?, ?, ?)",
+        [(epci, *(fit if cross_validate else full)) for epci, fit in fits.items()],
+    )
+    equal = " + ".join(f"f.{kind}_m2" for kind in _LAND_KINDS)
+    fitted = " + ".join(
+        f"f.{kind}_m2 * c.{kind} / 10000.0" for kind in _LAND_KINDS
+    )
+    connection.execute(f"""
+        CREATE TEMP TABLE farm_weights AS
+        SELECT 'equal_land' AS method, f.epci, 'AZ' AS sector, f.cell_id, f.commune,
+               ({equal}) / 10000.0 AS weight FROM farm_land f
+        UNION ALL
+        SELECT 'farmyard', f.epci, 'AZ', f.cell_id, f.commune,
+               f.farmyard_m2 + f.farm_building_m2 FROM farm_land f
+        UNION ALL
+        SELECT 'fitted_land', f.epci, 'AZ', f.cell_id, f.commune,
+               {fitted} FROM farm_land f JOIN farm_coefficients c USING (epci)
+        UNION ALL
+        SELECT 'ff_group', epci, 'AZ', cell_id, commune, weight
+        FROM premises WHERE job_group='AZ'
+        UNION ALL
+        SELECT 'all premises', epci, 'AZ', cell_id, commune, weight FROM premises_all
+        UNION ALL
+        SELECT 'individuals', epci, 'AZ', cell_id, commune, individuals
+        FROM population
+    """)
+    connection.execute("""
+        CREATE TEMP TABLE allocation_fallbacks AS
+        WITH sums AS (
+            SELECT epci, sector, method, sum(weight) weight
+            FROM farm_weights GROUP BY ALL
+        ), availability AS (
+            SELECT c.epci, c.sector, m.method,
+                   coalesce(o.weight, 0) own, coalesce(a.weight, 0) all_premises,
+                   coalesce(p.weight, 0) individuals
+            FROM selected_controls c
+            CROSS JOIN (VALUES ('equal_land'), ('farmyard'), ('fitted_land'),
+                ('ff_group'), ('all premises'), ('individuals')) m(method)
+            LEFT JOIN sums o ON o.epci=c.epci AND o.method=m.method
+            LEFT JOIN sums a ON a.epci=c.epci AND a.method='all premises'
+            LEFT JOIN sums p ON p.epci=c.epci AND p.method='individuals'
+        ), selected AS (
+            SELECT *, CASE WHEN own>0 THEN 'own'
+                WHEN method<>'individuals' AND all_premises>0 THEN 'all premises'
+                WHEN individuals>0 THEN 'individuals' ELSE 'none' END fallback
+            FROM availability
+        )
+        SELECT epci, sector, method, fallback,
+               CASE WHEN fallback='own' THEN method ELSE fallback END key_method
+        FROM selected
+    """)
+    missing = connection.sql("""
+        SELECT c.epci, f.method FROM selected_controls c
+        JOIN allocation_fallbacks f USING (epci, sector)
+        WHERE c.jobs>0 AND f.fallback='none'
+    """).fetchall()
+    if missing:
+        raise ValueError(f"positive EPCI control has no allocation key: {missing}")
+    connection.execute("""
+        CREATE TEMP TABLE allocated AS
+        SELECT f.method, w.epci, w.sector, w.cell_id, w.commune,
+               c.jobs*w.weight/sum(w.weight) OVER
+                    (PARTITION BY f.method, w.epci, w.sector) jobs
+        FROM farm_weights w JOIN selected_controls c USING (epci, sector)
+        JOIN allocation_fallbacks f ON f.epci=w.epci AND f.sector=w.sector
+                                   AND f.key_method=w.method
+        WHERE w.weight>0
+    """)
+    if connection.execute("""
+        SELECT count(*) FROM selected_controls c JOIN allocation_fallbacks f
+          USING (epci, sector)
+        LEFT JOIN (SELECT method, epci, sector, sum(jobs) jobs
+                   FROM allocated GROUP BY ALL) a
+          ON a.method=f.method AND a.epci=c.epci AND a.sector=c.sector
+        WHERE abs(c.jobs-coalesce(a.jobs, 0)) > ?*greatest(1, abs(c.jobs))
+    """, [tolerance]).fetchone()[0]:
+        raise ValueError("allocated jobs do not conserve EPCI controls")
+    return full, fits
 
 
 def _stage_farm_features(
@@ -517,6 +714,447 @@ def build_farm_land(year: int, root: Path = Path(".")) -> Path:
             })
             job.outputs = [
                 str(path.relative_to(root)) for path in (output, report, checkpoint)
+            ]
+        finally:
+            connection.close()
+            spill.cleanup()
+    return output
+
+
+def _check_farm_source(root: Path, config: JobsConfig, year: int) -> None:
+    """Reject stale farm land, its inputs, or its output (section 7.2)."""
+    directory = root / config.report.output_directory
+    origins = load_origins_config(root / "config" / "origins.yaml")
+    pilot = load_pilot_config(root / "config" / "pilot.yaml")
+    sources = load_manifest(root / "config" / "sources.yaml")
+    vintage = config.premises.vintages[year]
+    inputs = [
+        root / "config" / name
+        for name in ("jobs.yaml", "origins.yaml", "pilot.yaml", "sources.yaml")
+    ] + [
+        root / _source_path(sources, config.geography.epci_source),
+        root / _source_path(sources, config.market.contours_source),
+        directory / config.premises.osm_pattern.format(vintage=vintage),
+    ]
+    for path in inputs:
+        if not path.is_file():
+            raise FileNotFoundError(path)
+    expected = _signature(inputs, root, {
+        "year": year,
+        "vintage": vintage,
+        "resolution_m": origins.downscale.cell_resolution_m,
+        "pilot_department": pilot.department,
+        "land_tags": [
+            tag.model_dump(mode="json") for tag in config.agriculture.land_tags
+        ],
+        "farmyard_tag": config.agriculture.farmyard_tag,
+        "farm_building_values": config.agriculture.farm_building_values,
+    })
+    state = json.loads(
+        (directory / config.agriculture.checkpoint_pattern.format(year=year))
+        .read_text(encoding="utf-8")
+    )
+    outputs = [
+        directory / config.agriculture.output_pattern.format(year=year),
+        directory / config.agriculture.report_pattern.format(year=year),
+    ]
+    if (
+        not all(path.is_file() for path in outputs)
+        or state.get("signature") != expected
+        or state.get("outputs") != _file_signatures(outputs, root)
+    ):
+        raise ValueError(f"farm land for {year} is stale; rebuild it")
+
+
+def _check_farm_scores(
+    root: Path, config: JobsConfig, settings: FarmAllocationConfig, year: int
+) -> None:
+    """Verify annual comparison inputs and immutable score snapshot."""
+    from landgrid.jobs.controls import _stage_config_signature
+
+    directory = root / config.report.output_directory
+    state = json.loads(
+        (directory / settings.checkpoint_pattern.format(year=year))
+        .read_text(encoding="utf-8")
+    )
+    signature = state["signature"]
+    choice_name = str((directory / config.market.choice_file).relative_to(root))
+    inputs = {k: v for k, v in signature["inputs"].items() if k != choice_name}
+    if (
+        signature.get("version") != 1
+        or signature.get("config")
+        != _stage_config_signature(root, config, "market", year)
+        or inputs != _file_signatures([root / path for path in inputs], root)
+    ):
+        raise ValueError(f"agriculture comparison for {year} is stale; rebuild it")
+    score = directory / settings.scores_pattern.format(year=year)
+    name = str(score.relative_to(root))
+    if name not in state["outputs"] or {name: state["outputs"][name]} != (
+        _file_signatures([score], root)
+    ):
+        raise ValueError(f"agriculture scores for {year} changed; rebuild comparison")
+    _check_premises_source(root, config, year)
+    _check_farm_source(root, config, year)
+
+
+def _check_premises_source(root: Path, config: JobsConfig, year: int) -> None:
+    """Verify the premises build without requiring unrelated public sites."""
+    from landgrid.jobs.controls import _stage_config_signature
+
+    directory = root / config.report.output_directory
+    state = json.loads(
+        (directory / config.premises.summary_pattern.format(year=year))
+        .read_text(encoding="utf-8")
+    )
+    signature = state["signature"]
+    required = {
+        str((directory / pattern.format(year=year)).relative_to(root))
+        for pattern in (
+            config.premises.output_pattern, config.premises.all_output_pattern
+        )
+    }
+    if (
+        signature.get("version") != 5
+        or signature.get("config")
+        != _stage_config_signature(root, config, "premises", year)
+        or any(
+            field != _file_signatures([root / path for path in field], root)
+            for field in (signature["inputs"], state["outputs"])
+        )
+        or not required <= state["outputs"].keys()
+    ):
+        raise ValueError(f"premises for {year} are stale; rebuild them")
+
+
+def build_farm_choice(root: Path = Path(".")) -> Path:
+    """Extend the choice with the lowest two-year AZ dissimilarity (7.2)."""
+    from landgrid.jobs.allocate import _choice_payload
+
+    root = root.resolve()
+    config = load_jobs_config(root / "config" / "jobs.yaml")
+    settings = _allocation_config(root)
+    directory = root / config.report.output_directory
+    years = sorted(config.premises.vintages)
+    if len(years) != 2:
+        raise ValueError("agriculture choice requires exactly two years")
+    for year in years:
+        _check_farm_scores(root, config, settings, year)
+    paths = [directory / settings.scores_pattern.format(year=y) for y in years]
+    annual = [json.loads(path.read_text(encoding="utf-8")) for path in paths]
+    selected = _choice_payload({
+        "AZ": {
+            method: [data["AZ"][method] for data in annual] for method in FARM_METHODS
+        }
+    }, FARM_METHODS)
+    output = directory / config.market.choice_file
+    payload = json.loads(output.read_text(encoding="utf-8"))
+    if payload.get("years") != years or not set(config.market.groups) <= set(
+        payload["chosen_methods"]
+    ):
+        raise ValueError("market choice is missing or has incompatible years")
+    for field in (
+        "chosen_methods", "dissimilarity", "mean_dissimilarity", "margin_to_next"
+    ):
+        payload[field].update(selected[field])
+    payload["agriculture_score_sha256"] = {
+        str(path.relative_to(root)): hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in paths
+    }
+    with logged_job(
+        root / config.report.logs_directory, "jobs_agriculture_choice",
+        [str(p.relative_to(root)) for p in paths], config.report.small_count_threshold,
+    ) as job:
+        _write_json(output, payload)
+        job.outputs = [str(output.relative_to(root))]
+    return output
+
+
+def _allocation_report(
+    connection: duckdb.DuckDBPyConnection, config: JobsConfig,
+    settings: FarmAllocationConfig, year: int,
+    full: NDArray[np.float64], fits: dict[str, NDArray[np.float64]],
+    *, cross_validate: bool = True,
+) -> str:
+    """Summarize commune error and fitted jobs/hectare (sections 7.1, 7.2)."""
+    connection.execute(
+        "CREATE TEMP TABLE size_classes(name VARCHAR, lo DOUBLE, hi DOUBLE)"
+    )
+    connection.executemany(
+        "INSERT INTO size_classes VALUES (?, ?, ?)",
+        [(s.name, s.min, s.max) for s in config.noise_size_classes_jobs],
+    )
+    rows = connection.execute("""
+        WITH sizes AS (
+            SELECT commune, sum(jobs) size FROM commune_controls
+            WHERE classification='group' GROUP BY commune
+        ), refs AS (
+            SELECT commune, sector AS label, jobs FROM commune_controls
+            WHERE (classification='group' AND sector='AZ')
+               OR (classification='NA5' AND sector='NA5:AZ')
+        ), predicted AS (
+            SELECT method, commune, sum(jobs) jobs FROM allocated GROUP BY ALL
+        ), comparison AS (
+            SELECT r.label, s.name size_class, m.method, r.jobs actual,
+                   coalesce(p.jobs, 0) predicted
+            FROM refs r JOIN sizes z USING (commune)
+            JOIN size_classes s ON z.size>=s.lo AND (s.hi IS NULL OR z.size<s.hi)
+            CROSS JOIN (SELECT DISTINCT method FROM allocation_fallbacks) m
+            LEFT JOIN predicted p ON p.commune=r.commune AND p.method=m.method
+        )
+        SELECT label, CASE WHEN grouping(size_class)=1 THEN 'overall'
+                           ELSE size_class END, method, count(*),
+               0.5*sum(abs(predicted-actual))/nullif(sum(actual), 0),
+               median(abs(predicted-actual)/nullif(actual, 0))
+        FROM comparison
+        GROUP BY GROUPING SETS ((label, size_class, method), (label, method))
+        HAVING grouping(size_class)=1 OR count(*)>=?
+        ORDER BY label, grouping(size_class) DESC, size_class, method
+    """, [settings.minimum_class_communes]).fetchall()
+    threshold = config.report.small_count_threshold
+    lines = [
+        f"# Agricultural jobs validation: {year}", "",
+        ("Fitted-land uses leave-one-EPCI-out weights. D is half" if cross_validate
+         else "Fitted-land uses all-EPCI weights. D is half"),
+        "the sum of absolute commune errors divided by census jobs; relative",
+        "error medians exclude zero census jobs. NA5:AZ is independent.", "",
+        "| Reference | Commune size | Key | Communes | D | Median relative error |",
+        "|---|---|---|---:|---:|---:|",
+    ]
+    for label, size, method, count, d, median in rows:
+        n = f"<{threshold}" if count < threshold else str(count)
+        d_text = "n/a" if d is None else f"{d:.2%}"
+        med_text = "n/a" if median is None else f"{median:.2%}"
+        lines.append(f"| {label} | {size} | {method} | {n} | {d_text} | {med_text} |")
+    maximum_error = connection.sql("""
+        SELECT coalesce(max(abs(c.jobs-coalesce(a.jobs, 0))), 0)
+        FROM selected_controls c JOIN allocation_fallbacks f USING (epci, sector)
+        LEFT JOIN (SELECT method, epci, sector, sum(jobs) AS jobs
+                   FROM allocated GROUP BY ALL) a
+          ON a.method=f.method AND a.epci=c.epci AND a.sector=c.sector
+    """).fetchone()[0]
+    lines += ["", f"Maximum EPCI control difference: {maximum_error:.12g} jobs."]
+    matrix = np.stack(list(fits.values()))
+    lines += [
+        "", "## Fitted weights (jobs/hectare)", "",
+        "| Land type | Full fit | Leave-one-EPCI-out minimum | Maximum |",
+        "|---|---:|---:|---:|",
+    ]
+    for index, kind in enumerate(_LAND_KINDS):
+        lines.append(
+            f"| {kind} | {full[index]:.6g} | {matrix[:, index].min():.6g} | "
+            f"{matrix[:, index].max():.6g} |"
+        )
+    lines += [
+        "", "## Fallback jobs", "",
+        "| Variant | Level | Jobs |", "|---|---|---:|",
+    ]
+    for method, level, jobs in connection.sql("""
+        SELECT f.method, f.fallback, sum(c.jobs)
+        FROM allocation_fallbacks f JOIN selected_controls c USING (epci, sector)
+        GROUP BY f.method, f.fallback ORDER BY f.method, f.fallback
+    """).fetchall():
+        value = f"<{threshold}" if jobs < threshold else f"{jobs:.2f}"
+        lines.append(f"| {method} | {level} | {value} |")
+    lines += [
+        "", "## Known gaps", "",
+        "Forestry (division 02, southern Gironde pine forest) and oyster farming",
+        "(division 03, Arcachon basin) have no dedicated key. Val de l'Eyre is",
+        "a forested EPCI; the basin spans Bassin d'Arcachon Nord (COBAN) and",
+        "Bassin d'Arcachon Sud (COBAS). The largest forest/coast EPCI cannot be",
+        "ranked from the available farm-land data.", "",
+    ]
+    return "\n".join(lines)
+
+
+def build_farm_allocation(
+    year: int, root: Path = Path("."), *, use_choice: bool = True
+) -> Path:
+    """Compare or allocate restricted 200 m agriculture jobs (sections 7.1, 7.2)."""
+    from landgrid.jobs.allocate import (
+        _apply_choices,
+        _centres,
+        _market_scores,
+        _write_text_atomic,
+        split_population,
+    )
+    from landgrid.jobs.controls import _read_passage, _stage_config_signature
+
+    root = root.resolve()
+    config = load_jobs_config(root / "config" / "jobs.yaml")
+    settings = _allocation_config(root)
+    if year not in config.premises.vintages:
+        raise ValueError(f"unsupported year {year}")
+    origins = load_origins_config(root / "config" / "origins.yaml")
+    sources = load_manifest(root / "config" / "sources.yaml")
+    directory = root / config.report.output_directory
+    directory.mkdir(parents=True, exist_ok=True)
+    origin_dir = root / origins.report.output_directory
+    vintage = config.premises.vintages[year]
+    origin = origin_dir / origins.downscale.output_pattern.format(year=year)
+    residences = origin_dir / origins.report.ff_cell_communes_pattern.format(
+        vintage=vintage
+    )
+    metadata = origin_dir / origins.report.metadata_pattern.format(vintage=vintage)
+    premises = directory / config.premises.output_pattern.format(year=year)
+    all_premises = directory / config.premises.all_output_pattern.format(year=year)
+    land = directory / config.agriculture.output_pattern.format(year=year)
+    commune = directory / config.report.commune_pattern.format(year=year)
+    epci = directory / config.report.epci_pattern.format(year=year)
+    contours = root / _source_path(sources, config.market.contours_source)
+    passage_path = root / _source_path(sources, config.geography.passage_source)
+    inputs = [
+        root / "config" / "jobs_agriculture.yaml", origin, residences, metadata,
+        premises, all_premises, land, commune, epci, contours, passage_path,
+        directory / config.premises.summary_pattern.format(year=year),
+        directory / config.agriculture.checkpoint_pattern.format(year=year),
+    ]
+    for path in inputs:
+        if not path.is_file():
+            raise FileNotFoundError(path)
+    _check_premises_source(root, config, year)
+    _check_farm_source(root, config, year)
+    output = directory / settings.output_pattern.format(year=year)
+    report = directory / settings.validation_pattern.format(year=year)
+    score = directory / settings.scores_pattern.format(year=year)
+    checkpoint = directory / settings.checkpoint_pattern.format(year=year)
+    choice_path = directory / config.market.choice_file
+    choice = "equal_land"
+    if use_choice:
+        payload = json.loads(choice_path.read_text(encoding="utf-8"))
+        years = sorted(config.premises.vintages)
+        expected = {
+            str((directory / settings.scores_pattern.format(year=y)).relative_to(root))
+            for y in years
+        }
+        hashes = payload.get("agriculture_score_sha256", {})
+        if payload.get("years") != years or set(hashes) != expected:
+            raise ValueError("agriculture choice is missing or invalid; run --choose")
+        for path, digest in hashes.items():
+            if hashlib.sha256((root / path).read_bytes()).hexdigest() != digest:
+                raise ValueError("agriculture choice scores changed; rebuild choice")
+        for score_year in years:
+            _check_farm_scores(root, config, settings, score_year)
+        choice = payload["chosen_methods"]["AZ"]
+        if choice not in FARM_METHODS:
+            raise ValueError("invalid agriculture choice method")
+        inputs.append(choice_path)
+    signature = {
+        "version": 1, "inputs": _file_signatures(inputs, root),
+        "config": _stage_config_signature(root, config, "market", year),
+    }
+    with logged_job(
+        root / config.report.logs_directory, f"jobs_{year}_agriculture",
+        [str(p.relative_to(root)) for p in inputs], config.report.small_count_threshold,
+    ) as job:
+        if all(path.is_file() for path in (output, report, score, checkpoint)):
+            previous = json.loads(checkpoint.read_text(encoding="utf-8"))
+            if previous.get("signature") == signature and previous.get("outputs") == (
+                _file_signatures([output, report, score], root)
+            ):
+                job.outputs = [
+                    str(p.relative_to(root)) for p in (output, report, score)
+                ]
+                return output
+        connection, spill = open_restricted_connection(directory)
+        try:
+            for name, path in (
+                ("origins", origin), ("residences", residences),
+                ("commune_controls", commune),
+            ):
+                connection.read_parquet(str(path)).create_view(name)
+            connection.read_parquet(str(epci)).filter(
+                "classification = 'group'"
+            ).project("epci, sector, jobs").create_view("controls")
+            connection.execute("""
+                CREATE TEMP TABLE members AS SELECT DISTINCT commune, epci
+                FROM commune_controls
+            """)
+            if connection.sql("""
+                SELECT count(*) FROM (SELECT commune FROM members GROUP BY commune
+                                      HAVING count(*)<>1)
+            """).fetchone()[0]:
+                raise ValueError("commune controls have inconsistent EPCI membership")
+            member_codes = {
+                r[0] for r in connection.sql("SELECT commune FROM members").fetchall()
+            }
+            source_year = int(
+                json.loads(metadata.read_text(encoding="utf-8"))["cog"]["source_year"]
+            )
+            passage = _read_passage(
+                passage_path, source_year, config.geography,
+                selected_communes=member_codes,
+            )
+            connection.execute(
+                "CREATE TEMP TABLE passage(native VARCHAR, commune VARCHAR)"
+            )
+            connection.executemany(
+                "INSERT INTO passage VALUES (?, ?)", list(passage.items())
+            )
+            _centres(connection, contours, origins.downscale.cell_resolution_m)
+            split_population(connection, config.report.conservation_relative_tolerance)
+            connection.execute("""
+                CREATE TEMP TABLE population AS
+                SELECT p.cell_id, p.commune, m.epci, p.individuals
+                FROM population_all p JOIN members m USING (commune)
+            """)
+            for name, path in (
+                ("premises", premises), ("premises_all", all_premises),
+                ("farm_land", land),
+            ):
+                connection.read_parquet(str(path)).create_view(f"{name}_input")
+                if connection.sql(
+                    f"SELECT count(*) FROM {name}_input p "
+                    "ANTI JOIN members m USING (commune)"
+                ).fetchone()[0]:
+                    raise ValueError(f"{name} contains communes outside the controls")
+                connection.execute(
+                    f"CREATE TEMP TABLE {name} AS SELECT p.*, m.epci "
+                    f"FROM {name}_input p JOIN members m USING (commune)"
+                )
+            tolerance = config.report.conservation_relative_tolerance
+            full, fits = allocate_farm_keys(connection, tolerance, cross_validate=True)
+            report_text = _allocation_report(
+                connection, config, settings, year, full, fits
+            )
+            scores = (
+                _market_scores(connection, FARM_METHODS) if not use_choice else None
+            )
+            if use_choice and choice == "fitted_land":
+                for table in (
+                    "requested_groups", "selected_controls", "farm_coefficients",
+                    "farm_weights", "allocation_fallbacks", "allocated", "size_classes",
+                ):
+                    connection.execute(f"DROP TABLE {table}")
+                full, fits = allocate_farm_keys(
+                    connection, tolerance, cross_validate=False
+                )
+                final_report = _allocation_report(
+                    connection, config, settings, year, full, fits,
+                    cross_validate=False,
+                )
+                report_text += "\n## Final all-EPCI fit validation\n\n" + final_report
+            _apply_choices(connection, ["AZ"], {"AZ": choice})
+            temporary = output.with_suffix(".tmp.parquet")
+            try:
+                connection.sql("""
+                    SELECT cell_id, sector, sum(jobs)::DOUBLE AS jobs
+                    FROM chosen_allocated GROUP BY cell_id, sector
+                    ORDER BY cell_id, sector
+                """).write_parquet(str(temporary))
+                temporary.replace(output)
+            finally:
+                temporary.unlink(missing_ok=True)
+            _write_text_atomic(report, report_text)
+            if scores is not None:
+                _write_text_atomic(
+                    score, json.dumps(scores, indent=2, sort_keys=True) + "\n"
+                )
+            _write_json(checkpoint, {
+                "signature": signature,
+                "outputs": _file_signatures([output, report, score], root),
+            })
+            job.outputs = [
+                str(p.relative_to(root)) for p in (output, report, score, checkpoint)
             ]
         finally:
             connection.close()

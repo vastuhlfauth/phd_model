@@ -121,8 +121,11 @@ def _apply_choices(
     connection: duckdb.DuckDBPyConnection, groups: list[str], choices: dict[str, str]
 ) -> None:
     """Select one previously conserved allocation per group (section 7.1)."""
+    from landgrid.jobs.agriculture import FARM_METHODS
+
     if set(choices) != set(groups) or any(
-        m not in set(CHOICE_METHODS) | set(PUBLIC_METHODS) for m in choices.values()
+        m not in set(CHOICE_METHODS) | set(PUBLIC_METHODS) | set(FARM_METHODS)
+        for m in choices.values()
     ):
         raise ValueError("invalid or incomplete market key choices")
     connection.execute(
@@ -985,6 +988,13 @@ def build_choice(root: Path = Path(".")) -> Path:
                     }
                 )
             payload["public_score_sha256"] = old["public_score_sha256"]
+        if old.get("years") == years and "agriculture_score_sha256" in old:
+            for field in (
+                "chosen_methods", "dissimilarity", "mean_dissimilarity",
+                "margin_to_next",
+            ):
+                payload[field]["AZ"] = old[field]["AZ"]
+            payload["agriculture_score_sha256"] = old["agriculture_score_sha256"]
     output.parent.mkdir(parents=True, exist_ok=True)
     with logged_job(
         root / config.report.logs_directory,
@@ -1743,17 +1753,35 @@ def main(argv: list[str] | None = None) -> int:
         if args.groups is None:
             result = build_choice(args.root)
         else:
-            config = load_jobs_config(args.root / "config" / "jobs.yaml")
-            settings = _public_config(args.root, config)
             groups = [group.strip() for group in args.groups.split(",")]
-            if set(groups) != set(settings.groups) or len(groups) != len(set(groups)):
-                parser.error("--choose --groups requires exactly the public groups")
-            result = build_public_choice(args.root)
+            if groups == ["AZ"]:
+                from landgrid.jobs.agriculture import build_farm_choice
+
+                result = build_farm_choice(args.root)
+            else:
+                config = load_jobs_config(args.root / "config" / "jobs.yaml")
+                settings = _public_config(args.root, config)
+                if (
+                    set(groups) != set(settings.groups)
+                    or len(groups) != len(set(groups))
+                ):
+                    parser.error(
+                        "--choose --groups requires exactly AZ or the public groups"
+                    )
+                result = build_public_choice(args.root)
         print(f"Output: {result}")
         return 0
     if args.year is None or args.groups is None:
         parser.error("--year and --groups are required unless --choose is used")
     groups = [group.strip() for group in args.groups.split(",")]
+    if groups == ["AZ"]:
+        from landgrid.jobs.agriculture import build_farm_allocation
+
+        result = build_farm_allocation(
+            args.year, args.root, use_choice=not args.ignore_choice
+        )
+        print(f"Output: {result}")
+        return 0
     config = load_jobs_config(args.root / "config" / "jobs.yaml")
     public = _public_config(args.root, config)
     if set(groups) == set(public.groups):

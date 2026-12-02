@@ -220,6 +220,46 @@ geometric, not a resolved one-site employment key.
 
 ## Agriculture and construction
 
+### Agricultural-key comparison and allocation
+
+The five disjoint farm-land types in `jobs_farm_land_{year}.parquet` are
+compared with equal area weights and with non-negative jobs-per-hectare
+weights fitted to commune AZ jobs. Each EPCI's comparison fit excludes that
+EPCI; the report gives full-fit weights and the minimum and maximum of the
+leave-one-EPCI-out fits. Farmyards plus farm buildings, FF AZ premises, all
+premises, and individuals are also compared. Farmyard and building areas are
+separately unioned in the source, then summed; overlaps between the two may
+therefore be counted twice. Each variant falls back to all premises, then
+individuals, and fallbacks count towards its commune dissimilarity D.
+
+The choice extends the existing market/public choice using the lowest mean D
+over the two years. If fitted land wins, each year's final allocation uses
+that year's fit on all EPCI, not the held-out fits. Comparisons, score files,
+choice, annual validation reports and cell allocations stay in
+`data/interim/landgrid/`. Reports give group and independent NA5:AZ errors,
+size-class medians, fallback jobs and EPCI conservation; selected fitted-land
+allocations also have a full-fit validation. Score and input signatures guard
+the choice. Run these after the annual farm-land, controls, premises and
+origins products and market choice are ready:
+
+```text
+python -m landgrid.jobs.allocate --year 2021 --groups AZ --ignore-choice
+python -m landgrid.jobs.allocate --year 2023 --groups AZ --ignore-choice
+python -m landgrid.jobs.allocate --choose --groups AZ
+python -m landgrid.jobs.allocate --year 2021 --groups AZ
+python -m landgrid.jobs.allocate --year 2023 --groups AZ
+```
+
+Forestry (division 02) and oyster farming (division 03) lack dedicated keys.
+The [Val de l'Eyre](https://www.valdeleyre.fr/le-val-de-leyre/la-cdc/le-territoire/)
+is a forested EPCI in the Landes de Gascogne; the Arcachon basin includes
+Bassin d'Arcachon Nord (COBAN) and Bassin d'Arcachon Sud (COBAS). The
+farm-land source does not measure forest or coastline, so it cannot establish
+which EPCI has the most forest or coast. A suitable independent spatial
+source is needed for those rankings.
+
+### Source inventory
+
 Feature counts and summed areas by tag are below. Areas are clipped to the
 boundary; overlapping features and relation/member duplication are not removed,
 so these are mapped areas, not necessarily distinct hectares. Agricultural
@@ -245,6 +285,6 @@ closed ways as polygons, so a nonzero highway area need not be a mapped site.
 | `landuse=construction` | 528 | 4,260,416 | 548 | 4,635,886 |
 | `railway=construction` | <50 | 0 | <50 | 0 |
 
-Land use is a section 7.2 agriculture comparison key, not the specified main
-key. Construction mapping is date-sensitive. Do not treat either table as a
-calibrated jobs allocation.
+Agricultural land use is an approved section 7.2 exception pending a spec
+update. Construction mapping is date-sensitive. These inventory areas are
+not a calibrated jobs allocation.
