@@ -1,5 +1,15 @@
 # Landgrid origins
 
+## 2026-12-02 - Step 4 agricultural groundwork (incomplete)
+
+- Added synthetic-tested cell-commune polygon union with more-specific types
+  taking precedence, and non-negative full and leave-one-EPCI-out fits.
+- Equal-priority overlapping types fail explicitly: the approved ranking does
+  not specify how to assign shared greenhouse/nursery area between types.
+- The farm-land build, comparison, choice, allocation, gap report and their
+  command-line workflows are not implemented. Do not run agricultural jobs.
+- Synthetic tests: 7 passed; Ruff and Pylance diagnostics clean. No real data run.
+
 ## 2026-12-02 - Step 4 public-key fallback
 
 - Public keys fall back to the other specified public source, then all
