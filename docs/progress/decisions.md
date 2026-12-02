@@ -1,5 +1,8 @@
 ## Decisions taken while coding
 
+- 2026-12-02, step 4 J1: read COG Excel machine headers from row 6 with
+  `header=true`, binding named columns rather than inferred positional names.
+  Filter the annual passage to `NIVGEO = 'COM'` before commune mapping.
 - 2026-12-02, step 4 J1: group NA38 sectors as AZ; BE; FZ; GZ; HZ; IZ;
   JZ-NZ; OZ; PZ; QA; QB; RZ-UZ. Keep NA38 and NA5 as validation fields in
   the JSON summary and in the commune/EPCI control outputs. Select 2026 EPCIs

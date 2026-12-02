@@ -1,5 +1,18 @@
 # Landgrid origins
 
+## 2026-12-02 - Step 4 J1 COG Excel header fix
+
+- Reproduced the reported EPCI binding error and the same passage-reader
+  error with synthetic XLSX archives.
+- Read the machine headers on row 6 explicitly; select `CODGEO`, `EPCI`,
+  `DEP` and year-specific passage columns by name, not `column0` positions.
+- Restrict passage rows to `COM`; preserve the first data row and code zeros.
+- Controls module: 6 tests passed; Ruff and Pylance syntax checks passed.
+- Small real COG reader check: 28 EPCIs, 536 member communes (two outside
+  Gironde); the 2021 merger maps `33409` to `33008`.
+- Full census commands and their output summaries remain unverified; rerun
+  both year commands in the user's terminal.
+
 ## 2026-12-02 - Step 4 J1 employment controls
 
 - Added `landgrid.jobs.controls` to build 2021 and 2023 workplace employment

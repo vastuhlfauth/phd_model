@@ -119,23 +119,21 @@ def _read_passage(zip_path: Path, year: int) -> dict[str, str]:
         connection = open_connection()
         try:
             connection.execute("LOAD excel")
-            source_col = 2 + 2 * (year - 2003)
             target_col = 2 + 2 * (2026 - 2003)
-            source_index = source_col - 1
-            target_index = target_col - 1
-            source_name = f"column{source_index}"
-            target_name = f"column{target_index}"
+            source_name = f"CODGEO_{year}"
             last_column = _excel_column(target_col)
             rows = connection.execute(
                 f"""
                 SELECT CAST({source_name} AS VARCHAR),
-                       CAST({target_name} AS VARCHAR)
+                       CAST(CODGEO_2026 AS VARCHAR)
                 FROM read_xlsx(
                     ?,
                     sheet='COM',
                     all_varchar=true,
-                    range='A7:{last_column}100000'
+                    header=true,
+                    range='A6:{last_column}100000'
                 )
+                WHERE NIVGEO = 'COM'
                 """,
                 [str(workbook)],
             ).fetchall()
@@ -172,14 +170,15 @@ def _read_epci_members(
             connection.execute("LOAD excel")
             rows = connection.execute(
                 """
-                SELECT CAST(column0 AS VARCHAR),
-                       CAST(column2 AS VARCHAR),
-                       CAST(column4 AS VARCHAR)
+                SELECT CAST(CODGEO AS VARCHAR),
+                       CAST(EPCI AS VARCHAR),
+                       CAST(DEP AS VARCHAR)
                 FROM read_xlsx(
                     ?,
                     sheet='Composition_communale',
                     all_varchar=true,
-                    range='A7:F100000'
+                    header=true,
+                    range='A6:F100000'
                 )
                 """,
                 [str(workbook)],
