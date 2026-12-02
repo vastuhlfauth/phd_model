@@ -1,0 +1,128 @@
+from pathlib import Path
+from types import SimpleNamespace
+
+import duckdb
+import pyarrow as pa
+import pyarrow.parquet as pq
+import pytest
+from landgrid.jobs import ff_premises
+from landgrid.jobs.controls import load_jobs_config
+from landgrid.jobs.ff_premises import stage_premises
+
+
+def test_section_7_2_divisions_fallback_and_combined_owners(tmp_path: Path) -> None:
+    rows = [
+        ("33001", 1000.0, 2000.0, "4", "0510Z", 5, 6, 7, "X P2"),
+        ("33001", 1000.0, 2000.0, "4", "0510Z", 0, 6, 7, "X"),
+        ("24001", 1200.0, 2000.0, "4", "4100A", 0, 0, 7, "R1 X"),
+        ("24001", 1200.0, 2000.0, "4", "9900Z", 0, 0, 0, "X"),
+        ("33001", 1000.0, 2000.0, "4", None, 1, 0, 0, "X"),
+        ("33001", 1000.0, 2000.0, "4", "8300Z", 1, 0, 0, "X"),
+    ]
+    columns = ["idcom", "X", "Y", "dteloc", "cconac", "sprincp", "slocal",
+               "stoth", "catpro2"]
+    path = tmp_path / "source.parquet"
+    pq.write_table(
+        pa.Table.from_pylist([dict(zip(columns, row)) for row in rows]), path
+    )
+    config = load_jobs_config()
+    con = duckdb.connect()
+    stage_premises(con, [path], {"33001": "33001", "24001": "24001"},
+                   {"33001": "A", "24001": "A"}, config.premises, 200)
+    result = con.sql(
+        "SELECT commune, job_group, weight, premises, public_weight "
+        "FROM premises_aggregated ORDER BY commune, job_group"
+    ).fetchall()
+    assert result == [("24001", "FZ", 7.0, 1, 7.0),
+                      ("24001", "RZ-UZ", 0.0, 1, 0.0),
+                      ("33001", "BE", 11.0, 2, 5.0)]
+    assert con.sql(
+        "SELECT count(*) FROM premises_scoped WHERE job_group IS NULL"
+    ).fetchone()[0] == 2
+    assert con.sql(
+        "SELECT fallback, count(*) FROM premises_scoped WHERE job_group IS NOT NULL "
+        "GROUP BY fallback ORDER BY fallback"
+    ).fetchall() == [("none", 1), ("slocal", 1), ("sprincp", 1), ("stoth", 1)]
+
+
+def test_negative_surface_is_not_silently_counted(tmp_path: Path) -> None:
+    path = tmp_path / "source.parquet"
+    pq.write_table(pa.Table.from_pylist([{
+        "idcom": "33001", "X": 1000.0, "Y": 2000.0, "dteloc": "4",
+        "cconac": "4100A", "sprincp": -1, "slocal": 2, "stoth": 3,
+        "catpro2": "P1",
+    }]), path)
+    with pytest.raises(ValueError, match="surface"):
+        stage_premises(duckdb.connect(), [path], {"33001": "33001"},
+                       {"33001": "A"}, load_jobs_config().premises, 200)
+
+
+def test_division_boundaries_and_gaps(tmp_path: Path) -> None:
+    config = load_jobs_config().premises
+    expected = {
+        division: group
+        for group, (start, end) in config.division_ranges.items()
+        for division in range(start, end + 1)
+    }
+    rows = [{
+        "idcom": "33001", "X": division * 200.0, "Y": 2000.0, "dteloc": "4",
+        "cconac": f"{division:02d}00Z", "sprincp": 1, "slocal": 0, "stoth": 0,
+        "catpro2": "P1",
+    } for division in range(1, 100)]
+    path = tmp_path / "source.parquet"
+    pq.write_table(pa.Table.from_pylist(rows), path)
+    con = duckdb.connect()
+    stage_premises(con, [path], {"33001": "33001"}, {"33001": "A"}, config, 200)
+    actual = dict(con.sql(
+        "SELECT CAST(x / 200 AS INTEGER), job_group FROM premises_scoped"
+    ).fetchall())
+    assert actual == {division: expected.get(division) for division in range(1, 100)}
+
+
+def test_build_and_resume_premises_with_synthetic_inputs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = load_jobs_config()
+    for name in ("jobs.yaml", "origins.yaml", "pilot.yaml", "sources.yaml"):
+        path = tmp_path / "config" / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_text("test", encoding="utf-8")
+    for name in ("epci.zip", "passage.zip"):
+        (tmp_path / name).write_bytes(b"synthetic")
+    for department in ("33", "24"):
+        path = tmp_path / f"ff_{department}.parquet"
+        pq.write_table(pa.Table.from_pylist([{
+            "idcom": f"{department}001", "X": 1000.0, "Y": 2000.0, "dteloc": "4",
+            "cconac": "4100A", "sprincp": 10, "slocal": 0, "stoth": 0,
+            "catpro2": "X",
+        }]), path)
+    monkeypatch.setattr(ff_premises, "load_jobs_config", lambda _: config)
+    monkeypatch.setattr(ff_premises, "load_pilot_config", lambda _: SimpleNamespace(
+        department="33"
+    ))
+    monkeypatch.setattr(ff_premises, "load_manifest", lambda _: [])
+    monkeypatch.setattr(ff_premises, "_source_path", lambda _, source: Path(
+        "epci.zip" if source == config.geography.epci_source else "passage.zip"
+    ))
+    monkeypatch.setattr(ff_premises, "_read_epci_members", lambda *_: {
+        "33001": "A", "24001": "A"
+    })
+    monkeypatch.setattr(ff_premises, "_read_passage", lambda *_, **__: {
+        "33001": "33001", "24001": "24001"
+    })
+    monkeypatch.setattr(ff_premises, "load_origins_config", lambda _: SimpleNamespace(
+        vintages={2022: SimpleNamespace(parquet_pattern="ff_{department}.parquet")},
+        downscale=SimpleNamespace(cell_resolution_m=200),
+    ))
+    result = ff_premises.build_premises(2021, tmp_path)
+    assert duckdb.connect().execute(
+        "SELECT sum(weight), count(*) FROM read_parquet(?)", [str(result)]
+    ).fetchone() == (20.0, 2)
+    mtime = result.stat().st_mtime_ns
+    assert ff_premises.build_premises(2021, tmp_path) == result
+    assert result.stat().st_mtime_ns == mtime
+    report = result.with_name("jobs_ff_premises_2021_report.md").read_text(
+        encoding="utf-8"
+    )
+    assert "<50" in report
+    assert "all groups" in report

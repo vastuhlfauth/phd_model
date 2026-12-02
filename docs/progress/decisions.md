@@ -1,5 +1,14 @@
 ## Decisions taken while coding
 
+- 2026-12-02, step 4: approved section 7.2 exceptions pending a spec update:
+  agriculture's main comparisons are OSM farmland area per type and farmyards
+  plus farm buildings; FF agricultural premises are a comparison. Unmatched
+  public amenities use the departmental median footprint of their type.
+  These future keys are not implemented by the premises stage.
+- 2026-12-02, step 4: classify any public code in a combined `catpro2` as
+  public, retain owner types in market keys, and use the first positive
+  `sprincp`, `slocal`, then `stoth`. The configured two-digit division mapping
+  leaves gaps unassigned, including 83; it does not validate subclasses.
 - 2026-12-02, step 4 J1: correct the classification using the actual 38 census
   NA38 codes, not section-level BE/JZ/MZ placeholders. NA5 is independent
   validation; distinguish it from controls with `classification` in Parquet.

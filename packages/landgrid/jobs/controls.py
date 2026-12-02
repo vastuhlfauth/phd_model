@@ -87,11 +87,44 @@ class ReportConfig(BaseModel):
         return self
 
 
+class PremisesConfig(BaseModel):
+    """Division keys and output names for FF premises."""
+
+    model_config = ConfigDict(extra="forbid")
+    division_ranges: dict[str, tuple[int, int]]
+    public_owners: list[str]
+    vintages: dict[int, int]
+    output_pattern: str
+    summary_pattern: str
+    report_pattern: str
+
+    @model_validator(mode="after")
+    def validate_divisions(self) -> PremisesConfig:
+        divisions: list[int] = []
+        for start, end in self.division_ranges.values():
+            if not 1 <= start <= end <= 99:
+                raise ValueError("invalid premises division range")
+            divisions.extend(range(start, end + 1))
+        if len(divisions) != len(set(divisions)):
+            raise ValueError("overlapping premises divisions")
+        if not self.public_owners or len(self.public_owners) != len(
+            set(self.public_owners)
+        ):
+            raise ValueError("public owner codes must be nonempty and unique")
+        for pattern in (self.output_pattern, self.summary_pattern, self.report_pattern):
+            if Path(pattern).name != pattern or "{year}" not in pattern:
+                raise ValueError(
+                    "premises output patterns must be local and year-specific"
+                )
+        return self
+
+
 class JobsConfig(BaseModel):
     """Jobs classifications and input/output settings for section 7.2."""
 
     model_config = ConfigDict(extra="forbid")
     job_groups: dict[str, list[str]]
+    premises: PremisesConfig
     na5: dict[str, list[str]]
     reference_na5_department_totals: dict[int, float]
     noise_size_classes_jobs: list[SizeClass]
@@ -104,6 +137,8 @@ class JobsConfig(BaseModel):
         codes = [code for members in self.job_groups.values() for code in members]
         if len(codes) != len(set(codes)):
             raise ValueError("each NA38 code must occur in exactly one job group")
+        if set(self.premises.division_ranges) != set(self.job_groups):
+            raise ValueError("premises divisions must cover all job groups")
         groups = [group for members in self.na5.values() for group in members]
         if len(groups) != len(set(groups)) or set(groups) != set(self.job_groups):
             raise ValueError("NA5 must partition the configured job groups")

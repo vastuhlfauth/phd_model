@@ -134,6 +134,16 @@ counts only.
 
 ## Step 4: non-residential premises (2026-11-30)
 
+The step 4 premises builder uses the 2022 or 2024 `pb0010_local` partition
+for every department containing a selected EPCI member, maps `idcom` to
+2026, and aggregates the configured division groups at cell-commune level.
+It uses the first positive `sprincp`, `slocal`, or `stoth`, and flags public
+ownership when any space-separated `catpro2` code is in the configured set.
+Null, negative or nonfinite surfaces are errors. Missing or invalid divisions
+and unusable coordinates are counted in the restricted report, not allocated.
+The output and report are under `data/interim/landgrid/`; reruns reuse outputs
+only when their input and output signatures match.
+
 The following checks use the department-33 `pb0010_local` partitions for
 2022 and 2024. `dteloc = '4'` defines the professional-premises universe:
 93,640 and 100,698 rows respectively. Surface sums are in m². Counts below

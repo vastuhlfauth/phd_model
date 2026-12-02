@@ -1,5 +1,15 @@
 # Landgrid origins
 
+## 2026-12-02 - Step 4 premises keys
+
+- Added configured division groups, surface fallback and combined public-owner
+  classification for the full selected EPCI scope, including department 24.
+- Cell-commune weights and suppressed aggregate reports stay in interim;
+  signatures guard completed products. Invalid surfaces are explicit errors.
+- Four synthetic premises tests pass, including cross-department scope and
+  resume; Ruff passes. No real premises build has been run.
+- Market allocation and its population-key commune assignment remain pending.
+
 ## 2026-12-02 - Step 4 J1 real control builds
 
 - Ran both year commands; current input/output signatures matched the
