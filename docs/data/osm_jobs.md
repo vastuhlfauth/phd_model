@@ -62,6 +62,10 @@ The following commands are the intended order.
 `--ignore-choice` builds comparisons and a provisional OSM-key output; the
 choice extends the existing market choice without changing its market entries.
 Scores, choices, validation reports and cell allocations remain in interim.
+The three chosen 200 m allocation products retain one row per
+`cell_id`, `commune`, `epci`, and `sector`, with `jobs`; summing by cell and
+sector reproduces the previous product. Each allocation checkpoint records
+the choice-file digest and the selected method for each group.
 
 ```text
 python -m landgrid.jobs.allocate --year 2021 --groups OZ,PZ,QA,QB --ignore-choice

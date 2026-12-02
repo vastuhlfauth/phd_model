@@ -1,5 +1,18 @@
 # Landgrid origins
 
+## 2026-12-02 - Step 4 allocation attribution and choice provenance
+
+- The market, public and agriculture allocation products now retain
+  `cell_id`, `commune`, `epci`, `sector` and `jobs`; rows aggregate only within
+  that full key, preserving the previous cell-sector sums.
+- Their checkpoints record the choice-file hash and selected method per group.
+  A product-version signature forces cell-only outputs to rebuild.
+- A synthetic shared-cell/two-commune/two-EPCI test verifies distinct output
+  rows and conservation to each EPCI for all three product paths.
+- `test_allocate.py` and `test_agriculture.py`: 35 passed; Ruff clean.
+- No real-data allocation was run. Rebuild all six annual products with the
+  current choice before downstream validation.
+
 ## 2026-12-02 - Step 4 output aggregation groundwork (incomplete)
 
 - Added synthetic-tested 200 m group/total aggregation and 1 km nesting, with

@@ -1,5 +1,9 @@
 ## Decisions taken while coding
 
+- 2026-12-02, step 4 allocation outputs: retain `cell_id`, `commune`, `epci`,
+  `sector`, and `jobs` in the three chosen allocation Parquets; their
+  cell-sector sums remain unchanged. Record the choice-file hash and selected
+  method per group in each allocation checkpoint.
 - 2026-12-02, step 4 outputs: do not infer commune or EPCI attribution from
   cell-level allocations or publish an incomplete validation as final. The
   approved section 7.2 exceptions remain pending a spec update.

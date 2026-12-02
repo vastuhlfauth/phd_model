@@ -1,3 +1,4 @@
+import hashlib
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -374,8 +375,20 @@ def test_two_year_farm_workflow_and_full_fit(
     choice_path.write_text(json.dumps(choice), encoding="utf-8")
     before = (directory / "jobs_2021_agriculture_scores.json").read_bytes()
     result = agriculture.build_farm_allocation(2021, tmp_path)
+    farm_checkpoint = json.loads(
+        (directory / "jobs_2021_agriculture_checkpoint.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    farm_provenance = farm_checkpoint["choice_provenance"]
+    assert farm_provenance["methods_by_group"] == {"AZ": "fitted_land"}
+    assert farm_provenance["sha256"] == hashlib.sha256(
+        choice_path.read_bytes()
+    ).hexdigest()
     values = duckdb.connect().execute(
-        "SELECT cell_id, jobs FROM read_parquet(?) ORDER BY cell_id", [str(result)]
+        "SELECT cell_id, sum(jobs) FROM read_parquet(?) GROUP BY cell_id "
+        "ORDER BY cell_id",
+        [str(result)],
     ).fetchall()
     assert dict(values)[1] == pytest.approx(170 / 300 * 100)
     assert dict(values)[2] == pytest.approx(130 / 300 * 100)

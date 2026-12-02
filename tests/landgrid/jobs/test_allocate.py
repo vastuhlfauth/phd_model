@@ -1,3 +1,4 @@
+import hashlib
 import json
 import os
 import shutil
@@ -552,6 +553,50 @@ def test_allocation_fallbacks_and_epci_totals() -> None:
     )
 
 
+def test_allocation_product_preserves_commune_and_epci_attribution(
+    tmp_path: Path,
+) -> None:
+    con = duckdb.connect()
+    con.execute("""
+        CREATE TABLE chosen_allocated AS SELECT * FROM (VALUES
+            ('market', 'E1', 'BE', 12345, '33001', 40.0),
+            ('market', 'E2', 'BE', 12345, '33002', 60.0)
+        ) t(method, epci, sector, cell_id, commune, jobs)
+    """)
+
+    products = [
+        tmp_path / "jobs_2021_200m_market.parquet",
+        tmp_path / "jobs_2021_200m_public.parquet",
+        tmp_path / "jobs_2021_200m_agriculture.parquet",
+    ]
+    for product in products:
+        allocate.write_allocation_product(con, product)
+        table = pq.read_table(product)
+        assert table.column_names == ["cell_id", "commune", "epci", "sector", "jobs"]
+        rows = table.to_pylist()
+        assert rows == [
+            {
+                "cell_id": 12345,
+                "commune": "33001",
+                "epci": "E1",
+                "sector": "BE",
+                "jobs": 40.0,
+            },
+            {
+                "cell_id": 12345,
+                "commune": "33002",
+                "epci": "E2",
+                "sector": "BE",
+                "jobs": 60.0,
+            },
+        ]
+        assert con.execute("""
+            SELECT epci, sum(jobs) FROM read_parquet(?)
+            GROUP BY epci ORDER BY epci
+        """, [str(product)]).fetchall() == [("E1", 40.0), ("E2", 60.0)]
+        assert sum(row["jobs"] for row in rows) == 100.0
+
+
 def test_fz_construction_comparison_variants_and_fallback() -> None:
     con = duckdb.connect()
     con.execute("""
@@ -1092,6 +1137,10 @@ def test_market_build_report_and_resume(
     monkeypatch.setattr(allocate, "stage_construction_sites", construction_sites)
     monkeypatch.setattr(allocate, "materialize_fitted_key", fitted_key)
     result = allocate.build_market(2021, config.market.groups, tmp_path)
+    market_product = pq.read_table(result)
+    assert market_product.column_names == [
+        "cell_id", "commune", "epci", "sector", "jobs"
+    ]
     rows = (
         duckdb.connect()
         .execute(
@@ -1183,9 +1232,21 @@ def test_market_build_report_and_resume(
     monkeypatch.setattr(allocate, "_market_scores", rounded_scores)
     allocate.build_market(2021, config.market.groups, tmp_path)
     allocate.build_market(2023, config.market.groups, tmp_path)
+    market_checkpoint = json.loads(
+        (directory / "jobs_2023_market_checkpoint.json").read_text(
+            encoding="utf-8"
+        )
+    )
+    market_provenance = market_checkpoint["choice_provenance"]
+    assert market_provenance["methods_by_group"] == dict.fromkeys(
+        config.market.groups, "individuals"
+    )
+    assert market_provenance["sha256"] == hashlib.sha256(
+        choice_file.read_bytes()
+    ).hexdigest()
     assert [path.read_bytes() for path in (score_2021, score_2023)] == original_scores
     assert duckdb.connect().execute(
-        "SELECT jobs FROM read_parquet(?) WHERE sector='BE' AND cell_id=2",
+        "SELECT sum(jobs) FROM read_parquet(?) WHERE sector='BE' AND cell_id=2",
         [str(result)],
     ).fetchone()[0] == pytest.approx(100 * 20 / 120)
     shutil.copyfile(
@@ -1256,6 +1317,17 @@ def test_market_build_report_and_resume(
         assert "NA5:OQ" in (directory / f"jobs_{year}_public_validation.md").read_text(
             encoding="utf-8"
         )
+        public_checkpoint = json.loads(
+            (directory / f"jobs_{year}_public_checkpoint.json").read_text(
+                encoding="utf-8"
+            )
+        )
+        assert public_checkpoint["choice_provenance"]["methods_by_group"] == {
+            group: updated["chosen_methods"][group] for group in public.groups
+        }
+        assert public_checkpoint["choice_provenance"]["sha256"] == hashlib.sha256(
+            choice_path.read_bytes()
+        ).hexdigest()
     assert public_scores == [
         (directory / f"jobs_{year}_public_scores.json").read_bytes()
         for year in (2021, 2023)

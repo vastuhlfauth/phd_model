@@ -1134,9 +1134,11 @@ def build_farm_allocation(
     from landgrid.jobs.allocate import (
         _apply_choices,
         _centres,
+        _choice_provenance,
         _market_scores,
         _write_text_atomic,
         split_population,
+        write_allocation_product,
     )
     from landgrid.jobs.controls import _read_passage, _stage_config_signature
 
@@ -1200,8 +1202,13 @@ def build_farm_allocation(
             raise ValueError("invalid agriculture choice method")
         inputs.append(choice_path)
     signature = {
-        "version": 3, "inputs": _file_signatures(inputs, root),
+        "version": 3,
+        "allocation_product_version": 2,
+        "inputs": _file_signatures(inputs, root),
         "config": _stage_config_signature(root, config, "market", year),
+        "choice_provenance": _choice_provenance(
+            root, choice_path, {"AZ": choice}, applied=use_choice
+        ),
     }
     with logged_job(
         root / config.report.logs_directory, f"jobs_{year}_agriculture",
@@ -1319,16 +1326,7 @@ def build_farm_allocation(
                 )
                 report_text += "\n## Final all-EPCI fit validation\n\n" + final_report
             _apply_choices(connection, ["AZ"], {"AZ": choice})
-            temporary = output.with_suffix(".tmp.parquet")
-            try:
-                connection.sql("""
-                    SELECT cell_id, sector, sum(jobs)::DOUBLE AS jobs
-                    FROM chosen_allocated GROUP BY cell_id, sector
-                    ORDER BY cell_id, sector
-                """).write_parquet(str(temporary))
-                temporary.replace(output)
-            finally:
-                temporary.unlink(missing_ok=True)
+            write_allocation_product(connection, output)
             _write_text_atomic(report, report_text)
             if scores is not None:
                 _write_text_atomic(
@@ -1336,6 +1334,7 @@ def build_farm_allocation(
                 )
             _write_json(checkpoint, {
                 "signature": signature,
+                "choice_provenance": signature["choice_provenance"],
                 "outputs": _file_signatures([output, report, score], root),
             })
             job.outputs = [

@@ -102,6 +102,50 @@ def _write_text_atomic(path: Path, text: str) -> None:
         temporary.unlink(missing_ok=True)
 
 
+def write_allocation_product(
+    connection: duckdb.DuckDBPyConnection, output: Path
+) -> None:
+    """Write chosen 200 m jobs by cell, commune and EPCI (sections 7.1, 7.6)."""
+    invalid = connection.sql("""
+        SELECT count(*) FROM chosen_allocated
+        WHERE cell_id IS NULL OR commune IS NULL OR epci IS NULL OR sector IS NULL
+           OR jobs IS NULL OR NOT isfinite(jobs) OR jobs < 0
+    """).fetchone()[0]
+    if invalid:
+        raise ValueError("chosen allocation contains invalid rows")
+    temporary = output.with_suffix(".tmp.parquet")
+    try:
+        connection.sql("""
+            SELECT cell_id, commune, epci, sector, sum(jobs)::DOUBLE AS jobs
+            FROM chosen_allocated
+            GROUP BY cell_id, commune, epci, sector
+            ORDER BY cell_id, commune, epci, sector
+        """).write_parquet(str(temporary), compression="zstd")
+        temporary.replace(output)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _choice_provenance(
+    root: Path,
+    choice_path: Path,
+    choices: dict[str, str],
+    *,
+    applied: bool,
+) -> dict[str, object]:
+    """Describe the exact choice entries used by a restricted allocation."""
+    if applied and not choice_path.is_file():
+        raise FileNotFoundError(choice_path)
+    return {
+        "applied": applied,
+        "file": str(choice_path.relative_to(root)) if applied else None,
+        "sha256": (
+            hashlib.sha256(choice_path.read_bytes()).hexdigest() if applied else None
+        ),
+        "methods_by_group": dict(sorted(choices.items())),
+    }
+
+
 def _choice_payload(
     scores: dict[str, dict[str, list[float]]],
     allowed_methods: tuple[str, ...] = CHOICE_METHODS,
@@ -1568,10 +1612,14 @@ def build_market(
     checkpoint = directory / config.market.checkpoint_pattern.format(year=year)
     signature = {
         "version": 6,
+        "allocation_product_version": 2,
         "inputs": _file_signatures(inputs, root),
         "groups": sorted(groups),
         "config": _stage_config_signature(root, config, "market", year),
         "construction": config.construction.model_dump(mode="json"),
+        "choice_provenance": _choice_provenance(
+            root, choice_path, choices, applied=using_choice
+        ),
     }
     score_only = not use_choice
     written_products = [report, scores_path]
@@ -1689,16 +1737,7 @@ def build_market(
                 _apply_choices(
                     connection, groups, choices, include_construction=True
                 )
-                temporary = output.with_suffix(".tmp.parquet")
-                try:
-                    connection.sql("""
-                        SELECT cell_id, sector, sum(jobs)::DOUBLE AS jobs
-                        FROM chosen_allocated
-                        GROUP BY cell_id, sector ORDER BY cell_id, sector
-                    """).write_parquet(str(temporary))
-                    temporary.replace(output)
-                finally:
-                    temporary.unlink(missing_ok=True)
+                write_allocation_product(connection, output)
             report_temp = report.with_suffix(".tmp.md")
             report_temp.write_text(report_text, encoding="utf-8")
             report_temp.replace(report)
@@ -1717,6 +1756,7 @@ def build_market(
                 json.dumps(
                     {
                         "signature": signature,
+                        "choice_provenance": signature["choice_provenance"],
                         "outputs": _file_signatures(written_products, root),
                     },
                     indent=2,
@@ -2048,9 +2088,13 @@ def build_public(
         inputs.append(choice_path)
     signature = {
         "version": 2,
+        "allocation_product_version": 2,
         "groups": sorted(groups),
         "inputs": _file_signatures(inputs, root),
         "config": _stage_config_signature(root, config, "market", year),
+        "choice_provenance": _choice_provenance(
+            root, choice_path, choices, applied=use_choice
+        ),
     }
     with logged_job(
         root / config.report.logs_directory,
@@ -2136,16 +2180,7 @@ def build_public(
                 _market_scores(connection, PUBLIC_METHODS) if not use_choice else None
             )
             _apply_choices(connection, groups, choices)
-            temporary = output.with_suffix(".tmp.parquet")
-            try:
-                connection.sql("""
-                    SELECT cell_id, sector, sum(jobs)::DOUBLE AS jobs
-                    FROM chosen_allocated
-                    GROUP BY cell_id, sector ORDER BY cell_id, sector
-                """).write_parquet(str(temporary))
-                temporary.replace(output)
-            finally:
-                temporary.unlink(missing_ok=True)
+            write_allocation_product(connection, output)
             _write_text_atomic(report, report_text)
             if scores is not None:
                 _write_text_atomic(
@@ -2156,6 +2191,7 @@ def build_public(
                 json.dumps(
                     {
                         "signature": signature,
+                        "choice_provenance": signature["choice_provenance"],
                         "outputs": _file_signatures([output, report, score], root),
                     },
                     indent=2,
