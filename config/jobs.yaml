@@ -97,6 +97,32 @@ premises:
   report_pattern: jobs_ff_premises_{year}_report.md
   osm_pattern: osm_jobs_{vintage}.parquet
   footprint_max_distance_m: 20
+public_sites:
+  amenity:
+    OZ: [townhall, courthouse, police, fire_station, prison, ranger_station]
+    PZ: [school, college, university]
+    QA: [hospital, clinic]
+    QB: [social_facility, social_centre, baby_hatch]
+  office:
+    OZ: [government]
+  building:
+    OZ: [government, civic, public, fire_station]
+    PZ: [school, college, university, kindergarten]
+    QA: [hospital]
+  kindergarten:
+    amenity_value: kindergarten
+    tag: school:FR
+    value: maternelle
+    matching_group: PZ
+    other_group: QB
+  excluded_amenities:
+    - post_office
+    - post_depot
+    - library
+    - arts_centre
+    - research_institute
+    - community_centre
+    - animal_shelter
 market:
   groups: [BE, FZ, GZ, HZ, IZ, JZ-NZ, RZ-UZ]
   contours_source: contours-2026

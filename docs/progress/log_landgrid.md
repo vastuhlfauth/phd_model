@@ -1,5 +1,16 @@
 # Landgrid origins
 
+## 2026-12-02 - Step 4 public-site groundwork (incomplete)
+
+- Added configured public activity tags, conditional kindergarten mapping and
+  exclusion of the listed non-public uses.
+- Added synthetic helpers for matching use sites to public building footprints,
+  sharing a building among sites, and excluding covered FF premise points.
+- This is not yet a public jobs build: departmental median defaults, reporting,
+  key comparisons, two-year choice and allocation integration remain open.
+- The jobs configuration changed, so existing market checkpoints and choices
+  must be rebuilt before applying them.
+
 ## 2026-12-02 - Step 4 market choice score snapshot
 
 - Both premises builds and initial market comparisons completed in the user's

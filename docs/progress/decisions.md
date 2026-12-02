@@ -1,5 +1,13 @@
 ## Decisions taken while coding
 
+- 2026-12-02, step 4: approved section 7.2 public-tag exception: use the
+  activity groups and exclusions in `config/jobs.yaml`. For a missing type
+  median, use the departmental median of the group's sites, then all public
+  sites; report the number of sites at each fallback level. Amenity and office
+  uses take precedence over a building's own tag; a building used by multiple
+  sites shares its surface equally among them. Report split buildings and
+  disagreements between building and site tags. The public jobs workflow and
+  these median defaults remain unimplemented.
 - 2026-12-02, step 4: applying a market key choice keeps its original score
   files immutable; validate both annual score hashes and validation inputs
   instead of rewriting numerically nondeterministic comparison scores.

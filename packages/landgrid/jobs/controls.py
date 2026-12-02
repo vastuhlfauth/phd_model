@@ -136,6 +136,48 @@ class PremisesConfig(BaseModel):
         return self
 
 
+class KindergartenConfig(BaseModel):
+    """Distinguish preschool education from social-work childcare."""
+
+    model_config = ConfigDict(extra="forbid")
+    amenity_value: str
+    tag: str
+    value: str
+    matching_group: str
+    other_group: str
+
+
+class PublicSitesConfig(BaseModel):
+    """OSM use and building tags classified by establishment activity."""
+
+    model_config = ConfigDict(extra="forbid")
+    amenity: dict[str, list[str]]
+    office: dict[str, list[str]]
+    building: dict[str, list[str]]
+    kindergarten: KindergartenConfig
+    excluded_amenities: list[str]
+
+    @model_validator(mode="after")
+    def validate_tags(self) -> PublicSitesConfig:
+        for mapping in (self.amenity, self.office, self.building):
+            values = [value for entries in mapping.values() for value in entries]
+            if (
+                not values
+                or len(values) != len(set(values))
+                or any(not value for value in values)
+            ):
+                raise ValueError("public site tag values must be nonempty and unique")
+        if any(
+            self.kindergarten.amenity_value in values
+            for values in self.amenity.values()
+        ):
+            raise ValueError("kindergarten amenities use the conditional mapping")
+        amenities = {value for values in self.amenity.values() for value in values}
+        if amenities.intersection(self.excluded_amenities):
+            raise ValueError("excluded amenities cannot be public activity tags")
+        return self
+
+
 class MarketConfig(BaseModel):
     """Market allocation inputs and interim outputs."""
 
@@ -174,6 +216,7 @@ class JobsConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
     job_groups: dict[str, list[str]]
     premises: PremisesConfig
+    public_sites: PublicSitesConfig
     market: MarketConfig
     na5: dict[str, list[str]]
     reference_na5_department_totals: dict[int, float]
@@ -191,6 +234,20 @@ class JobsConfig(BaseModel):
             raise ValueError("premises divisions must cover all job groups")
         if not set(self.market.groups) <= set(self.job_groups):
             raise ValueError("market groups must be configured job groups")
+        public_groups = {
+            group
+            for mapping in (
+                self.public_sites.amenity,
+                self.public_sites.office,
+                self.public_sites.building,
+            )
+            for group in mapping
+        } | {
+            self.public_sites.kindergarten.matching_group,
+            self.public_sites.kindergarten.other_group,
+        }
+        if not public_groups <= set(self.job_groups):
+            raise ValueError("public site groups must be configured job groups")
         groups = [group for members in self.na5.values() for group in members]
         if len(groups) != len(set(groups)) or set(groups) != set(self.job_groups):
             raise ValueError("NA5 must partition the configured job groups")
