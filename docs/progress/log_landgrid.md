@@ -1,5 +1,15 @@
 # Landgrid origins
 
+## 2026-12-02 - Step 4 construction groundwork (incomplete)
+
+- Added synthetic-tested construction features: the population threshold is
+  applied before splitting a cell among communes, and the fit uses typeact FZ
+  surface, all professional surface and individuals.
+- Added non-negative leave-one-EPCI-out fitting and cell-key materialization.
+- No production workflow uses these helpers yet. OSM construction polygons,
+  fallback allocation, scoring, reports, choice and market integration remain.
+- Do not run construction comparisons or replace the existing market choice.
+
 ## 2026-12-02 — Step 4 J4c: agricultural fit with individuals
 
 - Added the AZ non-negative fit using five land types in hectares plus

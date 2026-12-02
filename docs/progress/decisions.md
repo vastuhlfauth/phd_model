@@ -1,5 +1,10 @@
 ## Decisions taken while coding
 
+- 2026-12-02, step 4 construction: approved section 7.2 exception pending a
+  spec update: omit highway and railway construction lines; compare polygonal
+  building and landuse construction areas and an additional non-negative fit
+  on typeact FZ premises, all premises and individuals, with held-out EPCI
+  scores and all-EPCI coefficients for final allocation.
 - 2026-12-02, step 4 J4c: approved section 7.2 exception pending a spec update:
   compare a non-negative AZ fit on the five agricultural land types in hectares
   plus commune-level individuals split from the origins grid as in J2. Score
