@@ -101,6 +101,23 @@ def test_fits_enforce_nonnegative_weights() -> None:
     np.testing.assert_allclose(full, [0.0, 5.0])
 
 
+def test_fit_includes_individuals_as_an_extra_regressor() -> None:
+    features = np.array([
+        [1.0, 0.0, 1.0],
+        [0.0, 1.0, 1.0],
+        [1.0, 1.0, 0.0],
+        [2.0, 0.0, 0.0],
+    ])
+    jobs = np.array([6.0, 7.0, 5.0, 4.0])
+    epcis = np.array(["a", "b", "c", "d"])
+
+    fits, full = fit_farm_weights(features, jobs, epcis)
+
+    np.testing.assert_allclose(full, [2.0, 3.0, 4.0])
+    for coefficients in fits.values():
+        np.testing.assert_allclose(coefficients, full)
+
+
 def test_agriculture_comparison_and_final_fit_conserve_controls() -> None:
     con = duckdb.connect()
     con.execute("""
@@ -128,9 +145,9 @@ def test_agriculture_comparison_and_final_fit_conserve_controls() -> None:
             (3, 'C', 'E3', 1.0)
         ) v(cell_id, commune, epci, individuals)
     """)
-    full, fits = agriculture.allocate_farm_keys(con, 1e-9, cross_validate=True)
-    np.testing.assert_allclose(full, [100, 200, 0, 0, 0], atol=1e-9)
-    np.testing.assert_allclose(fits["E3"], [100, 200, 0, 0, 0], atol=1e-9)
+    fits = agriculture.allocate_farm_keys(con, 1e-9, cross_validate=True)
+    np.testing.assert_allclose(fits.land, [100, 200, 0, 0, 0], atol=1e-9)
+    np.testing.assert_allclose(fits.land_by_epci["E3"], [100, 200, 0, 0, 0], atol=1e-9)
     assert con.sql("""
         SELECT method, epci, fallback FROM allocation_fallbacks
         WHERE method IN ('farmyard', 'ff_group') AND epci IN ('E2', 'E3')
@@ -142,11 +159,65 @@ def test_agriculture_comparison_and_final_fit_conserve_controls() -> None:
         ("ff_group", "E3", "individuals"),
     ]
     assert con.sql("""
+        SELECT count(*) FROM allocation_fallbacks
+        WHERE method='fitted_land_individuals'
+    """).fetchone()[0] == 3
+    assert con.sql("""
         SELECT count(*) FROM (
             SELECT method, epci, sum(jobs) jobs FROM allocated GROUP BY ALL
         ) a JOIN controls c USING (epci)
         WHERE abs(a.jobs-c.jobs)>1e-9
     """).fetchone()[0] == 0
+
+
+def test_land_individual_key_uses_population_only_cells_and_conserves() -> None:
+    con = duckdb.connect()
+    con.execute("""
+        CREATE TABLE controls AS SELECT * FROM (VALUES
+            ('E1', 'AZ', 40.0), ('E2', 'AZ', 50.0), ('E3', 'AZ', 60.0),
+            ('E4', 'AZ', 70.0), ('E5', 'AZ', 80.0), ('E6', 'AZ', 60.0)
+        ) v(epci, sector, jobs);
+        CREATE TABLE commune_controls AS SELECT * FROM (VALUES
+            ('C1', 'E1', 'group', 'AZ', 40.0),
+            ('C2', 'E2', 'group', 'AZ', 50.0),
+            ('C3', 'E3', 'group', 'AZ', 60.0),
+            ('C4', 'E4', 'group', 'AZ', 70.0),
+            ('C5', 'E5', 'group', 'AZ', 80.0),
+            ('C6', 'E6', 'group', 'AZ', 60.0)
+        ) v(commune, epci, classification, sector, jobs);
+        CREATE TABLE farm_land AS SELECT * FROM (VALUES
+            (1, 'C1', 'E1', 10000.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0),
+            (2, 'C2', 'E2', 0.0, 10000.0, 0.0, 0.0, 0.0, 0.0, 0.0),
+            (3, 'C3', 'E3', 0.0, 0.0, 10000.0, 0.0, 0.0, 0.0, 0.0),
+            (4, 'C4', 'E4', 0.0, 0.0, 0.0, 10000.0, 0.0, 0.0, 0.0),
+            (5, 'C5', 'E5', 0.0, 0.0, 0.0, 0.0, 10000.0, 0.0, 0.0)
+        ) v(cell_id, commune, epci, horticulture_m2, orchard_m2, vineyard_m2,
+            farmland_m2, meadow_m2, farmyard_m2, farm_building_m2);
+        CREATE TABLE premises AS SELECT cell_id, commune, epci, 'AZ' job_group,
+            1.0 weight FROM farm_land;
+        CREATE TABLE premises_all AS SELECT cell_id, commune, epci, 1.0 weight
+            FROM farm_land
+            UNION ALL SELECT 6, 'C6', 'E6', 1.0;
+        CREATE TABLE population AS SELECT * FROM (VALUES
+            (1, 'C1', 'E1', 1.0), (2, 'C2', 'E2', 1.0),
+            (3, 'C3', 'E3', 1.0), (4, 'C4', 'E4', 1.0),
+            (5, 'C5', 'E5', 1.0), (6, 'C6', 'E6', 2.0)
+        ) v(cell_id, commune, epci, individuals)
+    """)
+
+    fits = agriculture.allocate_farm_keys(con, 1e-9, cross_validate=False)
+
+    np.testing.assert_allclose(
+        fits.land_individuals, [10, 20, 30, 40, 50, 30], atol=1e-9
+    )
+    assert con.sql("""
+        SELECT weight FROM farm_weights
+        WHERE method='fitted_land_individuals' AND cell_id=6
+    """).fetchone()[0] == pytest.approx(60.0)
+    assert con.sql("""
+        SELECT sum(jobs) FROM allocated
+        WHERE method='fitted_land_individuals' AND epci='E6'
+    """).fetchone()[0] == pytest.approx(60.0)
 
 
 def test_agriculture_choice_and_cli_dispatch(
@@ -288,6 +359,7 @@ def test_two_year_farm_workflow_and_full_fit(
         (directory / "jobs_2021_agriculture_scores.json").read_text(encoding="utf-8")
     )
     assert scores["AZ"]["fitted_land"] == pytest.approx(170 / 300)
+    assert "fitted_land_individuals" in scores["AZ"]
     assert scores["AZ"]["equal_land"] == pytest.approx(120 / 300)
     assert "Farm-land rows outside selected EPCI: <50" in (
         directory / "jobs_2021_agriculture_validation.md"
@@ -312,6 +384,17 @@ def test_two_year_farm_workflow_and_full_fit(
     assert "Final all-EPCI fit validation" in (
         directory / "jobs_2021_agriculture_validation.md"
     ).read_text(encoding="utf-8")
+    choice["chosen_methods"]["AZ"] = "fitted_land_individuals"
+    choice_path.write_text(json.dumps(choice), encoding="utf-8")
+    result = agriculture.build_farm_allocation(2021, tmp_path)
+    allocations = duckdb.connect().execute(
+        "SELECT cell_id, jobs FROM read_parquet(?)", [str(result)]
+    ).fetchall()
+    assert allocations
+    assert "Fitted land and individuals weights" in (
+        directory / "jobs_2021_agriculture_validation.md"
+    ).read_text(encoding="utf-8")
+    assert sum(jobs for _, jobs in allocations) == pytest.approx(300.0)
     score = directory / "jobs_2023_agriculture_scores.json"
     score.write_bytes(score.read_bytes() + b" ")
     with pytest.raises(ValueError, match="scores changed"):

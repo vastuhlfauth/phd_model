@@ -1,5 +1,18 @@
 # Landgrid origins
 
+## 2026-12-02 — Step 4 J4c: agricultural fit with individuals
+
+- Added the AZ non-negative fit using five land types in hectares plus
+  commune-split individuals, scored with leave-one-EPCI-out fits.
+- The seven AZ candidates enter the existing two-year choice; if selected,
+  allocation refits on all EPCIs. Reports give all-EPCI weights, fold ranges
+  and the fitted-job share attributed to individuals.
+- Agriculture score checkpoints were versioned so older J4b scores cannot
+  resume as current. Restricted outputs remain under `data/interim/landgrid/`.
+- Synthetic fit, key allocation and two-year workflow tests pass; Ruff clean.
+- J4b baseline: residents mean D 34.4%, fitted land 35.8%, equal land 37.7%.
+  No new real comparison or allocation was run; rerun the five AZ commands.
+
 ## 2026-12-02 - Step 4 agricultural commune scope repair
 
 - Reproduced the AZ comparison failure: the farm builder used all departmental

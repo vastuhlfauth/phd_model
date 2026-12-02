@@ -227,24 +227,28 @@ of selected EPCI members. Allocation explicitly restricts these products to
 the commune-control membership before fitting, and reports excluded rows
 with suppressed counts and a warning. Cross-department members are retained.
 New land builds clip only selected members; existing signed land products do
-not need rebuilding. After the scope correction, rerun the five commands below.
+not need rebuilding. Rerun the five commands below after the AZ model change.
 
 The five disjoint farm-land types in `jobs_farm_land_{year}.parquet` are
-compared with equal area weights and with non-negative jobs-per-hectare
-weights fitted to commune AZ jobs. Each EPCI's comparison fit excludes that
-EPCI; the report gives full-fit weights and the minimum and maximum of the
-leave-one-EPCI-out fits. Farmyards plus farm buildings, FF AZ premises, all
-premises, and individuals are also compared. Farmyard and building areas are
-separately unioned in the source, then summed; overlaps between the two may
-therefore be counted twice. Each variant falls back to all premises, then
-individuals, and fallbacks count towards its commune dissimilarity D.
+compared with equal area weights, non-negative jobs-per-hectare weights fitted
+to commune AZ jobs, and a non-negative fit using both the five land types in
+hectares and commune-level individuals. Individuals come from the origins grid
+split among communes as in J2. Both fitted keys use leave-one-EPCI-out fits
+for their comparison scores. The restricted annual report gives the full-fit
+coefficients, the leave-one-EPCI-out minimum and maximum, and the share of
+fitted AZ jobs attributed to individuals for the additional-regressor model.
+Farmyards plus farm buildings, FF AZ premises, all premises, and individuals
+are also compared. Farmyard and building areas are separately unioned in the
+source, then summed; overlaps between the two may therefore be counted twice.
+Each variant falls back to all premises, then individuals, and fallbacks count
+towards its commune dissimilarity D.
 
 The choice extends the existing market/public choice using the lowest mean D
-over the two years. If fitted land wins, each year's final allocation uses
-that year's fit on all EPCI, not the held-out fits. Comparisons, score files,
-choice, annual validation reports and cell allocations stay in
+over the two years. If either fitted key wins, each year's final allocation
+uses that year's fit on all EPCI, not the held-out fits. Comparisons, score
+files, choice, annual validation reports and cell allocations stay in
 `data/interim/landgrid/`. Reports give group and independent NA5:AZ errors,
-size-class medians, fallback jobs and EPCI conservation; selected fitted-land
+size-class medians, fallback jobs and EPCI conservation; selected fitted-key
 allocations also have a full-fit validation. Score and input signatures guard
 the choice. Run these after the annual farm-land, controls, premises and
 origins products and market choice are ready:

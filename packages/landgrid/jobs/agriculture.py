@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+from dataclasses import dataclass
 from itertools import combinations
 from pathlib import Path
 
@@ -29,8 +30,8 @@ from landgrid.origins.job import logged_job, open_restricted_connection
 
 _LAND_KINDS = ("horticulture", "orchard", "vineyard", "farmland", "meadow")
 FARM_METHODS = (
-    "equal_land", "farmyard", "fitted_land", "ff_group", "all premises",
-    "individuals",
+    "equal_land", "farmyard", "fitted_land", "fitted_land_individuals",
+    "ff_group", "all premises", "individuals",
 )
 
 
@@ -148,7 +149,7 @@ def merge_farm_pieces(connection: duckdb.DuckDBPyConnection) -> None:
 def _nonnegative_least_squares(
     areas: NDArray[np.float64], jobs: NDArray[np.float64]
 ) -> NDArray[np.float64]:
-    """Fit nonnegative jobs per hectare by enumerating active type subsets."""
+    """Fit nonnegative coefficients by enumerating active feature subsets."""
     types = areas.shape[1]
     best = np.zeros(types, dtype=np.float64)
     best_error = float(np.dot(jobs, jobs))
@@ -172,7 +173,7 @@ def fit_farm_weights(
     jobs: NDArray[np.float64],
     epcis: NDArray[np.str_],
 ) -> tuple[dict[str, NDArray[np.float64]], NDArray[np.float64]]:
-    """Fit jobs/hectare on all communes and leaving each EPCI out (section 7.2)."""
+    """Fit nonnegative commune features, holding out each EPCI (section 7.2)."""
     if (
         areas.ndim != 2
         or jobs.ndim != 1
@@ -197,10 +198,50 @@ def fit_farm_weights(
     return fits, _nonnegative_least_squares(areas, jobs)
 
 
+@dataclass(frozen=True)
+class FarmKeyFits:
+    """Full and leave-one-EPCI-out AZ model fits and attribution shares."""
+
+    land: NDArray[np.float64]
+    land_by_epci: dict[str, NDArray[np.float64]]
+    land_individuals: NDArray[np.float64]
+    land_individuals_by_epci: dict[str, NDArray[np.float64]]
+    land_individuals_cv_share: float | None
+    land_individuals_full_share: float | None
+
+
+def _individual_attribution_share(
+    features: NDArray[np.float64],
+    epcis: NDArray[np.str_],
+    full: NDArray[np.float64],
+    fits: dict[str, NDArray[np.float64]],
+) -> tuple[float | None, float | None]:
+    """Return cross-validated and full-fit shares due to individuals."""
+    if not features.shape[0]:
+        return None, None
+    cross_validated = np.stack([fits[str(epci)] for epci in epcis])
+    cv_components = features * cross_validated
+    cv_total = float(cv_components.sum())
+    cv_people = float(cv_components[:, -1].sum())
+    full_components = features * full
+    full_total = float(full_components.sum())
+    full_people = float(full_components[:, -1].sum())
+    return (
+        cv_people / cv_total if cv_total > 0 else None,
+        full_people / full_total if full_total > 0 else None,
+    )
+
+
 def allocate_farm_keys(
     connection: duckdb.DuckDBPyConnection, tolerance: float, *, cross_validate: bool
-) -> tuple[NDArray[np.float64], dict[str, NDArray[np.float64]]]:
+) -> FarmKeyFits:
     """Allocate AZ keys; land coefficients are jobs/hectare (sections 7.1, 7.2)."""
+    for table in (
+        "requested_groups", "selected_controls", "farm_coefficients",
+        "farm_individual_coefficients", "farm_key_cells", "farm_weights",
+        "allocation_fallbacks", "allocated",
+    ):
+        connection.execute(f"DROP TABLE IF EXISTS {table}")
     connection.execute("""
         CREATE TEMP TABLE requested_groups AS SELECT 'AZ'::VARCHAR AS sector;
         CREATE TEMP TABLE selected_controls AS
@@ -254,22 +295,47 @@ def allocate_farm_keys(
         ).fetchone()[0]:
             raise ValueError(f"invalid {table} weights")
     area_sql = ", ".join(
-        f"coalesce(sum(f.{kind}_m2), 0) / 10000.0 AS {kind}"
+        f"sum({kind}_m2) / 10000.0 AS {kind}"
         for kind in _LAND_KINDS
     )
     rows = connection.sql(f"""
-        SELECT r.epci, r.commune, r.jobs, {area_sql}
-        FROM commune_controls r LEFT JOIN farm_land f USING (epci, commune)
+        WITH areas AS (
+            SELECT epci, commune, {area_sql}
+            FROM farm_land GROUP BY epci, commune
+        ), persons AS (
+            SELECT epci, commune, sum(individuals) AS individuals
+            FROM population GROUP BY epci, commune
+        )
+        SELECT r.epci, r.commune, r.jobs,
+               {", ".join(f"coalesce(a.{kind}, 0)" for kind in _LAND_KINDS)},
+               coalesce(p.individuals, 0)
+        FROM commune_controls r
+        LEFT JOIN areas a USING (epci, commune)
+        LEFT JOIN persons p USING (epci, commune)
         WHERE r.classification='group' AND r.sector='AZ'
-        GROUP BY r.epci, r.commune, r.jobs ORDER BY r.epci, r.commune
+        ORDER BY r.epci, r.commune
     """).fetchall()
     if not rows:
         raise ValueError("no commune AZ controls for fitting")
+    epcis = np.array([row[0] for row in rows], dtype=np.str_)
+    jobs = np.array([row[2] for row in rows], dtype=np.float64)
+    features = np.array([row[3:] for row in rows], dtype=np.float64)
     fits, full = fit_farm_weights(
-        np.array([row[3:] for row in rows], dtype=np.float64),
-        np.array([row[2] for row in rows], dtype=np.float64),
-        np.array([row[0] for row in rows], dtype=np.str_),
+        features[:, :len(_LAND_KINDS)], jobs, epcis
     )
+    individual_fits, individual_full = fit_farm_weights(
+        features, jobs, epcis
+    )
+    cv_share, full_share = _individual_attribution_share(
+        features, epcis, individual_full, individual_fits
+    )
+    land_coefficients = [
+        fits[epci] if cross_validate else full for epci in fits
+    ]
+    land_individual_coefficients = [
+        individual_fits[epci] if cross_validate else individual_full
+        for epci in individual_fits
+    ]
     connection.execute("""
         CREATE TEMP TABLE farm_coefficients(
             epci VARCHAR, horticulture DOUBLE, orchard DOUBLE, vineyard DOUBLE,
@@ -278,12 +344,63 @@ def allocate_farm_keys(
     """)
     connection.executemany(
         "INSERT INTO farm_coefficients VALUES (?, ?, ?, ?, ?, ?)",
-        [(epci, *(fit if cross_validate else full)) for epci, fit in fits.items()],
+        [
+            (epci, *values)
+            for epci, values in zip(fits, land_coefficients, strict=True)
+        ],
     )
-    equal = " + ".join(f"f.{kind}_m2" for kind in _LAND_KINDS)
+    connection.execute("""
+        CREATE TEMP TABLE farm_individual_coefficients(
+            epci VARCHAR, horticulture DOUBLE, orchard DOUBLE, vineyard DOUBLE,
+            farmland DOUBLE, meadow DOUBLE, individuals DOUBLE
+        )
+    """)
+    connection.executemany(
+        "INSERT INTO farm_individual_coefficients VALUES (?, ?, ?, ?, ?, ?, ?)",
+        [
+            (epci, *values)
+            for epci, values in zip(
+                individual_fits, land_individual_coefficients, strict=True
+            )
+        ],
+    )
+    connection.execute("""
+        CREATE TEMP TABLE farm_key_cells AS
+        WITH land AS (
+            SELECT epci, cell_id, commune,
+                   sum(horticulture_m2) AS horticulture_m2,
+                   sum(orchard_m2) AS orchard_m2,
+                   sum(vineyard_m2) AS vineyard_m2,
+                   sum(farmland_m2) AS farmland_m2,
+                   sum(meadow_m2) AS meadow_m2,
+                   sum(farmyard_m2) AS farmyard_m2,
+                   sum(farm_building_m2) AS farm_building_m2
+            FROM farm_land GROUP BY epci, cell_id, commune
+        ), persons AS (
+            SELECT epci, cell_id, commune, sum(individuals) AS individuals
+            FROM population GROUP BY epci, cell_id, commune
+        )
+        SELECT coalesce(l.epci, p.epci) AS epci,
+               coalesce(l.cell_id, p.cell_id) AS cell_id,
+               coalesce(l.commune, p.commune) AS commune,
+               coalesce(l.horticulture_m2, 0) AS horticulture_m2,
+               coalesce(l.orchard_m2, 0) AS orchard_m2,
+               coalesce(l.vineyard_m2, 0) AS vineyard_m2,
+               coalesce(l.farmland_m2, 0) AS farmland_m2,
+               coalesce(l.meadow_m2, 0) AS meadow_m2,
+               coalesce(l.farmyard_m2, 0) AS farmyard_m2,
+               coalesce(l.farm_building_m2, 0) AS farm_building_m2,
+               coalesce(p.individuals, 0) AS individuals
+        FROM land l FULL OUTER JOIN persons p
+          USING (epci, cell_id, commune)
+    """)
     fitted = " + ".join(
         f"f.{kind}_m2 * c.{kind} / 10000.0" for kind in _LAND_KINDS
     )
+    fitted_with_individuals = (
+        fitted + " + f.individuals * c.individuals"
+    )
+    equal = " + ".join(f"f.{kind}_m2" for kind in _LAND_KINDS)
     connection.execute(f"""
         CREATE TEMP TABLE farm_weights AS
         SELECT 'equal_land' AS method, f.epci, 'AZ' AS sector, f.cell_id, f.commune,
@@ -294,6 +411,10 @@ def allocate_farm_keys(
         UNION ALL
         SELECT 'fitted_land', f.epci, 'AZ', f.cell_id, f.commune,
                {fitted} FROM farm_land f JOIN farm_coefficients c USING (epci)
+        UNION ALL
+        SELECT 'fitted_land_individuals', f.epci, 'AZ', f.cell_id, f.commune,
+               {fitted_with_individuals}
+        FROM farm_key_cells f JOIN farm_individual_coefficients c USING (epci)
         UNION ALL
         SELECT 'ff_group', epci, 'AZ', cell_id, commune, weight
         FROM premises WHERE job_group='AZ'
@@ -314,7 +435,8 @@ def allocate_farm_keys(
                    coalesce(p.weight, 0) individuals
             FROM selected_controls c
             CROSS JOIN (VALUES ('equal_land'), ('farmyard'), ('fitted_land'),
-                ('ff_group'), ('all premises'), ('individuals')) m(method)
+                ('fitted_land_individuals'), ('ff_group'), ('all premises'),
+                ('individuals')) m(method)
             LEFT JOIN sums o ON o.epci=c.epci AND o.method=m.method
             LEFT JOIN sums a ON a.epci=c.epci AND a.method='all premises'
             LEFT JOIN sums p ON p.epci=c.epci AND p.method='individuals'
@@ -354,7 +476,14 @@ def allocate_farm_keys(
         WHERE abs(c.jobs-coalesce(a.jobs, 0)) > ?*greatest(1, abs(c.jobs))
     """, [tolerance]).fetchone()[0]:
         raise ValueError("allocated jobs do not conserve EPCI controls")
-    return full, fits
+    return FarmKeyFits(
+        land=full,
+        land_by_epci=fits,
+        land_individuals=individual_full,
+        land_individuals_by_epci=individual_fits,
+        land_individuals_cv_share=cv_share,
+        land_individuals_full_share=full_share,
+    )
 
 
 def _stage_farm_features(
@@ -782,7 +911,7 @@ def _check_farm_scores(
     choice_name = str((directory / config.market.choice_file).relative_to(root))
     inputs = {k: v for k, v in signature["inputs"].items() if k != choice_name}
     if (
-        signature.get("version") != 2
+        signature.get("version") != 3
         or signature.get("config")
         != _stage_config_signature(root, config, "market", year)
         or inputs != _file_signatures([root / path for path in inputs], root)
@@ -873,7 +1002,7 @@ def build_farm_choice(root: Path = Path(".")) -> Path:
 def _allocation_report(
     connection: duckdb.DuckDBPyConnection, config: JobsConfig,
     settings: FarmAllocationConfig, year: int,
-    full: NDArray[np.float64], fits: dict[str, NDArray[np.float64]],
+    fits: FarmKeyFits,
     *, cross_validate: bool = True,
 ) -> str:
     """Summarize commune error and fitted jobs/hectare (sections 7.1, 7.2)."""
@@ -934,7 +1063,7 @@ def _allocation_report(
           ON a.method=f.method AND a.epci=c.epci AND a.sector=c.sector
     """).fetchone()[0]
     lines += ["", f"Maximum EPCI control difference: {maximum_error:.12g} jobs."]
-    matrix = np.stack(list(fits.values()))
+    matrix = np.stack(list(fits.land_by_epci.values()))
     lines += [
         "", "## Fitted weights (jobs/hectare)", "",
         "| Land type | Full fit | Leave-one-EPCI-out minimum | Maximum |",
@@ -942,8 +1071,39 @@ def _allocation_report(
     ]
     for index, kind in enumerate(_LAND_KINDS):
         lines.append(
-            f"| {kind} | {full[index]:.6g} | {matrix[:, index].min():.6g} | "
+            f"| {kind} | {fits.land[index]:.6g} | "
+            f"{matrix[:, index].min():.6g} | "
             f"{matrix[:, index].max():.6g} |"
+        )
+    individual_matrix = np.stack(list(fits.land_individuals_by_epci.values()))
+    lines += [
+        "",
+        "## Fitted land and individuals weights",
+        "",
+        "Land coefficients are jobs/hectare; the individuals coefficient is "
+        "jobs/person.",
+        "",
+        "| Feature | Full fit | Leave-one-EPCI-out minimum | Maximum |",
+        "|---|---:|---:|---:|",
+    ]
+    for index, feature in enumerate((*_LAND_KINDS, "individuals")):
+        lines.append(
+            f"| {feature} | {fits.land_individuals[index]:.6g} | "
+            f"{individual_matrix[:, index].min():.6g} | "
+            f"{individual_matrix[:, index].max():.6g} |"
+        )
+    cv_share = fits.land_individuals_cv_share
+    full_share = fits.land_individuals_full_share
+    if cross_validate and cv_share is not None:
+        lines += [
+            "",
+            "Leave-one-EPCI-out fitted-model share attributed to individuals: "
+            f"{cv_share:.2%}.",
+        ]
+    if full_share is not None:
+        lines.append(
+            "All-EPCI fitted-model share attributed to individuals: "
+            f"{full_share:.2%}."
         )
     lines += [
         "", "## Fallback jobs", "",
@@ -1040,7 +1200,7 @@ def build_farm_allocation(
             raise ValueError("invalid agriculture choice method")
         inputs.append(choice_path)
     signature = {
-        "version": 2, "inputs": _file_signatures(inputs, root),
+        "version": 3, "inputs": _file_signatures(inputs, root),
         "config": _stage_config_signature(root, config, "market", year),
     }
     with logged_job(
@@ -1123,9 +1283,11 @@ def build_farm_allocation(
                     f"FROM {name}_input p JOIN members m USING (commune)"
                 )
             tolerance = config.report.conservation_relative_tolerance
-            full, fits = allocate_farm_keys(connection, tolerance, cross_validate=True)
+            fits = allocate_farm_keys(
+                connection, tolerance, cross_validate=True
+            )
             report_text = _allocation_report(
-                connection, config, settings, year, full, fits
+                connection, config, settings, year, fits
             )
             threshold = config.report.small_count_threshold
             excluded_text = (
@@ -1139,17 +1301,20 @@ def build_farm_allocation(
             scores = (
                 _market_scores(connection, FARM_METHODS) if not use_choice else None
             )
-            if use_choice and choice == "fitted_land":
+            if use_choice and choice in (
+                "fitted_land", "fitted_land_individuals"
+            ):
                 for table in (
                     "requested_groups", "selected_controls", "farm_coefficients",
-                    "farm_weights", "allocation_fallbacks", "allocated", "size_classes",
+                    "farm_individual_coefficients", "farm_key_cells", "farm_weights",
+                    "allocation_fallbacks", "allocated", "size_classes",
                 ):
                     connection.execute(f"DROP TABLE {table}")
-                full, fits = allocate_farm_keys(
+                fits = allocate_farm_keys(
                     connection, tolerance, cross_validate=False
                 )
                 final_report = _allocation_report(
-                    connection, config, settings, year, full, fits,
+                    connection, config, settings, year, fits,
                     cross_validate=False,
                 )
                 report_text += "\n## Final all-EPCI fit validation\n\n" + final_report

@@ -1,5 +1,11 @@
 ## Decisions taken while coding
 
+- 2026-12-02, step 4 J4c: approved section 7.2 exception pending a spec update:
+  compare a non-negative AZ fit on the five agricultural land types in hectares
+  plus commune-level individuals split from the origins grid as in J2. Score
+  leave-one-EPCI-out; if selected, refit on all EPCI for the final cell key.
+  Report full coefficients, leave-one-EPCI-out ranges and fitted-job
+  attribution to individuals alongside the existing AZ candidates.
 - 2026-12-02, step 4: shared public-site contours intentionally include full
   departments for medians; agricultural clipping must select EPCI members.
   Existing signed farm products may contain extra departmental communes:
