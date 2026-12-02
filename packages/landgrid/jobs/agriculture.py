@@ -7,6 +7,32 @@ import numpy as np
 from numpy.typing import NDArray
 
 
+def classify_farm_pieces(
+    connection: duckdb.DuckDBPyConnection,
+    tag_mapping: list[tuple[str, str, str, int]],
+) -> None:
+    """Classify clipped OSM polygons while retaining their source tags (7.2)."""
+    if not tag_mapping or len({(key, value) for key, value, _, _ in tag_mapping}) != (
+        len(tag_mapping)
+    ):
+        raise ValueError("agricultural source tags must be nonempty and unique")
+    connection.execute("""
+        CREATE TEMP TABLE farm_tag_mapping(
+            tag_key VARCHAR, tag_value VARCHAR, kind VARCHAR, priority INTEGER
+        )
+    """)
+    connection.executemany(
+        "INSERT INTO farm_tag_mapping VALUES (?, ?, ?, ?)", tag_mapping
+    )
+    connection.execute("""
+        CREATE TEMP TABLE farm_polygon_pieces AS
+        SELECT p.cell_id, p.commune, m.kind, m.priority,
+               m.tag_key || '=' || m.tag_value AS source_tag, p.geom
+        FROM farm_input_pieces p JOIN farm_tag_mapping m
+          ON p.tags[m.tag_key] = m.tag_value
+    """)
+
+
 def merge_farm_pieces(connection: duckdb.DuckDBPyConnection) -> None:
     """Union clipped polygons per cell and commune and return areas in m² (7.2).
 

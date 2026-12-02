@@ -1,7 +1,46 @@
 import duckdb
 import numpy as np
 import pytest
-from landgrid.jobs.agriculture import fit_farm_weights, merge_farm_pieces
+from landgrid.jobs.agriculture import (
+    classify_farm_pieces,
+    fit_farm_weights,
+    merge_farm_pieces,
+)
+
+
+def test_horticulture_unions_all_three_tags_but_retains_source_areas() -> None:
+    con = duckdb.connect()
+    con.execute("LOAD spatial")
+    con.execute("""
+        CREATE TABLE farm_input_pieces AS
+        SELECT 1 AS cell_id, 'a' AS commune, tags,
+               ST_GeomFromText(wkt) AS geom
+        FROM (VALUES
+            (map {'landuse': 'greenhouse_horticulture'},
+             'POLYGON ((0 0,10 0,10 10,0 10,0 0))'),
+            (map {'landuse': 'plant_nursery'},
+             'POLYGON ((5 0,15 0,15 10,5 10,5 0))'),
+            (map {'building': 'greenhouse'},
+             'POLYGON ((5 0,10 0,10 10,5 10,5 0))')
+        ) v(tags, wkt)
+    """)
+    classify_farm_pieces(con, [
+        ("landuse", "greenhouse_horticulture", "horticulture", 1),
+        ("landuse", "plant_nursery", "horticulture", 1),
+        ("building", "greenhouse", "horticulture", 1),
+    ])
+    merge_farm_pieces(con)
+    assert con.sql("""
+        SELECT source_tag, sum(ST_Area(geom))
+        FROM farm_polygon_pieces GROUP BY source_tag ORDER BY source_tag
+    """).fetchall() == [
+        ("building=greenhouse", 50.0),
+        ("landuse=greenhouse_horticulture", 100.0),
+        ("landuse=plant_nursery", 100.0),
+    ]
+    assert con.sql("""
+        SELECT kind, after_m2 FROM farm_merged_areas
+    """).fetchall() == [("horticulture", 150.0)]
 
 
 def test_farm_polygons_are_unioned_and_specific_type_wins() -> None:

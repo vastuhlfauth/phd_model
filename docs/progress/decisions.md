@@ -1,12 +1,15 @@
 ## Decisions taken while coding
 
+- 2026-12-02, step 4: combine `greenhouse_horticulture`, `plant_nursery` and
+  `building=greenhouse` into one horticulture type, using their polygon union
+  and one fitted weight. Priority is horticulture, orchard, vineyard,
+  farmland, meadow. Report each of the three source-tag areas before merging.
+
 - 2026-12-02, step 4: approved section 7.2 exception pending spec update:
   agriculture compares merged OSM land (equal area and cross-validated
   non-negative type weights), farmyards/buildings, FF AZ premises, all
   premises and individuals; select lowest two-year mean D. Agricultural keys
-  fall back to all premises, then individuals. Equal-priority overlaps among
-  greenhouse horticulture, plant nurseries and greenhouse buildings have no
-  approved allocation rule and are not resolved by the groundwork.
+  fall back to all premises, then individuals.
 
 - 2026-12-02, step 4: approved section 7.1/7.2 exception pending spec update:
   missing public variant keys use the other public source as specified, then

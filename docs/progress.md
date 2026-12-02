@@ -104,9 +104,9 @@ Status values: not started, in progress, review, merged.
 
 ## Assumptions to check
 
-- 2026-12-02, step 4: equal-priority agricultural types can overlap, but
-  their shared area has no specified assignment rule. The current merge
-  helper rejects such overlaps; the agricultural workflow is not integrated.
+- 2026-12-02, step 4: the three horticulture source tags form one type and
+  share one fitted weight. Report their separate pre-merge areas. The
+  agricultural workflow is not integrated.
 - 2026-12-02, step 4: public key fallbacks are an approved section 7.1/7.2
   exception pending a spec update. A bounded key check found both years have
   public or all-premises keys for positive controls; the individuals benchmark
@@ -283,7 +283,7 @@ Status values: not started, in progress, review, merged.
 Each item stays open until a value is decided; the value goes into `config/`.
 
 - [ ] Step 4: finish the agricultural build, comparisons, choice, allocation
-  and forestry/oyster-farming gap report; determine equal-priority overlap rule.
+  and forestry/oyster-farming gap report.
 - [ ] Step 4: run both public comparisons and the two-year choice; inspect
   fallback jobs and commune validation before allocating both years.
 - [ ] Step 4: validate FF numeric-only activity codes and the NAF-to-NA5
