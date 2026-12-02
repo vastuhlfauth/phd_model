@@ -1,5 +1,10 @@
 ## Decisions taken while coding
 
+- 2026-12-02, step 4 J1: group NA38 sectors as AZ; BE; FZ; GZ; HZ; IZ;
+  JZ-NZ; OZ; PZ; QA; QB; RZ-UZ. Keep NA38 and NA5 as validation fields in
+  the JSON summary and in the commune/EPCI control outputs. Select 2026 EPCIs
+  containing a commune of the configured pilot department, then retain all
+  their member communes, including members outside the department.
 - 2026-12-01, step 4: for the OSM inventory, count features intersecting the
   2026 Gironde union and clip footprint areas to it. Match public nodes to
   covering building polygons and public areas to contained building polygons;

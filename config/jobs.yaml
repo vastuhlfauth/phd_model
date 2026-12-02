@@ -1,0 +1,59 @@
+job_groups:
+  AZ:
+    - AZ
+  BE:
+    - BE
+  FZ:
+    - FZ
+  GZ:
+    - GZ
+  HZ:
+    - HZ
+  IZ:
+    - IZ
+  JZ-NZ:
+    - JZ
+    - KZ
+    - LZ
+    - MZ
+    - NZ
+  OZ:
+    - OZ
+  PZ:
+    - PZ
+  QA:
+    - QA
+  QB:
+    - QB
+  RZ-UZ:
+    - RZ
+    - SZ
+    - TZ
+    - UZ
+na5:
+  AZ:
+    - AZ
+  BE:
+    - BE
+  FZ:
+    - FZ
+  GU:
+    - GU
+  OQ:
+    - OQ
+reference_na5_department_totals:
+  2021: 727918.13
+  2023: 762345.73
+noise_size_classes_jobs:
+  - name: under_50
+    min: 0
+    max: 49
+  - name: 50_to_499
+    min: 50
+    max: 499
+  - name: 500_to_4999
+    min: 500
+    max: 4999
+  - name: 5000_plus
+    min: 5000
+    max: null

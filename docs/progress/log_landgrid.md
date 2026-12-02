@@ -1,5 +1,18 @@
 # Landgrid origins
 
+## 2026-12-02 - Step 4 J1 employment controls
+
+- Added `landgrid.jobs.controls` to build 2021 and 2023 workplace employment
+  totals from TD_EMP2/empformactivity and NA5 validation totals.
+- 2026 COG EPCI membership includes every commune of EPCIs selected by the
+  configured department; the annual passage maps source commune codes first.
+- Output totals are written to `data/interim/` as commune and EPCI Parquet
+  tables, with group and NA5 sector fields and a JSON summary.
+- Summary checks cover NA38/group/NA5 consistency, department NA5 reference
+  totals, unmapped communes, small EPCI cells and commune-size noise.
+- Synthetic tests cover a merged commune, NA38 grouping and cross-department
+  EPCI membership; 3 passed. Ruff passed. Real-data runs were not started.
+
 ## 2026-12-01 — Step 4 Gironde OSM jobs inventory
 
 - Both dated pilot extracts are inventoried against the union of 534 Gironde
