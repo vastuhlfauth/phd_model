@@ -1,5 +1,12 @@
 ## Decisions taken while coding
 
+- 2026-12-02, step 4: approved section 7.1/7.2 exception pending spec update:
+  missing public variant keys use the other public source as specified, then
+  all professional premises, then individuals. OSM-plus-uncovered-FF with
+  one nonzero component uses and reports that component. The all-premises
+  benchmark falls back to individuals; the individuals key itself must exist.
+  Score each fallback within its original variant and report allocated jobs.
+
 - 2026-12-02, step 4: approved section 7.2 exception pending spec update:
   compare OSM-only, OSM plus uncovered FF, all FF group premises across owners,
   all professional premises and individuals for OZ, PZ, QA and QB; choose

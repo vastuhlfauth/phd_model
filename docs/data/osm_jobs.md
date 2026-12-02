@@ -47,13 +47,18 @@ the input extract was built with the current pilot area and halo.
 
 The public comparison uses OSM surface, OSM plus uncovered FF surface, all
 FF surface in the group's divisions (all owners), all professional premises,
-and individuals. A positive EPCI-group control with a zero-sum key is an
-error, not an implicit fallback. A bounded check of the existing pilot keys
-found such cases for OSM-only and group FF in both years. Consequently the
-comparisons and choice cannot complete for these inputs without a decision
-on their treatment.
+and individuals. For a positive EPCI-group control, an empty OSM-only key
+falls back to the full FF group key; an empty FF group key falls back to OSM.
+For OSM plus uncovered FF, if only one component is available, that component
+is used and reported as a fallback. If neither public source for the variant
+is available, use all professional premises, then individuals. The all-premises
+benchmark falls back to individuals; a positive control without individuals
+is an error. Fallback allocations contribute to their variant's D.
 
-The following commands are the intended order once that blocker is resolved.
+The bounded pilot key check found that neither year's public variants need
+individuals after the public and all-premises keys; it did not check the
+individuals benchmark itself. Full comparisons and reports remain to be run.
+The following commands are the intended order.
 `--ignore-choice` builds comparisons and a provisional OSM-key output; the
 choice extends the existing market choice without changing its market entries.
 Scores, choices, validation reports and cell allocations remain in interim.
@@ -68,9 +73,10 @@ python -m landgrid.jobs.allocate --year 2023 --groups OZ,PZ,QA,QB
 
 The annual validation reports show group and independent NA5:OQ commune D
 and median absolute relative error by total-jobs commune size class; zero
-census observations are excluded from the relative-error median. Source and
-score signatures protect the two-year choice. Only the chosen allocation is
-the final public product.
+census observations are excluded from the relative-error median. They also
+show jobs by year, group, variant and fallback level, including the complete
+own key; job totals below 50 are suppressed. Source and score signatures
+protect the two-year choice. Only the chosen allocation is the final product.
 
 Numeric `building:levels` values, including decimals, multiply footprints.
 Comma/semicolon lists and hyphenated ranges use the mean of their values;

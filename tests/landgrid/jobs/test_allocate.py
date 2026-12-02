@@ -190,8 +190,85 @@ def test_public_positive_control_without_key_fails() -> None:
         CREATE TABLE population(cell_id BIGINT, commune VARCHAR, epci VARCHAR,
                                individuals DOUBLE)
     """)
-    with pytest.raises(ValueError, match="no allocation key"):
+    con.execute("INSERT INTO premises_all VALUES (1, 'A', 'E', 1.0)")
+    with pytest.raises(ValueError, match="no allocation key.*individuals"):
         allocate.allocate_public_keys(con, ["OZ"], 1e-9)
+
+
+def test_public_fallback_hierarchy_is_scored_and_reported() -> None:
+    con = duckdb.connect()
+    con.execute("""
+        CREATE TABLE controls AS SELECT * FROM (VALUES
+            ('E1', 'OZ', 100.0), ('E2', 'OZ', 200.0),
+            ('E3', 'OZ', 300.0), ('E4', 'OZ', 400.0),
+            ('E5', 'OZ', 500.0)
+        ) t(epci, sector, jobs)
+    """)
+    con.execute("""
+        CREATE TABLE public_sites AS SELECT * FROM (VALUES
+            (1, 'A', 'E1', 'OZ', 1.0, 0.0),
+            (2, 'B', 'E2', 'OZ', 0.0, 1.0),
+            (3, 'C', 'E3', 'OZ', 1.0, 0.0)
+        ) t(cell_id, commune, epci, job_group, osm_surface, ff_surface)
+    """)
+    con.execute("""
+        CREATE TABLE premises AS SELECT * FROM (VALUES
+            (1, 'A', 'E1', 'OZ', 1.0),
+            (6, 'F', 'E2', 'OZ', 1.0)
+        ) t(cell_id, commune, epci, job_group, weight)
+    """)
+    con.execute("""
+        CREATE TABLE premises_all AS SELECT * FROM (VALUES
+            (1, 'A', 'E1', 1.0), (6, 'F', 'E2', 1.0),
+            (3, 'C', 'E3', 1.0), (4, 'D', 'E4', 1.0)
+        ) t(cell_id, commune, epci, weight)
+    """)
+    con.execute("""
+        CREATE TABLE population AS SELECT * FROM (VALUES
+            (1, 'A', 'E1', 1.0), (2, 'B', 'E2', 1.0),
+            (3, 'C', 'E3', 1.0), (4, 'D', 'E4', 1.0),
+            (5, 'E', 'E5', 1.0)
+        ) t(cell_id, commune, epci, individuals)
+    """)
+    allocate.allocate_public_keys(con, ["OZ"], 1e-9)
+    fallback = {
+        (epci, method): level for epci, method, level in con.sql("""
+            SELECT epci, method, fallback FROM allocation_fallbacks
+            WHERE method IN ('osm', 'osm_ff', 'ff_group', 'all premises')
+        """).fetchall()
+    }
+    assert fallback[("E2", "osm")] == "ff_group"
+    assert fallback[("E2", "osm_ff")] == "uncovered_ff"
+    assert fallback[("E3", "ff_group")] == "osm"
+    assert fallback[("E3", "osm_ff")] == "osm"
+    assert fallback[("E4", "osm_ff")] == "all premises"
+    assert fallback[("E5", "osm")] == "individuals"
+    assert fallback[("E5", "all premises")] == "individuals"
+    assert con.sql("""
+        SELECT method, commune FROM allocated WHERE epci='E2'
+          AND method IN ('osm', 'osm_ff') ORDER BY method
+    """).fetchall() == [("osm", "F"), ("osm_ff", "B")]
+    assert con.sql("""
+        SELECT count(*) FROM (
+            SELECT method, epci, sector, sum(jobs) jobs FROM allocated GROUP BY ALL
+        ) a JOIN controls c USING (epci, sector)
+        WHERE abs(a.jobs - c.jobs) > 1e-9
+    """).fetchone()[0] == 0
+    con.execute("""
+        CREATE TABLE commune_controls AS SELECT * FROM (VALUES
+            ('A', 'group', 'OZ', 100.0), ('B', 'group', 'OZ', 200.0),
+            ('F', 'group', 'OZ', 0.0), ('C', 'group', 'OZ', 300.0),
+            ('D', 'group', 'OZ', 400.0), ('E', 'group', 'OZ', 500.0)
+        ) t(commune, classification, sector, jobs)
+    """)
+    scores = allocate._market_scores(con, allocate.PUBLIC_METHODS)
+    assert scores["OZ"]["osm"] == pytest.approx(200 / 1500)
+    settings = allocate._public_config(Path(".").resolve(), load_jobs_config())
+    report = allocate._public_report(con, load_jobs_config(), settings, 2021)
+    assert "| 2021 | OZ | osm | ff_group | 200.00 |" in report
+    assert "| 2021 | OZ | osm_ff | uncovered_ff | 200.00 |" in report
+    assert "| 2021 | OZ | ff_group | osm | 300.00 |" in report
+    assert "| 2021 | OZ | osm | individuals | 500.00 |" in report
 
 
 def test_public_cli_dispatches_comparison_choice_and_allocation(
@@ -920,6 +997,14 @@ def test_market_build_report_and_resume(
             encoding="utf-8",
         )
         allocate.build_public(year, public.groups, tmp_path, use_choice=False)
+    comparison_checkpoint = directory / "jobs_2021_public_checkpoint.json"
+    original_checkpoint = comparison_checkpoint.read_text(encoding="utf-8")
+    legacy = json.loads(original_checkpoint)
+    legacy["signature"]["version"] = 1
+    comparison_checkpoint.write_text(json.dumps(legacy), encoding="utf-8")
+    with pytest.raises(ValueError, match="public comparison for 2021 is stale"):
+        allocate.build_public_choice(tmp_path)
+    comparison_checkpoint.write_text(original_checkpoint, encoding="utf-8")
     allocate.build_public_choice(tmp_path)
     updated = json.loads(choice_path.read_text(encoding="utf-8"))
     assert all(

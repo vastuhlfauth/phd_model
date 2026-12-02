@@ -1,5 +1,17 @@
 # Landgrid origins
 
+## 2026-12-02 - Step 4 public-key fallback
+
+- Public keys fall back to the other specified public source, then all
+  professional premises, then individuals; combined OSM/uncovered-FF keys
+  report use of only one component. Fallback jobs remain in variant scores.
+- Validation reports include jobs by variant, group, year and fallback level;
+  small job totals are suppressed. Public comparison checkpoints are bumped.
+- Bounded pilot key check: both years' public variants have a usable public
+  or all-premises key for every positive control. It did not check the
+  individuals benchmark; full comparisons and choice remain user runs.
+- Synthetic allocation, fallback, scoring, reporting and resume tests pass.
+
 ## 2026-12-02 - Step 4 public-key comparison and allocation
 
 - Implement five public keys, two-year group choice with margin, restricted

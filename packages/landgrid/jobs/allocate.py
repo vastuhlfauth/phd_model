@@ -184,6 +184,9 @@ def allocate_public_keys(
         SELECT 'osm_ff', epci, job_group, cell_id, commune,
                osm_surface + ff_surface FROM public_sites
         UNION ALL
+        SELECT 'uncovered_ff', epci, job_group, cell_id, commune,
+               ff_surface FROM public_sites
+        UNION ALL
         SELECT 'ff_group', epci, job_group, cell_id, commune, weight FROM premises
         UNION ALL
         SELECT 'all premises', c.epci, c.sector, p.cell_id, p.commune, p.weight
@@ -194,29 +197,67 @@ def allocate_public_keys(
     """)
     connection.execute("""
         CREATE TEMP TABLE allocation_fallbacks AS
-        SELECT c.epci, c.sector, m.method, 'group' AS fallback
-        FROM selected_controls c CROSS JOIN
-          (VALUES ('osm'), ('osm_ff'), ('ff_group'), ('all premises'),
-                  ('individuals')) m(method)
+        WITH sums AS (
+            SELECT epci, sector, method, sum(weight) AS weight
+            FROM public_weights GROUP BY ALL
+        ), availability AS (
+            SELECT c.epci, c.sector, m.method,
+                   coalesce(o.weight, 0) AS osm,
+                   coalesce(u.weight, 0) AS uncovered_ff,
+                   coalesce(f.weight, 0) AS ff_group,
+                   coalesce(a.weight, 0) AS all_premises,
+                   coalesce(p.weight, 0) AS individuals
+            FROM selected_controls c CROSS JOIN
+              (VALUES ('osm'), ('osm_ff'), ('ff_group'), ('all premises'),
+                      ('individuals')) m(method)
+            LEFT JOIN sums o ON o.epci=c.epci AND o.sector=c.sector AND o.method='osm'
+            LEFT JOIN sums u ON u.epci=c.epci AND u.sector=c.sector
+                            AND u.method='uncovered_ff'
+            LEFT JOIN sums f ON f.epci=c.epci AND f.sector=c.sector
+                            AND f.method='ff_group'
+            LEFT JOIN sums a ON a.epci=c.epci AND a.sector=c.sector
+                            AND a.method='all premises'
+            LEFT JOIN sums p ON p.epci=c.epci AND p.sector=c.sector
+                            AND p.method='individuals'
+        ), chosen AS (
+            SELECT *,
+                CASE
+                    WHEN method='osm' AND osm > 0 THEN 'own'
+                    WHEN method='osm' AND ff_group > 0 THEN 'ff_group'
+                    WHEN method='ff_group' AND ff_group > 0 THEN 'own'
+                    WHEN method='ff_group' AND osm > 0 THEN 'osm'
+                    WHEN method='osm_ff' AND osm > 0 AND uncovered_ff > 0 THEN 'own'
+                    WHEN method='osm_ff' AND osm > 0 THEN 'osm'
+                    WHEN method='osm_ff' AND uncovered_ff > 0 THEN 'uncovered_ff'
+                    WHEN method='all premises' AND all_premises > 0 THEN 'own'
+                    WHEN method='individuals' AND individuals > 0 THEN 'own'
+                    WHEN method <> 'individuals' AND all_premises > 0
+                        THEN 'all premises'
+                    WHEN individuals > 0 THEN 'individuals'
+                    ELSE 'none'
+                END AS fallback
+            FROM availability
+        )
+        SELECT epci, sector, method, fallback,
+               CASE WHEN fallback='own' THEN method ELSE fallback END AS key_method
+        FROM chosen
     """)
     no_key = connection.sql("""
         SELECT c.epci, c.sector, f.method FROM selected_controls c
         JOIN allocation_fallbacks f USING (epci, sector)
-        WHERE c.jobs > 0 AND NOT EXISTS (
-            SELECT 1 FROM public_weights w
-            WHERE w.epci=c.epci AND w.sector=c.sector AND w.method=f.method
-              AND w.weight > 0
-        )
+        WHERE c.jobs > 0 AND f.fallback='none'
         ORDER BY c.epci, c.sector, f.method
     """).fetchall()
     if no_key:
         raise ValueError(f"positive EPCI control has no allocation key: {no_key}")
     connection.execute("""
         CREATE TEMP TABLE allocated AS
-        SELECT w.method, w.epci, w.sector, w.cell_id, w.commune,
+        SELECT f.method, w.epci, w.sector, w.cell_id, w.commune,
                c.jobs * w.weight / sum(w.weight) OVER
-                 (PARTITION BY w.method, w.epci, w.sector) AS jobs
+                 (PARTITION BY f.method, w.epci, w.sector) AS jobs
         FROM public_weights w JOIN selected_controls c USING (epci, sector)
+        JOIN allocation_fallbacks f ON f.epci=w.epci AND f.sector=w.sector
+                                   AND f.key_method=w.method
         WHERE w.weight > 0
     """)
     error = connection.execute(
@@ -1295,7 +1336,7 @@ def _check_public_scores(
         if path != str((directory / config.market.choice_file).relative_to(root))
     }
     if (
-        signature.get("version") != 1
+        signature.get("version") != 2
         or signature.get("groups") != sorted(settings.groups)
         or signature.get("config")
         != _stage_config_signature(root, config, "market", year)
@@ -1370,6 +1411,7 @@ def _public_report(
     connection: duckdb.DuckDBPyConnection,
     config: JobsConfig,
     settings: PublicAllocationConfig,
+    year: int,
 ) -> str:
     """Render commune D and median absolute relative errors for public jobs."""
     connection.execute(
@@ -1424,7 +1466,7 @@ def _public_report(
         "D is half the sum of absolute commune errors divided by census jobs.",
         "Median absolute relative error excludes communes with zero census jobs.",
         "NA5:OQ is an independent census reference; size classes use all groups.",
-        "Each key preserves EPCI controls; zero-weight positive controls are errors.",
+        "Each variant preserves EPCI controls, including its fallback allocation.",
         "",
         "| Group | Commune size | Key | Communes | D | Median relative error |",
         "|---|---|---|---:|---:|---:|",
@@ -1447,7 +1489,33 @@ def _public_report(
     lines += [
         "",
         f"Maximum EPCI control difference across keys: {max_error:.12g} jobs.",
+        "",
+        "## Jobs allocated by fallback level",
+        "",
+        "Own means the complete variant key; for OSM plus FF, a single",
+        "available component is reported as the corresponding fallback.",
+        "",
+        "| Year | Group | Variant | Fallback level | Jobs |",
+        "|---:|---|---|---|---:|",
     ]
+    fallback_rows = connection.sql("""
+        WITH totals AS (
+            SELECT f.sector, f.method, f.fallback, sum(c.jobs) AS jobs
+            FROM allocation_fallbacks f JOIN selected_controls c USING (epci, sector)
+            GROUP BY f.sector, f.method, f.fallback
+        )
+        SELECT g.sector, m.method, l.level, coalesce(t.jobs, 0)
+        FROM requested_groups g
+        CROSS JOIN (SELECT DISTINCT method FROM allocation_fallbacks) m
+        CROSS JOIN (VALUES ('own'), ('osm'), ('uncovered_ff'), ('ff_group'),
+                           ('all premises'), ('individuals')) l(level)
+        LEFT JOIN totals t ON t.sector=g.sector AND t.method=m.method
+                          AND t.fallback=l.level
+        ORDER BY g.sector, m.method, l.level
+    """).fetchall()
+    for group, method, level, jobs in fallback_rows:
+        jobs_text = f"<{threshold}" if jobs < threshold else f"{jobs:.2f}"
+        lines.append(f"| {year} | {group} | {method} | {level} | {jobs_text} |")
     lines.append("")
     return "\n".join(lines)
 
@@ -1530,7 +1598,7 @@ def build_public(
             raise ValueError("invalid public choice methods")
         inputs.append(choice_path)
     signature = {
-        "version": 1,
+        "version": 2,
         "groups": sorted(groups),
         "inputs": _file_signatures(inputs, root),
         "config": _stage_config_signature(root, config, "market", year),
@@ -1614,7 +1682,7 @@ def build_public(
             allocate_public_keys(
                 connection, groups, config.report.conservation_relative_tolerance
             )
-            report_text = _public_report(connection, config, settings)
+            report_text = _public_report(connection, config, settings, year)
             scores = (
                 _market_scores(connection, PUBLIC_METHODS) if not use_choice else None
             )

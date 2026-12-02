@@ -17,6 +17,7 @@ This file holds the current state only. Search the history for your step; don't 
   - Mode-cell report: CLI and synthetic integration (2026-11-20)
   - Mode-cell report: reference energy calculations (2026-11-20)
 - `docs/progress/log_landgrid.md`: steps 3 and 4. Latest entries:
+  - Step 4 public-key fallback (2026-12-02)
   - Step 4 public-key comparison and allocation (2026-12-02)
   - Step 4 public building levels (2026-12-02)
   - Step 4 public-site cells and market signatures (2026-12-02)
@@ -74,7 +75,7 @@ decisions in `decisions.md`, and the step row, assumptions and open points below
 | 2d | France OSM sizes, resilient acquisition batches and reruns | merged | `fix/osm-size` | France uses HEAD sizes without MD5 sidecars; OSM discovery refreshes all 28 extracts. Failed acquisitions no longer abort the batch; summary counts/reasons and exit 1 on failures. Recorded matching files skip network requests and preserve verification/date. Tests first; Ruff clean; 81 tests pass. |
 | 2e | Acquisition robustness, own GTFS archives, offline feed checks, Filosofi 2019 | merged | `fix/acquire-robustness` | Per-file atomic manifest persistence; Windows replacement retries and short-lived readers; strict latest-own-archive fallback; offline GTFS inventory command; covered-resource exclusions; both Filosofi 2019 archives acquired. Tests first; Ruff clean; 108 tests pass. Offline check: 551 downloaded, 536 passing feeds, 47 expired, 15 invalid/unusable, 18 flex indicators; no files deleted. |
 | 3 | `landgrid/origins` | merged | `step/landgrid-origins` | Proportional wins within tolerance of the best regression; otherwise the lower-error regression wins. Configured section 6.6 1 km aliases, FF stocks and derived ratios are implemented; run the 2021/2023 commands. Eurostat mapping is an approved exception pending a spec update. |
-| 4 | `landgrid/jobs` | in progress | `step/landgrid-jobs` | Public-key comparison and allocation implemented synthetically; real choice blocked by zero keys. Agriculture and construction remain. |
+| 4 | `landgrid/jobs` | in progress | `step/landgrid-jobs` | Public-key fallback, comparison and allocation tested synthetically; real comparisons and choice await user runs. Agriculture and construction remain. |
 | 5 | `landgrid/services`, `nature`, `social`, `destinations` | not started | | |
 | 6 | `mobgrid/osm` | merged | `step/mobgrid-osm` | OSRM queries complete; fit stalled, calibration disabled by default; report rerun pending |
 | 7 | `mobgrid/energy` | review | `step/mobgrid-energy` | Notes moved to `docs/progress/log_networks.md` (Step 7: notes from the steps table) |
@@ -102,13 +103,13 @@ Status values: not started, in progress, review, merged.
 
 ## Assumptions to check
 
-- 2026-12-02, step 4: both public-site and FF source checkpoints are current.
-  Positive controls have zero OSM-only and group-FF keys in both years;
-  section 7.1 requires an error, so the public comparison cannot yet complete.
+- 2026-12-02, step 4: public key fallbacks are an approved section 7.1/7.2
+  exception pending a spec update. A bounded key check found both years have
+  public or all-premises keys for positive controls; the individuals benchmark
+  and complete comparison reports await the user runs.
 - 2026-12-02, step 4: public levels lists/ranges use their mean, `R+n` uses
   n + 1, and invalid or out-of-range values use one footprint. Both annual
-  public builds and their reports need rerunning; FF checkpoints rebuild once
-  because the public levels bounds changed `jobs.yaml`.
+  public-site and FF source checkpoints were current at the bounded check.
 - 2026-12-02, step 4: public-site builds use a type/group/all departmental
   footprint median hierarchy. A needed incomplete-department OSM clip fails;
   the check assumes the extract matches current pilot settings. Inspect both
@@ -277,8 +278,8 @@ Status values: not started, in progress, review, merged.
 
 Each item stays open until a value is decided; the value goes into `config/`.
 
-- [ ] Step 4: decide how to compare and allocate public keys where a positive
-  EPCI-group control has zero weight; the existing pilot has such cases.
+- [ ] Step 4: run both public comparisons and the two-year choice; inspect
+  fallback jobs and commune validation before allocating both years.
 - [ ] Step 4: validate FF numeric-only activity codes and the NAF-to-NA5
   crosswalk, and decide treatment of zero surfaces.
 - [ ] Step 4: locate the cited Overture-to-NACE mapping; none is in the
