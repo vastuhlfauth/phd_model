@@ -5,6 +5,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import duckdb
+import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
@@ -327,8 +328,9 @@ def test_choice_file_requires_current_scores(
         }), encoding="utf-8")
         checkpoint = directory / config.market.checkpoint_pattern.format(year=year)
         checkpoint.write_text(json.dumps({
-            "signature": {"version": 4,
+            "signature": {"version": 5,
                           "config": {"jobs": _jobs_config_signature(config, "market")},
+                          "construction": config.construction.model_dump(mode="json"),
                           "inputs": _file_signatures([premises_summary], tmp_path)},
             "outputs": _file_signatures([path], tmp_path),
         }), encoding="utf-8")
@@ -491,6 +493,95 @@ def test_allocation_fallbacks_and_epci_totals() -> None:
         ).fetchone()[0]
         == 0
     )
+
+
+def test_fz_construction_comparison_variants_and_fallback() -> None:
+    con = duckdb.connect()
+    con.execute("""
+        CREATE TABLE selected_controls AS SELECT * FROM (VALUES
+            ('E1', 'FZ', 40.0), ('E2', 'FZ', 60.0)
+        ) t(epci, sector, jobs);
+        CREATE TABLE members AS SELECT * FROM (VALUES
+            ('A', 'E1'), ('B', 'E1'), ('C', 'E2'), ('D', 'E2')
+        ) t(commune, epci);
+        CREATE TABLE premises_all AS SELECT * FROM (VALUES
+            (1, 'A', 'E1', 10.0, 0.0)
+        ) t(cell_id, commune, epci, weight, footprint_weight);
+        CREATE TABLE population AS SELECT * FROM (VALUES
+            (1, 'A', 'E1', 10.0), (2, 'B', 'E1', 30.0),
+            (3, 'C', 'E2', 40.0), (4, 'D', 'E2', 20.0)
+        ) t(cell_id, commune, epci, individuals);
+        CREATE TABLE construction_dense_population AS SELECT * FROM (VALUES
+            (3, 'C', 'E2', 40.0)
+        ) t(cell_id, commune, epci, weight);
+        CREATE TABLE construction_sites AS SELECT * FROM (VALUES
+            (2, 'B', 5.0)
+        ) t(cell_id, commune, area_m2);
+        CREATE TABLE construction_fitted_key AS SELECT * FROM (VALUES
+            ('E1', 2, 'B', 2.0)
+        ) t(epci, cell_id, commune, weight);
+        CREATE TABLE construction_features AS SELECT * FROM (VALUES
+            ('E1', 1, 'A', 1.0, 10.0, 10.0),
+            ('E1', 2, 'B', 2.0, 0.0, 30.0),
+            ('E2', 3, 'C', 0.0, 0.0, 40.0),
+            ('E2', 4, 'D', 1.0, 0.0, 20.0)
+        ) t(epci, cell_id, commune, fz, premises, individuals);
+        CREATE TABLE allocated AS SELECT * FROM (VALUES
+            ('market', 'E1', 'FZ', 1, 'A', 40.0),
+            ('market', 'E2', 'FZ', 4, 'D', 60.0)
+        ) t(method, epci, sector, cell_id, commune, jobs);
+        CREATE TABLE allocation_fallbacks AS SELECT * FROM (VALUES
+            ('E1', 'FZ', 'market', 'group'),
+            ('E2', 'FZ', 'market', 'group')
+        ) t(epci, sector, method, fallback);
+        CREATE TABLE commune_controls AS SELECT * FROM (VALUES
+            ('A', 'E1', 'group', 'FZ', 20.0),
+            ('B', 'E1', 'group', 'FZ', 20.0),
+            ('C', 'E2', 'group', 'FZ', 30.0),
+            ('D', 'E2', 'group', 'FZ', 30.0)
+        ) t(commune, epci, classification, sector, jobs);
+        CREATE TABLE size_classes AS SELECT 'all' AS name, 0.0 AS lo,
+                                      NULL::DOUBLE AS hi;
+    """)
+    allocate.allocate_construction_keys(con, 1e-9)
+    assert con.sql("""
+        SELECT method, epci, fallback FROM construction_fallbacks
+        ORDER BY method, epci
+    """).fetchall() == [
+        ("construction_fitted", "E1", "own"),
+        ("construction_fitted", "E2", "individuals"),
+        ("construction_sites", "E1", "own"),
+        ("construction_sites", "E2", "individuals"),
+        ("construction_threshold", "E1", "all premises"),
+        ("construction_threshold", "E2", "own"),
+    ]
+    assert con.sql("""
+        SELECT method, epci, sum(jobs) FROM construction_allocated
+        GROUP BY method, epci ORDER BY method, epci
+    """).fetchall() == [
+        ("construction_fitted", "E1", 40.0),
+        ("construction_fitted", "E2", 60.0),
+        ("construction_sites", "E1", 40.0),
+        ("construction_sites", "E2", 60.0),
+        ("construction_threshold", "E1", 40.0),
+        ("construction_threshold", "E2", 60.0),
+    ]
+    config = load_jobs_config()
+    config.construction.minimum_class_communes = 1
+    config.report.small_count_threshold = 50
+    report = allocate._construction_report(
+        con,
+        config,
+        {"E1": np.array([1.0, 2.0, 3.0]), "E2": np.array([0.5, 1.0, 2.0])},
+        np.array([1.0, 2.0, 3.0]),
+    )
+    assert "construction_threshold" in report
+    assert "construction_sites" in report
+    assert "construction_fitted" in report
+    assert "| construction_threshold | all premises | <50 |" in report
+    assert "| construction_sites | individuals | 60.00 |" in report
+    assert "Held-out fit min-max" in report
+    assert "| all | construction_fitted | <50 |" in report
 
 
 def test_positive_control_without_any_key_is_error() -> None:
@@ -693,6 +784,7 @@ def test_market_build_report_and_resume(
         path.write_text("test", encoding="utf-8")
     for name in ("contours.geojson", "passage.zip"):
         (tmp_path / name).write_bytes(b"synthetic")
+    (directory / "osm_jobs_2022.parquet").write_bytes(b"synthetic OSM")
 
     def parquet(name: str, rows: list[dict]) -> Path:
         path = directory / name
@@ -872,6 +964,37 @@ def test_market_build_report_and_resume(
         con.execute("INSERT INTO centres VALUES (2, 'A')")
 
     monkeypatch.setattr(allocate, "_centres", centres)
+    monkeypatch.setattr(
+        "landgrid.jobs.public_sites._stage_contours",
+        lambda con, path: con.execute(
+            "CREATE TABLE site_contours(commune VARCHAR, epci VARCHAR)"
+        ),
+    )
+
+    def construction_sites(
+        con: duckdb.DuckDBPyConnection,
+        path: Path,
+        resolution: int,
+        tags: list[tuple[str, str]],
+    ) -> None:
+        con.execute(
+            "CREATE TABLE construction_sites("
+            "cell_id BIGINT, commune VARCHAR, area_m2 DOUBLE)"
+        )
+
+    def fitted_key(
+        con: duckdb.DuckDBPyConnection, *, cross_validate: bool
+    ) -> tuple[dict[str, np.ndarray], np.ndarray]:
+        con.execute("""
+            CREATE TABLE construction_fitted_key AS
+            SELECT epci, cell_id, commune, individuals AS weight
+            FROM construction_features
+        """)
+        coefficients = np.array([0.0, 0.0, 1.0])
+        return {"E": coefficients}, coefficients
+
+    monkeypatch.setattr(allocate, "stage_construction_sites", construction_sites)
+    monkeypatch.setattr(allocate, "materialize_fitted_key", fitted_key)
     result = allocate.build_market(2021, config.market.groups, tmp_path)
     rows = (
         duckdb.connect()
@@ -889,6 +1012,7 @@ def test_market_build_report_and_resume(
     assert "Dissimilarity" in text
     assert "typeact_no_vacancy" in text
     assert "all premises" in text
+    assert "FZ construction comparison" in text
     assert "Maximum EPCI control difference" in text
     mtime = result.stat().st_mtime_ns
     config.public_sites.amenity["OZ"].append("synthetic_change")
@@ -912,6 +1036,7 @@ def test_market_build_report_and_resume(
         ("jobs_controls_2021_epci.parquet", "jobs_controls_2023_epci.parquet"),
     ):
         (directory / new).write_bytes((directory / old).read_bytes())
+    (directory / "osm_jobs_2024.parquet").write_bytes(b"synthetic OSM")
     summary = json.loads(
         (directory / "jobs_ff_premises_2021_summary.json").read_text(encoding="utf-8")
     )
@@ -934,7 +1059,13 @@ def test_market_build_report_and_resume(
     (directory / "jobs_ff_premises_2023_summary.json").write_text(
         json.dumps(summary), encoding="utf-8"
     )
+    output_2023 = directory / config.market.output_pattern.format(year=2023)
+    output_2023.write_bytes(b"preserve allocation")
+    choice_file = directory / config.market.choice_file
+    choice_file.write_text('{"unchanged": true}\n', encoding="utf-8")
     allocate.build_market(2023, config.market.groups, tmp_path, use_choice=False)
+    assert output_2023.read_bytes() == b"preserve allocation"
+    assert choice_file.read_text(encoding="utf-8") == '{"unchanged": true}\n'
     score_2021 = directory / "jobs_2021_market_scores.json"
     score_2023 = directory / "jobs_2023_market_scores.json"
     choice_path = allocate.build_choice(tmp_path)

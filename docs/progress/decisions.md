@@ -1,5 +1,9 @@
 ## Decisions taken while coding
 
+- 2026-12-02, step 4 construction comparison: keep the three added FZ
+  variants in comparison-only tables. `--ignore-choice` updates restricted
+  scores and validation reports without rewriting the market allocation or
+  choice. The section 7.2 exception below remains pending a spec update.
 - 2026-12-02, step 4 construction: for each new FZ variant (threshold
   individuals, OSM sites and fitted combination), an empty EPCI key falls
   back to all professional premises, then unthresholded individuals. Report

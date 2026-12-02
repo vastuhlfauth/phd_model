@@ -9,10 +9,17 @@ import math
 from pathlib import Path
 
 import duckdb
+import numpy as np
 import yaml
 from acquire.manifest import load_manifest
+from numpy.typing import NDArray
 from pydantic import BaseModel, ConfigDict, model_validator
 
+from landgrid.jobs.construction import (
+    construction_features,
+    materialize_fitted_key,
+    stage_construction_sites,
+)
 from landgrid.jobs.controls import (
     JobsConfig,
     _file_signatures,
@@ -33,6 +40,11 @@ CHOICE_METHODS = (
     "individuals",
 )
 PUBLIC_METHODS = ("osm", "osm_ff", "ff_group", "all premises", "individuals")
+CONSTRUCTION_METHODS = (
+    "construction_threshold",
+    "construction_sites",
+    "construction_fitted",
+)
 
 
 class PublicAllocationConfig(BaseModel):
@@ -534,6 +546,101 @@ def allocate_keys(
         raise ValueError("allocated jobs do not conserve EPCI controls")
 
 
+def allocate_construction_keys(
+    connection: duckdb.DuckDBPyConnection, tolerance: float
+) -> None:
+    """Allocate FZ keys in m² or people with fallback (sections 7.1 and 7.2)."""
+    connection.execute("""
+        CREATE TEMP TABLE construction_key_weights AS
+        SELECT 'construction_threshold' AS method, epci, 'FZ' AS sector,
+               cell_id, commune, weight
+        FROM construction_dense_population
+        UNION ALL
+        SELECT 'construction_sites', m.epci, 'FZ', s.cell_id, s.commune, s.area_m2
+        FROM construction_sites s JOIN members m USING (commune)
+        UNION ALL
+        SELECT 'construction_fitted', epci, 'FZ', cell_id, commune, weight
+        FROM construction_fitted_key
+    """)
+    invalid = connection.sql("""
+        SELECT count(*) FROM construction_key_weights
+        WHERE method IS NULL OR epci IS NULL OR cell_id IS NULL OR commune IS NULL
+           OR weight IS NULL OR NOT isfinite(weight) OR weight < 0
+    """).fetchone()[0]
+    if invalid:
+        raise ValueError("invalid construction key weights")
+    connection.execute("""
+        CREATE TEMP TABLE construction_fallbacks AS
+        WITH sums AS (
+            SELECT epci, method, sum(weight) AS weight
+            FROM construction_key_weights GROUP BY ALL
+        ), all_premises AS (
+            SELECT epci, sum(weight) AS weight FROM premises_all GROUP BY epci
+        ), population AS (
+            SELECT epci, sum(individuals) AS weight FROM population GROUP BY epci
+        )
+        SELECT c.epci, c.sector, m.method,
+               CASE WHEN coalesce(k.weight, 0) > 0 THEN 'own'
+                    WHEN coalesce(a.weight, 0) > 0 THEN 'all premises'
+                    WHEN coalesce(p.weight, 0) > 0 THEN 'individuals'
+                    ELSE 'none' END AS fallback
+        FROM selected_controls c
+        CROSS JOIN (VALUES
+            ('construction_threshold'), ('construction_sites'),
+            ('construction_fitted')
+        ) m(method)
+        LEFT JOIN sums k ON k.epci=c.epci AND k.method=m.method
+        LEFT JOIN all_premises a ON a.epci=c.epci
+        LEFT JOIN population p ON p.epci=c.epci
+        WHERE c.sector='FZ'
+    """)
+    no_key = connection.sql("""
+        SELECT count(*) FROM selected_controls c
+        JOIN construction_fallbacks f USING (epci, sector)
+        WHERE c.jobs > 0 AND f.fallback='none'
+    """).fetchone()[0]
+    if no_key:
+        raise ValueError("positive FZ control has no construction fallback key")
+    connection.execute("""
+        CREATE TEMP TABLE construction_allocated AS
+        WITH selected_weights AS (
+            SELECT k.method, k.epci, k.sector, k.cell_id, k.commune, k.weight
+            FROM construction_key_weights k JOIN construction_fallbacks f
+              USING (epci, sector, method)
+            WHERE f.fallback='own' AND k.weight > 0
+            UNION ALL
+            SELECT f.method, c.epci, c.sector, p.cell_id, p.commune, p.weight
+            FROM selected_controls c JOIN premises_all p USING (epci)
+            JOIN construction_fallbacks f USING (epci, sector)
+            WHERE f.fallback='all premises' AND p.weight > 0
+              AND c.sector='FZ'
+            UNION ALL
+            SELECT f.method, c.epci, c.sector, p.cell_id, p.commune,
+                   p.individuals AS weight
+            FROM selected_controls c JOIN population p USING (epci)
+            JOIN construction_fallbacks f USING (epci, sector)
+            WHERE f.fallback='individuals' AND p.individuals > 0
+              AND c.sector='FZ'
+        )
+        SELECT w.method, w.epci, w.sector, w.cell_id, w.commune,
+               c.jobs * w.weight / sum(w.weight)
+                   OVER (PARTITION BY w.method, w.epci, w.sector) AS jobs
+        FROM selected_weights w JOIN selected_controls c USING (epci, sector)
+    """)
+    errors = connection.execute("""
+        SELECT count(*) FROM selected_controls c
+        JOIN construction_fallbacks f USING (epci, sector)
+        LEFT JOIN (
+            SELECT method, epci, sector, sum(jobs) AS jobs
+            FROM construction_allocated GROUP BY ALL
+        ) a USING (method, epci, sector)
+        WHERE abs(c.jobs-coalesce(a.jobs, 0)) > ?
+            * greatest(1, abs(c.jobs))
+    """, [tolerance]).fetchone()[0]
+    if errors:
+        raise ValueError("construction allocations do not conserve FZ controls")
+
+
 def _build_typeact_imputations(
     connection: duckdb.DuckDBPyConnection, minimum_sample: int
 ) -> None:
@@ -899,6 +1006,140 @@ def _validation_report(
     return "\n".join(lines)
 
 
+def _construction_report(
+    connection: duckdb.DuckDBPyConnection,
+    config: JobsConfig,
+    fits: dict[str, NDArray[np.float64]],
+    full: NDArray[np.float64],
+) -> str:
+    """Render restricted FZ D, fallback jobs and fit diagnostics (section 7.2)."""
+    if (
+        full.shape != (3,) or not fits or not np.isfinite(full).all()
+        or np.any(full < 0)
+    ):
+        raise ValueError("invalid construction fit diagnostics")
+    fit_matrix = np.stack(list(fits.values()))
+    if (
+        fit_matrix.ndim != 2 or fit_matrix.shape[1] != 3
+        or not np.isfinite(fit_matrix).all()
+        or np.any(fit_matrix < 0)
+    ):
+        raise ValueError("invalid leave-one-EPCI-out construction fits")
+    score_rows = connection.execute("""
+        WITH size_totals AS (
+            SELECT commune, sum(jobs) AS jobs FROM commune_controls
+            WHERE classification='group' GROUP BY commune
+        ), sizes AS (
+            SELECT s.commune, c.name AS size_class
+            FROM size_totals s JOIN size_classes c
+              ON s.jobs >= c.lo AND (c.hi IS NULL OR s.jobs < c.hi)
+        ), predicted AS (
+            SELECT method, commune, sum(jobs) AS jobs FROM allocated
+            WHERE sector='FZ' GROUP BY method, commune
+            UNION ALL
+            SELECT method, commune, sum(jobs) FROM construction_allocated
+            GROUP BY method, commune
+        ), methods AS (
+            SELECT DISTINCT method FROM allocation_fallbacks WHERE sector='FZ'
+            UNION
+            SELECT 'construction_threshold'
+            UNION
+            SELECT 'construction_sites'
+            UNION
+            SELECT 'construction_fitted'
+        ), comparison AS (
+            SELECT m.method, r.commune, r.jobs AS actual,
+                   coalesce(p.jobs, 0) AS predicted, s.size_class
+            FROM commune_controls r JOIN sizes s USING (commune)
+            CROSS JOIN methods m
+            LEFT JOIN predicted p ON p.method=m.method AND p.commune=r.commune
+            WHERE r.classification='group' AND r.sector='FZ'
+        )
+        SELECT CASE WHEN grouping(size_class)=1 THEN 'overall'
+                    ELSE size_class END AS size_class,
+               method, count(*) AS communes,
+               0.5 * sum(abs(predicted-actual))/nullif(sum(actual), 0) AS d
+        FROM comparison
+        GROUP BY GROUPING SETS ((size_class, method), (method))
+        HAVING grouping(size_class)=1 OR count(*) >= ?
+        ORDER BY grouping(size_class) DESC, size_class, method
+    """, [config.construction.minimum_class_communes]).fetchall()
+    threshold = config.report.small_count_threshold
+    lines = [
+        "",
+        "## FZ construction comparison",
+        "",
+        "D is one half the sum of absolute commune job errors divided by census",
+        "FZ jobs. Classes use commune total jobs across all 12 groups.",
+        "",
+        "| Commune size | Key variant | Communes | D |",
+        "|---|---|---:|---:|",
+    ]
+    for size, method, count, dissimilarity in score_rows:
+        count_text = f"<{threshold}" if count < threshold else str(count)
+        d_text = "n/a" if dissimilarity is None else f"{dissimilarity:.2%}"
+        lines.append(f"| {size} | {method} | {count_text} | {d_text} |")
+    lines += [
+        "",
+        "### Construction fallback jobs",
+        "",
+        "| Variant | Fallback level | Jobs |",
+        "|---|---|---:|",
+    ]
+    fallback_rows = connection.sql("""
+        WITH methods(method) AS (VALUES
+            ('construction_threshold'), ('construction_sites'),
+            ('construction_fitted')
+        ), levels(level) AS (VALUES ('own'), ('all premises'), ('individuals'))
+        SELECT m.method, l.level, coalesce(sum(c.jobs), 0)
+        FROM methods m CROSS JOIN levels l
+        LEFT JOIN construction_fallbacks f
+          ON f.method=m.method AND f.fallback=l.level
+        LEFT JOIN selected_controls c ON c.epci=f.epci AND c.sector=f.sector
+        GROUP BY m.method, l.level
+        ORDER BY m.method, l.level
+    """).fetchall()
+    for method, level, jobs in fallback_rows:
+        jobs_text = f"<{threshold}" if jobs < threshold else f"{jobs:.2f}"
+        lines.append(f"| {method} | {level} | {jobs_text} |")
+
+    feature_rows = connection.sql("""
+        SELECT epci, sum(fz), sum(premises), sum(individuals)
+        FROM construction_features GROUP BY epci
+    """).fetchall()
+    names = ("typeact FZ surface", "all professional premises", "individuals")
+    contributions = [0.0, 0.0, 0.0]
+    for epci, *features in feature_rows:
+        if epci not in fits:
+            raise ValueError(f"missing held-out construction fit for {epci}")
+        for index, feature in enumerate(features):
+            contributions[index] += float(feature) * float(fits[epci][index])
+    contribution_total = sum(contributions)
+    lines += [
+        "",
+        "### Fitted combination coefficients",
+        "",
+        "The comparison uses leave-one-EPCI-out coefficients. Coefficients "
+        "below are jobs per m² for surfaces "
+        "and jobs per person for individuals. Contribution shares use the "
+        "leave-one-EPCI-out fits applied to their held-out EPCI features.",
+        "",
+        "| Feature | Full fit | Held-out fit min-max | Key contribution share |",
+        "|---|---:|---:|---:|",
+    ]
+    for index, name in enumerate(names):
+        spread = (
+            f"{fit_matrix[:, index].min():.6g}-{fit_matrix[:, index].max():.6g}"
+        )
+        share = (
+            f"{contributions[index] / contribution_total:.2%}"
+            if contribution_total > 0 else "n/a"
+        )
+        lines.append(f"| {name} | {full[index]:.6g} | {spread} | {share} |")
+    lines.append("")
+    return "\n".join(lines)
+
+
 def _market_scores(
     connection: duckdb.DuckDBPyConnection,
     methods: tuple[str, ...] = CHOICE_METHODS,
@@ -940,9 +1181,13 @@ def build_choice(root: Path = Path(".")) -> Path:
     for year in years:
         checkpoint = directory / config.market.checkpoint_pattern.format(year=year)
         state = json.loads(checkpoint.read_text(encoding="utf-8"))
-        if state["signature"].get("version") != 4 or state["signature"].get(
-            "config"
-        ) != _stage_config_signature(root, config, "market", year):
+        if (
+            state["signature"].get("version") != 5
+            or state["signature"].get("config")
+            != _stage_config_signature(root, config, "market", year)
+            or state["signature"].get("construction")
+            != config.construction.model_dump(mode="json")
+        ):
             raise ValueError(f"market validation for {year} is stale; rebuild it")
         for field in (state["signature"]["inputs"], state["outputs"]):
             if field != _file_signatures([root / path for path in field], root):
@@ -1043,6 +1288,7 @@ def build_market(
     typeact_samples_path = directory / config.premises.typeact_samples_pattern.format(
         year=year
     )
+    osm_path = directory / config.premises.osm_pattern.format(vintage=vintage)
     premises_summary = directory / config.premises.summary_pattern.format(year=year)
     commune_path = directory / config.report.commune_pattern.format(year=year)
     epci_path = directory / config.report.epci_pattern.format(year=year)
@@ -1061,6 +1307,7 @@ def build_market(
         epci_path,
         contours,
         passage_path,
+        osm_path,
     ]
     for path in inputs:
         if not path.is_file():
@@ -1116,9 +1363,11 @@ def build_market(
                 if path != str(choice_path.relative_to(root))
             }
             if (
-                saved.get("version") != 4
+                saved.get("version") != 5
                 or saved.get("config")
                 != _stage_config_signature(root, config, "market", score_year)
+                or saved.get("construction")
+                != config.construction.model_dump(mode="json")
                 or saved.get("groups") != sorted(groups)
                 or original_inputs
                 != _file_signatures([root / path for path in original_inputs], root)
@@ -1156,26 +1405,29 @@ def build_market(
         inputs.append(choice_path)
     checkpoint = directory / config.market.checkpoint_pattern.format(year=year)
     signature = {
-        "version": 4,
+        "version": 5,
         "inputs": _file_signatures(inputs, root),
         "groups": sorted(groups),
         "config": _stage_config_signature(root, config, "market", year),
+        "construction": config.construction.model_dump(mode="json"),
     }
+    score_only = not use_choice
+    written_products = [report, scores_path]
+    if not score_only:
+        written_products.insert(0, output)
     with logged_job(
         root / config.report.logs_directory,
         f"jobs_{year}_market",
         [str(p.relative_to(root)) for p in inputs],
         config.report.small_count_threshold,
     ) as job:
-        if all(path.is_file() for path in (output, report, scores_path, checkpoint)):
+        if all(path.is_file() for path in (*written_products, checkpoint)):
             previous = json.loads(checkpoint.read_text(encoding="utf-8"))
             if previous.get("signature") == signature and previous.get(
                 "outputs"
-            ) == _file_signatures([output, report, scores_path], root):
-                job.outputs = [
-                    str(p.relative_to(root))
-                    for p in (output, report, scores_path, checkpoint)
-                ]
+            ) == _file_signatures(written_products, root):
+                job.outputs = [str(p.relative_to(root))
+                               for p in (*written_products, checkpoint)]
                 return output
         connection, spill = open_restricted_connection(directory)
         try:
@@ -1220,6 +1472,19 @@ def build_market(
                 SELECT p.cell_id, p.commune, m.epci, p.individuals
                 FROM population_all p JOIN members m USING (commune)
             """)
+            connection.execute("LOAD spatial")
+            from landgrid.jobs.public_sites import _stage_contours
+
+            _stage_contours(connection, contours)
+            stage_construction_sites(
+                connection,
+                osm_path,
+                origin_config.downscale.cell_resolution_m,
+                [
+                    (tag.tag_key, tag.tag_value)
+                    for tag in config.construction.site_tags
+                ],
+            )
             connection.read_parquet(str(premises_path)).create_view("premises_input")
             connection.execute("""
                 CREATE TEMP TABLE premises AS
@@ -1243,19 +1508,28 @@ def build_market(
                 config.report.conservation_relative_tolerance,
                 config.market.typeact_min_premises,
             )
+            construction_features(
+                connection, config.construction.population_threshold
+            )
+            fits, full = materialize_fitted_key(connection, cross_validate=True)
+            allocate_construction_keys(
+                connection, config.report.conservation_relative_tolerance
+            )
             report_text = _validation_report(connection, config, groups)
+            report_text += _construction_report(connection, config, fits, full)
             scores = _market_scores(connection) if not using_choice else None
-            _apply_choices(connection, groups, choices)
-            temporary = output.with_suffix(".tmp.parquet")
-            try:
-                connection.sql("""
-                    SELECT cell_id, sector, sum(jobs)::DOUBLE AS jobs
-                    FROM chosen_allocated
-                    GROUP BY cell_id, sector ORDER BY cell_id, sector
-                """).write_parquet(str(temporary))
-                temporary.replace(output)
-            finally:
-                temporary.unlink(missing_ok=True)
+            if not score_only:
+                _apply_choices(connection, groups, choices)
+                temporary = output.with_suffix(".tmp.parquet")
+                try:
+                    connection.sql("""
+                        SELECT cell_id, sector, sum(jobs)::DOUBLE AS jobs
+                        FROM chosen_allocated
+                        GROUP BY cell_id, sector ORDER BY cell_id, sector
+                    """).write_parquet(str(temporary))
+                    temporary.replace(output)
+                finally:
+                    temporary.unlink(missing_ok=True)
             report_temp = report.with_suffix(".tmp.md")
             report_temp.write_text(report_text, encoding="utf-8")
             report_temp.replace(report)
@@ -1274,9 +1548,7 @@ def build_market(
                 json.dumps(
                     {
                         "signature": signature,
-                        "outputs": _file_signatures(
-                            [output, report, scores_path], root
-                        ),
+                        "outputs": _file_signatures(written_products, root),
                     },
                     indent=2,
                 )
@@ -1284,10 +1556,8 @@ def build_market(
                 encoding="utf-8",
             )
             checkpoint_temp.replace(checkpoint)
-            job.outputs = [
-                str(p.relative_to(root))
-                for p in (output, report, scores_path, checkpoint)
-            ]
+            job.outputs = [str(p.relative_to(root))
+                           for p in (*written_products, checkpoint)]
         finally:
             connection.close()
             spill.cleanup()
@@ -1792,6 +2062,19 @@ def main(argv: list[str] | None = None) -> int:
         result = build_market(
             args.year, groups, args.root, use_choice=not args.ignore_choice
         )
+        if args.ignore_choice:
+            output_directory = args.root / config.report.output_directory
+            validation = output_directory / config.market.validation_pattern.format(
+                year=args.year
+            )
+            scores = output_directory / config.market.scores_pattern.format(
+                year=args.year
+            )
+            print(
+                f"Validation: {validation}"
+            )
+            print(f"Scores: {scores}")
+            return 0
     print(f"Output: {result}")
     return 0
 

@@ -148,6 +148,12 @@ agriculture:
   output_pattern: jobs_farm_land_{year}.parquet
   report_pattern: jobs_farm_land_{year}_report.md
   checkpoint_pattern: jobs_farm_land_{year}_checkpoint.json
+construction:
+  population_threshold: 200
+  site_tags:
+    - {tag_key: building, tag_value: construction}
+    - {tag_key: landuse, tag_value: construction}
+  minimum_class_communes: 10
 market:
   groups: [BE, FZ, GZ, HZ, IZ, JZ-NZ, RZ-UZ]
   contours_source: contours-2026

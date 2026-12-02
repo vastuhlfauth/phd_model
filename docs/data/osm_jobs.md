@@ -220,10 +220,31 @@ geometric, not a resolved one-site employment key.
 
 ## Agriculture and construction
 
-The requested construction comparison is not yet runnable. Synthetic
-threshold, fitted-key and polygon clipping/union helpers exist, but the
-production OSM build, fallback, choice and market allocation integration
-remain incomplete.
+### FZ construction comparison
+
+The market `--ignore-choice` comparison now includes threshold individuals,
+polygonal OSM construction sites, and the leave-one-EPCI-out fitted
+combination alongside the existing FZ candidates. Construction sites use
+`building=construction` and `landuse=construction` polygons; lines and
+highway/railway tags are excluded. Polygons are clipped and unioned by
+selected 2026 commune and 200 m cell. Threshold individuals use the configured
+whole-cell threshold before the population is split among communes.
+
+Each added variant uses its own EPCI key, then all professional premises, then
+unthresholded individuals. Its validation section reports D by commune size
+class for all FZ candidates, jobs by fallback level for each added variant,
+and the fitted combination's full coefficients, leave-one-EPCI-out ranges,
+and contribution shares. Counts below 50 are suppressed. These details stay
+in the restricted annual report under `data/interim/landgrid/`.
+
+The commands below generate scores and reports only: they do not change the
+market allocation or market choice. Run both before reviewing the FZ sections
+of `jobs_2021_market_validation.md` and `jobs_2023_market_validation.md`.
+
+```text
+python -m landgrid.jobs.allocate --year 2021 --groups "BE,FZ,GZ,HZ,IZ,JZ-NZ,RZ-UZ" --ignore-choice
+python -m landgrid.jobs.allocate --year 2023 --groups "BE,FZ,GZ,HZ,IZ,JZ-NZ,RZ-UZ" --ignore-choice
+```
 
 ### Agricultural-key comparison and allocation
 

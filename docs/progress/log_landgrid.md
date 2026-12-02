@@ -1,5 +1,17 @@
 # Landgrid origins
 
+## 2026-12-02 - Step 4 FZ construction comparison
+
+- Wired threshold individuals, merged construction-site polygons and the
+  leave-one-EPCI-out fitted combination into the FZ comparison report.
+- Added own-key, all-premises and individuals fallback with EPCI conservation.
+  The report gives FZ D by commune size class, fallback jobs and fitted
+  coefficients, ranges and term shares; counts below 50 are suppressed.
+- `--ignore-choice` is score/report-only; it does not rewrite market outputs
+  or the choice file. Existing market candidates and choice methods are intact.
+- Synthetic acceptance and all 19 allocation tests pass; Ruff is clean.
+  Production data comparisons remain for the user to run.
+
 ## 2026-12-02 - Step 4 construction polygon groundwork (incomplete)
 
 - Added a synthetic-tested helper to clip and union selected OSM construction

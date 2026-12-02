@@ -259,6 +259,30 @@ class AgricultureConfig(BaseModel):
         return self
 
 
+class ConstructionTag(BaseModel):
+    """OSM polygon tag used as a temporary FZ construction site."""
+
+    model_config = ConfigDict(extra="forbid")
+    tag_key: Literal["building", "landuse"]
+    tag_value: str = Field(min_length=1)
+
+
+class ConstructionConfig(BaseModel):
+    """Construction comparison settings for section 7.2."""
+
+    model_config = ConfigDict(extra="forbid")
+    population_threshold: float = Field(ge=0, allow_inf_nan=False)
+    site_tags: list[ConstructionTag]
+    minimum_class_communes: int = Field(ge=1)
+
+    @model_validator(mode="after")
+    def validate_site_tags(self) -> ConstructionConfig:
+        pairs = [(tag.tag_key, tag.tag_value) for tag in self.site_tags]
+        if not pairs or len(pairs) != len(set(pairs)):
+            raise ValueError("construction site tags must be nonempty and unique")
+        return self
+
+
 class MarketConfig(BaseModel):
     """Market allocation inputs and interim outputs."""
 
@@ -299,6 +323,7 @@ class JobsConfig(BaseModel):
     premises: PremisesConfig
     public_sites: PublicSitesConfig
     agriculture: AgricultureConfig
+    construction: ConstructionConfig
     market: MarketConfig
     na5: dict[str, list[str]]
     reference_na5_department_totals: dict[int, float]
