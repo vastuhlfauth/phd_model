@@ -237,13 +237,20 @@ and the fitted combination's full coefficients, leave-one-EPCI-out ranges,
 and contribution shares. Counts below 50 are suppressed. These details stay
 in the restricted annual report under `data/interim/landgrid/`.
 
-The commands below generate scores and reports only: they do not change the
-market allocation or market choice. Run both before reviewing the FZ sections
-of `jobs_2021_market_validation.md` and `jobs_2023_market_validation.md`.
+Annual score files include the full-precision overall D for all three new
+variants. The two-year choice compares them with the existing FZ candidates
+and replaces only the FZ entry; all other group choices remain unchanged. If
+the fitted combination wins, the final allocation refits its weights on all
+selected EPCIs and applies the same own-key, all-premises, individuals fallback.
+The commands first refresh both score/report files without changing allocations
+or the choice, then rebuild the choice and allocate the market for both years.
 
 ```text
 python -m landgrid.jobs.allocate --year 2021 --groups "BE,FZ,GZ,HZ,IZ,JZ-NZ,RZ-UZ" --ignore-choice
 python -m landgrid.jobs.allocate --year 2023 --groups "BE,FZ,GZ,HZ,IZ,JZ-NZ,RZ-UZ" --ignore-choice
+python -m landgrid.jobs.allocate --choose
+python -m landgrid.jobs.allocate --year 2021 --groups "BE,FZ,GZ,HZ,IZ,JZ-NZ,RZ-UZ"
+python -m landgrid.jobs.allocate --year 2023 --groups "BE,FZ,GZ,HZ,IZ,JZ-NZ,RZ-UZ"
 ```
 
 ### Agricultural-key comparison and allocation

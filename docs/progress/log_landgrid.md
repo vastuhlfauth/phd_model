@@ -1,5 +1,16 @@
 # Landgrid origins
 
+## 2026-12-02 - Step 4 J5c FZ choice
+
+- Market scoring now writes full-precision D for the three construction
+  candidates; only the FZ entry expands to nine candidates.
+- The two-year choice replaces FZ only. If the fitted candidate wins, final
+  allocation refits weights on all selected EPCIs and applies the J5c fallback.
+- Synthetic allocation and choice tests: 20 passed; Ruff clean.
+- The 2021 real-data score refresh exceeded the 118-second cap; existing
+  score/choice files remain unchanged. The 2023 refresh and allocations were
+  not run. Rerun both comparisons, then choice and both annual allocations.
+
 ## 2026-12-02 - Step 4 FZ construction comparison
 
 - Wired threshold individuals, merged construction-site polygons and the

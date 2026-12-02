@@ -1,5 +1,10 @@
 ## Decisions taken while coding
 
+- 2026-12-02, step 4 J5c: add full-precision scores for the three construction
+  variants and choose among all FZ candidates by mean 2021/2023 commune D;
+  replace only the FZ choice. If the fitted candidate wins, refit on all
+  selected EPCIs for final allocation, retaining the J5c fallback hierarchy.
+  This approved section 7.2 exception remains pending a spec update.
 - 2026-12-02, step 4 construction comparison: keep the three added FZ
   variants in comparison-only tables. `--ignore-choice` updates restricted
   scores and validation reports without rewriting the market allocation or

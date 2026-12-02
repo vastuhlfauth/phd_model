@@ -84,6 +84,55 @@ def test_choice_uses_two_year_mean_and_applies_by_group() -> None:
     ).fetchall() == [("BE", 2, 100), ("FZ", 1, 50)]
 
 
+def test_construction_choice_replaces_only_fz_and_applies_its_key() -> None:
+    config = load_jobs_config()
+    annual_scores = []
+    for year in (2021, 2023):
+        scores = {
+            group: {
+                method: (0.1 if method == "typeact_footprint" else 0.3)
+                for method in allocate.CHOICE_METHODS
+            }
+            for group in config.market.groups
+        }
+        scores["FZ"].update({
+            "construction_threshold": 0.2,
+            "construction_sites": 0.01,
+            "construction_fitted": 0.15,
+        })
+        annual_scores.append(scores)
+
+    choice = allocate._market_choice_payload(
+        annual_scores, config.market.groups
+    )
+    assert choice["chosen_methods"]["FZ"] == "construction_sites"
+    assert choice["chosen_methods"]["BE"] == "typeact_footprint"
+    assert choice["dissimilarity"]["FZ"]["construction_sites"] == [0.01, 0.01]
+
+    con = duckdb.connect()
+    con.execute("""
+        CREATE TABLE allocated AS SELECT * FROM (VALUES
+          ('typeact_footprint', 'E1', 'BE', 1, 'A', 100.0),
+          ('market', 'E1', 'FZ', 2, 'B', 50.0)
+        ) t(method, epci, sector, cell_id, commune, jobs);
+        CREATE TABLE construction_selected_allocated AS SELECT * FROM (VALUES
+          ('construction_sites', 'E1', 'FZ', 3, 'C', 50.0)
+        ) t(method, epci, sector, cell_id, commune, jobs)
+    """)
+    allocate._apply_choices(
+        con,
+        ["BE", "FZ"],
+        {
+            "BE": choice["chosen_methods"]["BE"],
+            "FZ": choice["chosen_methods"]["FZ"],
+        },
+        include_construction=True,
+    )
+    assert con.sql("""
+        SELECT sector, cell_id, jobs FROM chosen_allocated ORDER BY sector
+    """).fetchall() == [("BE", 1, 100.0), ("FZ", 3, 50.0)]
+
+
 def test_public_choice_uses_two_year_mean_for_each_group() -> None:
     methods = ("osm", "osm_ff", "ff_group", "all premises", "individuals")
     groups = ("OZ", "PZ", "QA", "QB")
@@ -316,6 +365,11 @@ def test_choice_file_requires_current_scores(
             }
             for group in config.market.groups
         }
+        scores["FZ"].update({
+            "construction_threshold": 0.2,
+            "construction_sites": 0.05,
+            "construction_fitted": 0.15,
+        })
         path = directory / config.market.scores_pattern.format(year=year)
         path.write_text(json.dumps(scores), encoding="utf-8")
         premises_summary = directory / config.premises.summary_pattern.format(year=year)
@@ -328,7 +382,7 @@ def test_choice_file_requires_current_scores(
         }), encoding="utf-8")
         checkpoint = directory / config.market.checkpoint_pattern.format(year=year)
         checkpoint.write_text(json.dumps({
-            "signature": {"version": 5,
+            "signature": {"version": 6,
                           "config": {"jobs": _jobs_config_signature(config, "market")},
                           "construction": config.construction.model_dump(mode="json"),
                           "inputs": _file_signatures([premises_summary], tmp_path)},
@@ -336,8 +390,11 @@ def test_choice_file_requires_current_scores(
         }), encoding="utf-8")
     choice_path = allocate.build_choice(tmp_path)
     choice = json.loads(choice_path.read_text(encoding="utf-8"))
-    assert choice["chosen_methods"] == dict.fromkeys(
-        config.market.groups, "typeact_footprint"
+    assert choice["chosen_methods"] == {
+        group: "typeact_footprint" for group in config.market.groups if group != "FZ"
+    } | {"FZ": "construction_sites"}
+    assert set(choice["dissimilarity"]["FZ"]) == (
+        set(allocate.CHOICE_METHODS) | set(allocate.CONSTRUCTION_METHODS)
     )
     assert choice["margin_to_next"]["BE"] == pytest.approx(0.2)
     path.write_text("changed", encoding="utf-8")
@@ -544,6 +601,23 @@ def test_fz_construction_comparison_variants_and_fallback() -> None:
                                       NULL::DOUBLE AS hi;
     """)
     allocate.allocate_construction_keys(con, 1e-9)
+    con.execute("""
+        CREATE TABLE requested_groups AS SELECT 'FZ' AS sector
+    """)
+    con.execute("""
+        CREATE OR REPLACE TABLE allocation_fallbacks AS
+        SELECT e.epci, 'FZ' AS sector, m.method, 'group' AS fallback
+        FROM (VALUES ('E1'), ('E2')) e(epci)
+        CROSS JOIN UNNEST(?) AS m(method)
+    """, [list(allocate.CHOICE_METHODS)])
+    scores = allocate._market_scores(
+        con, allocate.CHOICE_METHODS + allocate.CONSTRUCTION_METHODS
+    )
+    assert set(scores["FZ"]) == (
+        set(allocate.CHOICE_METHODS) | set(allocate.CONSTRUCTION_METHODS)
+    )
+    assert scores["FZ"]["construction_sites"] == pytest.approx(0.3)
+    assert scores["FZ"]["construction_fitted"] == pytest.approx(0.3)
     assert con.sql("""
         SELECT method, epci, fallback FROM construction_fallbacks
         ORDER BY method, epci
@@ -582,6 +656,28 @@ def test_fz_construction_comparison_variants_and_fallback() -> None:
     assert "| construction_sites | individuals | 60.00 |" in report
     assert "Held-out fit min-max" in report
     assert "| all | construction_fitted | <50 |" in report
+    _, full = allocate.materialize_fitted_key(con, cross_validate=False)
+    expected_features = np.asarray(
+        con.sql("""
+            SELECT fz, premises, individuals
+            FROM construction_features WHERE epci='E1' ORDER BY cell_id
+        """).fetchall(),
+        dtype=np.float64,
+    )
+    expected_key = expected_features @ full
+    con.execute("DROP TABLE construction_fitted_key")
+    allocate.materialize_fitted_key(con, cross_validate=True)
+    allocate._select_construction_allocation(con, "construction_fitted", 1e-9)
+    selected = con.sql("""
+        SELECT cell_id, jobs FROM construction_selected_allocated
+        WHERE epci='E1' ORDER BY cell_id
+    """).fetchall()
+    expected_jobs = 40 * expected_key / expected_key.sum()
+    assert [row[1] for row in selected] == pytest.approx(expected_jobs.tolist())
+    assert con.sql("""
+        SELECT epci, sum(jobs) FROM construction_selected_allocated
+        GROUP BY epci ORDER BY epci
+    """).fetchall() == [("E1", 40.0), ("E2", 60.0)]
 
 
 def test_positive_control_without_any_key_is_error() -> None:

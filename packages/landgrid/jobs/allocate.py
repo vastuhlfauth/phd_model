@@ -45,6 +45,7 @@ CONSTRUCTION_METHODS = (
     "construction_sites",
     "construction_fitted",
 )
+MARKET_SCORE_METHODS = CHOICE_METHODS + CONSTRUCTION_METHODS
 
 
 class PublicAllocationConfig(BaseModel):
@@ -129,15 +130,65 @@ def _choice_payload(
     }
 
 
+def _market_choice_payload(
+    annual_scores: list[dict[str, dict[str, float]]],
+    groups: list[str],
+) -> dict:
+    """Choose market keys, comparing construction candidates only for FZ."""
+    if len(annual_scores) != 2 or "FZ" not in groups:
+        raise ValueError("market choice requires two years and the FZ group")
+    for data in annual_scores:
+        if set(data) != set(groups):
+            raise ValueError("market scores have an incomplete group set")
+        for group in groups:
+            if not set(CHOICE_METHODS).issubset(data[group]):
+                raise ValueError(f"incomplete market scores for {group}")
+        if not set(CONSTRUCTION_METHODS).issubset(data["FZ"]):
+            raise ValueError("incomplete FZ construction scores")
+
+    scores = {
+        group: {
+            method: [data[group][method] for data in annual_scores]
+            for method in CHOICE_METHODS
+        }
+        for group in groups
+    }
+    fz_scores = {
+        **scores["FZ"],
+        **{
+            method: [data["FZ"][method] for data in annual_scores]
+            for method in CONSTRUCTION_METHODS
+        },
+    }
+    payload = _choice_payload(scores)
+    fz_payload = _choice_payload(
+        {"FZ": fz_scores}, CHOICE_METHODS + CONSTRUCTION_METHODS
+    )
+    for field in (
+        "chosen_methods",
+        "dissimilarity",
+        "mean_dissimilarity",
+        "margin_to_next",
+    ):
+        payload[field]["FZ"] = fz_payload[field]["FZ"]
+    return payload
+
+
 def _apply_choices(
-    connection: duckdb.DuckDBPyConnection, groups: list[str], choices: dict[str, str]
+    connection: duckdb.DuckDBPyConnection,
+    groups: list[str],
+    choices: dict[str, str],
+    *,
+    include_construction: bool = False,
 ) -> None:
     """Select one previously conserved allocation per group (section 7.1)."""
     from landgrid.jobs.agriculture import FARM_METHODS
 
+    allowed_methods = set(CHOICE_METHODS) | set(PUBLIC_METHODS) | set(FARM_METHODS)
+    if include_construction:
+        allowed_methods.update(CONSTRUCTION_METHODS)
     if set(choices) != set(groups) or any(
-        m not in set(CHOICE_METHODS) | set(PUBLIC_METHODS) | set(FARM_METHODS)
-        for m in choices.values()
+        method not in allowed_methods for method in choices.values()
     ):
         raise ValueError("invalid or incomplete market key choices")
     connection.execute(
@@ -146,9 +197,15 @@ def _apply_choices(
     connection.executemany(
         "INSERT INTO chosen_methods VALUES (?, ?)", list(choices.items())
     )
+    allocation_source = (
+        "SELECT * FROM allocated "
+        "UNION ALL SELECT * FROM construction_selected_allocated"
+        if include_construction else "SELECT * FROM allocated"
+    )
     connection.execute("""
         CREATE TEMP TABLE chosen_allocated AS
-        SELECT a.* FROM allocated a JOIN chosen_methods c USING (sector, method)
+        SELECT a.* FROM (""" + allocation_source + """) a
+        JOIN chosen_methods c USING (sector, method)
     """)
 
 
@@ -639,6 +696,94 @@ def allocate_construction_keys(
     """, [tolerance]).fetchone()[0]
     if errors:
         raise ValueError("construction allocations do not conserve FZ controls")
+
+
+def _select_construction_allocation(
+    connection: duckdb.DuckDBPyConnection,
+    method: str,
+    tolerance: float,
+) -> None:
+    """Prepare the chosen FZ construction key, fitting the final key on all EPCIs."""
+    if method not in CONSTRUCTION_METHODS:
+        connection.execute("""
+            CREATE TEMP TABLE construction_selected_allocated AS
+            SELECT * FROM construction_allocated WHERE false
+        """)
+        return
+    if method != "construction_fitted":
+        connection.execute(
+            """
+            CREATE TEMP TABLE construction_selected_allocated AS
+            SELECT * FROM construction_allocated WHERE method=?
+            """,
+            [method],
+        )
+        return
+
+    connection.execute("DROP TABLE construction_fitted_key")
+    materialize_fitted_key(connection, cross_validate=False)
+    connection.execute("""
+        CREATE TEMP TABLE construction_selected_fallbacks AS
+        WITH key_totals AS (
+            SELECT epci, sum(weight) AS weight
+            FROM construction_fitted_key GROUP BY epci
+        ), premise_totals AS (
+            SELECT epci, sum(weight) AS weight FROM premises_all GROUP BY epci
+        ), population_totals AS (
+            SELECT epci, sum(individuals) AS weight FROM population GROUP BY epci
+        )
+        SELECT c.epci, c.sector,
+               CASE WHEN coalesce(k.weight, 0) > 0 THEN 'own'
+                    WHEN coalesce(a.weight, 0) > 0 THEN 'all premises'
+                    WHEN coalesce(p.weight, 0) > 0 THEN 'individuals'
+                    ELSE 'none' END AS fallback
+        FROM selected_controls c
+        LEFT JOIN key_totals k USING (epci)
+        LEFT JOIN premise_totals a USING (epci)
+        LEFT JOIN population_totals p USING (epci)
+        WHERE c.sector='FZ'
+    """)
+    no_key = connection.sql("""
+        SELECT count(*) FROM selected_controls c
+        JOIN construction_selected_fallbacks f USING (epci, sector)
+        WHERE c.jobs > 0 AND f.fallback='none'
+    """).fetchone()[0]
+    if no_key:
+        raise ValueError("positive FZ control has no final construction key")
+    connection.execute("""
+        CREATE TEMP TABLE construction_selected_allocated AS
+        WITH selected_weights AS (
+            SELECT f.epci, 'FZ' AS sector, f.cell_id, f.commune, f.weight
+            FROM construction_fitted_key f
+            JOIN construction_selected_fallbacks b USING (epci)
+            WHERE b.fallback='own' AND f.weight > 0
+            UNION ALL
+            SELECT p.epci, 'FZ', p.cell_id, p.commune, p.weight
+            FROM premises_all p JOIN construction_selected_fallbacks b USING (epci)
+            WHERE b.fallback='all premises' AND p.weight > 0
+            UNION ALL
+            SELECT p.epci, 'FZ', p.cell_id, p.commune, p.individuals
+            FROM population p JOIN construction_selected_fallbacks b USING (epci)
+            WHERE b.fallback='individuals' AND p.individuals > 0
+        )
+        SELECT 'construction_fitted' AS method, w.epci, w.sector, w.cell_id,
+               w.commune,
+               c.jobs * w.weight / sum(w.weight)
+                   OVER (PARTITION BY w.epci, w.sector) AS jobs
+        FROM selected_weights w JOIN selected_controls c USING (epci, sector)
+    """)
+    errors = connection.execute("""
+        SELECT count(*) FROM selected_controls c
+        JOIN construction_selected_fallbacks f USING (epci, sector)
+        LEFT JOIN (
+            SELECT epci, sector, sum(jobs) AS jobs
+            FROM construction_selected_allocated GROUP BY ALL
+        ) a USING (epci, sector)
+        WHERE abs(c.jobs-coalesce(a.jobs, 0)) > ?
+            * greatest(1, abs(c.jobs))
+    """, [tolerance]).fetchone()[0]
+    if errors:
+        raise ValueError("final construction allocation does not conserve FZ controls")
 
 
 def _build_typeact_imputations(
@@ -1142,19 +1287,38 @@ def _construction_report(
 
 def _market_scores(
     connection: duckdb.DuckDBPyConnection,
-    methods: tuple[str, ...] = CHOICE_METHODS,
+    methods: tuple[str, ...] = MARKET_SCORE_METHODS,
 ) -> dict[str, dict[str, float]]:
     """Compute each key's overall commune D from census jobs (section 7.2)."""
-    rows = connection.sql("""
-        WITH predicted AS (
+    include_construction = any(method in CONSTRUCTION_METHODS for method in methods)
+    predicted_sources = """
+        SELECT method, commune, sector, sum(jobs) AS jobs
+        FROM allocated GROUP BY ALL
+    """
+    method_sources = """
+        SELECT DISTINCT sector, method FROM allocation_fallbacks
+    """
+    if include_construction:
+        predicted_sources += """
+            UNION ALL
             SELECT method, commune, sector, sum(jobs) AS jobs
-            FROM allocated GROUP BY ALL
+            FROM construction_allocated GROUP BY ALL
+        """
+        method_sources += """
+            UNION
+            SELECT 'FZ' AS sector, method FROM construction_fallbacks
+        """
+    rows = connection.sql(f"""
+        WITH predicted AS (
+            {predicted_sources}
+        ), methods AS (
+            {method_sources}
         )
         SELECT r.sector, m.method,
                0.5 * sum(abs(coalesce(p.jobs, 0) - r.jobs))
                    / nullif(sum(r.jobs), 0) AS d
         FROM commune_controls r JOIN requested_groups g USING (sector)
-        CROSS JOIN (SELECT DISTINCT method FROM allocation_fallbacks) m
+        JOIN methods m USING (sector)
         LEFT JOIN predicted p ON p.sector = r.sector AND p.commune = r.commune
                                AND p.method = m.method
         WHERE r.classification = 'group'
@@ -1162,7 +1326,9 @@ def _market_scores(
     """).fetchall()
     result: dict[str, dict[str, float]] = {}
     for group, method, value in rows:
-        if method in methods:
+        if method in methods and (
+            method not in CONSTRUCTION_METHODS or group == "FZ"
+        ):
             if value is None or not math.isfinite(value):
                 raise ValueError(f"undefined dissimilarity for {group}, {method}")
             result.setdefault(group, {})[method] = value
@@ -1182,7 +1348,7 @@ def build_choice(root: Path = Path(".")) -> Path:
         checkpoint = directory / config.market.checkpoint_pattern.format(year=year)
         state = json.loads(checkpoint.read_text(encoding="utf-8"))
         if (
-            state["signature"].get("version") != 5
+            state["signature"].get("version") != 6
             or state["signature"].get("config")
             != _stage_config_signature(root, config, "market", year)
             or state["signature"].get("construction")
@@ -1202,14 +1368,7 @@ def build_choice(root: Path = Path(".")) -> Path:
             if field != _file_signatures([root / path for path in field], root):
                 raise ValueError(f"premises for {year} are stale; rebuild them")
     annual = [json.loads(path.read_text(encoding="utf-8")) for path in inputs]
-    scores = {
-        group: {
-            method: [data[group][method] for data in annual]
-            for method in CHOICE_METHODS
-        }
-        for group in config.market.groups
-    }
-    payload = _choice_payload(scores)
+    payload = _market_choice_payload(annual, config.market.groups)
     payload["years"] = years
     payload["inputs"] = _file_signatures(inputs, root)
     payload["score_sha256"] = {
@@ -1363,7 +1522,7 @@ def build_market(
                 if path != str(choice_path.relative_to(root))
             }
             if (
-                saved.get("version") != 5
+                saved.get("version") != 6
                 or saved.get("config")
                 != _stage_config_signature(root, config, "market", score_year)
                 or saved.get("construction")
@@ -1400,12 +1559,15 @@ def build_market(
                     f"premises for {score_year} changed; rebuild scores and choice"
                 )
         choices = {group: payload["chosen_methods"][group] for group in groups}
-        if any(method not in CHOICE_METHODS for method in choices.values()):
+        if any(
+            method not in set(CHOICE_METHODS) | set(CONSTRUCTION_METHODS)
+            for method in choices.values()
+        ):
             raise ValueError("invalid market choice methods")
         inputs.append(choice_path)
     checkpoint = directory / config.market.checkpoint_pattern.format(year=year)
     signature = {
-        "version": 5,
+        "version": 6,
         "inputs": _file_signatures(inputs, root),
         "groups": sorted(groups),
         "config": _stage_config_signature(root, config, "market", year),
@@ -1519,7 +1681,14 @@ def build_market(
             report_text += _construction_report(connection, config, fits, full)
             scores = _market_scores(connection) if not using_choice else None
             if not score_only:
-                _apply_choices(connection, groups, choices)
+                _select_construction_allocation(
+                    connection,
+                    choices["FZ"],
+                    config.report.conservation_relative_tolerance,
+                )
+                _apply_choices(
+                    connection, groups, choices, include_construction=True
+                )
                 temporary = output.with_suffix(".tmp.parquet")
                 try:
                     connection.sql("""
