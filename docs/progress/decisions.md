@@ -1,5 +1,8 @@
 ## Decisions taken while coding
 
+- 2026-12-02, step 4 outputs: do not infer commune or EPCI attribution from
+  cell-level allocations or publish an incomplete validation as final. The
+  approved section 7.2 exceptions remain pending a spec update.
 - 2026-12-02, step 4 J5c: add full-precision scores for the three construction
   variants and choose among all FZ candidates by mean 2021/2023 commune D;
   replace only the FZ choice. If the fitted candidate wins, refit on all

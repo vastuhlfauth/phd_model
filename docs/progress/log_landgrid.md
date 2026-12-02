@@ -1,5 +1,16 @@
 # Landgrid origins
 
+## 2026-12-02 - Step 4 output aggregation groundwork (incomplete)
+
+- Added synthetic-tested 200 m group/total aggregation and 1 km nesting, with
+  global group-control conservation checks.
+- Existing allocation products contain only cell, sector and jobs: commune and
+  EPCI attribution is lost, so exact EPCI checks and commune validation cannot
+  be reconstructed from them. No final output command or report was added.
+- The requested four all-jobs benchmarks are not individually specified.
+- The public and agriculture checkpoints predate the current choice file;
+  their selected allocations need provenance verification before final output.
+
 ## 2026-12-02 - Step 4 J5c FZ choice
 
 - Market scoring now writes full-precision D for the three construction
