@@ -92,6 +92,13 @@ premises:
   output_pattern: jobs_ff_premises_{year}.parquet
   summary_pattern: jobs_ff_premises_{year}_summary.json
   report_pattern: jobs_ff_premises_{year}_report.md
+market:
+  groups: [BE, FZ, GZ, HZ, IZ, JZ-NZ, RZ-UZ]
+  contours_source: contours-2026
+  output_pattern: jobs_{year}_200m_market.parquet
+  validation_pattern: jobs_{year}_market_validation.md
+  checkpoint_pattern: jobs_{year}_market_checkpoint.json
+  within_tolerance_fraction: 0.2
 na5:
   AZ:
     - AZ

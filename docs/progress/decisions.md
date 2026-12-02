@@ -1,5 +1,12 @@
 ## Decisions taken while coding
 
+- 2026-12-02, step 4: split each origins cell's individuals among its communes
+  using 2022 or 2024 FF main-residence shares, mapping native `idcom` from
+  the metadata's COG source year to 2026. A positive-population cell without
+  residences uses its 2026 contour centre; ambiguous or missing matches fail.
+  Report fallback cells and population and compare EPCI and commune sums.
+  The all-premises benchmark falls back to individuals if premises are absent;
+  a positive control without an individuals benchmark key is an error.
 - 2026-12-02, step 4: approved section 7.2 exceptions pending a spec update:
   agriculture's main comparisons are OSM farmland area per type and farmyards
   plus farm buildings; FF agricultural premises are a comparison. Unmatched

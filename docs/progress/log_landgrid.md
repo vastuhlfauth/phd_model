@@ -1,14 +1,18 @@
 # Landgrid origins
 
-## 2026-12-02 - Step 4 premises keys
+## 2026-12-02 - Step 4 market premises and allocation
 
 - Added configured division groups, surface fallback and combined public-owner
   classification for the full selected EPCI scope, including department 24.
-- Cell-commune weights and suppressed aggregate reports stay in interim;
-  signatures guard completed products. Invalid surfaces are explicit errors.
-- Four synthetic premises tests pass, including cross-department scope and
-  resume; Ruff passes. No real premises build has been run.
-- Market allocation and its population-key commune assignment remain pending.
+- Cell-commune weights, public-owner counts, jobs and validation reports stay
+  in interim; signatures guard completed products. Invalid surfaces are errors.
+- Split origins individuals across 2026 communes with FF residence shares,
+  mapping native `idcom` using the FF metadata's COG source year; use 2026
+  contour centres for unsupported cells. Report and check population totals.
+- Allocate the seven market groups, with all-premises and individuals fallbacks;
+  compare both benchmarks, commune errors and available independent NA5.
+- Synthetic allocation, geometry, report and resume checks pass; Ruff passes.
+  Real builds and their reports remain pending.
 
 ## 2026-12-02 - Step 4 J1 real control builds
 

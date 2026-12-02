@@ -34,11 +34,15 @@ def stage_premises(
     for name, columns, rows in (
         ("passage", "native VARCHAR, commune VARCHAR", list(passage.items())),
         ("members", "commune VARCHAR, epci VARCHAR", list(members.items())),
-        ("divisions", "division INTEGER, job_group VARCHAR", [
-            (division, group)
-            for group, (start, end) in config.division_ranges.items()
-            for division in range(start, end + 1)
-        ]),
+        (
+            "divisions",
+            "division INTEGER, job_group VARCHAR",
+            [
+                (division, group)
+                for group, (start, end) in config.division_ranges.items()
+                for division in range(start, end + 1)
+            ],
+        ),
         ("public_owners", "code VARCHAR", [(code,) for code in config.public_owners]),
     ):
         connection.execute(f"CREATE TEMP TABLE {name} ({columns})")
@@ -82,18 +86,22 @@ def stage_premises(
             ON d.division = try_cast(regexp_extract(trim(n.cconac), '^(\\d{2})', 1)
                                      AS INTEGER)
     """)
-    connection.execute("""
+    connection.execute(
+        """
         CREATE TEMP TABLE premises_aggregated AS
         SELECT (floor(y / ?)::BIGINT * 100000 + floor(x / ?)::BIGINT) AS cell_id,
                commune, job_group, sum(weight)::DOUBLE AS weight,
                count(*)::BIGINT AS premises,
                sum(CASE WHEN public_owner THEN weight ELSE 0 END)::DOUBLE
-                   AS public_weight
+                   AS public_weight,
+               count(*) FILTER (WHERE public_owner)::BIGINT AS public_premises
         FROM premises_scoped
         WHERE job_group IS NOT NULL AND x IS NOT NULL AND y IS NOT NULL
           AND isfinite(x) AND isfinite(y) AND x >= 0 AND y >= 0
         GROUP BY cell_id, commune, job_group
-    """, [resolution, resolution])
+    """,
+        [resolution, resolution],
+    )
 
 
 def _report(connection: duckdb.DuckDBPyConnection, threshold: int) -> str:
@@ -137,18 +145,22 @@ def _report(connection: duckdb.DuckDBPyConnection, threshold: int) -> str:
             values = ("supp.", "supp.", "supp.", "supp.")
         else:
             values = (
-                str(count), f"{count / totals[0]:.2%}", f"{weight:.2f}",
+                str(count),
+                f"{count / totals[0]:.2%}",
+                f"{weight:.2f}",
                 f"{weight / totals[1]:.2%}" if totals[1] else "n/a",
             )
         lines.append(f"| {group} | {fallback} | {' | '.join(values)} |")
-    lines.extend([
-        "",
-        f"- Valid-division premises without a usable location: "
-        f"{f'<{threshold}' if location < threshold else location}",
-        f"- Premises in input departments absent from the passage: "
-        f"{f'<{threshold}' if unmapped < threshold else unmapped}",
-        "",
-    ])
+    lines.extend(
+        [
+            "",
+            f"- Valid-division premises without a usable location: "
+            f"{f'<{threshold}' if location < threshold else location}",
+            f"- Premises in input departments absent from the passage: "
+            f"{f'<{threshold}' if unmapped < threshold else unmapped}",
+            "",
+        ]
+    )
     return "\n".join(lines)
 
 
@@ -169,8 +181,10 @@ def build_premises(year: int, root: Path = Path(".")) -> Path:
     passage = _read_passage(passage_path, vintage, geo, selected_communes=set(members))
     departments = sorted({commune[:2] for commune in members})
     pattern = origins.vintages[vintage].parquet_pattern
-    inputs = [root / "config" / name for name in
-              ("jobs.yaml", "origins.yaml", "pilot.yaml", "sources.yaml")]
+    inputs = [
+        root / "config" / name
+        for name in ("jobs.yaml", "origins.yaml", "pilot.yaml", "sources.yaml")
+    ]
     inputs += [epci, passage_path]
     paths = [root / pattern.format(department=department) for department in departments]
     inputs += paths
@@ -182,24 +196,32 @@ def build_premises(year: int, root: Path = Path(".")) -> Path:
     output = directory / config.premises.output_pattern.format(year=year)
     report = directory / config.premises.report_pattern.format(year=year)
     summary = directory / config.premises.summary_pattern.format(year=year)
-    signature = {"version": 1, "inputs": _file_signatures(inputs, root)}
-    with logged_job(root / config.report.logs_directory, f"jobs_ff_premises_{year}",
-                    [str(p.relative_to(root)) for p in inputs],
-                    config.report.small_count_threshold) as job:
+    signature = {"version": 2, "inputs": _file_signatures(inputs, root)}
+    with logged_job(
+        root / config.report.logs_directory,
+        f"jobs_ff_premises_{year}",
+        [str(p.relative_to(root)) for p in inputs],
+        config.report.small_count_threshold,
+    ) as job:
         if summary.is_file() and output.is_file() and report.is_file():
             previous = json.loads(summary.read_text(encoding="utf-8"))
-            if (
-                previous.get("signature") == signature
-                and previous.get("outputs") == _file_signatures([output, report], root)
-            ):
+            if previous.get("signature") == signature and previous.get(
+                "outputs"
+            ) == _file_signatures([output, report], root):
                 job.outputs = [
                     str(p.relative_to(root)) for p in (output, report, summary)
                 ]
                 return output
         connection, spill = open_restricted_connection(directory)
         try:
-            stage_premises(connection, paths, passage, members, config.premises,
-                           origins.downscale.cell_resolution_m)
+            stage_premises(
+                connection,
+                paths,
+                passage,
+                members,
+                config.premises,
+                origins.downscale.cell_resolution_m,
+            )
             temporary = output.with_suffix(".tmp.parquet")
             try:
                 connection.sql(
@@ -216,10 +238,17 @@ def build_premises(year: int, root: Path = Path(".")) -> Path:
             )
             report_temp.replace(report)
             summary_temp = summary.with_suffix(".tmp.json")
-            summary_temp.write_text(json.dumps({
-                "signature": signature,
-                "outputs": _file_signatures([output, report], root),
-            }, indent=2) + "\n", encoding="utf-8")
+            summary_temp.write_text(
+                json.dumps(
+                    {
+                        "signature": signature,
+                        "outputs": _file_signatures([output, report], root),
+                    },
+                    indent=2,
+                )
+                + "\n",
+                encoding="utf-8",
+            )
             summary_temp.replace(summary)
             job.outputs = [str(p.relative_to(root)) for p in (output, report, summary)]
         finally:

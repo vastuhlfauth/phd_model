@@ -17,7 +17,7 @@ This file holds the current state only. Search the history for your step; don't 
   - Mode-cell report: CLI and synthetic integration (2026-11-20)
   - Mode-cell report: reference energy calculations (2026-11-20)
 - `docs/progress/log_landgrid.md`: steps 3 and 4. Latest entries:
-  - Step 4 premises keys (2026-12-02)
+  - Step 4 market premises and allocation (2026-12-02)
   - Step 4 J1 scoped totals and census classification repair (2026-12-02)
   - Step 4 J1 COG Excel header fix (2026-12-02)
   - Step 4 J1 employment controls (2026-12-02)
@@ -68,7 +68,7 @@ decisions in `decisions.md`, and the step row, assumptions and open points below
 | 2d | France OSM sizes, resilient acquisition batches and reruns | merged | `fix/osm-size` | France uses HEAD sizes without MD5 sidecars; OSM discovery refreshes all 28 extracts. Failed acquisitions no longer abort the batch; summary counts/reasons and exit 1 on failures. Recorded matching files skip network requests and preserve verification/date. Tests first; Ruff clean; 81 tests pass. |
 | 2e | Acquisition robustness, own GTFS archives, offline feed checks, Filosofi 2019 | merged | `fix/acquire-robustness` | Per-file atomic manifest persistence; Windows replacement retries and short-lived readers; strict latest-own-archive fallback; offline GTFS inventory command; covered-resource exclusions; both Filosofi 2019 archives acquired. Tests first; Ruff clean; 108 tests pass. Offline check: 551 downloaded, 536 passing feeds, 47 expired, 15 invalid/unusable, 18 flex indicators; no files deleted. |
 | 3 | `landgrid/origins` | merged | `step/landgrid-origins` | Proportional wins within tolerance of the best regression; otherwise the lower-error regression wins. Configured section 6.6 1 km aliases, FF stocks and derived ratios are implemented; run the 2021/2023 commands. Eurostat mapping is an approved exception pending a spec update. |
-| 4 | `landgrid/jobs` | in progress | `step/landgrid-jobs` | J1 complete. Premises keys implemented and tested synthetically; market allocation, validation and real builds remain. |
+| 4 | `landgrid/jobs` | in progress | `step/landgrid-jobs` | J1 complete. Market premises, allocation and validation tested synthetically; real builds and later keys remain. |
 | 5 | `landgrid/services`, `nature`, `social`, `destinations` | not started | | |
 | 6 | `mobgrid/osm` | merged | `step/mobgrid-osm` | OSRM queries complete; fit stalled, calibration disabled by default; report rerun pending |
 | 7 | `mobgrid/energy` | review | `step/mobgrid-energy` | Notes moved to `docs/progress/log_networks.md` (Step 7: notes from the steps table) |
@@ -96,9 +96,9 @@ Status values: not started, in progress, review, merged.
 
 ## Assumptions to check
 
-- 2026-12-02, step 4: market population keys need an explicit way to assign
-  origin-grid cells to 2026 communes and EPCIs, including boundary cells.
-  The origins grid itself has no commune field; no allocation has been run.
+- 2026-12-02, step 4: market population splits use FF main-residence shares
+  and 2026 cell-centre fallback where needed; real fallback counts, EPCI
+  conservation and market validation await the two year builds.
 - 2026-12-02, step 4 J1: NA5 estimates are independent and may differ by
   source rounding; differences are reported, not rescaled. Both full-scope
   builds conserve totals and match the rounded Gironde references: 2021

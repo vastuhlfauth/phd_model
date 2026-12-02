@@ -1,0 +1,324 @@
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+import duckdb
+import pyarrow as pa
+import pyarrow.parquet as pq
+import pytest
+from landgrid.jobs import allocate
+from landgrid.jobs.allocate import allocate_keys, split_population
+from landgrid.jobs.controls import _file_signatures, load_jobs_config
+
+
+def test_population_split_mapping_and_centre_fallback() -> None:
+    con = duckdb.connect()
+    con.execute("CREATE TABLE origins(cell_id BIGINT, ind DOUBLE)")
+    con.execute("INSERT INTO origins VALUES (1, 100), (2, 20)")
+    con.execute(
+        "CREATE TABLE residences(cell_id BIGINT, idcom VARCHAR, main_residences DOUBLE)"
+    )
+    con.execute("INSERT INTO residences VALUES (1, 'old', 1), (1, 'B', 3)")
+    con.execute("CREATE TABLE passage(native VARCHAR, commune VARCHAR)")
+    con.execute("INSERT INTO passage VALUES ('old', 'A'), ('B', 'B')")
+    con.execute("CREATE TABLE centres(cell_id BIGINT, commune VARCHAR)")
+    con.execute("INSERT INTO centres VALUES (2, 'A')")
+    split_population(con, 1e-9)
+    assert con.sql(
+        "SELECT cell_id, commune, individuals FROM population_all ORDER BY 1, 2"
+    ).fetchall() == [(1, "A", 25), (1, "B", 75), (2, "A", 20)]
+    assert con.sql("SELECT * FROM population_centre_fallback").fetchall() == [(2, 20)]
+
+
+def test_population_unmapped_residences_are_an_error() -> None:
+    con = duckdb.connect()
+    con.execute("CREATE TABLE origins AS SELECT 1 AS cell_id, 10.0 AS ind")
+    con.execute(
+        "CREATE TABLE residences AS SELECT 1 AS cell_id, 'old' AS idcom, "
+        "1.0 AS main_residences"
+    )
+    con.execute("CREATE TABLE passage(native VARCHAR, commune VARCHAR)")
+    con.execute("CREATE TABLE centres(cell_id BIGINT, commune VARCHAR)")
+    with pytest.raises(ValueError, match="unmapped"):
+        split_population(con, 1e-9)
+
+
+def test_centre_fallback_uses_2026_geometry(tmp_path: Path) -> None:
+    con = duckdb.connect()
+    con.execute("LOAD spatial")
+    cell = 10 * 100000 + 5
+    lon, lat = con.sql("""
+        SELECT ST_X(p), ST_Y(p) FROM (
+            SELECT ST_Transform(ST_Point(1100, 2100), 'EPSG:3035', 'EPSG:4326', true) p
+        )
+    """).fetchone()
+    coords = [
+        [lon - 0.01, lat - 0.01], [lon + 0.01, lat - 0.01],
+        [lon + 0.01, lat + 0.01], [lon - 0.01, lat + 0.01],
+        [lon - 0.01, lat - 0.01],
+    ]
+    path = tmp_path / "contours.geojson"
+    path.write_text(json.dumps({
+        "type": "FeatureCollection", "features": [{
+            "type": "Feature", "properties": {"code": "A"},
+            "geometry": {"type": "Polygon", "coordinates": [coords]},
+        }],
+    }), encoding="utf-8")
+    con.execute("CREATE TABLE origins(cell_id BIGINT, ind DOUBLE)")
+    con.execute("INSERT INTO origins VALUES (?, 20)", [cell])
+    con.execute(
+        "CREATE TABLE residences(cell_id BIGINT, idcom VARCHAR, main_residences DOUBLE)"
+    )
+    allocate._centres(con, path, 200)
+    assert con.sql("SELECT cell_id, commune FROM centres").fetchall() == [(cell, "A")]
+
+
+def test_allocation_fallbacks_and_epci_totals() -> None:
+    con = duckdb.connect()
+    con.execute("CREATE TABLE controls(epci VARCHAR, sector VARCHAR, jobs DOUBLE)")
+    con.execute(
+        "INSERT INTO controls VALUES ('E1','BE',100), ('E1','FZ',50),"
+        " ('E2','BE',40), ('E2','FZ',20)"
+    )
+    con.execute(
+        "CREATE TABLE premises(cell_id BIGINT, commune VARCHAR,"
+        " epci VARCHAR, job_group VARCHAR, weight DOUBLE, public_weight DOUBLE)"
+    )
+    con.execute(
+        "INSERT INTO premises VALUES (1,'A','E1','BE',3,2), (2,'B','E1','BE',1,0)"
+    )
+    con.execute(
+        "CREATE TABLE population(cell_id BIGINT, commune VARCHAR,"
+        " epci VARCHAR, individuals DOUBLE)"
+    )
+    con.execute(
+        "INSERT INTO population VALUES (1,'A','E1',10), (2,'B','E1',30),"
+        " (3,'C','E2',20)"
+    )
+    allocate_keys(con, ["BE", "FZ"], 1e-9)
+    assert con.sql(
+        "SELECT epci, sector, fallback FROM allocation_fallbacks ORDER BY epci, sector"
+    ).fetchall() == [
+        ("E1", "BE", "group"),
+        ("E1", "FZ", "all premises"),
+        ("E2", "BE", "individuals"),
+        ("E2", "FZ", "individuals"),
+    ]
+    assert con.sql(
+        "SELECT epci, sector, sum(jobs) FROM allocated "
+        "WHERE method = 'market' GROUP BY ALL ORDER BY 1,2"
+    ).fetchall() == [
+        ("E1", "BE", 100),
+        ("E1", "FZ", 50),
+        ("E2", "BE", 40),
+        ("E2", "FZ", 20),
+    ]
+    assert (
+        con.sql(
+            "SELECT count(*) FROM (SELECT method, epci, sector, sum(jobs) AS jobs "
+            "FROM allocated GROUP BY ALL) a JOIN controls c USING (epci, sector) "
+            "WHERE abs(a.jobs-c.jobs)>1e-9"
+        ).fetchone()[0]
+        == 0
+    )
+
+
+def test_positive_control_without_any_key_is_error() -> None:
+    con = duckdb.connect()
+    con.execute("CREATE TABLE controls(epci VARCHAR, sector VARCHAR, jobs DOUBLE)")
+    con.execute("INSERT INTO controls VALUES ('E', 'BE', 1)")
+    con.execute(
+        "CREATE TABLE premises(cell_id BIGINT, commune VARCHAR,"
+        " epci VARCHAR, job_group VARCHAR, weight DOUBLE, public_weight DOUBLE)"
+    )
+    con.execute(
+        "CREATE TABLE population(cell_id BIGINT, commune VARCHAR,"
+        " epci VARCHAR, individuals DOUBLE)"
+    )
+    with pytest.raises(ValueError, match="no.*key"):
+        allocate_keys(con, ["BE"], 1e-9)
+
+
+def test_commune_validation_reports_exact_error_and_tolerance() -> None:
+    con = duckdb.connect()
+    con.execute("""
+        CREATE TABLE commune_controls AS
+        SELECT i::VARCHAR AS commune, 'E' AS epci, 'group' AS classification,
+               'BE' AS sector, 100.0 AS jobs FROM range(180) t(i)
+    """)
+    con.execute("""
+        CREATE TABLE allocated AS
+        SELECT m.method, 'E' AS epci, 'BE' AS sector, i AS cell_id,
+               i::VARCHAR AS commune,
+               CASE WHEN i < 120 THEN 120.0 ELSE 60.0 END AS jobs
+        FROM range(180) t(i)
+        CROSS JOIN (VALUES ('market'), ('all premises'), ('individuals')) m(method)
+    """)
+    con.execute("CREATE TABLE requested_groups AS SELECT 'BE' AS sector")
+    con.execute(
+        "CREATE TABLE selected_controls AS "
+        "SELECT 'E' AS epci, 'BE' AS sector, 18000.0 AS jobs"
+    )
+    con.execute("""
+        CREATE TABLE population AS
+        SELECT i AS cell_id, i::VARCHAR AS commune, 'E' AS epci, 1.0 AS individuals
+        FROM range(180) t(i)
+    """)
+    con.execute("CREATE TABLE population_centre_fallback(cell_id BIGINT, ind DOUBLE)")
+    con.execute(
+        "CREATE TABLE allocation_fallbacks AS "
+        "SELECT 'E' AS epci, 'BE' AS sector, 'group' AS fallback"
+    )
+    con.execute("""
+        CREATE TABLE premises AS SELECT 'BE' AS job_group, 100 AS premises,
+            100.0 AS weight, 30.0 AS public_weight, 60 AS public_premises
+    """)
+    report = allocate._validation_report(con, load_jobs_config(), ["BE"])
+    assert "| BE | 50_to_499 | market | 180 | 20.00% | 66.67% |" in report
+
+
+def test_market_build_report_and_resume(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = load_jobs_config()
+    directory = tmp_path / "data" / "interim" / "landgrid"
+    directory.mkdir(parents=True)
+    for name in ("jobs.yaml", "origins.yaml", "sources.yaml"):
+        path = tmp_path / "config" / name
+        path.parent.mkdir(exist_ok=True)
+        path.write_text("test", encoding="utf-8")
+    for name in ("contours.geojson", "passage.zip"):
+        (tmp_path / name).write_bytes(b"synthetic")
+
+    def parquet(name: str, rows: list[dict]) -> Path:
+        path = directory / name
+        pq.write_table(pa.Table.from_pylist(rows), path)
+        return path
+
+    parquet(
+        "origins_2021_200m.parquet",
+        [{"cell_id": 1, "ind": 100.0}, {"cell_id": 2, "ind": 20.0}],
+    )
+    parquet(
+        "ff_cell_communes_2022.parquet",
+        [
+            {"cell_id": 1, "idcom": "old", "main_residences": 1},
+            {"cell_id": 1, "idcom": "B", "main_residences": 3},
+        ],
+    )
+    (directory / "ff_cells_2022.json").write_text(
+        json.dumps({"cog": {"source_year": 2022}}), encoding="utf-8"
+    )
+    premises = parquet(
+        "jobs_ff_premises_2021.parquet",
+        [
+            {
+                "cell_id": 1,
+                "commune": "A",
+                "job_group": "BE",
+                "weight": 3.0,
+                "premises": 1,
+                "public_weight": 1.0,
+                "public_premises": 1,
+            }
+        ],
+    )
+    premises_report = directory / "premises_report.md"
+    premises_report.write_text("synthetic", encoding="utf-8")
+    (directory / "jobs_ff_premises_2021_summary.json").write_text(
+        json.dumps(
+            {
+                "signature": {
+                    "version": 2,
+                    "inputs": _file_signatures(
+                        [tmp_path / "config" / "jobs.yaml"], tmp_path
+                    ),
+                },
+                "outputs": _file_signatures([premises, premises_report], tmp_path),
+            }
+        ),
+        encoding="utf-8",
+    )
+    commune_rows = [
+        {
+            "commune": commune,
+            "epci": "E",
+            "classification": "group",
+            "sector": sector,
+            "jobs": 100.0 if commune == "A" else 0.0,
+        }
+        for commune in ("A", "B")
+        for sector in config.job_groups
+    ]
+    commune_rows += [
+        {
+            "commune": commune,
+            "epci": "E",
+            "classification": "NA5",
+            "sector": f"NA5:{sector}",
+            "jobs": 100.0 if commune == "A" else 0.0,
+        }
+        for commune in ("A", "B")
+        for sector in config.na5
+    ]
+    parquet("jobs_controls_2021_commune.parquet", commune_rows)
+    parquet(
+        "jobs_controls_2021_epci.parquet",
+        [
+            {"epci": "E", "classification": "group", "sector": sector, "jobs": 100.0}
+            for sector in config.job_groups
+        ],
+    )
+    monkeypatch.setattr(allocate, "load_jobs_config", lambda _: config)
+    monkeypatch.setattr(
+        allocate,
+        "load_origins_config",
+        lambda _: SimpleNamespace(
+            report=SimpleNamespace(
+                output_directory="data/interim/landgrid",
+                ff_cell_communes_pattern="ff_cell_communes_{vintage}.parquet",
+                metadata_pattern="ff_cells_{vintage}.json",
+            ),
+            downscale=SimpleNamespace(
+                output_pattern="origins_{year}_200m.parquet", cell_resolution_m=200
+            ),
+        ),
+    )
+    monkeypatch.setattr(allocate, "load_manifest", lambda _: [])
+    monkeypatch.setattr(
+        allocate,
+        "_source_path",
+        lambda _, source: Path(
+            "contours.geojson"
+            if source == config.market.contours_source
+            else "passage.zip"
+        ),
+    )
+    monkeypatch.setattr(
+        allocate, "_read_passage", lambda *_, **__: {"old": "A", "B": "B"}
+    )
+
+    def centres(con: duckdb.DuckDBPyConnection, path: Path, resolution: int) -> None:
+        con.execute("CREATE TABLE centres(cell_id BIGINT, commune VARCHAR)")
+        con.execute("INSERT INTO centres VALUES (2, 'A')")
+
+    monkeypatch.setattr(allocate, "_centres", centres)
+    result = allocate.build_market(2021, config.market.groups, tmp_path)
+    rows = (
+        duckdb.connect()
+        .execute(
+            "SELECT sector, sum(jobs) FROM read_parquet(?) GROUP BY sector",
+            [str(result)],
+        )
+        .fetchall()
+    )
+    assert dict(rows) == dict.fromkeys(config.market.groups, 100.0)
+    report = directory / "jobs_2021_market_validation.md"
+    text = report.read_text(encoding="utf-8")
+    assert "Centre fallback across the full origins grid: <50 cells" in text
+    assert "NA5:GU" in text
+    assert "all premises" in text
+    assert "Maximum EPCI control difference" in text
+    mtime = result.stat().st_mtime_ns
+    assert allocate.build_market(2021, config.market.groups, tmp_path) == result
+    assert result.stat().st_mtime_ns == mtime

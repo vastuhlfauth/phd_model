@@ -119,12 +119,40 @@ class PremisesConfig(BaseModel):
         return self
 
 
+class MarketConfig(BaseModel):
+    """Market allocation inputs and interim outputs."""
+
+    model_config = ConfigDict(extra="forbid")
+    groups: list[str]
+    contours_source: str
+    output_pattern: str
+    validation_pattern: str
+    checkpoint_pattern: str
+    within_tolerance_fraction: float = Field(ge=0, le=1)
+
+    @model_validator(mode="after")
+    def validate_settings(self) -> MarketConfig:
+        if not self.groups or len(self.groups) != len(set(self.groups)):
+            raise ValueError("market groups must be nonempty and unique")
+        for pattern in (
+            self.output_pattern,
+            self.validation_pattern,
+            self.checkpoint_pattern,
+        ):
+            if Path(pattern).name != pattern or "{year}" not in pattern:
+                raise ValueError(
+                    "market output patterns must be local and year-specific"
+                )
+        return self
+
+
 class JobsConfig(BaseModel):
     """Jobs classifications and input/output settings for section 7.2."""
 
     model_config = ConfigDict(extra="forbid")
     job_groups: dict[str, list[str]]
     premises: PremisesConfig
+    market: MarketConfig
     na5: dict[str, list[str]]
     reference_na5_department_totals: dict[int, float]
     noise_size_classes_jobs: list[SizeClass]
@@ -139,6 +167,8 @@ class JobsConfig(BaseModel):
             raise ValueError("each NA38 code must occur in exactly one job group")
         if set(self.premises.division_ranges) != set(self.job_groups):
             raise ValueError("premises divisions must cover all job groups")
+        if not set(self.market.groups) <= set(self.job_groups):
+            raise ValueError("market groups must be configured job groups")
         groups = [group for members in self.na5.values() for group in members]
         if len(groups) != len(set(groups)) or set(groups) != set(self.job_groups):
             raise ValueError("NA5 must partition the configured job groups")

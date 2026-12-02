@@ -10,6 +10,13 @@
 - **Keys and joins:** `departement` selects pilot communes and identifies
   departments intersecting the buffered pilot area.
 
+The configured 2026 vintage is
+`data/raw/contours/2026/communes-5m.geojson.gz`; its inspected schema has
+the same `code`, `nom`, `departement` and WGS84 `geom` fields, plus `epci`,
+`region`, `commune` and `plm`. Jobs use `code` for the commune containing
+a population cell's centre only when that cell has no main-residence weight.
+An unmatched or multiply matched centre is an error.
+
 ## Fields used
 
 | Field | Type | Unit | Meaning |
