@@ -16,6 +16,7 @@ from landgrid.jobs.controls import (
     _read_epci_members,
     _read_passage,
     _source_path,
+    _stage_config_signature,
     load_jobs_config,
 )
 from landgrid.origins.fichiers_fonciers import load_origins_config
@@ -310,11 +311,7 @@ def build_premises(year: int, root: Path = Path(".")) -> Path:
     passage = _read_passage(passage_path, vintage, geo, selected_communes=set(members))
     departments = sorted({commune[:2] for commune in members})
     pattern = origins.vintages[vintage].parquet_pattern
-    inputs = [
-        root / "config" / name
-        for name in ("jobs.yaml", "origins.yaml", "pilot.yaml", "sources.yaml")
-    ]
-    inputs += [epci, passage_path]
+    inputs = [epci, passage_path]
     paths = [root / pattern.format(department=department) for department in departments]
     inputs += paths
     osm_path = (
@@ -337,7 +334,11 @@ def build_premises(year: int, root: Path = Path(".")) -> Path:
     )
     report = directory / config.premises.report_pattern.format(year=year)
     summary = directory / config.premises.summary_pattern.format(year=year)
-    signature = {"version": 4, "inputs": _file_signatures(inputs, root)}
+    signature = {
+        "version": 5,
+        "inputs": _file_signatures(inputs, root),
+        "config": _stage_config_signature(root, config, "premises", year),
+    }
     with logged_job(
         root / config.report.logs_directory,
         f"jobs_ff_premises_{year}",

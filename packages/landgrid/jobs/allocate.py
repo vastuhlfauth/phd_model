@@ -16,6 +16,7 @@ from landgrid.jobs.controls import (
     _file_signatures,
     _read_passage,
     _source_path,
+    _stage_config_signature,
     load_jobs_config,
 )
 from landgrid.origins.fichiers_fonciers import load_origins_config
@@ -727,12 +728,22 @@ def build_choice(root: Path = Path(".")) -> Path:
     for year in years:
         checkpoint = directory / config.market.checkpoint_pattern.format(year=year)
         state = json.loads(checkpoint.read_text(encoding="utf-8"))
+        if (
+            state["signature"].get("version") != 4
+            or state["signature"].get("config")
+            != _stage_config_signature(root, config, "market", year)
+        ):
+            raise ValueError(f"market validation for {year} is stale; rebuild it")
         for field in (state["signature"]["inputs"], state["outputs"]):
             if field != _file_signatures([root / path for path in field], root):
                 raise ValueError(f"market validation for {year} is stale; rebuild it")
         premises_summary = directory / config.premises.summary_pattern.format(year=year)
         premises_state = json.loads(premises_summary.read_text(encoding="utf-8"))
-        if premises_state["signature"]["version"] != 4:
+        if (
+            premises_state["signature"].get("version") != 5
+            or premises_state["signature"].get("config")
+            != _stage_config_signature(root, config, "premises", year)
+        ):
             raise ValueError(f"premises for {year} are stale; rebuild them")
         for field in (
             premises_state["signature"]["inputs"], premises_state["outputs"]
@@ -808,8 +819,6 @@ def build_market(
     contours = root / _source_path(sources, config.market.contours_source)
     passage_path = root / _source_path(sources, config.geography.passage_source)
     inputs = [
-        root / "config" / name for name in ("jobs.yaml", "origins.yaml", "sources.yaml")
-    ] + [
         origin_path,
         residence_path,
         residence_metadata,
@@ -828,8 +837,13 @@ def build_market(
             raise FileNotFoundError(path)
     premises_state = json.loads(premises_summary.read_text(encoding="utf-8"))
     premises_signatures = premises_state["signature"]["inputs"]
-    if premises_state["signature"]["version"] != 4 or premises_signatures != (
+    if (
+        premises_state["signature"].get("version") != 5
+        or premises_state["signature"].get("config")
+        != _stage_config_signature(root, config, "premises", year)
+        or premises_signatures != (
         _file_signatures([root / path for path in premises_signatures], root)
+        )
     ):
         raise ValueError("premises inputs changed; rebuild the premises stage")
     saved_outputs = premises_state["outputs"]
@@ -871,7 +885,9 @@ def build_market(
                 if path != str(choice_path.relative_to(root))
             }
             if (
-                saved.get("version") != 3
+                saved.get("version") != 4
+                or saved.get("config")
+                != _stage_config_signature(root, config, "market", score_year)
                 or saved.get("groups") != sorted(groups)
                 or original_inputs != _file_signatures(
                     [root / path for path in original_inputs], root
@@ -889,11 +905,16 @@ def build_market(
                 directory / config.premises.summary_pattern.format(year=score_year)
             )
             premises_validation = json.loads(summary_path.read_text(encoding="utf-8"))
-            if premises_validation["signature"]["version"] != 4 or any(
+            if (
+                premises_validation["signature"].get("version") != 5
+                or premises_validation["signature"].get("config")
+                != _stage_config_signature(root, config, "premises", score_year)
+                or any(
                 field != _file_signatures([root / path for path in field], root)
                 for field in (
                     premises_validation["signature"]["inputs"],
                     premises_validation["outputs"],
+                )
                 )
             ):
                 raise ValueError(
@@ -903,9 +924,10 @@ def build_market(
         inputs.append(choice_path)
     checkpoint = directory / config.market.checkpoint_pattern.format(year=year)
     signature = {
-        "version": 3,
+        "version": 4,
         "inputs": _file_signatures(inputs, root),
         "groups": sorted(groups),
+        "config": _stage_config_signature(root, config, "market", year),
     }
     with logged_job(
         root / config.report.logs_directory,

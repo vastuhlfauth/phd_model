@@ -1,5 +1,6 @@
 import json
 import os
+import shutil
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -13,7 +14,44 @@ from landgrid.jobs.allocate import (
     allocate_keys,
     split_population,
 )
-from landgrid.jobs.controls import _file_signatures, load_jobs_config
+from landgrid.jobs.controls import (
+    _file_signatures,
+    _jobs_config_signature,
+    _stage_config_signature,
+    load_jobs_config,
+)
+
+
+def test_market_and_premises_signatures_ignore_public_tags() -> None:
+    config = load_jobs_config()
+    before_premises = _jobs_config_signature(config, "premises")
+    before_market = _jobs_config_signature(config, "market")
+    config.public_sites.amenity["OZ"].append("synthetic")
+    assert _jobs_config_signature(config, "premises") == before_premises
+    assert _jobs_config_signature(config, "market") == before_market
+    config.premises.footprint_max_distance_m += 1
+    assert _jobs_config_signature(config, "premises") != before_premises
+    assert _jobs_config_signature(config, "market") == before_market
+    config.market.typeact_min_premises += 1
+    assert _jobs_config_signature(config, "market") != before_market
+
+
+def test_scoped_config_tracks_only_consumed_other_settings(tmp_path: Path) -> None:
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    for name in ("origins.yaml", "pilot.yaml", "sources.yaml"):
+        shutil.copyfile(Path("config") / name, config_dir / name)
+    config = load_jobs_config()
+    baseline = _stage_config_signature(tmp_path, config, "premises", 2021)
+    pilot = config_dir / "pilot.yaml"
+    pilot.write_text(pilot.read_text(encoding="utf-8").replace(
+        "halo_km: 50", "halo_km: 99"
+    ), encoding="utf-8")
+    assert _stage_config_signature(tmp_path, config, "premises", 2021) == baseline
+    pilot.write_text(pilot.read_text(encoding="utf-8").replace(
+        'department: "33"', 'department: "34"'
+    ), encoding="utf-8")
+    assert _stage_config_signature(tmp_path, config, "premises", 2021) != baseline
 
 
 def test_choice_uses_two_year_mean_and_applies_by_group() -> None:
@@ -50,6 +88,10 @@ def test_choice_file_requires_current_scores(
 ) -> None:
     config = load_jobs_config()
     monkeypatch.setattr(allocate, "load_jobs_config", lambda _: config)
+    monkeypatch.setattr(
+        allocate, "_stage_config_signature",
+        lambda root, cfg, stage, year: {"jobs": _jobs_config_signature(cfg, stage)},
+    )
     directory = tmp_path / config.report.output_directory
     directory.mkdir(parents=True)
     for year in (2021, 2023):
@@ -64,11 +106,17 @@ def test_choice_file_requires_current_scores(
         path.write_text(json.dumps(scores), encoding="utf-8")
         premises_summary = directory / config.premises.summary_pattern.format(year=year)
         premises_summary.write_text(json.dumps({
-            "signature": {"version": 4, "inputs": {}}, "outputs": {},
+            "signature": {
+                "version": 5, "inputs": {},
+                "config": {"jobs": _jobs_config_signature(config, "premises")},
+            },
+            "outputs": {},
         }), encoding="utf-8")
         checkpoint = directory / config.market.checkpoint_pattern.format(year=year)
         checkpoint.write_text(json.dumps({
-            "signature": {"inputs": _file_signatures([premises_summary], tmp_path)},
+            "signature": {"version": 4,
+                          "config": {"jobs": _jobs_config_signature(config, "market")},
+                          "inputs": _file_signatures([premises_summary], tmp_path)},
             "outputs": _file_signatures([path], tmp_path),
         }), encoding="utf-8")
     choice_path = allocate.build_choice(tmp_path)
@@ -419,6 +467,10 @@ def test_market_build_report_and_resume(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     config = load_jobs_config()
+    monkeypatch.setattr(
+        allocate, "_stage_config_signature",
+        lambda root, cfg, stage, year: {"jobs": _jobs_config_signature(cfg, stage)},
+    )
     directory = tmp_path / "data" / "interim" / "landgrid"
     directory.mkdir(parents=True)
     for name in ("jobs.yaml", "origins.yaml", "sources.yaml"):
@@ -499,10 +551,9 @@ def test_market_build_report_and_resume(
         json.dumps(
             {
                 "signature": {
-                    "version": 4,
-                    "inputs": _file_signatures(
-                        [tmp_path / "config" / "jobs.yaml", ff_source], tmp_path
-                    ),
+                    "version": 5,
+                    "config": {"jobs": _jobs_config_signature(config, "premises")},
+                    "inputs": _file_signatures([ff_source], tmp_path),
                 },
                 "outputs": _file_signatures(
                     [premises, all_premises, typeact_path, typeact_samples_path,
@@ -618,7 +669,7 @@ def test_market_build_report_and_resume(
     ff_source_2023 = tmp_path / "synthetic_ff_2023"
     ff_source_2023.write_text("synthetic", encoding="utf-8")
     summary["signature"]["inputs"] = _file_signatures(
-        [tmp_path / "config" / "jobs.yaml", ff_source_2023], tmp_path
+        [ff_source_2023], tmp_path
     )
     summary["outputs"] = _file_signatures(
         [directory / name for name in (

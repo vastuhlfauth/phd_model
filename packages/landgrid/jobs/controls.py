@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import shutil
@@ -266,6 +267,83 @@ def load_jobs_config(path: str | Path = "config/jobs.yaml") -> JobsConfig:
     """Load section 7.2 settings; thresholds and paths are in YAML."""
     with Path(path).open(encoding="utf-8") as stream:
         return JobsConfig.model_validate(yaml.safe_load(stream))
+
+
+def _jobs_config_signature(
+    config: JobsConfig, stage: Literal["premises", "market"]
+) -> str:
+    """Hash only jobs settings used by the requested market stage."""
+    report_fields = {"output_directory", "logs_directory", "small_count_threshold"}
+    if stage == "premises":
+        payload = {
+            "premises": config.premises.model_dump(mode="json"),
+            "geography": config.geography.model_dump(mode="json"),
+            "report": config.report.model_dump(mode="json", include=report_fields),
+        }
+    else:
+        report_fields |= {
+            "commune_pattern", "epci_pattern", "conservation_relative_tolerance",
+        }
+        payload = {
+            "premises": config.premises.model_dump(
+                mode="json",
+                include={
+                    "vintages", "output_pattern", "all_output_pattern",
+                    "typeact_output_pattern", "typeact_samples_pattern",
+                    "summary_pattern",
+                },
+            ),
+            "geography": config.geography.model_dump(
+                mode="json", include={"passage_source", "passage_range", "target_year"}
+            ),
+            "report": config.report.model_dump(mode="json", include=report_fields),
+            "market": config.market.model_dump(mode="json"),
+            "na5": config.na5,
+            "noise_size_classes_jobs": [
+                item.model_dump(mode="json") for item in config.noise_size_classes_jobs
+            ],
+        }
+    return hashlib.sha256(
+        json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+    ).hexdigest()
+
+
+def _stage_config_signature(
+    root: Path, config: JobsConfig, stage: Literal["premises", "market"], year: int
+) -> dict[str, Any]:
+    """Snapshot only configuration values consumed by each market stage."""
+    origin = yaml.safe_load((root / "config" / "origins.yaml").read_text(
+        encoding="utf-8"
+    ))
+    sources = load_manifest(root / "config" / "sources.yaml")
+    vintage = config.premises.vintages[year]
+    origin_values: dict[str, Any] = {
+        "cell_resolution_m": origin["downscale"]["cell_resolution_m"],
+    }
+    if stage == "premises":
+        origin_values["parquet_pattern"] = origin["vintages"][vintage][
+            "parquet_pattern"
+        ]
+        pilot = yaml.safe_load(
+            (root / "config" / "pilot.yaml").read_text(encoding="utf-8")
+        )
+        origin_values["pilot_department"] = pilot["department"]
+        source_ids = [config.geography.epci_source, config.geography.passage_source]
+    else:
+        origin_values.update({
+            "output_pattern": origin["downscale"]["output_pattern"],
+            "output_directory": origin["report"]["output_directory"],
+            "ff_cell_communes_pattern": origin["report"]["ff_cell_communes_pattern"],
+            "metadata_pattern": origin["report"]["metadata_pattern"],
+        })
+        source_ids = [config.market.contours_source, config.geography.passage_source]
+    return {
+        "jobs": _jobs_config_signature(config, stage),
+        "origins": origin_values,
+        "sources": {
+            source: str(_source_path(sources, source)) for source in source_ids
+        },
+    }
 
 
 def map_commune_codes(

@@ -6,7 +6,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 from landgrid.jobs import ff_premises
-from landgrid.jobs.controls import load_jobs_config
+from landgrid.jobs.controls import _jobs_config_signature, load_jobs_config
 from landgrid.jobs.ff_premises import stage_premises
 
 
@@ -238,6 +238,12 @@ def test_build_and_resume_premises_with_synthetic_inputs(
             path,
         )
     monkeypatch.setattr(ff_premises, "load_jobs_config", lambda _: config)
+    monkeypatch.setattr(
+        ff_premises, "_stage_config_signature",
+        lambda root, cfg, stage, year: {
+            "jobs": _jobs_config_signature(cfg, stage)
+        },
+    )
     monkeypatch.setattr(
         ff_premises, "load_pilot_config", lambda _: SimpleNamespace(department="33")
     )
