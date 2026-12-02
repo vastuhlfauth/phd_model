@@ -1,5 +1,9 @@
 ## Decisions taken while coding
 
+- 2026-12-02, step 4: the farm-land build clips OSM polygons to each selected
+  2026-commune and 200 m cell before applying the approved land-type priority.
+  Farmyard and farm-building areas are unioned separately per cell and commune;
+  reports contain only aggregate departmental areas.
 - 2026-12-02, step 4: combine `greenhouse_horticulture`, `plant_nursery` and
   `building=greenhouse` into one horticulture type, using their polygon union
   and one fitted weight. Priority is horticulture, orchard, vineyard,

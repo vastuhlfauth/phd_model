@@ -203,6 +203,62 @@ class PublicSitesConfig(BaseModel):
         return self
 
 
+class FarmTag(BaseModel):
+    """OSM agricultural land tag and its overlap precedence."""
+
+    model_config = ConfigDict(extra="forbid")
+    tag_key: Literal["landuse", "building"]
+    tag_value: str = Field(min_length=1)
+    kind: str = Field(min_length=1)
+    priority: int = Field(ge=1)
+
+
+class AgricultureConfig(BaseModel):
+    """Configured land, farmyard and farm-building output for section 7.2."""
+
+    model_config = ConfigDict(extra="forbid")
+    land_tags: list[FarmTag]
+    farmyard_tag: str = Field(min_length=1)
+    farm_building_values: list[str]
+    output_pattern: str
+    report_pattern: str
+    checkpoint_pattern: str
+
+    @model_validator(mode="after")
+    def validate_agriculture(self) -> AgricultureConfig:
+        priorities_expected = {
+            "horticulture": 1,
+            "orchard": 2,
+            "vineyard": 3,
+            "farmland": 4,
+            "meadow": 5,
+        }
+        pairs = [(tag.tag_key, tag.tag_value) for tag in self.land_tags]
+        priorities: dict[str, int] = {}
+        for tag in self.land_tags:
+            if tag.kind in priorities and priorities[tag.kind] != tag.priority:
+                raise ValueError("agricultural types must have one priority")
+            priorities[tag.kind] = tag.priority
+        if (
+            priorities != priorities_expected
+            or len(pairs) != len(set(pairs))
+            or len(priorities) != len(set(priorities.values()))
+        ):
+            raise ValueError(
+                "agricultural land tags must use the configured type order"
+            )
+        if not self.farm_building_values or len(self.farm_building_values) != len(
+            set(self.farm_building_values)
+        ):
+            raise ValueError("farm building tags must be nonempty and unique")
+        for pattern in (
+            self.output_pattern, self.report_pattern, self.checkpoint_pattern,
+        ):
+            if Path(pattern).name != pattern or "{year}" not in pattern:
+                raise ValueError("agriculture outputs must be local and year-specific")
+        return self
+
+
 class MarketConfig(BaseModel):
     """Market allocation inputs and interim outputs."""
 
@@ -242,6 +298,7 @@ class JobsConfig(BaseModel):
     job_groups: dict[str, list[str]]
     premises: PremisesConfig
     public_sites: PublicSitesConfig
+    agriculture: AgricultureConfig
     market: MarketConfig
     na5: dict[str, list[str]]
     reference_na5_department_totals: dict[int, float]

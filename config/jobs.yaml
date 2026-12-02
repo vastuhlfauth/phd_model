@@ -134,6 +134,20 @@ public_sites:
     - research_institute
     - community_centre
     - animal_shelter
+agriculture:
+  land_tags:
+    - {tag_key: landuse, tag_value: greenhouse_horticulture, kind: horticulture, priority: 1}
+    - {tag_key: landuse, tag_value: plant_nursery, kind: horticulture, priority: 1}
+    - {tag_key: building, tag_value: greenhouse, kind: horticulture, priority: 1}
+    - {tag_key: landuse, tag_value: orchard, kind: orchard, priority: 2}
+    - {tag_key: landuse, tag_value: vineyard, kind: vineyard, priority: 3}
+    - {tag_key: landuse, tag_value: farmland, kind: farmland, priority: 4}
+    - {tag_key: landuse, tag_value: meadow, kind: meadow, priority: 5}
+  farmyard_tag: farmyard
+  farm_building_values: [farm_auxiliary, barn, greenhouse]
+  output_pattern: jobs_farm_land_{year}.parquet
+  report_pattern: jobs_farm_land_{year}_report.md
+  checkpoint_pattern: jobs_farm_land_{year}_checkpoint.json
 market:
   groups: [BE, FZ, GZ, HZ, IZ, JZ-NZ, RZ-UZ]
   contours_source: contours-2026

@@ -76,7 +76,7 @@ decisions in `decisions.md`, and the step row, assumptions and open points below
 | 2d | France OSM sizes, resilient acquisition batches and reruns | merged | `fix/osm-size` | France uses HEAD sizes without MD5 sidecars; OSM discovery refreshes all 28 extracts. Failed acquisitions no longer abort the batch; summary counts/reasons and exit 1 on failures. Recorded matching files skip network requests and preserve verification/date. Tests first; Ruff clean; 81 tests pass. |
 | 2e | Acquisition robustness, own GTFS archives, offline feed checks, Filosofi 2019 | merged | `fix/acquire-robustness` | Per-file atomic manifest persistence; Windows replacement retries and short-lived readers; strict latest-own-archive fallback; offline GTFS inventory command; covered-resource exclusions; both Filosofi 2019 archives acquired. Tests first; Ruff clean; 108 tests pass. Offline check: 551 downloaded, 536 passing feeds, 47 expired, 15 invalid/unusable, 18 flex indicators; no files deleted. |
 | 3 | `landgrid/origins` | merged | `step/landgrid-origins` | Proportional wins within tolerance of the best regression; otherwise the lower-error regression wins. Configured section 6.6 1 km aliases, FF stocks and derived ratios are implemented; run the 2021/2023 commands. Eurostat mapping is an approved exception pending a spec update. |
-| 4 | `landgrid/jobs` | in progress | `step/landgrid-jobs` | Agricultural merge and fitting groundwork tested; build, comparison, choice, allocation and gap report remain. Construction remains. |
+| 4 | `landgrid/jobs` | in progress | `step/landgrid-jobs` | Resumable agricultural OSM land build and aggregate report implemented; comparison, choice, allocation, gap report and construction remain. |
 | 5 | `landgrid/services`, `nature`, `social`, `destinations` | not started | | |
 | 6 | `mobgrid/osm` | merged | `step/mobgrid-osm` | OSRM queries complete; fit stalled, calibration disabled by default; report rerun pending |
 | 7 | `mobgrid/energy` | review | `step/mobgrid-energy` | Notes moved to `docs/progress/log_networks.md` (Step 7: notes from the steps table) |
@@ -106,7 +106,8 @@ Status values: not started, in progress, review, merged.
 
 - 2026-12-02, step 4: the three horticulture source tags form one type and
   share one fitted weight. Report their separate pre-merge areas. The
-  agricultural workflow is not integrated.
+  annual farm-land build now writes restricted cell-commune areas and
+  aggregate departmental reports; comparison and allocation are not integrated.
 - 2026-12-02, step 4: public key fallbacks are an approved section 7.1/7.2
   exception pending a spec update. A bounded key check found both years have
   public or all-premises keys for positive controls; the individuals benchmark

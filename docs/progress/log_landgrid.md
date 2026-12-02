@@ -1,5 +1,17 @@
 # Landgrid origins
 
+## 2026-12-02 - Step 4 agricultural land build
+
+- Added the resumable 2021/2023 OSM farm-land build for selected EPCI members:
+  commune-contour clipping, priority merges, and 200 m cell-commune areas.
+- Output includes five land types, farmyards and farm buildings in restricted
+  `data/interim/landgrid/`; report contains department aggregate areas only.
+- Horticulture's three source tags and each type's before/after merge areas
+  are reported. Feature counts and records are not disclosed.
+- Synthetic file-to-cell acceptance passed, including overlaps and cell splits.
+- No real-data build was run. Agriculture key comparison and later jobs stages
+  remain out of scope.
+
 ## 2026-12-02 - Step 4 agricultural groundwork (incomplete)
 
 - Added synthetic-tested tag classification and cell-commune polygon union

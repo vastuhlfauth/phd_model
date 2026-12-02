@@ -1,4 +1,9 @@
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
 import duckdb
+import landgrid.jobs.agriculture as agriculture
 import numpy as np
 import pytest
 from landgrid.jobs.agriculture import (
@@ -6,6 +11,7 @@ from landgrid.jobs.agriculture import (
     fit_farm_weights,
     merge_farm_pieces,
 )
+from landgrid.jobs.controls import load_jobs_config
 
 
 def test_horticulture_unions_all_three_tags_but_retains_source_areas() -> None:
@@ -108,3 +114,123 @@ def test_fits_reject_invalid_inputs(
 ) -> None:
     with pytest.raises(ValueError):
         fit_farm_weights(np.array(areas), np.array(jobs), np.array(epcis))
+
+
+def test_build_farm_land_from_osm_features_to_cell_table(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = load_jobs_config()
+    directory = tmp_path / config.report.output_directory
+    directory.mkdir(parents=True)
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    for name in ("jobs.yaml", "origins.yaml", "pilot.yaml", "sources.yaml"):
+        (config_dir / name).write_text("synthetic", encoding="utf-8")
+    epci = tmp_path / "epci.zip"
+    epci.write_text("synthetic", encoding="utf-8")
+    contours_path = tmp_path / "contours.geojson"
+    connection = duckdb.connect()
+    connection.execute("LOAD spatial")
+    contour_wgs84 = json.loads(connection.execute("""
+        SELECT ST_AsGeoJSON(ST_Transform(ST_GeomFromText(?),
+                                         'EPSG:3035', 'EPSG:4326', true))
+    """, [
+        "POLYGON ((900 1900,1200 1900,1200 2200,900 2200,900 1900))"
+    ]).fetchone()[0])
+    contours_path.write_text(json.dumps({
+        "type": "FeatureCollection",
+        "features": [{
+            "type": "Feature",
+            "properties": {"code": "33001", "departement": "33"},
+            "geometry": contour_wgs84,
+        }],
+    }), encoding="utf-8")
+    osm_path = directory / "osm_jobs_2022.parquet"
+    connection.execute("""
+        COPY (
+            SELECT 'way' AS osm_kind, osm_id, tags,
+                   is_agricultural_land, is_farm_building,
+                   ST_GeometryType(ST_GeomFromText(wkt)) AS geometry_type,
+                   ST_AsWKB(ST_GeomFromText(wkt)) AS geometry_wkb
+            FROM (VALUES
+              (1, map {'landuse': 'greenhouse_horticulture'},
+               'POLYGON ((950 1950,1010 1950,1010 2050,950 2050,950 1950))',
+               true, false),
+              (2, map {'landuse': 'plant_nursery'},
+               'POLYGON ((990 1950,1050 1950,1050 2050,990 2050,990 1950))',
+               true, false),
+              (3, map {'landuse': 'vineyard'},
+               'POLYGON ((1020 1950,1070 1950,1070 2050,1020 2050,1020 1950))',
+               true, false),
+              (4, map {'landuse': 'farmland'},
+               'POLYGON ((1000 1950,1100 1950,1100 2050,1000 2050,1000 1950))',
+               true, false),
+              (5, map {'landuse': 'farmyard'},
+               'POLYGON ((900 1900,950 1900,950 1950,900 1950,900 1900))',
+               true, false),
+              (6, map {'building': 'barn'},
+               'POLYGON ((940 1940,960 1940,960 1960,940 1960,940 1940))',
+               false, true)
+            ) features(osm_id, tags, wkt, is_agricultural_land, is_farm_building)
+        ) TO ? (FORMAT PARQUET)
+    """, [str(osm_path)])
+    connection.close()
+
+    monkeypatch.setattr(agriculture, "load_jobs_config", lambda _: config)
+    monkeypatch.setattr(
+        agriculture,
+        "load_origins_config",
+        lambda _: SimpleNamespace(
+            downscale=SimpleNamespace(cell_resolution_m=200)
+        ),
+    )
+    monkeypatch.setattr(
+        agriculture,
+        "load_pilot_config",
+        lambda _: SimpleNamespace(department="33"),
+    )
+    monkeypatch.setattr(agriculture, "load_manifest", lambda _: [])
+    monkeypatch.setattr(
+        agriculture,
+        "_source_path",
+        lambda _sources, source: (
+            epci if source == config.geography.epci_source else contours_path
+        ),
+    )
+    monkeypatch.setattr(
+        agriculture,
+        "_read_epci_members",
+        lambda *_args: {"33001": "E"},
+    )
+
+    output = agriculture.build_farm_land(2021, tmp_path)
+    result = duckdb.connect().execute("""
+        SELECT count(*), count(DISTINCT commune),
+               sum(horticulture_m2), sum(vineyard_m2), sum(farmland_m2),
+               sum(farmyard_m2), sum(farm_building_m2)
+        FROM read_parquet(?)
+    """, [str(output)]).fetchone()
+    assert result[0:2] == (4, 1)
+    np.testing.assert_allclose(result[2:], [10000, 2000, 3000, 2500, 400])
+    report = directory / config.agriculture.report_pattern.format(year=2021)
+    report_text = report.read_text(encoding="utf-8")
+    assert "greenhouse_horticulture" in report_text
+    assert "plant_nursery" in report_text
+    assert "Before merging" in report_text
+    assert "farm_building" in report_text
+    type_rows = {
+        row.split("|")[2].strip(): [
+            float(value.strip().replace(",", ""))
+            for value in row.split("|")[3:5]
+        ]
+        for row in report_text.splitlines()
+        if row.startswith("| 33 |")
+        and row.split("|")[2].strip() in {
+            "horticulture", "vineyard", "farmland",
+        }
+    }
+    assert type_rows["horticulture"] == pytest.approx([12000, 10000], abs=0.1)
+    assert type_rows["vineyard"] == pytest.approx([5000, 2000], abs=0.1)
+    assert type_rows["farmland"] == pytest.approx([10000, 3000], abs=0.1)
+    assert "| 33 | `landuse=greenhouse_horticulture` |" in report_text
+    assert "| 33 | `landuse=plant_nursery` |" in report_text
