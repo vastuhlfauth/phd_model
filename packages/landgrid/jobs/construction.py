@@ -2,11 +2,78 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import duckdb
 import numpy as np
 from numpy.typing import NDArray
 
 from landgrid.jobs.agriculture import fit_farm_weights
+
+
+def stage_construction_sites(
+    connection: duckdb.DuckDBPyConnection,
+    osm_path: Path,
+    resolution_m: int,
+    tags: list[tuple[str, str]],
+) -> None:
+    """Union OSM site areas in m² per 200 m cell and 2026 commune (7.2)."""
+    if resolution_m <= 0 or not tags or len(tags) != len(set(tags)):
+        raise ValueError("invalid construction site resolution or tags")
+    connection.read_parquet(str(osm_path)).create_view("construction_osm_source")
+    columns = {
+        row[0] for row in connection.sql(
+            "DESCRIBE SELECT * FROM construction_osm_source"
+        ).fetchall()
+    }
+    missing = {"tags", "geometry_type", "geometry_wkb"} - columns
+    if missing:
+        raise ValueError(f"OSM jobs extract lacks columns: {sorted(missing)}")
+    connection.execute("""
+        CREATE TEMP TABLE construction_site_tags(tag_key VARCHAR, tag_value VARCHAR)
+    """)
+    connection.executemany("INSERT INTO construction_site_tags VALUES (?, ?)", tags)
+    connection.execute("""
+        CREATE TEMP TABLE construction_site_clips AS
+        SELECT c.commune, ST_Intersection(
+            ST_MakeValid(ST_GeomFromWKB(f.geometry_wkb)), c.geom
+        ) AS geom
+        FROM construction_osm_source f JOIN site_contours c
+            ON ST_Intersects(ST_MakeValid(ST_GeomFromWKB(f.geometry_wkb)), c.geom)
+        WHERE c.epci IS NOT NULL AND f.geometry_wkb IS NOT NULL
+          AND f.geometry_type IN ('POLYGON', 'MULTIPOLYGON')
+          AND EXISTS (
+              SELECT 1 FROM construction_site_tags t
+              WHERE f.tags[t.tag_key] = t.tag_value
+          )
+    """)
+    connection.execute("""
+        CREATE TEMP TABLE construction_sites AS
+        WITH indexed AS (
+            SELECT c.*, east.ix AS easting_index, north.iy AS northing_index
+            FROM construction_site_clips c
+            CROSS JOIN UNNEST(generate_series(
+                floor(ST_XMin(c.geom) / ?)::BIGINT,
+                floor(ST_XMax(c.geom) / ?)::BIGINT
+            )) AS east(ix)
+            CROSS JOIN UNNEST(generate_series(
+                floor(ST_YMin(c.geom) / ?)::BIGINT,
+                floor(ST_YMax(c.geom) / ?)::BIGINT
+            )) AS north(iy)
+        ), clipped AS (
+            SELECT (northing_index * 100000 + easting_index)::BIGINT AS cell_id,
+                   commune, ST_Intersection(
+                       geom, ST_MakeEnvelope(
+                           easting_index * ?, northing_index * ?,
+                           (easting_index + 1) * ?, (northing_index + 1) * ?
+                       )
+                   ) AS geom
+            FROM indexed
+        )
+        SELECT cell_id, commune, ST_Area(ST_Union_Agg(geom))::DOUBLE AS area_m2
+        FROM clipped WHERE NOT ST_IsEmpty(geom) AND ST_Area(geom) > 0
+        GROUP BY cell_id, commune
+    """, [resolution_m] * 8)
 
 
 def construction_features(

@@ -1,3 +1,5 @@
+from pathlib import Path
+
 import duckdb
 import numpy as np
 import pytest
@@ -5,7 +7,44 @@ from landgrid.jobs.construction import (
     construction_features,
     fit_construction,
     materialize_fitted_key,
+    stage_construction_sites,
 )
+
+
+def test_construction_sites_union_overlaps_and_clip_to_member_cells(
+    tmp_path: Path,
+) -> None:
+    con = duckdb.connect()
+    con.execute("LOAD spatial")
+    con.execute("""
+        CREATE TABLE site_contours AS
+        SELECT commune, epci, ST_GeomFromText(wkt) AS geom FROM (VALUES
+            ('A', 'E1', 'POLYGON ((0 0,200 0,200 200,0 200,0 0))'),
+            ('B', 'E2', 'POLYGON ((200 0,400 0,400 200,200 200,200 0))'),
+            ('C', NULL, 'POLYGON ((400 0,600 0,600 200,400 200,400 0))')
+        ) v(commune, epci, wkt);
+        CREATE TABLE source AS
+        SELECT tags, geometry_type, ST_AsWKB(ST_GeomFromText(wkt)) AS geometry_wkb
+        FROM (VALUES
+            (map {'building': 'construction'}, 'POLYGON',
+             'POLYGON ((100 0,300 0,300 100,100 100,100 0))'),
+            (map {'landuse': 'construction'}, 'POLYGON',
+             'POLYGON ((150 0,450 0,450 100,150 100,150 0))'),
+            (map {'highway': 'construction'}, 'POLYGON',
+             'POLYGON ((0 0,100 0,100 100,0 100,0 0))'),
+            (map {'landuse': 'construction'}, 'LINESTRING',
+             'LINESTRING (0 0,400 0)')
+        ) v(tags, geometry_type, wkt)
+    """)
+    osm = tmp_path / "osm.parquet"
+    con.table("source").write_parquet(str(osm))
+
+    stage_construction_sites(con, osm, 200, [("building", "construction"),
+                                              ("landuse", "construction")])
+
+    assert con.sql("""
+        SELECT cell_id, commune, area_m2 FROM construction_sites ORDER BY commune
+    """).fetchall() == [(0, "A", 10000.0), (1, "B", 20000.0)]
 
 
 def test_population_threshold_uses_whole_cell_before_commune_split() -> None:

@@ -1,5 +1,14 @@
 # Landgrid origins
 
+## 2026-12-02 - Step 4 construction polygon groundwork (incomplete)
+
+- Added a synthetic-tested helper to clip and union selected OSM construction
+  polygons by 2026 commune and cell; overlapping footprints count once.
+- It excludes nonmember communes and nonpolygonal geometries. The helper is
+  not connected to a production build or allocation.
+- The FZ fallback has been clarified; production scoring, reporting, choice
+  and allocation are still incomplete. Do not run construction comparisons.
+
 ## 2026-12-02 - Step 4 construction groundwork (incomplete)
 
 - Added synthetic-tested construction features: the population threshold is

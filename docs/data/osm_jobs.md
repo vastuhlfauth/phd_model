@@ -221,8 +221,9 @@ geometric, not a resolved one-site employment key.
 ## Agriculture and construction
 
 The requested construction comparison is not yet runnable. Synthetic
-threshold and fitted-key helpers exist, but polygonal OSM keys, fallback,
-choice and market allocation integration remain incomplete.
+threshold, fitted-key and polygon clipping/union helpers exist, but the
+production OSM build, fallback, choice and market allocation integration
+remain incomplete.
 
 ### Agricultural-key comparison and allocation
 
