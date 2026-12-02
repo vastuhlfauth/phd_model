@@ -416,6 +416,7 @@ def _stage_farm_features(
                ST_Intersection(f.geom, c.geom) AS geom
         FROM farm_osm_features f
         JOIN site_contours c ON ST_Intersects(f.geom, c.geom)
+        WHERE c.epci IS NOT NULL
     """)
     connection.execute("""
         CREATE TEMP TABLE farm_cell_pieces AS
@@ -781,7 +782,7 @@ def _check_farm_scores(
     choice_name = str((directory / config.market.choice_file).relative_to(root))
     inputs = {k: v for k, v in signature["inputs"].items() if k != choice_name}
     if (
-        signature.get("version") != 1
+        signature.get("version") != 2
         or signature.get("config")
         != _stage_config_signature(root, config, "market", year)
         or inputs != _file_signatures([root / path for path in inputs], root)
@@ -1039,7 +1040,7 @@ def build_farm_allocation(
             raise ValueError("invalid agriculture choice method")
         inputs.append(choice_path)
     signature = {
-        "version": 1, "inputs": _file_signatures(inputs, root),
+        "version": 2, "inputs": _file_signatures(inputs, root),
         "config": _stage_config_signature(root, config, "market", year),
     }
     with logged_job(
@@ -1097,16 +1098,26 @@ def build_farm_allocation(
                 SELECT p.cell_id, p.commune, m.epci, p.individuals
                 FROM population_all p JOIN members m USING (commune)
             """)
+            excluded_land_rows = 0
             for name, path in (
                 ("premises", premises), ("premises_all", all_premises),
                 ("farm_land", land),
             ):
                 connection.read_parquet(str(path)).create_view(f"{name}_input")
-                if connection.sql(
+                outside = connection.sql(
                     f"SELECT count(*) FROM {name}_input p "
                     "ANTI JOIN members m USING (commune)"
-                ).fetchone()[0]:
+                ).fetchone()[0]
+                if outside and name != "farm_land":
                     raise ValueError(f"{name} contains communes outside the controls")
+                if name == "farm_land":
+                    excluded_land_rows = outside
+                    job.counts["farm_land_rows_outside_selected_epci"] = outside
+                    if outside:
+                        job.warnings.append(
+                            "Farm-land source includes out-of-scope communes; "
+                            "only selected EPCI members are used."
+                        )
                 connection.execute(
                     f"CREATE TEMP TABLE {name} AS SELECT p.*, m.epci "
                     f"FROM {name}_input p JOIN members m USING (commune)"
@@ -1115,6 +1126,15 @@ def build_farm_allocation(
             full, fits = allocate_farm_keys(connection, tolerance, cross_validate=True)
             report_text = _allocation_report(
                 connection, config, settings, year, full, fits
+            )
+            threshold = config.report.small_count_threshold
+            excluded_text = (
+                f"<{threshold}" if excluded_land_rows < threshold
+                else str(excluded_land_rows)
+            )
+            report_text += (
+                f"\nFarm-land rows outside selected EPCI: {excluded_text}. "
+                "Excluded before fitting and allocation.\n"
             )
             scores = (
                 _market_scores(connection, FARM_METHODS) if not use_choice else None

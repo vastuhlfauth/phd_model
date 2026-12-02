@@ -222,6 +222,13 @@ geometric, not a resolved one-site employment key.
 
 ### Agricultural-key comparison and allocation
 
+Early farm-land products also contain unrelated communes in the departments
+of selected EPCI members. Allocation explicitly restricts these products to
+the commune-control membership before fitting, and reports excluded rows
+with suppressed counts and a warning. Cross-department members are retained.
+New land builds clip only selected members; existing signed land products do
+not need rebuilding. After the scope correction, rerun the five commands below.
+
 The five disjoint farm-land types in `jobs_farm_land_{year}.parquet` are
 compared with equal area weights and with non-negative jobs-per-hectare
 weights fitted to commune AZ jobs. Each EPCI's comparison fit excludes that

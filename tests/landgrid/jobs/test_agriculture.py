@@ -213,6 +213,7 @@ def test_two_year_farm_workflow_and_full_fit(
         "vineyard_m2": 0.0, "farmland_m2": 0.0, "meadow_m2": 0.0,
         "farmyard_m2": 0.0, "farm_building_m2": 0.0,
     } for i, (commune, _) in enumerate(members, 1)]
+    land.append({**land[0], "cell_id": 99, "commune": "outside"})
     for year, vintage in ((2021, 2022), (2023, 2024)):
         parquet(f"origins_{year}_200m.parquet", [
             {"cell_id": i, "ind": 100.0} for i in range(1, 7)
@@ -288,6 +289,9 @@ def test_two_year_farm_workflow_and_full_fit(
     )
     assert scores["AZ"]["fitted_land"] == pytest.approx(170 / 300)
     assert scores["AZ"]["equal_land"] == pytest.approx(120 / 300)
+    assert "Farm-land rows outside selected EPCI: <50" in (
+        directory / "jobs_2021_agriculture_validation.md"
+    ).read_text(encoding="utf-8")
     agriculture.build_farm_choice(tmp_path)
     choice = json.loads(choice_path.read_text(encoding="utf-8"))
     assert choice["chosen_methods"]["AZ"] == "equal_land"
@@ -303,6 +307,7 @@ def test_two_year_farm_workflow_and_full_fit(
     ).fetchall()
     assert dict(values)[1] == pytest.approx(170 / 300 * 100)
     assert dict(values)[2] == pytest.approx(130 / 300 * 100)
+    assert 99 not in dict(values)
     assert (directory / "jobs_2021_agriculture_scores.json").read_bytes() == before
     assert "Final all-EPCI fit validation" in (
         directory / "jobs_2021_agriculture_validation.md"
@@ -354,6 +359,10 @@ def test_build_farm_land_from_osm_features_to_cell_table(
         "features": [{
             "type": "Feature",
             "properties": {"code": "33001", "departement": "33"},
+            "geometry": contour_wgs84,
+        }, {
+            "type": "Feature",
+            "properties": {"code": "33002", "departement": "33"},
             "geometry": contour_wgs84,
         }],
     }), encoding="utf-8")

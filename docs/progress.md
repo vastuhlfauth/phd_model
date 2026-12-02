@@ -17,6 +17,7 @@ This file holds the current state only. Search the history for your step; don't 
   - Mode-cell report: CLI and synthetic integration (2026-11-20)
   - Mode-cell report: reference energy calculations (2026-11-20)
 - `docs/progress/log_landgrid.md`: steps 3 and 4. Latest entries:
+  - Step 4 agricultural commune scope repair (2026-12-02)
   - Step 4 agricultural key choice and allocation (2026-12-02)
   - Step 4 agricultural land build (2026-12-02)
   - Step 4 agricultural groundwork, incomplete (2026-12-02)
@@ -106,6 +107,9 @@ Status values: not started, in progress, review, merged.
 
 ## Assumptions to check
 
+- 2026-12-02, step 4: AZ comparison now filters older farm-land products to
+  selected EPCI membership and reports excluded rows. Future builds clip
+  only members; no land rebuild is required. Rerun the five AZ commands.
 - 2026-12-02, step 4: the three horticulture source tags form one type and
   share one fitted weight. Report their separate pre-merge areas. The
   annual farm-land build now writes restricted cell-commune areas and

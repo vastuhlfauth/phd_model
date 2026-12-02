@@ -1,5 +1,18 @@
 # Landgrid origins
 
+## 2026-12-02 - Step 4 agricultural commune scope repair
+
+- Reproduced the AZ comparison failure: the farm builder used all departmental
+  contours, including nonmember communes in the neighbouring department.
+- Future builds clip only selected EPCI members. Existing signed farm-land
+  products remain usable: allocation explicitly filters to control membership
+  and reports excluded row counts and a warning.
+- Full selected EPCI scope is unchanged, including cross-department members.
+  Premises with out-of-scope communes still fail.
+- Synthetic builder and two-year workflow regressions pass: 12 tests passed;
+  Ruff clean. No real comparison or allocation was run.
+- Rerun the five documented AZ commands; no farm-land rebuild is required.
+
 ## 2026-12-02 - Step 4 agricultural key choice and allocation
 
 - Compare six AZ keys with own, all-premises and individuals fallback;

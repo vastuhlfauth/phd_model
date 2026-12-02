@@ -1,5 +1,10 @@
 ## Decisions taken while coding
 
+- 2026-12-02, step 4: shared public-site contours intentionally include full
+  departments for medians; agricultural clipping must select EPCI members.
+  Existing signed farm products may contain extra departmental communes:
+  explicitly exclude and report them before AZ fitting/allocation, without
+  rebuilding land or changing the selected cross-department EPCI scope.
 - 2026-12-02, step 4: implement the approved section 7.2 AZ exception using
   annual leave-one-EPCI-out scores and annual full-EPCI final fits. Farmyard
   and building source areas are separately unioned, then summed. Forest/coast
