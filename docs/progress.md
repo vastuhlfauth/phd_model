@@ -17,6 +17,7 @@ This file holds the current state only. Search the history for your step; don't 
   - Mode-cell report: CLI and synthetic integration (2026-11-20)
   - Mode-cell report: reference energy calculations (2026-11-20)
 - `docs/progress/log_landgrid.md`: steps 3 and 4. Latest entries:
+  - Step 4 public building levels (2026-12-02)
   - Step 4 public-site cells and market signatures (2026-12-02)
   - Step 4 public-site groundwork, incomplete (2026-12-02)
   - Step 4 market choice score snapshot (2026-12-02)
@@ -72,7 +73,7 @@ decisions in `decisions.md`, and the step row, assumptions and open points below
 | 2d | France OSM sizes, resilient acquisition batches and reruns | merged | `fix/osm-size` | France uses HEAD sizes without MD5 sidecars; OSM discovery refreshes all 28 extracts. Failed acquisitions no longer abort the batch; summary counts/reasons and exit 1 on failures. Recorded matching files skip network requests and preserve verification/date. Tests first; Ruff clean; 81 tests pass. |
 | 2e | Acquisition robustness, own GTFS archives, offline feed checks, Filosofi 2019 | merged | `fix/acquire-robustness` | Per-file atomic manifest persistence; Windows replacement retries and short-lived readers; strict latest-own-archive fallback; offline GTFS inventory command; covered-resource exclusions; both Filosofi 2019 archives acquired. Tests first; Ruff clean; 108 tests pass. Offline check: 551 downloaded, 536 passing feeds, 47 expired, 15 invalid/unusable, 18 flex indicators; no files deleted. |
 | 3 | `landgrid/origins` | merged | `step/landgrid-origins` | Proportional wins within tolerance of the best regression; otherwise the lower-error regression wins. Configured section 6.6 1 km aliases, FF stocks and derived ratios are implemented; run the 2021/2023 commands. Eurostat mapping is an approved exception pending a spec update. |
-| 4 | `landgrid/jobs` | in progress | `step/landgrid-jobs` | Public-site cell build and report implemented; run both years. Rebuild legacy market checkpoints once. Public-key comparisons, choice and allocation, agriculture and construction remain. |
+| 4 | `landgrid/jobs` | in progress | `step/landgrid-jobs` | Market rebuild and allocations completed. Rerun both public-site years with the updated levels rule; public-key comparisons, choice and allocation, agriculture and construction remain. |
 | 5 | `landgrid/services`, `nature`, `social`, `destinations` | not started | | |
 | 6 | `mobgrid/osm` | merged | `step/mobgrid-osm` | OSRM queries complete; fit stalled, calibration disabled by default; report rerun pending |
 | 7 | `mobgrid/energy` | review | `step/mobgrid-energy` | Notes moved to `docs/progress/log_networks.md` (Step 7: notes from the steps table) |
@@ -100,14 +101,17 @@ Status values: not started, in progress, review, merged.
 
 ## Assumptions to check
 
+- 2026-12-02, step 4: public levels lists/ranges use their mean, `R+n` uses
+  n + 1, and invalid or out-of-range values use one footprint. Both annual
+  public builds and their reports need rerunning; FF checkpoints rebuild once
+  because the public levels bounds changed `jobs.yaml`.
 - 2026-12-02, step 4: public-site builds use a type/group/all departmental
   footprint median hierarchy. A needed incomplete-department OSM clip fails;
   the check assumes the extract matches current pilot settings. Inspect both
   user-run summaries and reports before public-key comparisons and choice.
-- 2026-12-02, step 4: the user built both market comparisons and a two-year
-  choice. The 2021 allocation completed, but score rounding blocked 2023;
-  rebuild the choice and rerun both allocations. J5 will revisit FZ, and
-  section 7.2 exceptions remain pending a spec update.
+- 2026-12-02, step 4: both market comparisons, the two-year choice and both
+  allocations completed in the user's run. J5 will revisit FZ, and section
+  7.2 exceptions remain pending a spec update.
 - 2026-12-02, step 4: market population splits use FF main-residence shares
   and 2026 cell-centre fallback where needed; real fallback counts, EPCI
   conservation and D reports await review.

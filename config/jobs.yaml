@@ -103,6 +103,8 @@ public_sites:
   checkpoint_pattern: jobs_public_sites_{year}_checkpoint.json
   ff_checkpoint_pattern: jobs_public_sites_{year}_ff_checkpoint.parquet
   ff_checkpoint_meta_pattern: jobs_public_sites_{year}_ff_checkpoint.json
+  levels_min: 1
+  levels_max: 60
   military_sites:
     - {name: "Base aérienne 106", commune: "33281"}
     - {name: "Camp de Souge", commune: "33273"}

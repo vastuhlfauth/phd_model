@@ -1,5 +1,17 @@
 # Landgrid origins
 
+## 2026-12-02 - Step 4 public building levels
+
+- The user completed both market builds and allocations and the 2021 public
+  build; 2023 failed on a matched public building with levels `1,2`.
+- Parse numeric, list/range and `R+n` levels; use one footprint for missing,
+  malformed or out-of-range values. Report distinct buildings by case and
+  untagged raw-value frequency, suppressing counts below the configured limit.
+- Both public years need rerunning; the changed jobs configuration also
+  invalidates their existing FF checkpoints. Market checkpoints are unaffected.
+- Synthetic parsing, shared-building report and stale public checkpoint tests
+  pass; real-data reruns and report review remain with the user.
+
 ## 2026-12-02 - Step 4 public-site cells and market signatures
 
 - Market premises, comparisons and choice now fingerprint consumed config

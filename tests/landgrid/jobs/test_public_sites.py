@@ -112,7 +112,7 @@ def test_shared_building_is_counted_once_and_use_overrides_building() -> None:
         ) v(id, tags, wkt)
     """)
     classify_public_features(con, load_jobs_config().public_sites)
-    match_public_buildings(con)
+    match_public_buildings(con, load_jobs_config().public_sites)
     assert con.sql("""
         SELECT site_id, job_group, area_m2, floor_area_m2
         FROM public_building_shares ORDER BY site_id
@@ -140,20 +140,67 @@ def test_covered_ff_premises_are_excluded_from_combined_key() -> None:
     """).fetchall() == [(2, 30.0)]
 
 
-def test_zero_levels_produces_zero_floor_surface() -> None:
+def test_levels_parsing_and_untagged_fallback() -> None:
     con = duckdb.connect()
     con.execute("LOAD spatial")
     con.execute("""
         CREATE TABLE osm_features AS
-        SELECT 'way' AS osm_kind, 1 AS osm_id,
-               map {'building': 'school', 'building:levels': '0'} AS tags,
-               ST_GeomFromText('POLYGON ((0 0,10 0,10 10,0 10,0 0))') AS geom
+        SELECT 'way' AS osm_kind, id AS osm_id,
+               map {'building': 'school', 'building:levels': levels} AS tags,
+               ST_MakeEnvelope(id * 20, 0, id * 20 + 10, 10) AS geom
+        FROM (VALUES
+            (1, '1,2'), (2, '2-3'), (3, 'R+2'), (4, 'abc'), (5, '0'),
+            (6, '2.5'), (7, '1;2;3'), (8, 'R'), (9, '61'),
+            (10, '0,2'), (11, 'R+60'), (12, '1-100'), (13, NULL),
+            (14, '  '), (15, '60'), (16, 'NaN'),
+            (17, '1.5,2.5'), (18, 'r + .5'), (19, '1., 2.'),
+            (20, '1,,2'), (21, 'abc')
+        ) v(id, levels)
     """)
-    classify_public_features(con, load_jobs_config().public_sites)
-    match_public_buildings(con)
-    assert con.sql(
-        "SELECT area_m2, floor_area_m2 FROM public_building_shares"
-    ).fetchone() == (100, 0)
+    con.execute("""
+        CREATE TABLE site_contours AS
+        SELECT '33001' AS commune, 'E' AS epci,
+               ST_MakeEnvelope(0, -10, 500, 20) AS geom
+    """)
+    con.execute("""
+        CREATE TABLE premises_scoped (
+            premise_id INTEGER, commune VARCHAR, epci VARCHAR, x DOUBLE, y DOUBLE,
+            job_group VARCHAR, footprint_weight DOUBLE
+        )
+    """)
+    config = load_jobs_config()
+    stage_public_cells(con, config.public_sites, 200)
+    assert con.sql("""
+        SELECT building_id, floor_area_m2, levels_case
+        FROM public_building_shares ORDER BY building_id
+    """).fetchall() == [
+        (1, 150, "list_range"), (2, 250, "list_range"), (3, 300, "r_plus"),
+        (4, 100, "untagged"), (5, 100, "untagged"), (6, 250, "direct"),
+        (7, 200, "list_range"), (8, 100, "r_plus"), (9, 100, "untagged"),
+        (10, 100, "untagged"), (11, 100, "untagged"),
+        (12, 100, "untagged"), (13, 100, "untagged"),
+        (14, 100, "untagged"), (15, 6000, "direct"), (16, 100, "untagged"),
+        (17, 200, "list_range"), (18, 150, "r_plus"),
+        (19, 150, "list_range"), (20, 100, "untagged"), (21, 100, "untagged"),
+    ]
+    assert con.sql("""
+        SELECT sum(osm_surface), sum(sites) FROM public_cells
+    """).fetchone() == (8850, 21)
+    assert con.sql("""
+        SELECT count(*) FILTER (WHERE has_levels) FROM public_site_values
+    """).fetchone() == (10,)
+    config.report.small_count_threshold = 1
+    report = _public_report(con, config, {})
+    assert "| Direct | 2 |" in report
+    assert "| List or range | 5 |" in report
+    assert "| R+n | 3 |" in report
+    assert "| Untagged | 11 |" in report
+    assert '| "abc" | 2 |' in report
+    assert '| "0" | 1 |' in report
+    assert "| (missing) | 1 |" in report
+    assert report.index('| "abc" | 2 |') < report.index('| "0" | 1 |')
+    config.report.small_count_threshold = 50
+    assert '| "abc" | <50 |' in _public_report(con, config, {})
 
 
 def test_default_median_requires_full_department_in_extract() -> None:
@@ -229,6 +276,10 @@ def test_public_cells_end_to_end() -> None:
     config.report.small_count_threshold = 1
     report = _public_report(con, config, {"33281": "243300316"})
     assert "| OZ | 2 | 150.00 | 50.0% | <1 | 1 | <1 | 1 | 1 | 1 | <1 |" in report
+    assert "| Direct | 1 |" in report
+    assert "| List or range | <1 |" in report
+    assert "| R+n | <1 |" in report
+    assert "| Untagged | <1 |" in report
 
 
 def test_public_build_from_files_and_resume(
@@ -321,7 +372,10 @@ def test_public_build_from_files_and_resume(
     timestamp = output.stat().st_mtime_ns
     assert public_sites.build_public_sites(2021, tmp_path) == output
     assert output.stat().st_mtime_ns == timestamp
-    output.unlink()
+    checkpoint = directory / config.public_sites.checkpoint_pattern.format(year=2021)
+    saved = json.loads(checkpoint.read_text(encoding="utf-8"))
+    saved["signature"]["version"] = 1
+    checkpoint.write_text(json.dumps(saved), encoding="utf-8")
 
     def unexpected_rebuild(*args: object, **kwargs: object) -> None:
         pytest.fail("the completed FF checkpoint should be reused")
@@ -329,3 +383,5 @@ def test_public_build_from_files_and_resume(
     monkeypatch.setattr(public_sites, "stage_premises", unexpected_rebuild)
     assert public_sites.build_public_sites(2021, tmp_path) == output
     assert output.is_file()
+    rebuilt = json.loads(checkpoint.read_text(encoding="utf-8"))
+    assert rebuilt["signature"]["version"] == 2

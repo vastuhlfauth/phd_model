@@ -41,8 +41,16 @@ type and group to the group, then all public sites in its department. A
 department with no usable median is an error. When defaults are needed, the
 builder rejects a department not fully covered by the configured extraction
 area rather than treating a partial department as complete. This check assumes
-the input extract was built with the current pilot area and halo. Numeric
-nonnegative levels multiply footprints; invalid or negative levels are errors.
+the input extract was built with the current pilot area and halo.
+
+Numeric `building:levels` values, including decimals, multiply footprints.
+Comma/semicolon lists and hyphenated ranges use the mean of their values;
+`R+n` uses n + 1 and `R` uses 1. Each list or range component and each final
+value must be within the configured 1–60 range. Missing, malformed and
+out-of-range values are treated as untagged and use one footprint. The report
+counts distinct buildings by parsing case and lists untagged raw values by
+frequency. Its site-level levels share counts only usable values. The earlier
+inventory below reports raw nonempty tags, not parsed levels.
 
 The report suppresses small counts and associated surfaces or shares. It
 includes known omitted military sites, not a complete military inventory:

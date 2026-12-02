@@ -165,6 +165,8 @@ class PublicSitesConfig(BaseModel):
     checkpoint_pattern: str
     ff_checkpoint_pattern: str
     ff_checkpoint_meta_pattern: str
+    levels_min: float = Field(gt=0, allow_inf_nan=False)
+    levels_max: float = Field(gt=0, allow_inf_nan=False)
     military_sites: list[MilitarySite]
     amenity: dict[str, list[str]]
     office: dict[str, list[str]]
@@ -174,6 +176,8 @@ class PublicSitesConfig(BaseModel):
 
     @model_validator(mode="after")
     def validate_tags(self) -> PublicSitesConfig:
+        if self.levels_max < self.levels_min:
+            raise ValueError("maximum public building levels must not be below minimum")
         for pattern in (
             self.output_pattern, self.report_pattern, self.checkpoint_pattern,
             self.ff_checkpoint_pattern, self.ff_checkpoint_meta_pattern,

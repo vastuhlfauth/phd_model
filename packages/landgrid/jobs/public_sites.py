@@ -75,7 +75,9 @@ def classify_public_features(
     ])
 
 
-def match_public_buildings(connection: duckdb.DuckDBPyConnection) -> None:
+def match_public_buildings(
+    connection: duckdb.DuckDBPyConnection, config: PublicSitesConfig
+) -> None:
     """Share building footprints and floor area in m² among OSM use sites."""
     connection.execute("""
         CREATE TEMP TABLE public_use_sites AS
@@ -134,27 +136,59 @@ def match_public_buildings(connection: duckdb.DuckDBPyConnection) -> None:
             WHERE u.site_kind = s.site_kind AND u.site_id = s.site_id
         )
     """)
-    invalid_levels = connection.sql("""
-        SELECT count(*) FROM public_candidate_buildings b
-        WHERE b.levels IS NOT NULL AND trim(b.levels) <> ''
-          AND EXISTS (
-              SELECT 1 FROM public_matches m
-              WHERE m.building_kind = b.building_kind
-                AND m.building_id = b.building_id
-          )
-          AND (try_cast(b.levels AS DOUBLE) IS NULL
-               OR NOT isfinite(try_cast(b.levels AS DOUBLE))
-               OR try_cast(b.levels AS DOUBLE) < 0)
-    """).fetchone()[0]
-    if invalid_levels:
-        raise ValueError("invalid building:levels on public building")
+    connection.execute(r"""
+        CREATE TEMP TABLE public_parsed_buildings AS
+        WITH matched AS (
+            SELECT b.*, trim(b.levels) AS raw
+            FROM public_candidate_buildings b
+            WHERE EXISTS (
+                SELECT 1 FROM public_matches m
+                WHERE m.building_kind = b.building_kind
+                  AND m.building_id = b.building_id
+            )
+        ), tokens AS (
+            SELECT *,
+                try_cast(raw AS DOUBLE) AS direct,
+                CASE WHEN regexp_full_match(
+                    raw,
+                    '([0-9]+(\.[0-9]*)?|\.[0-9]+)'
+                    '(\s*[,;]\s*([0-9]+(\.[0-9]*)?|\.[0-9]+))+'
+                    '|' || '([0-9]+(\.[0-9]*)?|\.[0-9]+)\s*-\s*'
+                    '([0-9]+(\.[0-9]*)?|\.[0-9]+)'
+                ) THEN list_transform(
+                    regexp_extract_all(raw, '([0-9]+(\.[0-9]*)?|\.[0-9]+)'),
+                    x -> try_cast(x AS DOUBLE)
+                ) END AS numbers,
+                CASE WHEN upper(raw) = 'R' THEN 1.0
+                     WHEN regexp_full_match(
+                         upper(raw), 'R\s*\+\s*([0-9]+(\.[0-9]*)?|\.[0-9]+)'
+                     ) THEN 1.0 + try_cast(
+                         regexp_extract(raw, '([0-9]+(\.[0-9]*)?|\.[0-9]+)')
+                         AS DOUBLE
+                     ) END AS r_levels
+            FROM matched
+        ), classified AS (
+            SELECT *,
+                CASE WHEN isfinite(direct) AND direct BETWEEN ? AND ?
+                         THEN 'direct'
+                     WHEN list_min(numbers) >= ? AND list_max(numbers) <= ?
+                         THEN 'list_range'
+                     WHEN isfinite(r_levels) AND r_levels BETWEEN ? AND ?
+                         THEN 'r_plus'
+                     ELSE 'untagged' END AS levels_case
+            FROM tokens
+        )
+        SELECT *, CASE levels_case WHEN 'direct' THEN direct
+                   WHEN 'list_range' THEN list_avg(numbers)
+                   WHEN 'r_plus' THEN r_levels ELSE 1.0 END AS level_multiplier
+        FROM classified
+    """, [config.levels_min, config.levels_max] * 3)
     connection.execute("""
         CREATE TEMP TABLE public_building_shares AS
-        SELECT m.*, b.geom, b.levels,
+        SELECT m.*, b.geom, b.levels, b.levels_case,
                b.area_m2 / count(*) OVER building AS area_m2,
-               b.area_m2 * coalesce(try_cast(nullif(trim(b.levels), '') AS DOUBLE), 1)
-                   / count(*) OVER building AS floor_area_m2
-        FROM public_matches m JOIN public_candidate_buildings b
+               b.area_m2 * b.level_multiplier / count(*) OVER building AS floor_area_m2
+        FROM public_matches m JOIN public_parsed_buildings b
           USING (building_kind, building_id)
         WINDOW building AS (PARTITION BY building_kind, building_id)
     """)
@@ -196,7 +230,7 @@ def stage_public_cells(
 ) -> None:
     """Build public OSM and FF cell-commune weights in m² (section 7.2)."""
     classify_public_features(connection, config)
-    match_public_buildings(connection)
+    match_public_buildings(connection, config)
     exclude_covered_premises(connection)
     connection.execute("""
         CREATE TEMP TABLE public_site_locations AS
@@ -227,7 +261,7 @@ def stage_public_cells(
         WITH matched AS (
             SELECT site_kind, site_id, sum(area_m2) AS area_m2,
                    sum(floor_area_m2) AS floor_area_m2,
-                   bool_or(levels IS NOT NULL AND trim(levels) <> '') AS has_levels
+                   bool_or(levels_case <> 'untagged') AS has_levels
             FROM public_building_shares GROUP BY site_kind, site_id
         ), sites AS (
             SELECT l.*, m.area_m2, m.floor_area_m2, coalesce(m.has_levels, false)
@@ -313,7 +347,7 @@ def _public_report(
         "# Public jobs site keys",
         "",
         "Surfaces are m². Levels share is the fraction of sites with at least",
-        "one matched building tagged with levels; shares with a small numerator",
+        "one matched building with usable levels; shares with a small numerator",
         "or complement and surfaces for small site counts are suppressed.",
         "A default is an unmultiplied footprint median, by type, group or all",
         "public sites in the department.",
@@ -379,6 +413,49 @@ def _public_report(
             f"{count(split)} | {count(disagreement)} | {count(covered)} | "
             f"{count(invalid_locations)} |"
         )
+    connection.execute("""
+        CREATE OR REPLACE TEMP TABLE public_report_buildings AS
+        SELECT DISTINCT b.building_kind, b.building_id, b.levels, b.levels_case
+        FROM public_building_shares b
+        JOIN public_site_values s USING (site_kind, site_id)
+        WHERE s.epci IS NOT NULL
+    """)
+    cases = dict(connection.sql("""
+        SELECT levels_case, count(*) FROM public_report_buildings GROUP BY levels_case
+    """).fetchall())
+    lines += [
+        "",
+        "## Building levels",
+        "",
+        "Distinct buildings matched to sites in selected EPCI, counted once even",
+        "when shared. Invalid or missing levels use one footprint.",
+        "",
+        "| Parsing case | Buildings |",
+        "|---|---:|",
+    ]
+    for label, key in (
+        ("Direct", "direct"), ("List or range", "list_range"),
+        ("R+n", "r_plus"), ("Untagged", "untagged"),
+    ):
+        lines.append(f"| {label} | {count(cases.get(key, 0))} |")
+    lines += [
+        "",
+        "Raw untagged values, ordered by frequency (missing tags shown separately):",
+        "",
+        "| Raw value | Buildings |",
+        "|---|---:|",
+    ]
+    values = connection.sql("""
+        SELECT levels, count(*) AS buildings FROM public_report_buildings
+        WHERE levels_case = 'untagged'
+        GROUP BY levels ORDER BY buildings DESC, levels ASC NULLS FIRST
+    """).fetchall()
+    for raw, buildings in values:
+        value = "(missing)" if raw is None else (
+            json.dumps(raw, ensure_ascii=True)
+            .replace("|", r"\|").replace("<", r"\u003c").replace(">", r"\u003e")
+        )
+        lines.append(f"| {value} | {count(buildings)} |")
     null_geometry = connection.sql(
         "SELECT count(*) FROM public_sites WHERE geom IS NULL OR ST_IsEmpty(geom)"
     ).fetchone()[0]
@@ -486,7 +563,9 @@ def build_public_sites(year: int, root: Path = Path(".")) -> Path:
     for path in inputs:
         if not path.is_file():
             raise FileNotFoundError(path)
-    signature = {"version": 1, "inputs": _file_signatures(inputs, root)}
+    input_signatures = _file_signatures(inputs, root)
+    ff_signature = {"version": 1, "inputs": input_signatures}
+    signature = {"version": 2, "inputs": input_signatures}
     settings = config.public_sites
     output = directory / settings.output_pattern.format(year=year)
     report = directory / settings.report_pattern.format(year=year)
@@ -513,7 +592,7 @@ def build_public_sites(year: int, root: Path = Path(".")) -> Path:
             ff_valid = False
             if ff_checkpoint.is_file() and ff_metadata.is_file():
                 saved = json.loads(ff_metadata.read_text(encoding="utf-8"))
-                ff_valid = saved.get("signature") == signature and saved.get(
+                ff_valid = saved.get("signature") == ff_signature and saved.get(
                     "outputs"
                 ) == _file_signatures([ff_checkpoint], root)
             if ff_valid:
@@ -538,7 +617,7 @@ def build_public_sites(year: int, root: Path = Path(".")) -> Path:
                 finally:
                     temporary.unlink(missing_ok=True)
                 _write_json(ff_metadata, {
-                    "signature": signature,
+                    "signature": ff_signature,
                     "outputs": _file_signatures([ff_checkpoint], root),
                 })
             connection.read_parquet(str(osm_path)).create_view("public_osm_source")

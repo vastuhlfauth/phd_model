@@ -1,5 +1,10 @@
 ## Decisions taken while coding
 
+- 2026-12-02, step 4: replace the previous levels error/zero rule. Parse
+  numeric levels directly, average comma/semicolon lists and hyphen ranges,
+  and interpret `R+n` as n + 1 (`R` as 1). Components and results must be
+  within 1–60; malformed or out-of-range values are untagged and use one
+  footprint. Report distinct matched buildings by case and untagged raw values.
 - 2026-12-02, step 4: market checkpoints fingerprint only the configuration
   values consumed by each stage. Legacy whole-file signatures do not establish
   those values and require a one-time rebuild, not an unsafe migration.
