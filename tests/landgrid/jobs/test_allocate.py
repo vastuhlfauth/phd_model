@@ -83,6 +83,142 @@ def test_choice_uses_two_year_mean_and_applies_by_group() -> None:
     ).fetchall() == [("BE", 2, 100), ("FZ", 1, 50)]
 
 
+def test_public_choice_uses_two_year_mean_for_each_group() -> None:
+    methods = ("osm", "osm_ff", "ff_group", "all premises", "individuals")
+    groups = ("OZ", "PZ", "QA", "QB")
+    scores = {
+        group: {
+            method: ([0.1, 0.3] if method == methods[index] else [0.4, 0.4])
+            for method in methods
+        }
+        for index, group in enumerate(groups)
+    }
+    payload = allocate._choice_payload(scores, methods)
+    assert payload["chosen_methods"] == dict(zip(groups, methods, strict=False))
+    assert all(
+        value == pytest.approx(0.2) for value in payload["margin_to_next"].values()
+    )
+
+
+def test_public_keys_and_chosen_allocations_conserve_epci_totals() -> None:
+    con = duckdb.connect()
+    con.execute("""
+        CREATE TABLE controls AS SELECT * FROM (VALUES
+          ('E1', 'OZ', 100.0), ('E1', 'PZ', 50.0),
+          ('E2', 'QA', 75.0), ('E2', 'QB', 25.0)
+        ) t(epci, sector, jobs)
+    """)
+    con.execute("""
+        CREATE TABLE public_sites AS SELECT * FROM (VALUES
+          (1, 'A', 'E1', 'OZ', 3.0, 1.0),
+          (2, 'B', 'E1', 'OZ', 1.0, 3.0),
+          (1, 'A', 'E1', 'PZ', 1.0, 0.0),
+          (3, 'C', 'E2', 'QA', 1.0, 0.0),
+          (3, 'C', 'E2', 'QB', 1.0, 0.0)
+        ) t(cell_id, commune, epci, job_group, osm_surface, ff_surface)
+    """)
+    con.execute("""
+        CREATE TABLE premises AS SELECT * FROM (VALUES
+          (1, 'A', 'E1', 'OZ', 1.0), (2, 'B', 'E1', 'OZ', 9.0),
+          (1, 'A', 'E1', 'PZ', 1.0), (3, 'C', 'E2', 'QA', 1.0),
+          (3, 'C', 'E2', 'QB', 1.0)
+        ) t(cell_id, commune, epci, job_group, weight)
+    """)
+    con.execute("""
+        CREATE TABLE premises_all AS SELECT * FROM (VALUES
+          (1, 'A', 'E1', 1.0), (2, 'B', 'E1', 3.0),
+          (3, 'C', 'E2', 1.0)
+        ) t(cell_id, commune, epci, weight)
+    """)
+    con.execute("""
+        CREATE TABLE population AS SELECT * FROM (VALUES
+          (1, 'A', 'E1', 1.0), (2, 'B', 'E1', 1.0),
+          (3, 'C', 'E2', 1.0)
+        ) t(cell_id, commune, epci, individuals)
+    """)
+    groups = ["OZ", "PZ", "QA", "QB"]
+    allocate.allocate_public_keys(con, groups, 1e-9)
+    assert con.sql("""
+        SELECT method, sum(jobs) FROM allocated
+        WHERE epci='E1' AND sector='OZ' AND commune='A'
+        GROUP BY method ORDER BY method
+    """).fetchall() == [
+        ("all premises", 25.0),
+        ("ff_group", 10.0),
+        ("individuals", 50.0),
+        ("osm", 75.0),
+        ("osm_ff", 50.0),
+    ]
+    allocate._apply_choices(
+        con,
+        groups,
+        {
+            "OZ": "osm_ff",
+            "PZ": "ff_group",
+            "QA": "individuals",
+            "QB": "osm",
+        },
+    )
+    assert con.sql("""
+        SELECT epci, sector, sum(jobs) FROM chosen_allocated
+        GROUP BY epci, sector ORDER BY epci, sector
+    """).fetchall() == [
+        ("E1", "OZ", 100),
+        ("E1", "PZ", 50),
+        ("E2", "QA", 75),
+        ("E2", "QB", 25),
+    ]
+
+
+def test_public_positive_control_without_key_fails() -> None:
+    con = duckdb.connect()
+    con.execute("CREATE TABLE controls AS SELECT 'E' epci, 'OZ' sector, 1.0 jobs")
+    con.execute("""
+        CREATE TABLE public_sites(cell_id BIGINT, commune VARCHAR, epci VARCHAR,
+                                  job_group VARCHAR, osm_surface DOUBLE,
+                                  ff_surface DOUBLE)
+    """)
+    con.execute("""
+        CREATE TABLE premises(cell_id BIGINT, commune VARCHAR, epci VARCHAR,
+                              job_group VARCHAR, weight DOUBLE)
+    """)
+    con.execute("""
+        CREATE TABLE premises_all(cell_id BIGINT, commune VARCHAR, epci VARCHAR,
+                                  weight DOUBLE)
+    """)
+    con.execute("""
+        CREATE TABLE population(cell_id BIGINT, commune VARCHAR, epci VARCHAR,
+                               individuals DOUBLE)
+    """)
+    with pytest.raises(ValueError, match="no allocation key"):
+        allocate.allocate_public_keys(con, ["OZ"], 1e-9)
+
+
+def test_public_cli_dispatches_comparison_choice_and_allocation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = load_jobs_config()
+    directory = tmp_path / "config"
+    directory.mkdir()
+    shutil.copyfile(Path("config") / "jobs_public.yaml", directory / "jobs_public.yaml")
+    monkeypatch.setattr(allocate, "load_jobs_config", lambda _: config)
+    calls = []
+
+    def build(year: int, groups: list[str], root: Path, *, use_choice: bool) -> Path:
+        calls.append((year, groups, root, use_choice))
+        return root
+
+    monkeypatch.setattr(allocate, "build_public", build)
+    monkeypatch.setattr(allocate, "build_public_choice", lambda root: root)
+    groups = "OZ,PZ,QA,QB"
+    for extra in (["--ignore-choice"], []):
+        assert allocate.main(
+            ["--root", str(tmp_path), "--year", "2021", "--groups", groups, *extra]
+        ) == 0
+    assert [call[3] for call in calls] == [False, True]
+    assert allocate.main(["--root", str(tmp_path), "--choose", "--groups", groups]) == 0
+
+
 def test_choice_file_requires_current_scores(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -468,7 +604,8 @@ def test_market_build_report_and_resume(
 ) -> None:
     config = load_jobs_config()
     monkeypatch.setattr(
-        allocate, "_stage_config_signature",
+        allocate,
+        "_stage_config_signature",
         lambda root, cfg, stage, year: {"jobs": _jobs_config_signature(cfg, stage)},
     )
     directory = tmp_path / "data" / "interim" / "landgrid"
@@ -512,35 +649,60 @@ def test_market_build_report_and_resume(
                 "public_weight": 1.0,
                 "public_premises": 1,
             }
+        ]
+        + [
+            {
+                "cell_id": 1,
+                "commune": "A",
+                "job_group": group,
+                "weight": 1.0,
+                "footprint_weight": 1.0,
+                "premises": 1,
+                "public_weight": 0.0,
+                "public_premises": 0,
+            }
+            for group in ("OZ", "PZ", "QA", "QB")
         ],
     )
-    all_premises = parquet("jobs_ff_premises_2021_all.parquet", [{
-        "cell_id": 1, "commune": "A", "weight": 3.0, "footprint_weight": 3.0,
-    }])
+    all_premises = parquet(
+        "jobs_ff_premises_2021_all.parquet",
+        [
+            {
+                "cell_id": 1,
+                "commune": "A",
+                "weight": 3.0,
+                "footprint_weight": 3.0,
+            }
+        ],
+    )
     typeact_path = directory / "jobs_ff_premises_2021_typeact.parquet"
     pq.write_table(
-        pa.table({
-            "cell_id": pa.array([], type=pa.int64()),
-            "commune": pa.array([], type=pa.string()),
-            "epci": pa.array([], type=pa.string()),
-            "department": pa.array([], type=pa.string()),
-            "typeact": pa.array([], type=pa.string()),
-            "vacancy_proxy": pa.array([], type=pa.bool_()),
-            "weight": pa.array([], type=pa.float64()),
-            "footprint_weight": pa.array([], type=pa.float64()),
-            "premises": pa.array([], type=pa.int64()),
-        }),
+        pa.table(
+            {
+                "cell_id": pa.array([], type=pa.int64()),
+                "commune": pa.array([], type=pa.string()),
+                "epci": pa.array([], type=pa.string()),
+                "department": pa.array([], type=pa.string()),
+                "typeact": pa.array([], type=pa.string()),
+                "vacancy_proxy": pa.array([], type=pa.bool_()),
+                "weight": pa.array([], type=pa.float64()),
+                "footprint_weight": pa.array([], type=pa.float64()),
+                "premises": pa.array([], type=pa.int64()),
+            }
+        ),
         typeact_path,
     )
     typeact_samples_path = directory / "jobs_ff_premises_2021_typeact_samples.parquet"
     pq.write_table(
-        pa.table({
-            "scope": pa.array([], type=pa.string()),
-            "scope_code": pa.array([], type=pa.string()),
-            "typeact": pa.array([], type=pa.string()),
-            "job_group": pa.array([], type=pa.string()),
-            "premises": pa.array([], type=pa.int64()),
-        }),
+        pa.table(
+            {
+                "scope": pa.array([], type=pa.string()),
+                "scope_code": pa.array([], type=pa.string()),
+                "typeact": pa.array([], type=pa.string()),
+                "job_group": pa.array([], type=pa.string()),
+                "premises": pa.array([], type=pa.int64()),
+            }
+        ),
         typeact_samples_path,
     )
     premises_report = directory / "premises_report.md"
@@ -556,8 +718,13 @@ def test_market_build_report_and_resume(
                     "inputs": _file_signatures([ff_source], tmp_path),
                 },
                 "outputs": _file_signatures(
-                    [premises, all_premises, typeact_path, typeact_samples_path,
-                     premises_report],
+                    [
+                        premises,
+                        all_premises,
+                        typeact_path,
+                        typeact_samples_path,
+                        premises_report,
+                    ],
                     tmp_path,
                 ),
             }
@@ -656,10 +823,14 @@ def test_market_build_report_and_resume(
         ("ff_cells_2022.json", "ff_cells_2024.json"),
         ("jobs_ff_premises_2021.parquet", "jobs_ff_premises_2023.parquet"),
         ("jobs_ff_premises_2021_all.parquet", "jobs_ff_premises_2023_all.parquet"),
-        ("jobs_ff_premises_2021_typeact.parquet",
-         "jobs_ff_premises_2023_typeact.parquet"),
-        ("jobs_ff_premises_2021_typeact_samples.parquet",
-         "jobs_ff_premises_2023_typeact_samples.parquet"),
+        (
+            "jobs_ff_premises_2021_typeact.parquet",
+            "jobs_ff_premises_2023_typeact.parquet",
+        ),
+        (
+            "jobs_ff_premises_2021_typeact_samples.parquet",
+            "jobs_ff_premises_2023_typeact_samples.parquet",
+        ),
         ("jobs_controls_2021_commune.parquet", "jobs_controls_2023_commune.parquet"),
         ("jobs_controls_2021_epci.parquet", "jobs_controls_2023_epci.parquet"),
     ):
@@ -669,15 +840,18 @@ def test_market_build_report_and_resume(
     )
     ff_source_2023 = tmp_path / "synthetic_ff_2023"
     ff_source_2023.write_text("synthetic", encoding="utf-8")
-    summary["signature"]["inputs"] = _file_signatures(
-        [ff_source_2023], tmp_path
-    )
+    summary["signature"]["inputs"] = _file_signatures([ff_source_2023], tmp_path)
     summary["outputs"] = _file_signatures(
-        [directory / name for name in (
-            "jobs_ff_premises_2023.parquet", "jobs_ff_premises_2023_all.parquet",
-            "jobs_ff_premises_2023_typeact.parquet",
-            "jobs_ff_premises_2023_typeact_samples.parquet", "premises_report.md",
-        )],
+        [
+            directory / name
+            for name in (
+                "jobs_ff_premises_2023.parquet",
+                "jobs_ff_premises_2023_all.parquet",
+                "jobs_ff_premises_2023_typeact.parquet",
+                "jobs_ff_premises_2023_typeact_samples.parquet",
+                "premises_report.md",
+            )
+        ],
         tmp_path,
     )
     (directory / "jobs_ff_premises_2023_summary.json").write_text(
@@ -693,9 +867,13 @@ def test_market_build_report_and_resume(
     original_scores = [path.read_bytes() for path in (score_2021, score_2023)]
     market_scores = allocate._market_scores
 
-    def rounded_scores(con: duckdb.DuckDBPyConnection) -> dict[str, dict[str, float]]:
-        scores = market_scores(con)
-        scores["BE"]["market"] += 1e-16
+    def rounded_scores(
+        con: duckdb.DuckDBPyConnection,
+        methods: tuple[str, ...] = allocate.CHOICE_METHODS,
+    ) -> dict[str, dict[str, float]]:
+        scores = market_scores(con, methods)
+        if "BE" in scores:
+            scores["BE"]["market"] += 1e-16
         return scores
 
     monkeypatch.setattr(allocate, "_market_scores", rounded_scores)
@@ -706,6 +884,83 @@ def test_market_build_report_and_resume(
         "SELECT jobs FROM read_parquet(?) WHERE sector='BE' AND cell_id=2",
         [str(result)],
     ).fetchone()[0] == pytest.approx(100 * 20 / 120)
+    shutil.copyfile(
+        Path("config") / "jobs_public.yaml", tmp_path / "config" / "jobs_public.yaml"
+    )
+    public = allocate._public_config(tmp_path, config)
+    for year in (2021, 2023):
+        sites = parquet(
+            f"jobs_public_sites_{year}.parquet",
+            [
+                {
+                    "cell_id": 1,
+                    "commune": "A",
+                    "job_group": group,
+                    "osm_surface": 1.0,
+                    "ff_surface": 2.0,
+                }
+                for group in public.groups
+            ],
+        )
+        report_path = directory / f"jobs_public_sites_{year}_report.md"
+        report_path.write_text("synthetic", encoding="utf-8")
+        checkpoint = directory / f"jobs_public_sites_{year}_checkpoint.json"
+        checkpoint.write_text(
+            json.dumps(
+                {
+                    "signature": {
+                        "version": 2,
+                        "inputs": _file_signatures(
+                            [tmp_path / "config" / "jobs.yaml"], tmp_path
+                        ),
+                    },
+                    "outputs": _file_signatures([sites, report_path], tmp_path),
+                }
+            ),
+            encoding="utf-8",
+        )
+        allocate.build_public(year, public.groups, tmp_path, use_choice=False)
+    allocate.build_public_choice(tmp_path)
+    updated = json.loads(choice_path.read_text(encoding="utf-8"))
+    assert all(
+        updated["chosen_methods"][g] == "individuals" for g in config.market.groups
+    )
+    assert set(public.groups) <= updated["chosen_methods"].keys()
+    public_scores = [
+        (directory / f"jobs_{year}_public_scores.json").read_bytes()
+        for year in (2021, 2023)
+    ]
+    for year in (2021, 2023):
+        public_output = allocate.build_public(year, public.groups, tmp_path)
+        totals = (
+            duckdb.connect()
+            .execute(
+                "SELECT sector, sum(jobs) FROM read_parquet(?) GROUP BY sector",
+                [str(public_output)],
+            )
+            .fetchall()
+        )
+        assert dict(totals) == dict.fromkeys(public.groups, 100.0)
+        assert "NA5:OQ" in (directory / f"jobs_{year}_public_validation.md").read_text(
+            encoding="utf-8"
+        )
+    assert public_scores == [
+        (directory / f"jobs_{year}_public_scores.json").read_bytes()
+        for year in (2021, 2023)
+    ]
+    mtime = public_output.stat().st_mtime_ns
+    allocate.build_public(2023, public.groups, tmp_path)
+    assert public_output.stat().st_mtime_ns == mtime
+    allocate.build_market(2023, config.market.groups, tmp_path)
+    public_score = directory / "jobs_2021_public_scores.json"
+    public_score_stat = public_score.stat()
+    public_score.write_bytes(public_scores[0] + b" ")
+    with pytest.raises(ValueError, match="public choice scores changed"):
+        allocate.build_public(2023, public.groups, tmp_path)
+    public_score.write_bytes(public_scores[0])
+    os.utime(
+        public_score, ns=(public_score_stat.st_atime_ns, public_score_stat.st_mtime_ns)
+    )
     score_2021.write_bytes(original_scores[0] + b" ")
     with pytest.raises(ValueError, match="scores changed"):
         allocate.build_market(2023, config.market.groups, tmp_path)
@@ -713,6 +968,8 @@ def test_market_build_report_and_resume(
     original_ff = ff_source.read_bytes()
     ff_stat = ff_source.stat()
     ff_source.write_bytes(original_ff + b"changed")
+    with pytest.raises(ValueError, match="stale"):
+        allocate.build_public(2023, public.groups, tmp_path)
     with pytest.raises(ValueError, match="premises for 2021 changed"):
         allocate.build_market(2023, config.market.groups, tmp_path)
     ff_source.write_bytes(original_ff)

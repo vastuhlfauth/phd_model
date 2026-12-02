@@ -9,7 +9,9 @@ import math
 from pathlib import Path
 
 import duckdb
+import yaml
 from acquire.manifest import load_manifest
+from pydantic import BaseModel, ConfigDict, model_validator
 
 from landgrid.jobs.controls import (
     JobsConfig,
@@ -23,28 +25,96 @@ from landgrid.origins.fichiers_fonciers import load_origins_config
 from landgrid.origins.job import logged_job, open_restricted_connection
 
 CHOICE_METHODS = (
-    "market", "typeact", "typeact_footprint", "all_footprint",
-    "all premises", "individuals",
+    "market",
+    "typeact",
+    "typeact_footprint",
+    "all_footprint",
+    "all premises",
+    "individuals",
 )
+PUBLIC_METHODS = ("osm", "osm_ff", "ff_group", "all premises", "individuals")
 
 
-def _choice_payload(scores: dict[str, dict[str, list[float]]]) -> dict:
+class PublicAllocationConfig(BaseModel):
+    """Public allocation groups and restricted annual products."""
+
+    model_config = ConfigDict(extra="forbid")
+    groups: list[str]
+    output_pattern: str
+    validation_pattern: str
+    scores_pattern: str
+    checkpoint_pattern: str
+    minimum_class_communes: int
+
+    @model_validator(mode="after")
+    def validate_settings(self) -> PublicAllocationConfig:
+        if (
+            not self.groups
+            or len(self.groups) != len(set(self.groups))
+            or self.minimum_class_communes < 1
+        ):
+            raise ValueError("public groups must be nonempty and unique")
+        for pattern in (
+            self.output_pattern,
+            self.validation_pattern,
+            self.scores_pattern,
+            self.checkpoint_pattern,
+        ):
+            if Path(pattern).name != pattern or "{year}" not in pattern:
+                raise ValueError(
+                    "public output patterns must be local and year-specific"
+                )
+        return self
+
+
+def _public_config(root: Path, config: JobsConfig) -> PublicAllocationConfig:
+    """Read public settings without changing the existing site-build signature."""
+    settings = PublicAllocationConfig.model_validate(
+        yaml.safe_load(
+            (root / "config" / "jobs_public.yaml").read_text(encoding="utf-8")
+        )
+    )
+    if set(settings.groups) != set(config.na5["OQ"]):
+        raise ValueError("public allocation groups must match NA5 OQ")
+    return settings
+
+
+def _write_text_atomic(path: Path, text: str) -> None:
+    """Replace a restricted text product only after it has been fully written."""
+    temporary = path.with_suffix(f".tmp{path.suffix}")
+    try:
+        temporary.write_text(text, encoding="utf-8")
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _choice_payload(
+    scores: dict[str, dict[str, list[float]]],
+    allowed_methods: tuple[str, ...] = CHOICE_METHODS,
+) -> dict:
     """Choose lowest two-year mean commune dissimilarity (section 7.2)."""
     chosen: dict[str, str] = {}
     margins: dict[str, float] = {}
     means: dict[str, dict[str, float]] = {}
     for group, methods in scores.items():
-        if set(methods) != set(CHOICE_METHODS):
+        if set(methods) != set(allowed_methods):
             raise ValueError(f"incomplete key scores for {group}")
-        if any(len(values) != 2 or any(not math.isfinite(v) or v < 0 for v in values)
-               for values in methods.values()):
+        if any(
+            len(values) != 2 or any(not math.isfinite(v) or v < 0 for v in values)
+            for values in methods.values()
+        ):
             raise ValueError(f"invalid two-year scores for {group}")
-        means[group] = {method: sum(methods[method]) / 2 for method in CHOICE_METHODS}
-        ranked = sorted(CHOICE_METHODS, key=lambda method: means[group][method])
+        means[group] = {method: sum(methods[method]) / 2 for method in allowed_methods}
+        ranked = sorted(allowed_methods, key=lambda method: means[group][method])
         chosen[group] = ranked[0]
         margins[group] = means[group][ranked[1]] - means[group][ranked[0]]
-    return {"chosen_methods": chosen, "dissimilarity": scores,
-            "mean_dissimilarity": means, "margin_to_next": margins}
+    return {
+        "chosen_methods": chosen,
+        "dissimilarity": scores,
+        "mean_dissimilarity": means,
+        "margin_to_next": margins,
+    }
 
 
 def _apply_choices(
@@ -52,7 +122,7 @@ def _apply_choices(
 ) -> None:
     """Select one previously conserved allocation per group (section 7.1)."""
     if set(choices) != set(groups) or any(
-        m not in CHOICE_METHODS for m in choices.values()
+        m not in set(CHOICE_METHODS) | set(PUBLIC_METHODS) for m in choices.values()
     ):
         raise ValueError("invalid or incomplete market key choices")
     connection.execute(
@@ -65,6 +135,103 @@ def _apply_choices(
         CREATE TEMP TABLE chosen_allocated AS
         SELECT a.* FROM allocated a JOIN chosen_methods c USING (sector, method)
     """)
+
+
+def allocate_public_keys(
+    connection: duckdb.DuckDBPyConnection, groups: list[str], tolerance: float
+) -> None:
+    """Allocate public keys in m² or individuals, conserving EPCI jobs (7.1)."""
+    if not groups or len(groups) != len(set(groups)):
+        raise ValueError("public groups must be nonempty and unique")
+    connection.execute("CREATE TEMP TABLE requested_groups(sector VARCHAR)")
+    connection.executemany(
+        "INSERT INTO requested_groups VALUES (?)", [(g,) for g in groups]
+    )
+    connection.execute("""
+        CREATE TEMP TABLE selected_controls AS
+        SELECT c.* FROM controls c JOIN requested_groups g USING (sector)
+    """)
+    invalid = connection.sql("""
+        SELECT count(*) FROM selected_controls
+        WHERE epci IS NULL OR jobs IS NULL OR NOT isfinite(jobs) OR jobs < 0
+    """).fetchone()[0]
+    duplicates = connection.sql("""
+        SELECT count(*) FROM (SELECT epci, sector FROM selected_controls
+                              GROUP BY ALL HAVING count(*) > 1)
+    """).fetchone()[0]
+    if invalid or duplicates:
+        raise ValueError("invalid or duplicate EPCI controls")
+    for table, columns in (
+        ("public_sites", ("osm_surface", "ff_surface")),
+        ("premises", ("weight",)),
+        ("premises_all", ("weight",)),
+        ("population", ("individuals",)),
+    ):
+        conditions = " OR ".join(
+            f"{column} IS NULL OR NOT isfinite({column}) OR {column} < 0"
+            for column in columns
+        )
+        if connection.sql(
+            f"SELECT count(*) FROM {table} WHERE cell_id IS NULL OR commune IS NULL "
+            f"OR epci IS NULL OR {conditions}"
+        ).fetchone()[0]:
+            raise ValueError(f"invalid {table} weights")
+    connection.execute("""
+        CREATE TEMP TABLE public_weights AS
+        SELECT 'osm' AS method, epci, job_group AS sector, cell_id, commune,
+               osm_surface AS weight FROM public_sites
+        UNION ALL
+        SELECT 'osm_ff', epci, job_group, cell_id, commune,
+               osm_surface + ff_surface FROM public_sites
+        UNION ALL
+        SELECT 'ff_group', epci, job_group, cell_id, commune, weight FROM premises
+        UNION ALL
+        SELECT 'all premises', c.epci, c.sector, p.cell_id, p.commune, p.weight
+        FROM selected_controls c JOIN premises_all p USING (epci)
+        UNION ALL
+        SELECT 'individuals', c.epci, c.sector, p.cell_id, p.commune, p.individuals
+        FROM selected_controls c JOIN population p USING (epci)
+    """)
+    connection.execute("""
+        CREATE TEMP TABLE allocation_fallbacks AS
+        SELECT c.epci, c.sector, m.method, 'group' AS fallback
+        FROM selected_controls c CROSS JOIN
+          (VALUES ('osm'), ('osm_ff'), ('ff_group'), ('all premises'),
+                  ('individuals')) m(method)
+    """)
+    no_key = connection.sql("""
+        SELECT c.epci, c.sector, f.method FROM selected_controls c
+        JOIN allocation_fallbacks f USING (epci, sector)
+        WHERE c.jobs > 0 AND NOT EXISTS (
+            SELECT 1 FROM public_weights w
+            WHERE w.epci=c.epci AND w.sector=c.sector AND w.method=f.method
+              AND w.weight > 0
+        )
+        ORDER BY c.epci, c.sector, f.method
+    """).fetchall()
+    if no_key:
+        raise ValueError(f"positive EPCI control has no allocation key: {no_key}")
+    connection.execute("""
+        CREATE TEMP TABLE allocated AS
+        SELECT w.method, w.epci, w.sector, w.cell_id, w.commune,
+               c.jobs * w.weight / sum(w.weight) OVER
+                 (PARTITION BY w.method, w.epci, w.sector) AS jobs
+        FROM public_weights w JOIN selected_controls c USING (epci, sector)
+        WHERE w.weight > 0
+    """)
+    error = connection.execute(
+        """
+        SELECT count(*) FROM selected_controls c JOIN allocation_fallbacks f
+          USING (epci, sector)
+        LEFT JOIN (SELECT method, epci, sector, sum(jobs) jobs
+                   FROM allocated GROUP BY ALL) a
+          ON a.method=f.method AND a.epci=c.epci AND a.sector=c.sector
+        WHERE abs(c.jobs - coalesce(a.jobs, 0)) > ? * greatest(1, abs(c.jobs))
+    """,
+        [tolerance],
+    ).fetchone()[0]
+    if error:
+        raise ValueError("allocated jobs do not conserve EPCI controls")
 
 
 def split_population(connection: duckdb.DuckDBPyConnection, tolerance: float) -> None:
@@ -690,6 +857,7 @@ def _validation_report(
 
 def _market_scores(
     connection: duckdb.DuckDBPyConnection,
+    methods: tuple[str, ...] = CHOICE_METHODS,
 ) -> dict[str, dict[str, float]]:
     """Compute each key's overall commune D from census jobs (section 7.2)."""
     rows = connection.sql("""
@@ -709,7 +877,7 @@ def _market_scores(
     """).fetchall()
     result: dict[str, dict[str, float]] = {}
     for group, method, value in rows:
-        if method in CHOICE_METHODS:
+        if method in methods:
             if value is None or not math.isfinite(value):
                 raise ValueError(f"undefined dissimilarity for {group}, {method}")
             result.setdefault(group, {})[method] = value
@@ -728,32 +896,28 @@ def build_choice(root: Path = Path(".")) -> Path:
     for year in years:
         checkpoint = directory / config.market.checkpoint_pattern.format(year=year)
         state = json.loads(checkpoint.read_text(encoding="utf-8"))
-        if (
-            state["signature"].get("version") != 4
-            or state["signature"].get("config")
-            != _stage_config_signature(root, config, "market", year)
-        ):
+        if state["signature"].get("version") != 4 or state["signature"].get(
+            "config"
+        ) != _stage_config_signature(root, config, "market", year):
             raise ValueError(f"market validation for {year} is stale; rebuild it")
         for field in (state["signature"]["inputs"], state["outputs"]):
             if field != _file_signatures([root / path for path in field], root):
                 raise ValueError(f"market validation for {year} is stale; rebuild it")
         premises_summary = directory / config.premises.summary_pattern.format(year=year)
         premises_state = json.loads(premises_summary.read_text(encoding="utf-8"))
-        if (
-            premises_state["signature"].get("version") != 5
-            or premises_state["signature"].get("config")
-            != _stage_config_signature(root, config, "premises", year)
-        ):
+        if premises_state["signature"].get("version") != 5 or premises_state[
+            "signature"
+        ].get("config") != _stage_config_signature(root, config, "premises", year):
             raise ValueError(f"premises for {year} are stale; rebuild them")
-        for field in (
-            premises_state["signature"]["inputs"], premises_state["outputs"]
-        ):
+        for field in (premises_state["signature"]["inputs"], premises_state["outputs"]):
             if field != _file_signatures([root / path for path in field], root):
                 raise ValueError(f"premises for {year} are stale; rebuild them")
     annual = [json.loads(path.read_text(encoding="utf-8")) for path in inputs]
     scores = {
-        group: {method: [data[group][method] for data in annual]
-                for method in CHOICE_METHODS}
+        group: {
+            method: [data[group][method] for data in annual]
+            for method in CHOICE_METHODS
+        }
         for group in config.market.groups
     }
     payload = _choice_payload(scores)
@@ -764,9 +928,26 @@ def build_choice(root: Path = Path(".")) -> Path:
         for path in inputs
     }
     output = directory / config.market.choice_file
+    if output.is_file():
+        old = json.loads(output.read_text(encoding="utf-8"))
+        if old.get("years") == years and "public_score_sha256" in old:
+            for field in (
+                "chosen_methods",
+                "dissimilarity",
+                "mean_dissimilarity",
+                "margin_to_next",
+            ):
+                payload[field].update(
+                    {
+                        group: old[field][group]
+                        for group in _public_config(root, config).groups
+                    }
+                )
+            payload["public_score_sha256"] = old["public_score_sha256"]
     output.parent.mkdir(parents=True, exist_ok=True)
     with logged_job(
-        root / config.report.logs_directory, "jobs_market_choice",
+        root / config.report.logs_directory,
+        "jobs_market_choice",
         [str(p.relative_to(root)) for p in inputs],
         config.report.small_count_threshold,
     ) as job:
@@ -807,9 +988,7 @@ def build_market(
     )
     premises_path = directory / config.premises.output_pattern.format(year=year)
     all_premises_path = directory / config.premises.all_output_pattern.format(year=year)
-    typeact_path = directory / config.premises.typeact_output_pattern.format(
-        year=year
-    )
+    typeact_path = directory / config.premises.typeact_output_pattern.format(year=year)
     typeact_samples_path = directory / config.premises.typeact_samples_pattern.format(
         year=year
     )
@@ -841,9 +1020,8 @@ def build_market(
         premises_state["signature"].get("version") != 5
         or premises_state["signature"].get("config")
         != _stage_config_signature(root, config, "premises", year)
-        or premises_signatures != (
-        _file_signatures([root / path for path in premises_signatures], root)
-        )
+        or premises_signatures
+        != (_file_signatures([root / path for path in premises_signatures], root))
     ):
         raise ValueError("premises inputs changed; rebuild the premises stage")
     saved_outputs = premises_state["outputs"]
@@ -863,8 +1041,9 @@ def build_market(
             raise ValueError("invalid market choice years")
         expected_scores = {
             str(
-                (directory / config.market.scores_pattern.format(year=y))
-                .relative_to(root)
+                (directory / config.market.scores_pattern.format(year=y)).relative_to(
+                    root
+                )
             )
             for y in config.premises.vintages
         }
@@ -875,13 +1054,14 @@ def build_market(
             if hashlib.sha256(score_file.read_bytes()).hexdigest() != digest:
                 raise ValueError("market choice scores changed; rebuild the choice")
         for score_year in config.premises.vintages:
-            score_checkpoint = (
-                directory / config.market.checkpoint_pattern.format(year=score_year)
+            score_checkpoint = directory / config.market.checkpoint_pattern.format(
+                year=score_year
             )
             state = json.loads(score_checkpoint.read_text(encoding="utf-8"))
             saved = state["signature"]
             original_inputs = {
-                path: value for path, value in saved["inputs"].items()
+                path: value
+                for path, value in saved["inputs"].items()
                 if path != str(choice_path.relative_to(root))
             }
             if (
@@ -889,9 +1069,8 @@ def build_market(
                 or saved.get("config")
                 != _stage_config_signature(root, config, "market", score_year)
                 or saved.get("groups") != sorted(groups)
-                or original_inputs != _file_signatures(
-                    [root / path for path in original_inputs], root
-                )
+                or original_inputs
+                != _file_signatures([root / path for path in original_inputs], root)
                 or (
                     score_year == year
                     and original_inputs != _file_signatures(inputs, root)
@@ -901,8 +1080,8 @@ def build_market(
                     f"market validation inputs for {score_year} changed; "
                     "rebuild scores and choice"
                 )
-            summary_path = (
-                directory / config.premises.summary_pattern.format(year=score_year)
+            summary_path = directory / config.premises.summary_pattern.format(
+                year=score_year
             )
             premises_validation = json.loads(summary_path.read_text(encoding="utf-8"))
             if (
@@ -910,17 +1089,19 @@ def build_market(
                 or premises_validation["signature"].get("config")
                 != _stage_config_signature(root, config, "premises", score_year)
                 or any(
-                field != _file_signatures([root / path for path in field], root)
-                for field in (
-                    premises_validation["signature"]["inputs"],
-                    premises_validation["outputs"],
-                )
+                    field != _file_signatures([root / path for path in field], root)
+                    for field in (
+                        premises_validation["signature"]["inputs"],
+                        premises_validation["outputs"],
+                    )
                 )
             ):
                 raise ValueError(
                     f"premises for {score_year} changed; rebuild scores and choice"
                 )
-        choices = payload["chosen_methods"]
+        choices = {group: payload["chosen_methods"][group] for group in groups}
+        if any(method not in CHOICE_METHODS for method in choices.values()):
+            raise ValueError("invalid market choice methods")
         inputs.append(choice_path)
     checkpoint = directory / config.market.checkpoint_pattern.format(year=year)
     signature = {
@@ -1062,31 +1243,459 @@ def build_market(
     return output
 
 
+def _check_public_sources(root: Path, config: JobsConfig, year: int) -> None:
+    """Reject stale premises and public-site products before use."""
+    directory = root / config.report.output_directory
+    for path, version, stage, expected in (
+        (
+            directory / config.premises.summary_pattern.format(year=year),
+            5,
+            "premises",
+            [
+                directory / config.premises.output_pattern.format(year=year),
+                directory / config.premises.all_output_pattern.format(year=year),
+            ],
+        ),
+        (
+            directory / config.public_sites.checkpoint_pattern.format(year=year),
+            2,
+            None,
+            [directory / config.public_sites.output_pattern.format(year=year)],
+        ),
+    ):
+        state = json.loads(path.read_text(encoding="utf-8"))
+        signature = state["signature"]
+        if signature.get("version") != version or (
+            stage is not None
+            and signature.get("config")
+            != _stage_config_signature(root, config, "premises", year)
+        ):
+            raise ValueError(f"{path.name} is stale; rebuild its source")
+        for field in (signature["inputs"], state["outputs"]):
+            if field != _file_signatures([root / item for item in field], root):
+                raise ValueError(f"{path.name} is stale; rebuild its source")
+        if (
+            not {str(item.relative_to(root)) for item in expected}
+            <= state["outputs"].keys()
+        ):
+            raise ValueError(f"{path.name} does not cover required source outputs")
+
+
+def _check_public_scores(
+    root: Path, config: JobsConfig, settings: PublicAllocationConfig, year: int
+) -> None:
+    """Check annual comparison inputs and its immutable score snapshot."""
+    directory = root / config.report.output_directory
+    checkpoint = directory / settings.checkpoint_pattern.format(year=year)
+    state = json.loads(checkpoint.read_text(encoding="utf-8"))
+    signature = state["signature"]
+    inputs = {
+        path: value
+        for path, value in signature["inputs"].items()
+        if path != str((directory / config.market.choice_file).relative_to(root))
+    }
+    if (
+        signature.get("version") != 1
+        or signature.get("groups") != sorted(settings.groups)
+        or signature.get("config")
+        != _stage_config_signature(root, config, "market", year)
+        or inputs != _file_signatures([root / path for path in inputs], root)
+    ):
+        raise ValueError(f"public comparison for {year} is stale; rebuild it")
+    score = directory / settings.scores_pattern.format(year=year)
+    saved = state["outputs"]
+    score_name = str(score.relative_to(root))
+    if score_name not in saved or {score_name: saved[score_name]} != _file_signatures(
+        [score], root
+    ):
+        raise ValueError(f"public scores for {year} changed; rebuild comparison")
+    _check_public_sources(root, config, year)
+
+
+def build_public_choice(root: Path = Path(".")) -> Path:
+    """Extend the market choice with two-year public-group scores (7.2)."""
+    root = root.resolve()
+    config = load_jobs_config(root / "config" / "jobs.yaml")
+    settings = _public_config(root, config)
+    directory = root / config.report.output_directory
+    years = sorted(config.premises.vintages)
+    if len(years) != 2:
+        raise ValueError("public choice requires exactly two years")
+    for year in years:
+        _check_public_scores(root, config, settings, year)
+    paths = [directory / settings.scores_pattern.format(year=year) for year in years]
+    annual = [json.loads(path.read_text(encoding="utf-8")) for path in paths]
+    scores = {
+        group: {
+            method: [data[group][method] for data in annual]
+            for method in PUBLIC_METHODS
+        }
+        for group in settings.groups
+    }
+    selected = _choice_payload(scores, PUBLIC_METHODS)
+    output = directory / config.market.choice_file
+    payload = json.loads(output.read_text(encoding="utf-8"))
+    if payload.get("years") != years or not set(config.market.groups) <= set(
+        payload["chosen_methods"]
+    ):
+        raise ValueError("market choice is missing or has incompatible years")
+    for field in (
+        "chosen_methods",
+        "dissimilarity",
+        "mean_dissimilarity",
+        "margin_to_next",
+    ):
+        payload[field].update(selected[field])
+    payload["public_score_sha256"] = {
+        str(path.relative_to(root)): hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in paths
+    }
+    with logged_job(
+        root / config.report.logs_directory,
+        "jobs_public_choice",
+        [str(p.relative_to(root)) for p in paths],
+        config.report.small_count_threshold,
+    ) as job:
+        temporary = output.with_suffix(".tmp.json")
+        try:
+            temporary.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+            temporary.replace(output)
+        finally:
+            temporary.unlink(missing_ok=True)
+        job.outputs = [str(output.relative_to(root))]
+    return output
+
+
+def _public_report(
+    connection: duckdb.DuckDBPyConnection,
+    config: JobsConfig,
+    settings: PublicAllocationConfig,
+) -> str:
+    """Render commune D and median absolute relative errors for public jobs."""
+    connection.execute(
+        "CREATE TEMP TABLE evaluation_groups(label VARCHAR, sector VARCHAR)"
+    )
+    mappings = [(group, group) for group in settings.groups]
+    mappings += [("NA5:OQ", group) for group in settings.groups]
+    connection.executemany("INSERT INTO evaluation_groups VALUES (?, ?)", mappings)
+    connection.execute(
+        "CREATE TEMP TABLE size_classes(name VARCHAR, lo DOUBLE, hi DOUBLE)"
+    )
+    connection.executemany(
+        "INSERT INTO size_classes VALUES (?, ?, ?)",
+        [(item.name, item.min, item.max) for item in config.noise_size_classes_jobs],
+    )
+    rows = connection.execute(
+        """
+        WITH sizes AS (
+            SELECT commune, sum(jobs) size FROM commune_controls
+            WHERE classification='group' GROUP BY commune
+        ), refs AS (
+            SELECT commune, sector AS label, jobs FROM commune_controls
+            WHERE (classification='group' AND sector IN
+                    (SELECT sector FROM requested_groups))
+               OR (classification='NA5' AND sector='NA5:OQ')
+        ), predicted AS (
+            SELECT a.method, a.commune, g.label, sum(a.jobs) jobs
+            FROM allocated a JOIN evaluation_groups g USING (sector) GROUP BY ALL
+        ), comparison AS (
+            SELECT r.label, s.name size_class, m.method, r.jobs actual,
+                   coalesce(p.jobs, 0) predicted
+            FROM refs r JOIN sizes z USING (commune)
+            JOIN size_classes s ON z.size >= s.lo AND (s.hi IS NULL OR z.size < s.hi)
+            CROSS JOIN (SELECT DISTINCT method FROM allocation_fallbacks) m
+            LEFT JOIN predicted p ON p.commune=r.commune AND p.label=r.label
+                                  AND p.method=m.method
+        )
+        SELECT label, CASE WHEN grouping(size_class)=1 THEN 'overall'
+                           ELSE size_class END, method, count(*),
+               0.5 * sum(abs(predicted-actual))/nullif(sum(actual), 0),
+               median(abs(predicted-actual)/nullif(actual, 0))
+        FROM comparison
+        GROUP BY GROUPING SETS ((label, size_class, method), (label, method))
+        HAVING grouping(size_class)=1 OR count(*) >= ?
+        ORDER BY label, grouping(size_class) DESC, size_class, method
+    """,
+        [settings.minimum_class_communes],
+    ).fetchall()
+    lines = [
+        "# Public jobs validation",
+        "",
+        "D is half the sum of absolute commune errors divided by census jobs.",
+        "Median absolute relative error excludes communes with zero census jobs.",
+        "NA5:OQ is an independent census reference; size classes use all groups.",
+        "Each key preserves EPCI controls; zero-weight positive controls are errors.",
+        "",
+        "| Group | Commune size | Key | Communes | D | Median relative error |",
+        "|---|---|---|---:|---:|---:|",
+    ]
+    threshold = config.report.small_count_threshold
+    for label, size, method, count, d, median in rows:
+        count_text = f"<{threshold}" if count < threshold else str(count)
+        d_text = "n/a" if d is None else f"{d:.2%}"
+        median_text = "n/a" if median is None else f"{median:.2%}"
+        lines.append(
+            f"| {label} | {size} | {method} | {count_text} | {d_text} | {median_text} |"
+        )
+    max_error = connection.sql("""
+        SELECT coalesce(max(abs(c.jobs - coalesce(a.jobs, 0))), 0)
+        FROM selected_controls c JOIN allocation_fallbacks f USING (epci, sector)
+        LEFT JOIN (SELECT method, epci, sector, sum(jobs) AS jobs
+                   FROM allocated GROUP BY ALL) a
+          ON a.method=f.method AND a.epci=c.epci AND a.sector=c.sector
+    """).fetchone()[0]
+    lines += [
+        "",
+        f"Maximum EPCI control difference across keys: {max_error:.12g} jobs.",
+    ]
+    lines.append("")
+    return "\n".join(lines)
+
+
+def build_public(
+    year: int, groups: list[str], root: Path = Path("."), *, use_choice: bool = True
+) -> Path:
+    """Compare or allocate public keys to restricted 200 m jobs (7.1, 7.2)."""
+    root = root.resolve()
+    config = load_jobs_config(root / "config" / "jobs.yaml")
+    settings = _public_config(root, config)
+    if year not in config.premises.vintages:
+        raise ValueError(f"unsupported year {year}")
+    if set(groups) != set(settings.groups) or len(groups) != len(set(groups)):
+        raise ValueError("public output requires exactly the configured public groups")
+    origin_config = load_origins_config(root / "config" / "origins.yaml")
+    sources = load_manifest(root / "config" / "sources.yaml")
+    directory = root / config.report.output_directory
+    directory.mkdir(parents=True, exist_ok=True)
+    origin_dir = root / origin_config.report.output_directory
+    vintage = config.premises.vintages[year]
+    origin = origin_dir / origin_config.downscale.output_pattern.format(year=year)
+    residences = origin_dir / origin_config.report.ff_cell_communes_pattern.format(
+        vintage=vintage
+    )
+    metadata = origin_dir / origin_config.report.metadata_pattern.format(
+        vintage=vintage
+    )
+    premises = directory / config.premises.output_pattern.format(year=year)
+    all_premises = directory / config.premises.all_output_pattern.format(year=year)
+    sites = directory / config.public_sites.output_pattern.format(year=year)
+    commune = directory / config.report.commune_pattern.format(year=year)
+    epci = directory / config.report.epci_pattern.format(year=year)
+    contours = root / _source_path(sources, config.market.contours_source)
+    passage_path = root / _source_path(sources, config.geography.passage_source)
+    inputs = [
+        root / "config" / "jobs_public.yaml",
+        origin,
+        residences,
+        metadata,
+        premises,
+        all_premises,
+        sites,
+        commune,
+        epci,
+        contours,
+        passage_path,
+        directory / config.premises.summary_pattern.format(year=year),
+        directory / config.public_sites.checkpoint_pattern.format(year=year),
+    ]
+    for path in inputs:
+        if not path.is_file():
+            raise FileNotFoundError(path)
+    _check_public_sources(root, config, year)
+    output = directory / settings.output_pattern.format(year=year)
+    report = directory / settings.validation_pattern.format(year=year)
+    score = directory / settings.scores_pattern.format(year=year)
+    checkpoint = directory / settings.checkpoint_pattern.format(year=year)
+    choice_path = directory / config.market.choice_file
+    choices = dict.fromkeys(groups, "osm")
+    if use_choice:
+        payload = json.loads(choice_path.read_text(encoding="utf-8"))
+        years = sorted(config.premises.vintages)
+        expected = {
+            str((directory / settings.scores_pattern.format(year=y)).relative_to(root))
+            for y in years
+        }
+        if (
+            payload.get("years") != years
+            or set(payload.get("public_score_sha256", {})) != expected
+        ):
+            raise ValueError("public choice is missing or invalid; run --choose")
+        for path, digest in payload["public_score_sha256"].items():
+            if hashlib.sha256((root / path).read_bytes()).hexdigest() != digest:
+                raise ValueError("public choice scores changed; rebuild choice")
+        for score_year in years:
+            _check_public_scores(root, config, settings, score_year)
+        choices = {group: payload["chosen_methods"][group] for group in groups}
+        if any(method not in PUBLIC_METHODS for method in choices.values()):
+            raise ValueError("invalid public choice methods")
+        inputs.append(choice_path)
+    signature = {
+        "version": 1,
+        "groups": sorted(groups),
+        "inputs": _file_signatures(inputs, root),
+        "config": _stage_config_signature(root, config, "market", year),
+    }
+    with logged_job(
+        root / config.report.logs_directory,
+        f"jobs_{year}_public",
+        [str(p.relative_to(root)) for p in inputs],
+        config.report.small_count_threshold,
+    ) as job:
+        if all(path.is_file() for path in (output, report, score, checkpoint)):
+            previous = json.loads(checkpoint.read_text(encoding="utf-8"))
+            if previous.get("signature") == signature and previous.get("outputs") == (
+                _file_signatures([output, report, score], root)
+            ):
+                job.outputs = [
+                    str(p.relative_to(root))
+                    for p in (output, report, score, checkpoint)
+                ]
+                return output
+        connection, spill = open_restricted_connection(directory)
+        try:
+            for name, path in (
+                ("origins", origin),
+                ("residences", residences),
+                ("commune_controls", commune),
+            ):
+                connection.read_parquet(str(path)).create_view(name)
+            connection.read_parquet(str(epci)).filter(
+                "classification = 'group'"
+            ).project("epci, sector, jobs").create_view("controls")
+            connection.execute("""
+                CREATE TEMP TABLE members AS SELECT DISTINCT commune, epci
+                FROM commune_controls
+            """)
+            if connection.sql("""
+                SELECT count(*) FROM (SELECT commune FROM members GROUP BY commune
+                                      HAVING count(*) <> 1)
+            """).fetchone()[0]:
+                raise ValueError("commune controls have inconsistent EPCI membership")
+            member_codes = {
+                r[0] for r in connection.sql("SELECT commune FROM members").fetchall()
+            }
+            source_year = int(
+                json.loads(metadata.read_text(encoding="utf-8"))["cog"]["source_year"]
+            )
+            passage = _read_passage(
+                passage_path,
+                source_year,
+                config.geography,
+                selected_communes=member_codes,
+            )
+            connection.execute(
+                "CREATE TEMP TABLE passage(native VARCHAR, commune VARCHAR)"
+            )
+            connection.executemany(
+                "INSERT INTO passage VALUES (?, ?)", list(passage.items())
+            )
+            _centres(connection, contours, origin_config.downscale.cell_resolution_m)
+            split_population(connection, config.report.conservation_relative_tolerance)
+            connection.execute("""
+                CREATE TEMP TABLE population AS
+                SELECT p.cell_id, p.commune, m.epci, p.individuals
+                FROM population_all p JOIN members m USING (commune)
+            """)
+            for name, path in (
+                ("premises", premises),
+                ("premises_all", all_premises),
+                ("public_sites", sites),
+            ):
+                connection.read_parquet(str(path)).create_view(f"{name}_input")
+                if connection.sql(
+                    f"SELECT count(*) FROM {name}_input p "
+                    "ANTI JOIN members m USING (commune)"
+                ).fetchone()[0]:
+                    raise ValueError(f"{name} contains communes outside the controls")
+                connection.execute(
+                    f"CREATE TEMP TABLE {name} AS SELECT p.*, m.epci "
+                    f"FROM {name}_input p JOIN members m USING (commune)"
+                )
+            allocate_public_keys(
+                connection, groups, config.report.conservation_relative_tolerance
+            )
+            report_text = _public_report(connection, config, settings)
+            scores = (
+                _market_scores(connection, PUBLIC_METHODS) if not use_choice else None
+            )
+            _apply_choices(connection, groups, choices)
+            temporary = output.with_suffix(".tmp.parquet")
+            try:
+                connection.sql("""
+                    SELECT cell_id, sector, sum(jobs)::DOUBLE AS jobs
+                    FROM chosen_allocated
+                    GROUP BY cell_id, sector ORDER BY cell_id, sector
+                """).write_parquet(str(temporary))
+                temporary.replace(output)
+            finally:
+                temporary.unlink(missing_ok=True)
+            _write_text_atomic(report, report_text)
+            if scores is not None:
+                _write_text_atomic(
+                    score, json.dumps(scores, indent=2, sort_keys=True) + "\n"
+                )
+            _write_text_atomic(
+                checkpoint,
+                json.dumps(
+                    {
+                        "signature": signature,
+                        "outputs": _file_signatures([output, report, score], root),
+                    },
+                    indent=2,
+                )
+                + "\n",
+            )
+            job.outputs = [
+                str(p.relative_to(root)) for p in (output, report, score, checkpoint)
+            ]
+        finally:
+            connection.close()
+            spill.cleanup()
+    return output
+
+
 def main(argv: list[str] | None = None) -> int:
-    """Allocate the configured market groups for a census year."""
-    parser = argparse.ArgumentParser(description="Allocate market jobs to 200 m cells")
+    """Allocate the configured market or public groups for a census year."""
+    parser = argparse.ArgumentParser(description="Allocate jobs to 200 m cells")
     parser.add_argument("--year", type=int)
-    parser.add_argument("--groups", help="Comma-separated market groups")
+    parser.add_argument("--groups", help="Comma-separated market or public groups")
     parser.add_argument(
         "--choose", action="store_true", help="Choose keys for both years"
     )
     parser.add_argument(
-        "--ignore-choice", action="store_true",
+        "--ignore-choice",
+        action="store_true",
         help="Rebuild comparison scores without applying an existing choice",
     )
     parser.add_argument("--root", type=Path, default=Path("."))
     args = parser.parse_args(argv)
     if args.choose:
-        if args.year is not None or args.groups is not None or args.ignore_choice:
-            parser.error("--choose cannot be combined with --year or --groups")
-        print(f"Output: {build_choice(args.root)}")
+        if args.year is not None or args.ignore_choice:
+            parser.error("--choose cannot be combined with --year or --ignore-choice")
+        if args.groups is None:
+            result = build_choice(args.root)
+        else:
+            config = load_jobs_config(args.root / "config" / "jobs.yaml")
+            settings = _public_config(args.root, config)
+            groups = [group.strip() for group in args.groups.split(",")]
+            if set(groups) != set(settings.groups) or len(groups) != len(set(groups)):
+                parser.error("--choose --groups requires exactly the public groups")
+            result = build_public_choice(args.root)
+        print(f"Output: {result}")
         return 0
     if args.year is None or args.groups is None:
         parser.error("--year and --groups are required unless --choose is used")
     groups = [group.strip() for group in args.groups.split(",")]
-    result = build_market(
-        args.year, groups, args.root, use_choice=not args.ignore_choice
-    )
+    config = load_jobs_config(args.root / "config" / "jobs.yaml")
+    public = _public_config(args.root, config)
+    if set(groups) == set(public.groups):
+        result = build_public(
+            args.year, groups, args.root, use_choice=not args.ignore_choice
+        )
+    else:
+        result = build_market(
+            args.year, groups, args.root, use_choice=not args.ignore_choice
+        )
     print(f"Output: {result}")
     return 0
 

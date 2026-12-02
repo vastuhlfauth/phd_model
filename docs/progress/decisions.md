@@ -1,5 +1,12 @@
 ## Decisions taken while coding
 
+- 2026-12-02, step 4: approved section 7.2 exception pending spec update:
+  compare OSM-only, OSM plus uncovered FF, all FF group premises across owners,
+  all professional premises and individuals for OZ, PZ, QA and QB; choose
+  lowest mean commune D over both years and retain the runner-up margin.
+  Section 7.1 still requires a zero-key error. The pilot has positive controls
+  with zero OSM-only and FF-group keys; treatment is unresolved.
+
 - 2026-12-02, step 4: replace the previous levels error/zero rule. Parse
   numeric levels directly, average comma/semicolon lists and hyphen ranges,
   and interpret `R+n` as n + 1 (`R` as 1). Components and results must be

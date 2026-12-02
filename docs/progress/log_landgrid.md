@@ -1,5 +1,18 @@
 # Landgrid origins
 
+## 2026-12-02 - Step 4 public-key comparison and allocation
+
+- Implement five public keys, two-year group choice with margin, restricted
+  200 m allocation, group and NA5 validation, and signature-checked resume.
+- The public choice extends the existing market choice; market scores and
+  selected methods remain readable. Synthetic acceptance: 17 tests passed.
+- Pilot input checkpoint metadata is current. A bounded key check found
+  positive controls with zero OSM-only and group-FF weights in both years.
+  Section 7.1 requires an error for zero-sum keys, so actual comparisons and
+  choice are blocked pending a decision; no fallback is assumed.
+- Real comparisons and allocation were not run. Commands and blocker:
+  `docs/data/osm_jobs.md`, public-key comparison section.
+
 ## 2026-12-02 - Step 4 public building levels
 
 - The user completed both market builds and allocations and the 2021 public

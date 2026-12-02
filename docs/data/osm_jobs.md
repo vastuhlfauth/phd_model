@@ -43,6 +43,35 @@ builder rejects a department not fully covered by the configured extraction
 area rather than treating a partial department as complete. This check assumes
 the input extract was built with the current pilot area and halo.
 
+### Public-key comparison and allocation
+
+The public comparison uses OSM surface, OSM plus uncovered FF surface, all
+FF surface in the group's divisions (all owners), all professional premises,
+and individuals. A positive EPCI-group control with a zero-sum key is an
+error, not an implicit fallback. A bounded check of the existing pilot keys
+found such cases for OSM-only and group FF in both years. Consequently the
+comparisons and choice cannot complete for these inputs without a decision
+on their treatment.
+
+The following commands are the intended order once that blocker is resolved.
+`--ignore-choice` builds comparisons and a provisional OSM-key output; the
+choice extends the existing market choice without changing its market entries.
+Scores, choices, validation reports and cell allocations remain in interim.
+
+```text
+python -m landgrid.jobs.allocate --year 2021 --groups OZ,PZ,QA,QB --ignore-choice
+python -m landgrid.jobs.allocate --year 2023 --groups OZ,PZ,QA,QB --ignore-choice
+python -m landgrid.jobs.allocate --choose --groups OZ,PZ,QA,QB
+python -m landgrid.jobs.allocate --year 2021 --groups OZ,PZ,QA,QB
+python -m landgrid.jobs.allocate --year 2023 --groups OZ,PZ,QA,QB
+```
+
+The annual validation reports show group and independent NA5:OQ commune D
+and median absolute relative error by total-jobs commune size class; zero
+census observations are excluded from the relative-error median. Source and
+score signatures protect the two-year choice. Only the chosen allocation is
+the final public product.
+
 Numeric `building:levels` values, including decimals, multiply footprints.
 Comma/semicolon lists and hyphenated ranges use the mean of their values;
 `R+n` uses n + 1 and `R` uses 1. Each list or range component and each final
