@@ -1,5 +1,16 @@
 ## Decisions taken while coding
 
+- 2026-12-02, step 4 J3: compare market allocation keys using job-weighted
+  dissimilarity D = 1/2 sum of absolute commune errors divided by census jobs,
+  overall and in every size class with at least 10 communes. For the two
+  comparison variants, split the weight of premises without `cconac` but with
+  `typeact` by premise-count shares from premises with both fields, over all
+  12 mapped groups; use EPCI shares at 30 or more observations, otherwise the
+  full department. The vacancy-excluded variant drops `cconlc = 'CB'` premises
+  without `cconac` when no `catpro2` token is public. Leave premises without
+  either field out. Report group weights added and communes with zero
+  predictions where census jobs are at least 20; do not choose a key. Keep
+  samples, allocations and commune-level lists in `data/interim/landgrid/`.
 - 2026-12-02, step 4: split each origins cell's individuals among its communes
   using 2022 or 2024 FF main-residence shares, mapping native `idcom` from
   the metadata's COG source year to 2026. A positive-population cell without

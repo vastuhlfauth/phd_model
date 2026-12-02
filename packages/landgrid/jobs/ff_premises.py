@@ -53,7 +53,7 @@ def stage_premises(
     connection.execute("""
         CREATE TEMP TABLE premises_native AS
         SELECT trim(CAST(idcom AS VARCHAR)) AS native,
-               X::DOUBLE AS x, Y::DOUBLE AS y, cconac, catpro2,
+               X::DOUBLE AS x, Y::DOUBLE AS y, cconac, cconlc, typeact, catpro2,
                sprincp::DOUBLE AS sprincp, slocal::DOUBLE AS slocal,
                stoth::DOUBLE AS stoth
         FROM ff_source WHERE trim(CAST(dteloc AS VARCHAR)) = '4'
@@ -69,7 +69,9 @@ def stage_premises(
         raise ValueError("invalid null, negative or nonfinite premises surface")
     connection.execute("""
         CREATE TEMP TABLE premises_scoped AS
-        SELECT p.commune, m.epci, n.x, n.y, d.job_group,
+        SELECT p.commune, m.epci, n.x, n.y, n.typeact, n.cconlc,
+            d.job_group,
+            nullif(trim(n.cconac), '') IS NOT NULL AS has_cconac,
             CASE WHEN n.sprincp > 0 THEN 'sprincp'
                  WHEN n.slocal > 0 THEN 'slocal'
                  WHEN n.stoth > 0 THEN 'stoth' ELSE 'none' END AS fallback,
@@ -79,7 +81,14 @@ def stage_premises(
                 SELECT 1 FROM unnest(string_split_regex(
                     upper(coalesce(n.catpro2, '')), '\\s+')) AS tokens(code)
                 JOIN public_owners owners ON tokens.code = owners.code
-            ) AS public_owner
+            ) AS public_owner,
+            nullif(trim(n.cconac), '') IS NULL
+                AND trim(coalesce(n.cconlc, '')) = 'CB'
+                AND NOT EXISTS (
+                    SELECT 1 FROM unnest(string_split_regex(
+                        upper(coalesce(n.catpro2, '')), '\\s+')) AS tokens(code)
+                    JOIN public_owners owners ON tokens.code = owners.code
+                ) AS vacancy_proxy
         FROM premises_native n JOIN passage p USING (native)
         JOIN members m USING (commune)
         LEFT JOIN divisions d
@@ -102,6 +111,40 @@ def stage_premises(
     """,
         [resolution, resolution],
     )
+    connection.execute("""
+        CREATE TEMP TABLE premises_typeact AS
+        SELECT (floor(y / ?)::BIGINT * 100000 + floor(x / ?)::BIGINT) AS cell_id,
+               commune, epci, substring(commune, 1, 2) AS department, typeact,
+               vacancy_proxy, sum(weight)::DOUBLE AS weight,
+               count(*)::BIGINT AS premises
+        FROM premises_scoped
+        WHERE NOT has_cconac AND typeact IS NOT NULL
+          AND x IS NOT NULL AND y IS NOT NULL AND isfinite(x) AND isfinite(y)
+          AND x >= 0 AND y >= 0
+        GROUP BY cell_id, commune, epci, department, typeact, vacancy_proxy
+    """, [resolution, resolution])
+    connection.execute("""
+        CREATE TEMP TABLE typeact_samples AS
+        WITH samples AS (
+            SELECT 'epci' AS scope, epci AS scope_code, typeact, job_group,
+                   count(*)::BIGINT AS premises
+            FROM premises_scoped
+            WHERE has_cconac AND typeact IS NOT NULL AND job_group IS NOT NULL
+            GROUP BY epci, typeact, job_group
+            UNION ALL
+            SELECT 'department', left(n.native, 2), n.typeact, d.job_group,
+                   count(*)::BIGINT
+            FROM premises_native n
+            JOIN divisions d ON d.division = try_cast(
+                regexp_extract(trim(n.cconac), '^(\\d{2})', 1) AS INTEGER
+            )
+            WHERE nullif(trim(n.cconac), '') IS NOT NULL
+              AND n.typeact IS NOT NULL
+            GROUP BY left(n.native, 2), n.typeact, d.job_group
+        )
+        SELECT scope, scope_code, typeact, job_group, sum(premises)::BIGINT AS premises
+        FROM samples GROUP BY ALL
+    """)
 
 
 def _report(connection: duckdb.DuckDBPyConnection, threshold: int) -> str:
@@ -194,22 +237,31 @@ def build_premises(year: int, root: Path = Path(".")) -> Path:
     directory = root / config.report.output_directory
     directory.mkdir(parents=True, exist_ok=True)
     output = directory / config.premises.output_pattern.format(year=year)
+    typeact_output = directory / config.premises.typeact_output_pattern.format(
+        year=year
+    )
+    typeact_samples = directory / config.premises.typeact_samples_pattern.format(
+        year=year
+    )
     report = directory / config.premises.report_pattern.format(year=year)
     summary = directory / config.premises.summary_pattern.format(year=year)
-    signature = {"version": 2, "inputs": _file_signatures(inputs, root)}
+    signature = {"version": 3, "inputs": _file_signatures(inputs, root)}
     with logged_job(
         root / config.report.logs_directory,
         f"jobs_ff_premises_{year}",
         [str(p.relative_to(root)) for p in inputs],
         config.report.small_count_threshold,
     ) as job:
-        if summary.is_file() and output.is_file() and report.is_file():
+        if all(path.is_file() for path in (summary, output, typeact_output,
+                                           typeact_samples, report)):
             previous = json.loads(summary.read_text(encoding="utf-8"))
+            output_paths = [output, typeact_output, typeact_samples, report]
             if previous.get("signature") == signature and previous.get(
                 "outputs"
-            ) == _file_signatures([output, report], root):
+            ) == _file_signatures(output_paths, root):
                 job.outputs = [
-                    str(p.relative_to(root)) for p in (output, report, summary)
+                    str(p.relative_to(root))
+                    for p in (*output_paths, summary)
                 ]
                 return output
         connection, spill = open_restricted_connection(directory)
@@ -231,6 +283,18 @@ def build_premises(year: int, root: Path = Path(".")) -> Path:
                 temporary.replace(output)
             finally:
                 temporary.unlink(missing_ok=True)
+            for table, destination in (
+                ("premises_typeact", typeact_output),
+                ("typeact_samples", typeact_samples),
+            ):
+                temporary = destination.with_suffix(".tmp.parquet")
+                try:
+                    connection.sql(f"SELECT * FROM {table} ORDER BY ALL").write_parquet(
+                        str(temporary)
+                    )
+                    temporary.replace(destination)
+                finally:
+                    temporary.unlink(missing_ok=True)
             report_temp = report.with_suffix(".tmp.md")
             report_temp.write_text(
                 _report(connection, config.report.small_count_threshold),
@@ -242,7 +306,9 @@ def build_premises(year: int, root: Path = Path(".")) -> Path:
                 json.dumps(
                     {
                         "signature": signature,
-                        "outputs": _file_signatures([output, report], root),
+                        "outputs": _file_signatures(
+                            [output, typeact_output, typeact_samples, report], root
+                        ),
                     },
                     indent=2,
                 )
@@ -250,7 +316,10 @@ def build_premises(year: int, root: Path = Path(".")) -> Path:
                 encoding="utf-8",
             )
             summary_temp.replace(summary)
-            job.outputs = [str(p.relative_to(root)) for p in (output, report, summary)]
+            job.outputs = [
+                str(p.relative_to(root))
+                for p in (output, typeact_output, typeact_samples, report, summary)
+            ]
         finally:
             connection.close()
             spill.cleanup()

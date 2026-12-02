@@ -7,8 +7,27 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 from landgrid.jobs import allocate
-from landgrid.jobs.allocate import allocate_keys, split_population
+from landgrid.jobs.allocate import (
+    _build_typeact_imputations,
+    allocate_keys,
+    split_population,
+)
 from landgrid.jobs.controls import _file_signatures, load_jobs_config
+
+
+def _empty_typeact_tables(con: duckdb.DuckDBPyConnection) -> None:
+    con.execute("""
+        CREATE TABLE premises_typeact(
+            cell_id BIGINT, commune VARCHAR, epci VARCHAR, department VARCHAR,
+            typeact VARCHAR, vacancy_proxy BOOLEAN, weight DOUBLE, premises BIGINT
+        )
+    """)
+    con.execute("""
+        CREATE TABLE typeact_samples(
+            scope VARCHAR, scope_code VARCHAR, typeact VARCHAR,
+            job_group VARCHAR, premises BIGINT
+        )
+    """)
 
 
 def test_population_split_mapping_and_centre_fallback() -> None:
@@ -75,6 +94,7 @@ def test_centre_fallback_uses_2026_geometry(tmp_path: Path) -> None:
 
 def test_allocation_fallbacks_and_epci_totals() -> None:
     con = duckdb.connect()
+    _empty_typeact_tables(con)
     con.execute("CREATE TABLE controls(epci VARCHAR, sector VARCHAR, jobs DOUBLE)")
     con.execute(
         "INSERT INTO controls VALUES ('E1','BE',100), ('E1','FZ',50),"
@@ -95,9 +115,10 @@ def test_allocation_fallbacks_and_epci_totals() -> None:
         "INSERT INTO population VALUES (1,'A','E1',10), (2,'B','E1',30),"
         " (3,'C','E2',20)"
     )
-    allocate_keys(con, ["BE", "FZ"], 1e-9)
+    allocate_keys(con, ["BE", "FZ"], 1e-9, 30)
     assert con.sql(
-        "SELECT epci, sector, fallback FROM allocation_fallbacks ORDER BY epci, sector"
+        "SELECT epci, sector, fallback FROM allocation_fallbacks "
+        "WHERE method = 'market' ORDER BY epci, sector"
     ).fetchall() == [
         ("E1", "BE", "group"),
         ("E1", "FZ", "all premises"),
@@ -125,6 +146,7 @@ def test_allocation_fallbacks_and_epci_totals() -> None:
 
 def test_positive_control_without_any_key_is_error() -> None:
     con = duckdb.connect()
+    _empty_typeact_tables(con)
     con.execute("CREATE TABLE controls(epci VARCHAR, sector VARCHAR, jobs DOUBLE)")
     con.execute("INSERT INTO controls VALUES ('E', 'BE', 1)")
     con.execute(
@@ -136,7 +158,113 @@ def test_positive_control_without_any_key_is_error() -> None:
         " epci VARCHAR, individuals DOUBLE)"
     )
     with pytest.raises(ValueError, match="no.*key"):
-        allocate_keys(con, ["BE"], 1e-9)
+        allocate_keys(con, ["BE"], 1e-9, 30)
+
+
+def test_typeact_split_falls_back_to_department_sample() -> None:
+    con = duckdb.connect()
+    con.execute("""
+        CREATE TABLE premises_typeact(
+            cell_id BIGINT, commune VARCHAR, epci VARCHAR, department VARCHAR,
+            typeact VARCHAR, vacancy_proxy BOOLEAN, weight DOUBLE, premises BIGINT
+        )
+    """)
+    con.execute("""
+        INSERT INTO premises_typeact VALUES
+            (1, '33001', 'E1', '33', 'BUR1', false, 9.0, 1),
+            (2, '33002', 'E1', '33', 'BUR1', true, 6.0, 1)
+    """)
+    con.execute("""
+        CREATE TABLE typeact_samples(
+            scope VARCHAR, scope_code VARCHAR, typeact VARCHAR,
+            job_group VARCHAR, premises BIGINT
+        )
+    """)
+    con.execute("""
+        INSERT INTO typeact_samples VALUES
+            ('epci', 'E1', 'BUR1', 'BE', 1),
+            ('department', '33', 'BUR1', 'BE', 20),
+            ('department', '33', 'BUR1', 'FZ', 10)
+    """)
+
+    _build_typeact_imputations(con, 30)
+
+    assert con.sql("""
+        SELECT DISTINCT sample_scope FROM typeact_shares
+    """).fetchall() == [("department",)]
+    assert con.sql("""
+        SELECT method, sector, sum(weight)
+        FROM typeact_imputed_weights
+        GROUP BY method, sector ORDER BY method, sector
+    """).fetchall() == [
+        ("typeact", "BE", 10.0),
+        ("typeact", "FZ", 5.0),
+        ("typeact_no_vacancy", "BE", 6.0),
+        ("typeact_no_vacancy", "FZ", 3.0),
+    ]
+
+
+def test_typeact_variant_allocates_split_weight_to_each_group() -> None:
+    con = duckdb.connect()
+    con.execute("CREATE TABLE controls(epci VARCHAR, sector VARCHAR, jobs DOUBLE)")
+    con.execute("INSERT INTO controls VALUES ('E1', 'BE', 100), ('E1', 'FZ', 100)")
+    con.execute("""
+        CREATE TABLE premises(
+            cell_id BIGINT, commune VARCHAR, epci VARCHAR, job_group VARCHAR,
+            weight DOUBLE, public_weight DOUBLE
+        )
+    """)
+    con.execute("""
+        INSERT INTO premises VALUES
+            (1, 'A', 'E1', 'BE', 3, 0), (1, 'A', 'E1', 'FZ', 2, 0)
+    """)
+    con.execute("""
+        CREATE TABLE premises_typeact(
+            cell_id BIGINT, commune VARCHAR, epci VARCHAR, department VARCHAR,
+            typeact VARCHAR, vacancy_proxy BOOLEAN, weight DOUBLE, premises BIGINT
+        )
+    """)
+    con.execute("""
+        INSERT INTO premises_typeact VALUES
+            (2, 'B', 'E1', '33', 'BUR1', false, 9, 1)
+    """)
+    con.execute("""
+        CREATE TABLE typeact_samples(
+            scope VARCHAR, scope_code VARCHAR, typeact VARCHAR,
+            job_group VARCHAR, premises BIGINT
+        )
+    """)
+    con.execute("""
+        INSERT INTO typeact_samples VALUES
+            ('epci', 'E1', 'BUR1', 'BE', 1),
+            ('department', '33', 'BUR1', 'BE', 20),
+            ('department', '33', 'BUR1', 'FZ', 10)
+    """)
+    con.execute("""
+        CREATE TABLE population(
+            cell_id BIGINT, commune VARCHAR, epci VARCHAR, individuals DOUBLE
+        )
+    """)
+    con.execute("""
+        INSERT INTO population VALUES
+            (1, 'A', 'E1', 10), (2, 'B', 'E1', 30)
+    """)
+
+    allocate_keys(con, ["BE", "FZ"], 1e-9, 30)
+
+    rows = {
+        (method, sector, commune): jobs
+        for method, sector, commune, jobs in con.sql("""
+            SELECT method, sector, commune, jobs FROM allocated
+            WHERE method IN ('market', 'typeact') ORDER BY ALL
+        """).fetchall()
+    }
+    assert rows[("market", "BE", "A")] == pytest.approx(100)
+    assert rows[("market", "FZ", "A")] == pytest.approx(100)
+    assert rows[("typeact", "BE", "A")] == pytest.approx(100 / 3)
+    assert rows[("typeact", "BE", "B")] == pytest.approx(200 / 3)
+    assert rows[("typeact", "FZ", "A")] == pytest.approx(40)
+    assert rows[("typeact", "FZ", "B")] == pytest.approx(60)
 
 
 def test_commune_validation_reports_exact_error_and_tolerance() -> None:
@@ -150,9 +278,13 @@ def test_commune_validation_reports_exact_error_and_tolerance() -> None:
         CREATE TABLE allocated AS
         SELECT m.method, 'E' AS epci, 'BE' AS sector, i AS cell_id,
                i::VARCHAR AS commune,
-               CASE WHEN i < 120 THEN 120.0 ELSE 60.0 END AS jobs
+               CASE WHEN i < 119 THEN 120.0
+                    WHEN i = 119 THEN 0.0 ELSE 60.0 END AS jobs
         FROM range(180) t(i)
-        CROSS JOIN (VALUES ('market'), ('all premises'), ('individuals')) m(method)
+        CROSS JOIN (
+            VALUES ('market'), ('typeact'), ('typeact_no_vacancy'),
+                   ('all premises'), ('individuals')
+        ) m(method)
     """)
     con.execute("CREATE TABLE requested_groups AS SELECT 'BE' AS sector")
     con.execute(
@@ -167,14 +299,24 @@ def test_commune_validation_reports_exact_error_and_tolerance() -> None:
     con.execute("CREATE TABLE population_centre_fallback(cell_id BIGINT, ind DOUBLE)")
     con.execute(
         "CREATE TABLE allocation_fallbacks AS "
-        "SELECT 'E' AS epci, 'BE' AS sector, 'group' AS fallback"
+        "SELECT 'E' AS epci, 'BE' AS sector, method, 'group' AS fallback "
+        "FROM (VALUES ('market'), ('typeact'), ('typeact_no_vacancy'), "
+        "('all premises'), ('individuals')) methods(method)"
     )
+    con.execute("""
+        CREATE TABLE typeact_shares(
+            cell_id BIGINT, job_group VARCHAR, premises BIGINT, weight DOUBLE,
+            share DOUBLE, vacancy_proxy BOOLEAN
+        )
+    """)
     con.execute("""
         CREATE TABLE premises AS SELECT 'BE' AS job_group, 100 AS premises,
             100.0 AS weight, 30.0 AS public_weight, 60 AS public_premises
     """)
     report = allocate._validation_report(con, load_jobs_config(), ["BE"])
-    assert "| BE | 50_to_499 | market | 180 | 20.00% | 66.67% |" in report
+    assert "| BE | overall | market | 180 | 13.56% |" in report
+    assert "| BE | 50_to_499 | market | 180 | 13.56% |" in report
+    assert "| BE | market | 119 | 100.00 |" in report
 
 
 def test_market_build_report_and_resume(
@@ -223,18 +365,46 @@ def test_market_build_report_and_resume(
             }
         ],
     )
+    typeact_path = directory / "jobs_ff_premises_2021_typeact.parquet"
+    pq.write_table(
+        pa.table({
+            "cell_id": pa.array([], type=pa.int64()),
+            "commune": pa.array([], type=pa.string()),
+            "epci": pa.array([], type=pa.string()),
+            "department": pa.array([], type=pa.string()),
+            "typeact": pa.array([], type=pa.string()),
+            "vacancy_proxy": pa.array([], type=pa.bool_()),
+            "weight": pa.array([], type=pa.float64()),
+            "premises": pa.array([], type=pa.int64()),
+        }),
+        typeact_path,
+    )
+    typeact_samples_path = directory / "jobs_ff_premises_2021_typeact_samples.parquet"
+    pq.write_table(
+        pa.table({
+            "scope": pa.array([], type=pa.string()),
+            "scope_code": pa.array([], type=pa.string()),
+            "typeact": pa.array([], type=pa.string()),
+            "job_group": pa.array([], type=pa.string()),
+            "premises": pa.array([], type=pa.int64()),
+        }),
+        typeact_samples_path,
+    )
     premises_report = directory / "premises_report.md"
     premises_report.write_text("synthetic", encoding="utf-8")
     (directory / "jobs_ff_premises_2021_summary.json").write_text(
         json.dumps(
             {
                 "signature": {
-                    "version": 2,
+                    "version": 3,
                     "inputs": _file_signatures(
                         [tmp_path / "config" / "jobs.yaml"], tmp_path
                     ),
                 },
-                "outputs": _file_signatures([premises, premises_report], tmp_path),
+                "outputs": _file_signatures(
+                    [premises, typeact_path, typeact_samples_path, premises_report],
+                    tmp_path,
+                ),
             }
         ),
         encoding="utf-8",
@@ -317,6 +487,8 @@ def test_market_build_report_and_resume(
     text = report.read_text(encoding="utf-8")
     assert "Centre fallback across the full origins grid: <50 cells" in text
     assert "NA5:GU" in text
+    assert "Dissimilarity" in text
+    assert "typeact_no_vacancy" in text
     assert "all premises" in text
     assert "Maximum EPCI control difference" in text
     mtime = result.stat().st_mtime_ns

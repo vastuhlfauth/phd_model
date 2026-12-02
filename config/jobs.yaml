@@ -90,6 +90,8 @@ premises:
     2021: 2022
     2023: 2024
   output_pattern: jobs_ff_premises_{year}.parquet
+  typeact_output_pattern: jobs_ff_premises_{year}_typeact.parquet
+  typeact_samples_pattern: jobs_ff_premises_{year}_typeact_samples.parquet
   summary_pattern: jobs_ff_premises_{year}_summary.json
   report_pattern: jobs_ff_premises_{year}_report.md
 market:
@@ -98,7 +100,7 @@ market:
   output_pattern: jobs_{year}_200m_market.parquet
   validation_pattern: jobs_{year}_market_validation.md
   checkpoint_pattern: jobs_{year}_market_checkpoint.json
-  within_tolerance_fraction: 0.2
+  typeact_min_premises: 30
 na5:
   AZ:
     - AZ

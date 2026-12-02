@@ -1,5 +1,25 @@
 # Landgrid origins
 
+## 2026-12-02 - Step 4 J3 typeact market validation
+
+- Added two restricted comparison keys: distribute no-`cconac` premises with
+  `typeact` by observed premise-count shares in all 12 groups; use EPCI shares
+  at 30 or more premises and otherwise the full department shares.
+- The second variant excludes the `cconlc = 'CB'`, private-owner vacancy proxy.
+  Premises with neither `cconac` nor `typeact` remain out; no key was selected.
+- J2's 500–4,999-job commune medians were BE 64.7% (individuals 53.6%),
+  IZ 61.7% (all premises 44.9%), RZ-UZ 53.4% (individuals 37.4%), and HZ
+  100%; these small-commune medians do not choose a key.
+- Replaced median relative error with job-weighted dissimilarity D, overall
+  and for every commune-size class containing at least 10 communes. Reports
+  include added weight by group and zero predictions where census jobs are 20+.
+- Premise counts below 50 are suppressed; validation commune counts and D
+  remain visible. Outputs and typeact samples stay in `data/interim/landgrid/`.
+- Synthetic allocation, department fallback, vacancy exclusion, D and resume
+  tests: 13 passed; Ruff and Pylance syntax/signature checks passed.
+- No real-data build was run. Run premises then market commands for both years;
+  later OSM, agriculture and construction keys remain.
+
 ## 2026-12-02 - Step 4 market premises and allocation
 
 - Added configured division groups, surface fallback and combined public-owner

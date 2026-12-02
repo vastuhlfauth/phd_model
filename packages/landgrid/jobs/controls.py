@@ -95,6 +95,8 @@ class PremisesConfig(BaseModel):
     public_owners: list[str]
     vintages: dict[int, int]
     output_pattern: str
+    typeact_output_pattern: str
+    typeact_samples_pattern: str
     summary_pattern: str
     report_pattern: str
 
@@ -111,7 +113,13 @@ class PremisesConfig(BaseModel):
             set(self.public_owners)
         ):
             raise ValueError("public owner codes must be nonempty and unique")
-        for pattern in (self.output_pattern, self.summary_pattern, self.report_pattern):
+        for pattern in (
+            self.output_pattern,
+            self.typeact_output_pattern,
+            self.typeact_samples_pattern,
+            self.summary_pattern,
+            self.report_pattern,
+        ):
             if Path(pattern).name != pattern or "{year}" not in pattern:
                 raise ValueError(
                     "premises output patterns must be local and year-specific"
@@ -128,7 +136,7 @@ class MarketConfig(BaseModel):
     output_pattern: str
     validation_pattern: str
     checkpoint_pattern: str
-    within_tolerance_fraction: float = Field(ge=0, le=1)
+    typeact_min_premises: int = Field(ge=1)
 
     @model_validator(mode="after")
     def validate_settings(self) -> MarketConfig:

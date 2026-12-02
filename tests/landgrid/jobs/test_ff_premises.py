@@ -12,12 +12,12 @@ from landgrid.jobs.ff_premises import stage_premises
 
 def test_section_7_2_divisions_fallback_and_combined_owners(tmp_path: Path) -> None:
     rows = [
-        ("33001", 1000.0, 2000.0, "4", "0510Z", 5, 6, 7, "X P2"),
-        ("33001", 1000.0, 2000.0, "4", "0510Z", 0, 6, 7, "X"),
-        ("24001", 1200.0, 2000.0, "4", "4100A", 0, 0, 7, "R1 X"),
-        ("24001", 1200.0, 2000.0, "4", "9900Z", 0, 0, 0, "X"),
-        ("33001", 1000.0, 2000.0, "4", None, 1, 0, 0, "X"),
-        ("33001", 1000.0, 2000.0, "4", "8300Z", 1, 0, 0, "X"),
+        ("33001", 1000.0, 2000.0, "4", "0510Z", "UE", "BUR1", 5, 6, 7, "X P2"),
+        ("33001", 1000.0, 2000.0, "4", "0510Z", "UE", "BUR1", 0, 6, 7, "X"),
+        ("24001", 1200.0, 2000.0, "4", "4100A", "UE", "BUR1", 0, 0, 7, "R1 X"),
+        ("24001", 1200.0, 2000.0, "4", "9900Z", "UE", "BUR1", 0, 0, 0, "X"),
+        ("33001", 1000.0, 2000.0, "4", None, "CB", "BUR1", 1, 0, 0, "X"),
+        ("33001", 1000.0, 2000.0, "4", "8300Z", "UE", "BUR1", 1, 0, 0, "X"),
     ]
     columns = [
         "idcom",
@@ -25,6 +25,8 @@ def test_section_7_2_divisions_fallback_and_combined_owners(tmp_path: Path) -> N
         "Y",
         "dteloc",
         "cconac",
+        "cconlc",
+        "typeact",
         "sprincp",
         "slocal",
         "stoth",
@@ -63,6 +65,10 @@ def test_section_7_2_divisions_fallback_and_combined_owners(tmp_path: Path) -> N
         "SELECT fallback, count(*) FROM premises_scoped WHERE job_group IS NOT NULL "
         "GROUP BY fallback ORDER BY fallback"
     ).fetchall() == [("none", 1), ("slocal", 1), ("sprincp", 1), ("stoth", 1)]
+    assert con.sql("""
+        SELECT typeact, vacancy_proxy, weight, premises
+        FROM premises_typeact
+    """).fetchall() == [("BUR1", True, 1.0, 1)]
 
 
 def test_negative_surface_is_not_silently_counted(tmp_path: Path) -> None:
@@ -76,6 +82,8 @@ def test_negative_surface_is_not_silently_counted(tmp_path: Path) -> None:
                     "Y": 2000.0,
                     "dteloc": "4",
                     "cconac": "4100A",
+                    "cconlc": "UE",
+                    "typeact": "BUR1",
                     "sprincp": -1,
                     "slocal": 2,
                     "stoth": 3,
@@ -114,6 +122,8 @@ def test_division_boundaries_and_gaps(tmp_path: Path) -> None:
             "Y": 2000.0,
             "dteloc": "4",
             "cconac": f"{division:02d}00Z",
+            "cconlc": "UE",
+            "typeact": "BUR1",
             "sprincp": 1,
             "slocal": 0,
             "stoth": 0,
@@ -154,6 +164,8 @@ def test_build_and_resume_premises_with_synthetic_inputs(
                         "Y": 2000.0,
                         "dteloc": "4",
                         "cconac": "4100A",
+                        "cconlc": "UE",
+                        "typeact": "BUR1",
                         "sprincp": 10,
                         "slocal": 0,
                         "stoth": 0,

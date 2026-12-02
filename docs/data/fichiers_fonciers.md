@@ -146,6 +146,16 @@ public-weight statistics. The output and report are under
 `data/interim/landgrid/`; reruns reuse outputs only when their input and
 output signatures match.
 
+For market-key validation, cell-commune premises without `cconac` but with
+`typeact` are split by the observed premise-count distribution of job groups
+among premises with both fields. The EPCI distribution is used at 30 or more
+such premises; otherwise the full source department distribution is used.
+The comparison excluding the vacancy proxy omits `cconlc = 'CB'`, missing
+`cconac`, non-public premises; combined `catpro2` values are public when any
+code is in the configured public-owner set. Premises without either field are
+left out. These comparison keys and their restricted sampling tables remain
+under `data/interim/landgrid/`.
+
 The following checks use the department-33 `pb0010_local` partitions for
 2022 and 2024. `dteloc = '4'` defines the professional-premises universe:
 93,640 and 100,698 rows respectively. Surface sums are in m². Counts below
@@ -279,8 +289,9 @@ The requested owner set is `P1`–`P6`, `R0`–`R7`, `E1`–`E3`,
 premises / 5,052,747 m² in 2022 and 16,188 / 5,412,629 m² in 2024.
 `catpro2` can contain space-separated combined codes; strict membership
 does **not** include such combinations. There are 2,576 and 2,536 combined
-values in the professional universe, respectively. Their classification
-needs a decision rather than silently treating them as single codes.
+values in the professional universe, respectively. The jobs pipeline instead
+classifies a combined value as public if any token is in the configured public
+set; this is the owner rule used by its vacancy-proxy comparison.
 
 With the same strict set, the other project's vacancy proxy
 `dteloc = '4' AND cconlc = 'CB' AND catpro2 NOT IN (...) AND cconac IS NULL`

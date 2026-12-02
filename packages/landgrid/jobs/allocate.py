@@ -93,11 +93,16 @@ def split_population(connection: duckdb.DuckDBPyConnection, tolerance: float) ->
 
 
 def allocate_keys(
-    connection: duckdb.DuckDBPyConnection, groups: list[str], tolerance: float
+    connection: duckdb.DuckDBPyConnection,
+    groups: list[str],
+    tolerance: float,
+    typeact_min_premises: int,
 ) -> None:
-    """Allocate three key options, retaining cell-commune provenance (section 7.1)."""
+    """Allocate market and typeact keys, retaining provenance (section 7.1)."""
     if not groups or len(groups) != len(set(groups)):
         raise ValueError("market groups must be nonempty and unique")
+    if typeact_min_premises < 1:
+        raise ValueError("typeact minimum sample must be positive")
     connection.execute("CREATE TEMP TABLE requested_groups(sector VARCHAR)")
     connection.executemany(
         "INSERT INTO requested_groups VALUES (?)", [(g,) for g in groups]
@@ -121,35 +126,74 @@ def allocate_keys(
         SELECT cell_id, commune, epci, sum(weight)::DOUBLE AS weight
         FROM premises GROUP BY ALL
     """)
+    _build_typeact_imputations(connection, typeact_min_premises)
+    connection.execute("""
+        CREATE TEMP TABLE typeact_key_weights AS
+        SELECT 'typeact' AS method, epci, job_group AS sector, cell_id, commune,
+               sum(weight)::DOUBLE AS weight
+        FROM premises GROUP BY epci, job_group, cell_id, commune
+        UNION ALL
+        SELECT 'typeact_no_vacancy', epci, job_group, cell_id, commune,
+               sum(weight)::DOUBLE
+        FROM premises GROUP BY epci, job_group, cell_id, commune
+        UNION ALL
+        SELECT method, epci, sector, cell_id, commune, weight
+        FROM typeact_imputed_weights
+    """)
     connection.execute("""
         CREATE TEMP TABLE allocation_fallbacks AS
-        WITH group_sum AS (
-            SELECT epci, job_group AS sector, sum(weight) AS weight
-            FROM premises GROUP BY ALL
+        WITH key_weights AS (
+            SELECT 'market' AS method, epci, job_group AS sector, weight
+            FROM premises
+            UNION ALL
+            SELECT method, epci, sector, weight FROM typeact_key_weights
+        ), group_sum AS (
+            SELECT method, epci, sector, sum(weight) AS weight
+            FROM key_weights GROUP BY ALL
         ), all_sum AS (
             SELECT epci, sum(weight) AS weight FROM all_premises GROUP BY epci
         ), pop_sum AS (
             SELECT epci, sum(individuals) AS weight FROM population GROUP BY epci
         )
-        SELECT c.epci, c.sector,
-            CASE WHEN coalesce(g.weight, 0) > 0 THEN 'group'
+        SELECT c.epci, c.sector, m.method,
+            CASE WHEN m.method = 'individuals'
+                       AND coalesce(p.weight, 0) > 0 THEN 'individuals'
+                 WHEN m.method = 'individuals' THEN 'none'
+                 WHEN m.method = 'all premises'
+                       AND coalesce(a.weight, 0) > 0 THEN 'all premises'
+                 WHEN m.method = 'all premises'
+                       AND coalesce(p.weight, 0) > 0 THEN 'individuals'
+                 WHEN coalesce(g.weight, 0) > 0 THEN 'group'
                  WHEN coalesce(a.weight, 0) > 0 THEN 'all premises'
                  WHEN coalesce(p.weight, 0) > 0 THEN 'individuals'
                  ELSE 'none' END AS fallback
-        FROM selected_controls c LEFT JOIN group_sum g USING (epci, sector)
-        LEFT JOIN all_sum a USING (epci) LEFT JOIN pop_sum p USING (epci)
+        FROM selected_controls c
+        CROSS JOIN (VALUES ('market'), ('typeact'), ('typeact_no_vacancy'),
+                           ('all premises'), ('individuals')) m(method)
+        LEFT JOIN group_sum g ON g.epci = c.epci AND g.sector = c.sector
+                              AND g.method = m.method
+        LEFT JOIN all_sum a ON a.epci = c.epci
+        LEFT JOIN pop_sum p ON p.epci = c.epci
     """)
     no_key = connection.sql("""
         SELECT count(*) FROM selected_controls c JOIN allocation_fallbacks f
-            USING (epci, sector) WHERE c.jobs > 0 AND f.fallback = 'none'
+            USING (epci, sector)             WHERE c.jobs > 0 AND f.fallback = 'none'
     """).fetchone()[0]
     if no_key:
         raise ValueError("positive EPCI control has no allocation key")
     connection.execute("""
         CREATE TEMP TABLE allocation_weights AS
-        WITH group_weights AS (
-            SELECT epci, job_group AS sector, cell_id, commune, weight
-            FROM premises WHERE weight > 0
+        WITH key_weights AS (
+            SELECT 'market' AS method, epci, job_group AS sector, cell_id,
+                   commune, weight FROM premises
+            UNION ALL
+            SELECT method, epci, sector, cell_id, commune, weight
+            FROM typeact_key_weights
+        ), group_weights AS (
+            SELECT f.method, g.epci, g.sector, g.cell_id, g.commune, g.weight
+            FROM key_weights g JOIN allocation_fallbacks f
+              ON f.epci = g.epci AND f.sector = g.sector AND f.method = g.method
+            WHERE f.fallback = 'group' AND g.weight > 0
         ), all_weights AS (
             SELECT c.epci, c.sector, p.cell_id, p.commune, p.weight
             FROM selected_controls c JOIN all_premises p USING (epci) WHERE p.weight > 0
@@ -158,28 +202,21 @@ def allocate_keys(
             FROM selected_controls c JOIN population p USING (epci)
             WHERE p.individuals > 0
         )
-        SELECT 'market' AS method, g.* FROM group_weights g
-        JOIN allocation_fallbacks f USING (epci, sector) WHERE f.fallback = 'group'
+        SELECT * FROM group_weights
         UNION ALL
-        SELECT 'market', a.* FROM all_weights a
-        JOIN allocation_fallbacks f USING (epci, sector)
-        WHERE f.fallback = 'all premises'
+        SELECT f.method, a.* FROM all_weights a JOIN allocation_fallbacks f
+          USING (epci, sector) WHERE f.fallback = 'all premises'
         UNION ALL
-        SELECT 'market', p.* FROM pop_weights p
-        JOIN allocation_fallbacks f USING (epci, sector)
-        WHERE f.fallback = 'individuals'
-        UNION ALL
-        SELECT 'all premises', a.* FROM all_weights a
-        UNION ALL
-        SELECT 'all premises', p.* FROM pop_weights p
-        WHERE NOT EXISTS (SELECT 1 FROM all_weights a WHERE a.epci = p.epci
-                          AND a.sector = p.sector)
-        UNION ALL
-        SELECT 'individuals', p.* FROM pop_weights p
+        SELECT f.method, p.* FROM pop_weights p JOIN allocation_fallbacks f
+          USING (epci, sector) WHERE f.fallback = 'individuals'
     """)
+    method_values = """
+        (VALUES ('market'), ('typeact'), ('typeact_no_vacancy'),
+                ('all premises'), ('individuals'))
+    """
     missing_benchmark = connection.sql("""
         SELECT count(*) FROM selected_controls c CROSS JOIN
-            (VALUES ('market'), ('all premises'), ('individuals')) m(method)
+            """ + method_values + """ m(method)
         WHERE c.jobs > 0 AND NOT EXISTS (
             SELECT 1 FROM allocation_weights w
             WHERE w.epci = c.epci AND w.sector = c.sector AND w.method = m.method
@@ -197,7 +234,7 @@ def allocate_keys(
     error = connection.execute(
         """
         SELECT count(*) FROM selected_controls c CROSS JOIN
-            (VALUES ('market'), ('all premises'), ('individuals')) m(method)
+            """ + method_values + """ m(method)
         LEFT JOIN (SELECT method, epci, sector, sum(jobs) AS jobs
                    FROM allocated GROUP BY ALL) a
           ON a.method = m.method AND a.epci = c.epci AND a.sector = c.sector
@@ -207,6 +244,76 @@ def allocate_keys(
     ).fetchone()[0]
     if error:
         raise ValueError("allocated jobs do not conserve EPCI controls")
+
+
+def _build_typeact_imputations(
+    connection: duckdb.DuckDBPyConnection, minimum_sample: int
+) -> None:
+    """Split missing-cconac surface by typeact shares, with department fallback."""
+    invalid = connection.sql("""
+        SELECT count(*) FROM premises_typeact
+        WHERE cell_id IS NULL OR commune IS NULL OR epci IS NULL
+           OR department IS NULL OR typeact IS NULL
+           OR weight IS NULL OR NOT isfinite(weight) OR weight < 0
+           OR premises IS NULL OR premises < 0
+    """).fetchone()[0]
+    if invalid:
+        raise ValueError("invalid typeact premises keys")
+    connection.execute("""
+        CREATE TEMP TABLE typeact_sample_totals AS
+        SELECT scope, scope_code, typeact, sum(premises)::BIGINT AS premises
+        FROM typeact_samples GROUP BY scope, scope_code, typeact
+    """)
+    connection.execute("""
+        CREATE TEMP TABLE typeact_targets AS
+        SELECT cell_id, commune, epci, department, typeact, vacancy_proxy,
+               sum(weight)::DOUBLE AS weight, sum(premises)::BIGINT AS premises
+        FROM premises_typeact
+        GROUP BY cell_id, commune, epci, department, typeact, vacancy_proxy
+    """)
+    missing_samples = connection.execute("""
+        SELECT count(*) FROM typeact_targets t
+        LEFT JOIN typeact_sample_totals e
+          ON e.scope = 'epci' AND e.scope_code = t.epci AND e.typeact = t.typeact
+        LEFT JOIN typeact_sample_totals d
+          ON d.scope = 'department' AND d.scope_code = t.department
+             AND d.typeact = t.typeact
+        WHERE t.weight > 0 AND coalesce(e.premises, 0) < ?
+          AND coalesce(d.premises, 0) = 0
+    """, [minimum_sample]).fetchone()[0]
+    if missing_samples:
+        raise ValueError("typeact has no department sample for weighted premises")
+    connection.execute("""
+        CREATE TEMP TABLE typeact_shares AS
+        WITH scopes AS (
+            SELECT t.*,
+                CASE WHEN coalesce(e.premises, 0) >= ?
+                     THEN 'epci' ELSE 'department' END AS sample_scope,
+                CASE WHEN coalesce(e.premises, 0) >= ?
+                     THEN t.epci ELSE t.department END AS sample_scope_code
+            FROM typeact_targets t
+            LEFT JOIN typeact_sample_totals e
+              ON e.scope = 'epci' AND e.scope_code = t.epci AND e.typeact = t.typeact
+        )
+        SELECT t.cell_id, t.commune, t.epci, t.department, t.typeact,
+               t.vacancy_proxy, t.weight, t.premises, t.sample_scope,
+               s.job_group, s.premises::DOUBLE / total.premises AS share
+        FROM scopes t
+        JOIN typeact_samples s ON s.scope = t.sample_scope
+             AND s.scope_code = t.sample_scope_code AND s.typeact = t.typeact
+        JOIN typeact_sample_totals total ON total.scope = s.scope
+             AND total.scope_code = s.scope_code AND total.typeact = s.typeact
+    """, [minimum_sample, minimum_sample])
+    connection.execute("""
+        CREATE TEMP TABLE typeact_imputed_weights AS
+        SELECT method, epci, job_group AS sector, cell_id, commune,
+               sum(weight * share)::DOUBLE AS weight
+        FROM typeact_shares
+        CROSS JOIN (VALUES ('typeact'), ('typeact_no_vacancy')) methods(method)
+        WHERE cell_id IS NOT NULL AND weight > 0 AND share > 0
+          AND (method = 'typeact' OR NOT vacancy_proxy)
+        GROUP BY method, epci, sector, cell_id, commune
+    """)
 
 
 def _centres(
@@ -250,9 +357,8 @@ def _centres(
 def _validation_report(
     connection: duckdb.DuckDBPyConnection, config: JobsConfig, groups: list[str]
 ) -> str:
-    """Render suppressed commune errors, fallback cases and population totals."""
+    """Render job-weighted validation and restricted premise diagnostics."""
     threshold = config.report.small_count_threshold
-    tolerance = config.market.within_tolerance_fraction
     connection.execute(
         "CREATE TEMP TABLE evaluation_groups(label VARCHAR, sector VARCHAR)"
     )
@@ -298,55 +404,108 @@ def _validation_report(
             SELECT a.method, a.commune, g.label, sum(a.jobs) AS jobs
             FROM allocated a JOIN evaluation_groups g USING (sector)
             GROUP BY ALL
-        )
-        SELECT r.label, r.size_class, m.method, count(*) AS n,
-            count(*) FILTER (WHERE r.jobs > 0) AS positive_n,
-            median(abs(coalesce(p.jobs, 0) - r.jobs) / nullif(r.jobs, 0))
-                AS median_error,
-            count(*) FILTER (
-                WHERE abs(coalesce(p.jobs, 0) - r.jobs) <= ? * abs(r.jobs)
-            ) AS within_count,
-            avg(CASE WHEN abs(coalesce(p.jobs, 0) - r.jobs) <= ? * abs(r.jobs)
-                     THEN 1.0 ELSE 0.0 END) AS within
-        FROM evaluation_reference r CROSS JOIN
-            (VALUES ('market'), ('all premises'), ('individuals')) m(method)
+        ), comparison AS (
+            SELECT r.label, r.size_class, r.commune, r.jobs AS census_jobs,
+                   m.method, coalesce(p.jobs, 0) AS predicted_jobs
+            FROM evaluation_reference r
+            CROSS JOIN (SELECT DISTINCT method FROM allocation_fallbacks) m
         LEFT JOIN predicted p ON p.commune = r.commune AND p.label = r.label
                               AND p.method = m.method
-        GROUP BY ALL ORDER BY r.label, r.size_class, m.method
-    """,
-        [tolerance, tolerance],
+        )
+        SELECT label,
+            CASE WHEN grouping(size_class) = 1 THEN 'overall'
+                 ELSE size_class END AS size_class,
+            method, count(*) AS communes,
+            0.5 * sum(abs(predicted_jobs - census_jobs))
+                / nullif(sum(census_jobs), 0) AS dissimilarity
+        FROM comparison
+        GROUP BY GROUPING SETS ((label, size_class, method), (label, method))
+        HAVING grouping(size_class) = 1 OR count(*) >= 10
+        ORDER BY label, grouping(size_class) DESC, size_class, method
+    """
     ).fetchall()
     lines = [
         "# Market jobs validation",
         "",
-        "Commune classes use total census jobs across all groups; zero-reference",
-        "communes are excluded from median relative errors and count as within",
-        "tolerance only when predicted jobs are zero. NA5 references are independent.",
-        "All methods preserve the same EPCI controls; all-premises falls back to",
-        "individuals when no premises weight exists. Small counts are suppressed.",
+        "Dissimilarity is one half the sum of absolute commune errors divided by",
+        "census jobs; it is the share of jobs placed in the wrong commune. Commune",
+        "classes use total census jobs across all configured groups. NA5 references",
+        "are independent. All keys preserve EPCI controls; missing keys fall back",
+        "to all premises and then individuals. Premises counts below 50 are shown",
+        "as <50 and their associated weights are suppressed.",
         "",
-        "| Group | Commune size | Key | Communes | Median error | Within tolerance |",
-        "|---|---|---|---:|---:|---:|",
+        "| Group | Commune size | Key | Communes | Dissimilarity D |",
+        "|---|---|---|---:|---:|",
     ]
-    for label, size, method, count, positive, median, within_count, within in rows:
-        if count < threshold or positive < threshold:
-            values = (
-                f"<{threshold}" if count < threshold else str(count),
-                "supp.",
-                "supp.",
-            )
+    for label, size, method, count, dissimilarity in rows:
+        value = "n/a" if dissimilarity is None else f"{dissimilarity:.2%}"
+        lines.append(f"| {label} | {size} | {method} | {count} | {value} |")
+    lines += [
+        "",
+        "## Added typeact weights",
+        "",
+        "Weights are in m². Counts are premises contributing positive weight to",
+        "the group; split premises may contribute to more than one group.",
+        "",
+        "| Group | Key variant | Premises | Added weight m² |",
+        "|---|---|---:|---:|",
+    ]
+    added_rows = connection.sql("""
+        WITH contributions AS (
+            SELECT 'typeact' AS method, job_group, premises,
+                   weight * share AS added_weight
+            FROM typeact_shares
+            WHERE cell_id IS NOT NULL AND weight > 0 AND share > 0
+            UNION ALL
+            SELECT 'typeact_no_vacancy', job_group, premises,
+                   weight * share
+            FROM typeact_shares
+            WHERE cell_id IS NOT NULL AND weight > 0 AND share > 0
+              AND NOT vacancy_proxy
+        ), totals AS (
+            SELECT method, job_group, sum(premises)::BIGINT AS premises,
+                   sum(added_weight)::DOUBLE AS weight
+            FROM contributions GROUP BY method, job_group
+        )
+        SELECT g.sector, m.method, coalesce(t.premises, 0),
+               coalesce(t.weight, 0)
+        FROM requested_groups g
+        CROSS JOIN (VALUES ('typeact'), ('typeact_no_vacancy')) m(method)
+        LEFT JOIN totals t ON t.job_group = g.sector AND t.method = m.method
+        ORDER BY g.sector, m.method
+    """).fetchall()
+    for group, method, count, weight in added_rows:
+        if count < threshold:
+            values = (f"<{threshold}", "supp.")
         else:
-            within_text = (
-                "supp."
-                if within_count < threshold or count - within_count < threshold
-                else f"{within:.2%}"
-            )
-            values = (str(count), f"{median:.2%}", within_text)
-        lines.append(f"| {label} | {size} | {method} | {' | '.join(values)} |")
+            values = (str(count), f"{weight:.2f}")
+        lines.append(f"| {group} | {method} | {values[0]} | {values[1]} |")
+    lines += [
+        "",
+        "## Census jobs at least 20 with zero predicted jobs",
+        "",
+        "| Group | Key | Commune | Census jobs |",
+        "|---|---|---|---:|",
+    ]
+    for group, method, commune, jobs in connection.sql("""
+        WITH predicted AS (
+            SELECT a.method, a.commune, a.sector, sum(a.jobs) AS jobs
+            FROM allocated a GROUP BY ALL
+        )
+        SELECT r.label, m.method, r.commune, r.jobs
+        FROM evaluation_reference r
+        CROSS JOIN (SELECT DISTINCT method FROM allocation_fallbacks) m
+        LEFT JOIN predicted p ON p.commune = r.commune AND p.sector = r.label
+                              AND p.method = m.method
+        WHERE r.label IN (SELECT sector FROM requested_groups)
+          AND r.jobs >= 20 AND coalesce(p.jobs, 0) = 0
+        ORDER BY r.label, m.method, r.commune
+    """).fetchall():
+        lines.append(f"| {group} | {method} | {commune} | {jobs:.2f} |")
     max_error = connection.sql("""
         SELECT coalesce(max(abs(c.jobs - coalesce(a.jobs, 0))), 0)
-        FROM selected_controls c CROSS JOIN
-            (VALUES ('market'), ('all premises'), ('individuals')) m(method)
+        FROM selected_controls c
+        CROSS JOIN (SELECT DISTINCT method FROM allocation_fallbacks) m
         LEFT JOIN (
             SELECT method, epci, sector, sum(jobs) AS jobs FROM allocated GROUP BY ALL
         ) a ON a.method = m.method AND a.epci = c.epci AND a.sector = c.sector
@@ -410,9 +569,10 @@ def _validation_report(
         "|---|---|---|---:|",
     ]
     for epci, group, fallback, jobs in connection.sql("""
-        SELECT f.epci, f.sector, f.fallback, c.jobs
+        SELECT f.epci, f.sector, f.method || ': ' || f.fallback, c.jobs
         FROM allocation_fallbacks f JOIN selected_controls c USING (epci, sector)
-        WHERE f.fallback <> 'group' AND c.jobs > 0 ORDER BY f.epci, f.sector
+        WHERE f.fallback <> 'group' AND c.jobs > 0
+        ORDER BY f.epci, f.sector, f.method
     """).fetchall():
         value = f"<{threshold}" if jobs < threshold else f"{jobs:.2f}"
         lines.append(f"| {epci} | {group} | {fallback} | {value} |")
@@ -469,6 +629,12 @@ def build_market(year: int, groups: list[str], root: Path = Path(".")) -> Path:
         vintage=vintage
     )
     premises_path = directory / config.premises.output_pattern.format(year=year)
+    typeact_path = directory / config.premises.typeact_output_pattern.format(
+        year=year
+    )
+    typeact_samples_path = directory / config.premises.typeact_samples_pattern.format(
+        year=year
+    )
     premises_summary = directory / config.premises.summary_pattern.format(year=year)
     commune_path = directory / config.report.commune_pattern.format(year=year)
     epci_path = directory / config.report.epci_pattern.format(year=year)
@@ -481,6 +647,8 @@ def build_market(year: int, groups: list[str], root: Path = Path(".")) -> Path:
         residence_path,
         residence_metadata,
         premises_path,
+        typeact_path,
+        typeact_samples_path,
         premises_summary,
         commune_path,
         epci_path,
@@ -492,7 +660,7 @@ def build_market(year: int, groups: list[str], root: Path = Path(".")) -> Path:
             raise FileNotFoundError(path)
     premises_state = json.loads(premises_summary.read_text(encoding="utf-8"))
     premises_signatures = premises_state["signature"]["inputs"]
-    if premises_state["signature"]["version"] != 2 or premises_signatures != (
+    if premises_state["signature"]["version"] != 3 or premises_signatures != (
         _file_signatures([root / path for path in premises_signatures], root)
     ):
         raise ValueError("premises inputs changed; rebuild the premises stage")
@@ -505,7 +673,7 @@ def build_market(year: int, groups: list[str], root: Path = Path(".")) -> Path:
     report = directory / config.market.validation_pattern.format(year=year)
     checkpoint = directory / config.market.checkpoint_pattern.format(year=year)
     signature = {
-        "version": 1,
+        "version": 2,
         "inputs": _file_signatures(inputs, root),
         "groups": sorted(groups),
     }
@@ -572,8 +740,15 @@ def build_market(year: int, groups: list[str], root: Path = Path(".")) -> Path:
                 CREATE TEMP TABLE premises AS
                 SELECT p.*, m.epci FROM premises_input p JOIN members m USING (commune)
             """)
+            connection.read_parquet(str(typeact_path)).create_view("premises_typeact")
+            connection.read_parquet(str(typeact_samples_path)).create_view(
+                "typeact_samples"
+            )
             allocate_keys(
-                connection, groups, config.report.conservation_relative_tolerance
+                connection,
+                groups,
+                config.report.conservation_relative_tolerance,
+                config.market.typeact_min_premises,
             )
             report_text = _validation_report(connection, config, groups)
             temporary = output.with_suffix(".tmp.parquet")
