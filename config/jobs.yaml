@@ -98,6 +98,15 @@ premises:
   osm_pattern: osm_jobs_{vintage}.parquet
   footprint_max_distance_m: 20
 public_sites:
+  output_pattern: jobs_public_sites_{year}.parquet
+  report_pattern: jobs_public_sites_{year}_report.md
+  checkpoint_pattern: jobs_public_sites_{year}_checkpoint.json
+  ff_checkpoint_pattern: jobs_public_sites_{year}_ff_checkpoint.parquet
+  ff_checkpoint_meta_pattern: jobs_public_sites_{year}_ff_checkpoint.json
+  military_sites:
+    - {name: "Base aérienne 106", commune: "33281"}
+    - {name: "Camp de Souge", commune: "33273"}
+    - {name: "Base aérienne 120 Cazaux", commune: "33529"}
   amenity:
     OZ: [townhall, courthouse, police, fire_station, prison, ranger_station]
     PZ: [school, college, university]

@@ -1,10 +1,20 @@
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
 import duckdb
+import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
+from landgrid.jobs import public_sites
 from landgrid.jobs.controls import load_jobs_config
 from landgrid.jobs.public_sites import (
+    _check_department_coverage,
+    _public_report,
     classify_public_features,
     exclude_covered_premises,
     match_public_buildings,
+    stage_public_cells,
 )
 
 
@@ -128,3 +138,194 @@ def test_covered_ff_premises_are_excluded_from_combined_key() -> None:
     assert con.sql("""
         SELECT premise_id, footprint_weight FROM public_uncovered_premises
     """).fetchall() == [(2, 30.0)]
+
+
+def test_zero_levels_produces_zero_floor_surface() -> None:
+    con = duckdb.connect()
+    con.execute("LOAD spatial")
+    con.execute("""
+        CREATE TABLE osm_features AS
+        SELECT 'way' AS osm_kind, 1 AS osm_id,
+               map {'building': 'school', 'building:levels': '0'} AS tags,
+               ST_GeomFromText('POLYGON ((0 0,10 0,10 10,0 10,0 0))') AS geom
+    """)
+    classify_public_features(con, load_jobs_config().public_sites)
+    match_public_buildings(con)
+    assert con.sql(
+        "SELECT area_m2, floor_area_m2 FROM public_building_shares"
+    ).fetchone() == (100, 0)
+
+
+def test_default_median_requires_full_department_in_extract() -> None:
+    con = duckdb.connect()
+    con.execute("LOAD spatial")
+    con.execute("""
+        CREATE TABLE site_contours AS
+        SELECT '33' AS department, epci, ST_GeomFromText(wkt) AS geom
+        FROM (VALUES
+            ('E', 'POLYGON ((0 0,10 0,10 10,0 10,0 0))'),
+            (NULL, 'POLYGON ((10000 0,10010 0,10010 10,10000 10,10000 0))')
+        ) v(epci, wkt)
+    """)
+    con.execute("""
+        CREATE TABLE public_site_values AS
+        SELECT '33' AS department, 'E' AS epci, 'type' AS default_level
+    """)
+    with pytest.raises(ValueError, match="does not cover departments"):
+        _check_department_coverage(con, 1)
+
+
+def test_public_cells_end_to_end() -> None:
+    con = duckdb.connect()
+    con.execute("LOAD spatial")
+    con.execute("""
+        CREATE TABLE osm_features AS
+        SELECT 'way' AS osm_kind, id AS osm_id, tags,
+               ST_GeomFromText(wkt) AS geom
+        FROM (VALUES
+            (1, map {'building': 'school', 'building:levels': '2'},
+             'POLYGON ((1000 2000,1010 2000,1010 2010,1000 2010,1000 2000))'),
+            (2, map {'amenity': 'school'}, 'POINT (1002 2002)'),
+            (3, map {'amenity': 'townhall'}, 'POINT (1005 2005)'),
+            (4, map {'amenity': 'school'}, 'POINT (1050 2050)'),
+            (5, map {'amenity': 'clinic'}, 'POINT (1060 2060)'),
+            (6, map {'amenity': 'police'}, 'POINT (1070 2070)')
+        ) v(id, tags, wkt)
+    """)
+    con.execute("""
+        CREATE TABLE site_contours AS
+        SELECT '33001' AS commune, 'E' AS epci,
+               ST_GeomFromText(
+                   'POLYGON ((900 1900,1200 1900,1200 2200,900 2200,900 1900))'
+               ) AS geom
+    """)
+    con.execute("""
+        CREATE TABLE premises_scoped AS
+        SELECT * FROM (VALUES
+            (1, '33001', 'E', 1005.0, 2005.0, 'OZ', 20.0),
+            (2, '33001', 'E', 1100.0, 2100.0, 'OZ', 30.0)
+        ) p(premise_id, commune, epci, x, y, job_group, footprint_weight)
+    """)
+    config = load_jobs_config()
+    stage_public_cells(con, config.public_sites, 200)
+    assert con.sql("""
+        SELECT cell_id, commune, job_group, osm_surface, ff_surface, sites, premises
+        FROM public_cells ORDER BY job_group
+    """).fetchall() == [
+        (1000005, "33001", "OZ", 150.0, 30.0, 2, 1),
+        (1000005, "33001", "PZ", 150.0, 0.0, 2, 0),
+        (1000005, "33001", "QA", 50.0, 0.0, 1, 0),
+    ]
+    assert con.sql("""
+        SELECT site_id, default_level FROM public_site_values ORDER BY site_id
+    """).fetchall() == [
+        (2, "none"), (3, "none"), (4, "type"), (5, "all"), (6, "group")
+    ]
+    report = _public_report(con, config, {"33281": "243300316"})
+    assert "Base aérienne 106" in report
+    assert "243300316" in report
+    assert "<50" in report
+    assert "military" in report.lower()
+    config.report.small_count_threshold = 1
+    report = _public_report(con, config, {"33281": "243300316"})
+    assert "| OZ | 2 | 150.00 | 50.0% | <1 | 1 | <1 | 1 | 1 | 1 | <1 |" in report
+
+
+def test_public_build_from_files_and_resume(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = load_jobs_config()
+    directory = tmp_path / config.report.output_directory
+    directory.mkdir(parents=True)
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    for name in ("jobs.yaml", "origins.yaml", "sources.yaml", "pilot.yaml"):
+        (config_dir / name).write_text("synthetic", encoding="utf-8")
+    for name in ("epci.zip", "passage.zip"):
+        (tmp_path / name).write_text("synthetic", encoding="utf-8")
+    con = duckdb.connect()
+    con.execute("LOAD spatial")
+    polygon = (
+        "POLYGON ((900 1900,1200 1900,1200 2200,900 2200,900 1900))"
+    )
+    geometry = json.loads(con.execute("""
+        SELECT ST_AsGeoJSON(ST_Transform(ST_GeomFromText(?),
+                                         'EPSG:3035', 'EPSG:4326', true))
+    """, [polygon]).fetchone()[0])
+    (tmp_path / "contours.geojson").write_text(json.dumps({
+        "type": "FeatureCollection",
+        "features": [{
+            "type": "Feature",
+            "properties": {"code": "33001", "departement": "33", "epci": "E"},
+            "geometry": geometry,
+        }],
+    }), encoding="utf-8")
+    con.execute("""
+        COPY (
+            SELECT 'way' AS osm_kind, id AS osm_id, tags,
+                   ST_AsWKB(ST_GeomFromText(wkt)) AS geometry_wkb,
+                   ST_GeometryType(ST_GeomFromText(wkt)) AS geometry_type,
+                   tags['building'] IS NOT NULL AS is_building,
+                   tags['amenity'] IS NOT NULL AS is_public_amenity,
+                   false AS is_public_office
+            FROM (VALUES
+              (1, map {'building': 'school', 'building:levels': '2'},
+               'POLYGON ((1000 2000,1010 2000,1010 2010,1000 2010,1000 2000))'),
+              (2, map {'amenity': 'school'}, 'POINT (1005 2005)'),
+              (3, map {'amenity': 'school'}, 'POINT (1050 2050)')
+            ) v(id, tags, wkt)
+        ) TO ? (FORMAT PARQUET)
+    """, [str(directory / "osm_jobs_2022.parquet")])
+    pq.write_table(pa.Table.from_pylist([
+        {
+            "idcom": "33001", "X": x, "Y": 2005.0, "dteloc": "4",
+            "cconac": "8500Z", "cconlc": "UE", "typeact": "BUR1",
+            "sprincp": surface, "slocal": 0, "stoth": 0, "catpro2": "P1",
+        }
+        for x, surface in ((1005.0, 20), (1015.0, 0))
+    ]), tmp_path / "ff_33.parquet")
+    monkeypatch.setattr(public_sites, "load_jobs_config", lambda _: config)
+    monkeypatch.setattr(
+        public_sites, "load_origins_config", lambda _: SimpleNamespace(
+            vintages={2022: SimpleNamespace(parquet_pattern="ff_{department}.parquet")},
+            downscale=SimpleNamespace(cell_resolution_m=200),
+        )
+    )
+    monkeypatch.setattr(
+        public_sites, "load_pilot_config",
+        lambda _: SimpleNamespace(department="33", halo_km=50),
+    )
+    monkeypatch.setattr(public_sites, "load_manifest", lambda _: [])
+    monkeypatch.setattr(
+        public_sites, "_source_path",
+        lambda _, source: Path(
+            "epci.zip" if source == config.geography.epci_source
+            else "passage.zip" if source == config.geography.passage_source
+            else "contours.geojson"
+        ),
+    )
+    monkeypatch.setattr(
+        public_sites, "_read_epci_members", lambda *_: {"33001": "E"}
+    )
+    monkeypatch.setattr(
+        public_sites, "_read_passage", lambda *_, **__: {"33001": "33001"}
+    )
+    output = public_sites.build_public_sites(2021, tmp_path)
+    rows = duckdb.connect().execute("""
+        SELECT job_group, osm_surface, ff_surface, sites, premises
+        FROM read_parquet(?)
+    """, [str(output)]).fetchall()
+    assert rows == [("PZ", 300.0, 100.0, 2, 1)]
+    report = directory / config.public_sites.report_pattern.format(year=2021)
+    assert "<50" in report.read_text(encoding="utf-8")
+    timestamp = output.stat().st_mtime_ns
+    assert public_sites.build_public_sites(2021, tmp_path) == output
+    assert output.stat().st_mtime_ns == timestamp
+    output.unlink()
+
+    def unexpected_rebuild(*args: object, **kwargs: object) -> None:
+        pytest.fail("the completed FF checkpoint should be reused")
+
+    monkeypatch.setattr(public_sites, "stage_premises", unexpected_rebuild)
+    assert public_sites.build_public_sites(2021, tmp_path) == output
+    assert output.is_file()

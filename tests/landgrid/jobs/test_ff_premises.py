@@ -276,6 +276,7 @@ def test_build_and_resume_premises_with_synthetic_inputs(
         "SELECT sum(weight), count(*) FROM read_parquet(?)", [str(result)]
     ).fetchone() == (20.0, 2)
     mtime = result.stat().st_mtime_ns
+    config.public_sites.amenity["OZ"].append("synthetic_change")
     assert ff_premises.build_premises(2021, tmp_path) == result
     assert result.stat().st_mtime_ns == mtime
     report = result.with_name("jobs_ff_premises_2021_report.md").read_text(

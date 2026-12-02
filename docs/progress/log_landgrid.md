@@ -1,5 +1,22 @@
 # Landgrid origins
 
+## 2026-12-02 - Step 4 public-site cells and market signatures
+
+- Market premises, comparisons and choice now fingerprint consumed config
+  values, excluding public tags. Legacy signatures cannot prove those values;
+  rebuild both premises, comparisons, the choice and allocations once.
+- Added the resumable annual public-site cell build and restricted report:
+  use-tag precedence, shared buildings, levels, three median fallbacks,
+  2026 commune points and uncovered FF footprint-fallback weights.
+- A default requires complete departmental coverage by the configured OSM
+  clip; missing coverage, absent medians and invalid levels fail explicitly.
+  The coverage check assumes the extract matches the current pilot settings.
+- The report suppresses small counts and identifies known omitted military
+  sites by selected EPCI; the list is not exhaustive.
+- Synthetic file-to-cell, shared footprint, fallback, exclusion and resume
+  tests pass. No full public-site computation was run.
+- Public-key validation, selection and allocation remain future work.
+
 ## 2026-12-02 - Step 4 public-site groundwork (incomplete)
 
 - Added configured public activity tags, conditional kindergarten mapping and

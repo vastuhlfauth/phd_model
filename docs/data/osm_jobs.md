@@ -24,6 +24,36 @@
 
 ## Public-sector tags and footprints
 
+### Public job-cell keys
+
+`python -m landgrid.jobs.public_sites --year 2021` and `--year 2023` write
+`jobs_public_sites_{year}.parquet` and `jobs_public_sites_{year}_report.md`
+under `data/interim/landgrid/`. Each cell-commune-group row contains OSM floor
+surface (`osm_surface`), uncovered FF surface (`ff_surface`), and site and
+premise counts. FF uses the surface and shared-building fallback described in
+`fichiers_fonciers.md`. An FF point on a matched OSM public building is
+excluded. Intermediate FF points and checkpoints remain restricted.
+
+Use tags precede building tags; a building shared by sites is split equally
+among them. A site's commune and cell use its point on surface. For an
+unmatched site, the unmultiplied footprint median falls back from the same
+type and group to the group, then all public sites in its department. A
+department with no usable median is an error. When defaults are needed, the
+builder rejects a department not fully covered by the configured extraction
+area rather than treating a partial department as complete. This check assumes
+the input extract was built with the current pilot area and halo. Numeric
+nonnegative levels multiply footprints; invalid or negative levels are errors.
+
+The report suppresses small counts and associated surfaces or shares. It
+includes known omitted military sites, not a complete military inventory:
+[BA 106](https://www.defense.gouv.fr/air/base-aerienne-106),
+[Camp de Souge](https://www.gironde.gouv.fr/layout/set/print/Actualites/Communiques-de-presse/Communiques-de-presse-2023/Octobre-2023/79eme-ceremonie-d-hommage-aux-Fusilles-du-Camp-de-Souge-et-80eme-anniversaire),
+and [BA 120](https://www.defense.gouv.fr/sites/default/files/ministere-armees/LPM%2024-30%20--%20GIRONDE.pdf).
+The configured 2026 commune codes map them through the selected EPCI
+membership; [INSEE](https://www.insee.fr/fr/metadonnees/geographie/commune/33273-martignas-sur-jalle)
+and [INSEE](https://www.insee.fr/fr/metadonnees/geographie/commune/33529-la-teste-de-buch)
+identify Bordeaux Métropole and the Bassin d'Arcachon Sud respectively.
+
 An amenity or office node is associated with a building polygon that covers
 it, including its outline. An amenity or office polygon is associated with
 building polygons it covers; a polygon carrying both tags matches itself.

@@ -647,6 +647,7 @@ def test_market_build_report_and_resume(
     assert "all premises" in text
     assert "Maximum EPCI control difference" in text
     mtime = result.stat().st_mtime_ns
+    config.public_sites.amenity["OZ"].append("synthetic_change")
     assert allocate.build_market(2021, config.market.groups, tmp_path) == result
     assert result.stat().st_mtime_ns == mtime
     for old, new in (

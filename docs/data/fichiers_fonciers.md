@@ -173,6 +173,21 @@ comparison scores without an existing choice. Choice and build checkpoints
 reject stale inputs. Applying a choice preserves the score snapshots used to
 select it and checks the validation inputs for both years. If scores have
 already changed, rebuild the choice before allocating both years again.
+Market-stage configuration signatures now cover only the values each stage
+uses, excluding public-site tags. Older signatures did not store those values
+and cannot be safely migrated, so existing premises and market outputs require
+one rebuild. The two annual comparisons must be regenerated without applying
+the old choice, then the choice rebuilt and both years allocated:
+
+```text
+python -m landgrid.jobs.ff_premises --year 2021
+python -m landgrid.jobs.ff_premises --year 2023
+python -m landgrid.jobs.allocate --year 2021 --groups "BE,FZ,GZ,HZ,IZ,JZ-NZ,RZ-UZ" --ignore-choice
+python -m landgrid.jobs.allocate --year 2023 --groups "BE,FZ,GZ,HZ,IZ,JZ-NZ,RZ-UZ" --ignore-choice
+python -m landgrid.jobs.allocate --choose
+python -m landgrid.jobs.allocate --year 2021 --groups "BE,FZ,GZ,HZ,IZ,JZ-NZ,RZ-UZ"
+python -m landgrid.jobs.allocate --year 2023 --groups "BE,FZ,GZ,HZ,IZ,JZ-NZ,RZ-UZ"
+```
 
 The following checks use the department-33 `pb0010_local` partitions for
 2022 and 2024. `dteloc = '4'` defines the professional-premises universe:

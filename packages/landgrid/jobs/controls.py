@@ -148,10 +148,24 @@ class KindergartenConfig(BaseModel):
     other_group: str
 
 
+class MilitarySite(BaseModel):
+    """Known omitted military establishment and its 2026 commune."""
+
+    model_config = ConfigDict(extra="forbid")
+    name: str = Field(min_length=1)
+    commune: str = Field(min_length=1)
+
+
 class PublicSitesConfig(BaseModel):
     """OSM use and building tags classified by establishment activity."""
 
     model_config = ConfigDict(extra="forbid")
+    output_pattern: str
+    report_pattern: str
+    checkpoint_pattern: str
+    ff_checkpoint_pattern: str
+    ff_checkpoint_meta_pattern: str
+    military_sites: list[MilitarySite]
     amenity: dict[str, list[str]]
     office: dict[str, list[str]]
     building: dict[str, list[str]]
@@ -160,6 +174,12 @@ class PublicSitesConfig(BaseModel):
 
     @model_validator(mode="after")
     def validate_tags(self) -> PublicSitesConfig:
+        for pattern in (
+            self.output_pattern, self.report_pattern, self.checkpoint_pattern,
+            self.ff_checkpoint_pattern, self.ff_checkpoint_meta_pattern,
+        ):
+            if Path(pattern).name != pattern or "{year}" not in pattern:
+                raise ValueError("public site outputs must be local and year-specific")
         for mapping in (self.amenity, self.office, self.building):
             values = [value for entries in mapping.values() for value in entries]
             if (

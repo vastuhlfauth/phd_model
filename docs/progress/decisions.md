@@ -1,5 +1,12 @@
 ## Decisions taken while coding
 
+- 2026-12-02, step 4: market checkpoints fingerprint only the configuration
+  values consumed by each stage. Legacy whole-file signatures do not establish
+  those values and require a one-time rebuild, not an unsafe migration.
+  Public-site defaults use the observed site footprint before levels, with
+  type, group and all-public departmental fallbacks. Reject defaults if the
+  configured OSM clip does not cover the whole needed department. Numeric zero
+  levels are multiplied as zero; malformed and negative levels are errors.
 - 2026-12-02, step 4: approved section 7.2 public-tag exception: use the
   activity groups and exclusions in `config/jobs.yaml`. For a missing type
   median, use the departmental median of the group's sites, then all public
