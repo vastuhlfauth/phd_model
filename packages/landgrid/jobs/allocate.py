@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 from pathlib import Path
@@ -19,6 +20,50 @@ from landgrid.jobs.controls import (
 )
 from landgrid.origins.fichiers_fonciers import load_origins_config
 from landgrid.origins.job import logged_job, open_restricted_connection
+
+CHOICE_METHODS = (
+    "market", "typeact", "typeact_footprint", "all_footprint",
+    "all premises", "individuals",
+)
+
+
+def _choice_payload(scores: dict[str, dict[str, list[float]]]) -> dict:
+    """Choose lowest two-year mean commune dissimilarity (section 7.2)."""
+    chosen: dict[str, str] = {}
+    margins: dict[str, float] = {}
+    means: dict[str, dict[str, float]] = {}
+    for group, methods in scores.items():
+        if set(methods) != set(CHOICE_METHODS):
+            raise ValueError(f"incomplete key scores for {group}")
+        if any(len(values) != 2 or any(not math.isfinite(v) or v < 0 for v in values)
+               for values in methods.values()):
+            raise ValueError(f"invalid two-year scores for {group}")
+        means[group] = {method: sum(methods[method]) / 2 for method in CHOICE_METHODS}
+        ranked = sorted(CHOICE_METHODS, key=lambda method: means[group][method])
+        chosen[group] = ranked[0]
+        margins[group] = means[group][ranked[1]] - means[group][ranked[0]]
+    return {"chosen_methods": chosen, "dissimilarity": scores,
+            "mean_dissimilarity": means, "margin_to_next": margins}
+
+
+def _apply_choices(
+    connection: duckdb.DuckDBPyConnection, groups: list[str], choices: dict[str, str]
+) -> None:
+    """Select one previously conserved allocation per group (section 7.1)."""
+    if set(choices) != set(groups) or any(
+        m not in CHOICE_METHODS for m in choices.values()
+    ):
+        raise ValueError("invalid or incomplete market key choices")
+    connection.execute(
+        "CREATE TEMP TABLE chosen_methods(sector VARCHAR, method VARCHAR)"
+    )
+    connection.executemany(
+        "INSERT INTO chosen_methods VALUES (?, ?)", list(choices.items())
+    )
+    connection.execute("""
+        CREATE TEMP TABLE chosen_allocated AS
+        SELECT a.* FROM allocated a JOIN chosen_methods c USING (sector, method)
+    """)
 
 
 def split_population(connection: duckdb.DuckDBPyConnection, tolerance: float) -> None:
@@ -123,8 +168,13 @@ def allocate_keys(
         raise ValueError("invalid or duplicate EPCI controls")
     connection.execute("""
         CREATE TEMP TABLE all_premises AS
-        SELECT cell_id, commune, epci, sum(weight)::DOUBLE AS weight
+        SELECT cell_id, commune, epci, sum(weight)::DOUBLE AS weight,
+               sum(footprint_weight)::DOUBLE AS footprint_weight
         FROM premises GROUP BY ALL
+    """)
+    connection.execute("""
+        CREATE TEMP TABLE all_professional AS
+        SELECT * FROM premises_all
     """)
     _build_typeact_imputations(connection, typeact_min_premises)
     connection.execute("""
@@ -135,6 +185,10 @@ def allocate_keys(
         UNION ALL
         SELECT 'typeact_no_vacancy', epci, job_group, cell_id, commune,
                sum(weight)::DOUBLE
+        FROM premises GROUP BY epci, job_group, cell_id, commune
+        UNION ALL
+        SELECT 'typeact_footprint', epci, job_group, cell_id, commune,
+               sum(footprint_weight)::DOUBLE
         FROM premises GROUP BY epci, job_group, cell_id, commune
         UNION ALL
         SELECT method, epci, sector, cell_id, commune, weight
@@ -151,7 +205,12 @@ def allocate_keys(
             SELECT method, epci, sector, sum(weight) AS weight
             FROM key_weights GROUP BY ALL
         ), all_sum AS (
-            SELECT epci, sum(weight) AS weight FROM all_premises GROUP BY epci
+            SELECT epci, sum(weight) AS weight
+            FROM all_premises GROUP BY epci
+        ), professional_sum AS (
+            SELECT epci, sum(weight) AS weight,
+                   sum(footprint_weight) AS footprint_weight
+            FROM all_professional GROUP BY epci
         ), pop_sum AS (
             SELECT epci, sum(individuals) AS weight FROM population GROUP BY epci
         )
@@ -159,8 +218,12 @@ def allocate_keys(
             CASE WHEN m.method = 'individuals'
                        AND coalesce(p.weight, 0) > 0 THEN 'individuals'
                  WHEN m.method = 'individuals' THEN 'none'
+                 WHEN m.method = 'all_footprint'
+                       AND coalesce(ap.footprint_weight, 0) > 0 THEN 'all_footprint'
+                 WHEN m.method = 'all_footprint'
+                       AND coalesce(p.weight, 0) > 0 THEN 'individuals'
                  WHEN m.method = 'all premises'
-                       AND coalesce(a.weight, 0) > 0 THEN 'all premises'
+                       AND coalesce(ap.weight, 0) > 0 THEN 'all_professional'
                  WHEN m.method = 'all premises'
                        AND coalesce(p.weight, 0) > 0 THEN 'individuals'
                  WHEN coalesce(g.weight, 0) > 0 THEN 'group'
@@ -169,10 +232,12 @@ def allocate_keys(
                  ELSE 'none' END AS fallback
         FROM selected_controls c
         CROSS JOIN (VALUES ('market'), ('typeact'), ('typeact_no_vacancy'),
+                           ('typeact_footprint'), ('all_footprint'),
                            ('all premises'), ('individuals')) m(method)
         LEFT JOIN group_sum g ON g.epci = c.epci AND g.sector = c.sector
                               AND g.method = m.method
         LEFT JOIN all_sum a ON a.epci = c.epci
+        LEFT JOIN professional_sum ap ON ap.epci = c.epci
         LEFT JOIN pop_sum p ON p.epci = c.epci
     """)
     no_key = connection.sql("""
@@ -207,11 +272,22 @@ def allocate_keys(
         SELECT f.method, a.* FROM all_weights a JOIN allocation_fallbacks f
           USING (epci, sector) WHERE f.fallback = 'all premises'
         UNION ALL
+        SELECT f.method, c.epci, c.sector, p.cell_id, p.commune, p.footprint_weight
+        FROM selected_controls c JOIN all_professional p USING (epci)
+        JOIN allocation_fallbacks f ON f.epci = c.epci AND f.sector = c.sector
+        WHERE f.fallback = 'all_footprint' AND p.footprint_weight > 0
+        UNION ALL
+        SELECT f.method, c.epci, c.sector, p.cell_id, p.commune, p.weight
+        FROM selected_controls c JOIN all_professional p USING (epci)
+        JOIN allocation_fallbacks f ON f.epci = c.epci AND f.sector = c.sector
+        WHERE f.fallback = 'all_professional' AND p.weight > 0
+        UNION ALL
         SELECT f.method, p.* FROM pop_weights p JOIN allocation_fallbacks f
           USING (epci, sector) WHERE f.fallback = 'individuals'
     """)
     method_values = """
         (VALUES ('market'), ('typeact'), ('typeact_no_vacancy'),
+                ('typeact_footprint'), ('all_footprint'),
                 ('all premises'), ('individuals'))
     """
     missing_benchmark = connection.sql("""
@@ -267,7 +343,9 @@ def _build_typeact_imputations(
     connection.execute("""
         CREATE TEMP TABLE typeact_targets AS
         SELECT cell_id, commune, epci, department, typeact, vacancy_proxy,
-               sum(weight)::DOUBLE AS weight, sum(premises)::BIGINT AS premises
+               sum(weight)::DOUBLE AS weight,
+               sum(footprint_weight)::DOUBLE AS footprint_weight,
+               sum(premises)::BIGINT AS premises
         FROM premises_typeact
         GROUP BY cell_id, commune, epci, department, typeact, vacancy_proxy
     """)
@@ -278,7 +356,7 @@ def _build_typeact_imputations(
         LEFT JOIN typeact_sample_totals d
           ON d.scope = 'department' AND d.scope_code = t.department
              AND d.typeact = t.typeact
-        WHERE t.weight > 0 AND coalesce(e.premises, 0) < ?
+        WHERE t.footprint_weight > 0 AND coalesce(e.premises, 0) < ?
           AND coalesce(d.premises, 0) = 0
     """, [minimum_sample]).fetchone()[0]
     if missing_samples:
@@ -296,7 +374,8 @@ def _build_typeact_imputations(
               ON e.scope = 'epci' AND e.scope_code = t.epci AND e.typeact = t.typeact
         )
         SELECT t.cell_id, t.commune, t.epci, t.department, t.typeact,
-               t.vacancy_proxy, t.weight, t.premises, t.sample_scope,
+               t.vacancy_proxy, t.weight, t.footprint_weight, t.premises,
+               t.sample_scope,
                s.job_group, s.premises::DOUBLE / total.premises AS share
         FROM scopes t
         JOIN typeact_samples s ON s.scope = t.sample_scope
@@ -307,11 +386,13 @@ def _build_typeact_imputations(
     connection.execute("""
         CREATE TEMP TABLE typeact_imputed_weights AS
         SELECT method, epci, job_group AS sector, cell_id, commune,
-               sum(weight * share)::DOUBLE AS weight
+               sum(CASE WHEN method = 'typeact_footprint'
+                        THEN footprint_weight ELSE weight END * share)::DOUBLE AS weight
         FROM typeact_shares
-        CROSS JOIN (VALUES ('typeact'), ('typeact_no_vacancy')) methods(method)
-        WHERE cell_id IS NOT NULL AND weight > 0 AND share > 0
-          AND (method = 'typeact' OR NOT vacancy_proxy)
+        CROSS JOIN (VALUES ('typeact'), ('typeact_no_vacancy'),
+                           ('typeact_footprint')) methods(method)
+        WHERE cell_id IS NOT NULL AND footprint_weight > 0 AND share > 0
+          AND (method <> 'typeact_no_vacancy' OR NOT vacancy_proxy)
         GROUP BY method, epci, sector, cell_id, commune
     """)
 
@@ -430,9 +511,10 @@ def _validation_report(
         "Dissimilarity is one half the sum of absolute commune errors divided by",
         "census jobs; it is the share of jobs placed in the wrong commune. Commune",
         "classes use total census jobs across all configured groups. NA5 references",
-        "are independent. All keys preserve EPCI controls; missing keys fall back",
-        "to all premises and then individuals. Premises counts below 50 are shown",
-        "as <50 and their associated weights are suppressed.",
+        "are independent. All keys preserve EPCI controls; missing sector keys fall",
+        "back to mapped premises and then individuals. All-premises benchmarks",
+        "include every located professional premise. Premises counts below 50",
+        "are shown as <50 and their associated weights are suppressed.",
         "",
         "| Group | Commune size | Key | Communes | Dissimilarity D |",
         "|---|---|---|---:|---:|",
@@ -605,7 +687,91 @@ def _validation_report(
     return "\n".join(lines)
 
 
-def build_market(year: int, groups: list[str], root: Path = Path(".")) -> Path:
+def _market_scores(
+    connection: duckdb.DuckDBPyConnection,
+) -> dict[str, dict[str, float]]:
+    """Compute each key's overall commune D from census jobs (section 7.2)."""
+    rows = connection.sql("""
+        WITH predicted AS (
+            SELECT method, commune, sector, sum(jobs) AS jobs
+            FROM allocated GROUP BY ALL
+        )
+        SELECT r.sector, m.method,
+               0.5 * sum(abs(coalesce(p.jobs, 0) - r.jobs))
+                   / nullif(sum(r.jobs), 0) AS d
+        FROM commune_controls r JOIN requested_groups g USING (sector)
+        CROSS JOIN (SELECT DISTINCT method FROM allocation_fallbacks) m
+        LEFT JOIN predicted p ON p.sector = r.sector AND p.commune = r.commune
+                               AND p.method = m.method
+        WHERE r.classification = 'group'
+        GROUP BY r.sector, m.method
+    """).fetchall()
+    result: dict[str, dict[str, float]] = {}
+    for group, method, value in rows:
+        if method in CHOICE_METHODS:
+            if value is None or not math.isfinite(value):
+                raise ValueError(f"undefined dissimilarity for {group}, {method}")
+            result.setdefault(group, {})[method] = value
+    return result
+
+
+def build_choice(root: Path = Path(".")) -> Path:
+    """Select market keys using both completed annual validations (section 7.2)."""
+    root = root.resolve()
+    config = load_jobs_config(root / "config" / "jobs.yaml")
+    directory = root / config.report.output_directory
+    years = sorted(config.premises.vintages)
+    if len(years) != 2:
+        raise ValueError("market choice requires exactly two years")
+    inputs = [directory / config.market.scores_pattern.format(year=y) for y in years]
+    for year in years:
+        checkpoint = directory / config.market.checkpoint_pattern.format(year=year)
+        state = json.loads(checkpoint.read_text(encoding="utf-8"))
+        for field in (state["signature"]["inputs"], state["outputs"]):
+            if field != _file_signatures([root / path for path in field], root):
+                raise ValueError(f"market validation for {year} is stale; rebuild it")
+        premises_summary = directory / config.premises.summary_pattern.format(year=year)
+        premises_state = json.loads(premises_summary.read_text(encoding="utf-8"))
+        if premises_state["signature"]["version"] != 4:
+            raise ValueError(f"premises for {year} are stale; rebuild them")
+        for field in (
+            premises_state["signature"]["inputs"], premises_state["outputs"]
+        ):
+            if field != _file_signatures([root / path for path in field], root):
+                raise ValueError(f"premises for {year} are stale; rebuild them")
+    annual = [json.loads(path.read_text(encoding="utf-8")) for path in inputs]
+    scores = {
+        group: {method: [data[group][method] for data in annual]
+                for method in CHOICE_METHODS}
+        for group in config.market.groups
+    }
+    payload = _choice_payload(scores)
+    payload["years"] = years
+    payload["inputs"] = _file_signatures(inputs, root)
+    payload["score_sha256"] = {
+        str(path.relative_to(root)): hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in inputs
+    }
+    output = directory / config.market.choice_file
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with logged_job(
+        root / config.report.logs_directory, "jobs_market_choice",
+        [str(p.relative_to(root)) for p in inputs],
+        config.report.small_count_threshold,
+    ) as job:
+        temporary = output.with_suffix(".tmp.json")
+        try:
+            temporary.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+            temporary.replace(output)
+        finally:
+            temporary.unlink(missing_ok=True)
+        job.outputs = [str(output.relative_to(root))]
+    return output
+
+
+def build_market(
+    year: int, groups: list[str], root: Path = Path("."), *, use_choice: bool = True
+) -> Path:
     """Build restricted market jobs with validation and signature-based resume."""
     root = root.resolve()
     config = load_jobs_config(root / "config" / "jobs.yaml")
@@ -629,6 +795,7 @@ def build_market(year: int, groups: list[str], root: Path = Path(".")) -> Path:
         vintage=vintage
     )
     premises_path = directory / config.premises.output_pattern.format(year=year)
+    all_premises_path = directory / config.premises.all_output_pattern.format(year=year)
     typeact_path = directory / config.premises.typeact_output_pattern.format(
         year=year
     )
@@ -647,6 +814,7 @@ def build_market(year: int, groups: list[str], root: Path = Path(".")) -> Path:
         residence_path,
         residence_metadata,
         premises_path,
+        all_premises_path,
         typeact_path,
         typeact_samples_path,
         premises_summary,
@@ -660,7 +828,7 @@ def build_market(year: int, groups: list[str], root: Path = Path(".")) -> Path:
             raise FileNotFoundError(path)
     premises_state = json.loads(premises_summary.read_text(encoding="utf-8"))
     premises_signatures = premises_state["signature"]["inputs"]
-    if premises_state["signature"]["version"] != 3 or premises_signatures != (
+    if premises_state["signature"]["version"] != 4 or premises_signatures != (
         _file_signatures([root / path for path in premises_signatures], root)
     ):
         raise ValueError("premises inputs changed; rebuild the premises stage")
@@ -671,9 +839,31 @@ def build_market(year: int, groups: list[str], root: Path = Path(".")) -> Path:
     source_year = int(metadata["cog"]["source_year"])
     output = directory / config.market.output_pattern.format(year=year)
     report = directory / config.market.validation_pattern.format(year=year)
+    scores_path = directory / config.market.scores_pattern.format(year=year)
+    choice_path = directory / config.market.choice_file
+    choices = dict.fromkeys(groups, "market")
+    if use_choice and choice_path.is_file():
+        payload = json.loads(choice_path.read_text(encoding="utf-8"))
+        if payload.get("years") != sorted(config.premises.vintages):
+            raise ValueError("invalid market choice years")
+        expected_scores = {
+            str(
+                (directory / config.market.scores_pattern.format(year=y))
+                .relative_to(root)
+            )
+            for y in config.premises.vintages
+        }
+        if set(payload.get("score_sha256", {})) != expected_scores:
+            raise ValueError("invalid market choice score sources")
+        for path, digest in payload["score_sha256"].items():
+            score_file = root / path
+            if hashlib.sha256(score_file.read_bytes()).hexdigest() != digest:
+                raise ValueError("market choice scores changed; rebuild the choice")
+        choices = payload["chosen_methods"]
+        inputs.append(choice_path)
     checkpoint = directory / config.market.checkpoint_pattern.format(year=year)
     signature = {
-        "version": 2,
+        "version": 3,
         "inputs": _file_signatures(inputs, root),
         "groups": sorted(groups),
     }
@@ -683,13 +873,14 @@ def build_market(year: int, groups: list[str], root: Path = Path(".")) -> Path:
         [str(p.relative_to(root)) for p in inputs],
         config.report.small_count_threshold,
     ) as job:
-        if output.is_file() and report.is_file() and checkpoint.is_file():
+        if all(path.is_file() for path in (output, report, scores_path, checkpoint)):
             previous = json.loads(checkpoint.read_text(encoding="utf-8"))
             if previous.get("signature") == signature and previous.get(
                 "outputs"
-            ) == _file_signatures([output, report], root):
+            ) == _file_signatures([output, report, scores_path], root):
                 job.outputs = [
-                    str(p.relative_to(root)) for p in (output, report, checkpoint)
+                    str(p.relative_to(root))
+                    for p in (output, report, scores_path, checkpoint)
                 ]
                 return output
         connection, spill = open_restricted_connection(directory)
@@ -740,6 +931,14 @@ def build_market(year: int, groups: list[str], root: Path = Path(".")) -> Path:
                 CREATE TEMP TABLE premises AS
                 SELECT p.*, m.epci FROM premises_input p JOIN members m USING (commune)
             """)
+            connection.read_parquet(str(all_premises_path)).create_view(
+                "premises_all_input"
+            )
+            connection.execute("""
+                CREATE TEMP TABLE premises_all AS
+                SELECT p.*, m.epci
+                FROM premises_all_input p JOIN members m USING (commune)
+            """)
             connection.read_parquet(str(typeact_path)).create_view("premises_typeact")
             connection.read_parquet(str(typeact_samples_path)).create_view(
                 "typeact_samples"
@@ -751,11 +950,13 @@ def build_market(year: int, groups: list[str], root: Path = Path(".")) -> Path:
                 config.market.typeact_min_premises,
             )
             report_text = _validation_report(connection, config, groups)
+            scores = _market_scores(connection)
+            _apply_choices(connection, groups, choices)
             temporary = output.with_suffix(".tmp.parquet")
             try:
                 connection.sql("""
                     SELECT cell_id, sector, sum(jobs)::DOUBLE AS jobs
-                    FROM allocated WHERE method = 'market'
+                    FROM chosen_allocated
                     GROUP BY cell_id, sector ORDER BY cell_id, sector
                 """).write_parquet(str(temporary))
                 temporary.replace(output)
@@ -764,12 +965,23 @@ def build_market(year: int, groups: list[str], root: Path = Path(".")) -> Path:
             report_temp = report.with_suffix(".tmp.md")
             report_temp.write_text(report_text, encoding="utf-8")
             report_temp.replace(report)
+            scores_temp = scores_path.with_suffix(".tmp.json")
+            try:
+                scores_temp.write_text(
+                    json.dumps(scores, indent=2, sort_keys=True) + "\n",
+                    encoding="utf-8",
+                )
+                scores_temp.replace(scores_path)
+            finally:
+                scores_temp.unlink(missing_ok=True)
             checkpoint_temp = checkpoint.with_suffix(".tmp.json")
             checkpoint_temp.write_text(
                 json.dumps(
                     {
                         "signature": signature,
-                        "outputs": _file_signatures([output, report], root),
+                        "outputs": _file_signatures(
+                            [output, report, scores_path], root
+                        ),
                     },
                     indent=2,
                 )
@@ -778,7 +990,8 @@ def build_market(year: int, groups: list[str], root: Path = Path(".")) -> Path:
             )
             checkpoint_temp.replace(checkpoint)
             job.outputs = [
-                str(p.relative_to(root)) for p in (output, report, checkpoint)
+                str(p.relative_to(root))
+                for p in (output, report, scores_path, checkpoint)
             ]
         finally:
             connection.close()
@@ -789,12 +1002,29 @@ def build_market(year: int, groups: list[str], root: Path = Path(".")) -> Path:
 def main(argv: list[str] | None = None) -> int:
     """Allocate the configured market groups for a census year."""
     parser = argparse.ArgumentParser(description="Allocate market jobs to 200 m cells")
-    parser.add_argument("--year", type=int, required=True)
-    parser.add_argument("--groups", required=True, help="Comma-separated market groups")
+    parser.add_argument("--year", type=int)
+    parser.add_argument("--groups", help="Comma-separated market groups")
+    parser.add_argument(
+        "--choose", action="store_true", help="Choose keys for both years"
+    )
+    parser.add_argument(
+        "--ignore-choice", action="store_true",
+        help="Rebuild comparison scores without applying an existing choice",
+    )
     parser.add_argument("--root", type=Path, default=Path("."))
     args = parser.parse_args(argv)
+    if args.choose:
+        if args.year is not None or args.groups is not None or args.ignore_choice:
+            parser.error("--choose cannot be combined with --year or --groups")
+        print(f"Output: {build_choice(args.root)}")
+        return 0
+    if args.year is None or args.groups is None:
+        parser.error("--year and --groups are required unless --choose is used")
     groups = [group.strip() for group in args.groups.split(",")]
-    print(f"Output: {build_market(args.year, groups, args.root)}")
+    result = build_market(
+        args.year, groups, args.root, use_choice=not args.ignore_choice
+    )
+    print(f"Output: {result}")
     return 0
 
 

@@ -1,5 +1,13 @@
 ## Decisions taken while coding
 
+- 2026-12-02, step 4: approved section 7.2 exception pending spec update:
+  zero-surface premises use a shared OSM building footprint, covering first,
+  else nearest within 20 m, using the corresponding snapshot. Compare sector,
+  typeact, their footprint variants, all professional premises and individuals;
+  select the minimum mean 2021/2023 D per market group including FZ. Preserve
+  the old market fallback without a choice. The prior all-premises comparison
+  only included mapped `cconac`; the new benchmark includes all located
+  professional premises, so its earlier D must be recomputed.
 - 2026-12-02, step 4 J3: compare market allocation keys using job-weighted
   dissimilarity D = 1/2 sum of absolute commune errors divided by census jobs,
   overall and in every size class with at least 10 communes. For the two

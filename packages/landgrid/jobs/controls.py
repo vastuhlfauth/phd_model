@@ -95,10 +95,13 @@ class PremisesConfig(BaseModel):
     public_owners: list[str]
     vintages: dict[int, int]
     output_pattern: str
+    all_output_pattern: str
     typeact_output_pattern: str
     typeact_samples_pattern: str
     summary_pattern: str
     report_pattern: str
+    osm_pattern: str
+    footprint_max_distance_m: float = Field(gt=0)
 
     @model_validator(mode="after")
     def validate_divisions(self) -> PremisesConfig:
@@ -115,6 +118,7 @@ class PremisesConfig(BaseModel):
             raise ValueError("public owner codes must be nonempty and unique")
         for pattern in (
             self.output_pattern,
+            self.all_output_pattern,
             self.typeact_output_pattern,
             self.typeact_samples_pattern,
             self.summary_pattern,
@@ -124,6 +128,11 @@ class PremisesConfig(BaseModel):
                 raise ValueError(
                     "premises output patterns must be local and year-specific"
                 )
+        if (
+            Path(self.osm_pattern).name != self.osm_pattern
+            or "{vintage}" not in self.osm_pattern
+        ):
+            raise ValueError("OSM pattern must be local and vintage-specific")
         return self
 
 
@@ -136,6 +145,8 @@ class MarketConfig(BaseModel):
     output_pattern: str
     validation_pattern: str
     checkpoint_pattern: str
+    scores_pattern: str
+    choice_file: str
     typeact_min_premises: int = Field(ge=1)
 
     @model_validator(mode="after")
@@ -146,11 +157,14 @@ class MarketConfig(BaseModel):
             self.output_pattern,
             self.validation_pattern,
             self.checkpoint_pattern,
+            self.scores_pattern,
         ):
             if Path(pattern).name != pattern or "{year}" not in pattern:
                 raise ValueError(
                     "market output patterns must be local and year-specific"
                 )
+        if Path(self.choice_file).is_absolute() or ".." in Path(self.choice_file).parts:
+            raise ValueError("market choice file must be within the interim directory")
         return self
 
 

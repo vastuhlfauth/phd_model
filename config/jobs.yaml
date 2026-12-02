@@ -90,16 +90,21 @@ premises:
     2021: 2022
     2023: 2024
   output_pattern: jobs_ff_premises_{year}.parquet
+  all_output_pattern: jobs_ff_premises_{year}_all.parquet
   typeact_output_pattern: jobs_ff_premises_{year}_typeact.parquet
   typeact_samples_pattern: jobs_ff_premises_{year}_typeact_samples.parquet
   summary_pattern: jobs_ff_premises_{year}_summary.json
   report_pattern: jobs_ff_premises_{year}_report.md
+  osm_pattern: osm_jobs_{vintage}.parquet
+  footprint_max_distance_m: 20
 market:
   groups: [BE, FZ, GZ, HZ, IZ, JZ-NZ, RZ-UZ]
   contours_source: contours-2026
   output_pattern: jobs_{year}_200m_market.parquet
   validation_pattern: jobs_{year}_market_validation.md
   checkpoint_pattern: jobs_{year}_market_checkpoint.json
+  scores_pattern: jobs_{year}_market_scores.json
+  choice_file: jobs_market_key_choice.json
   typeact_min_premises: 30
 na5:
   AZ:

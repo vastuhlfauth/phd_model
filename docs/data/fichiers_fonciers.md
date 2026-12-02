@@ -156,6 +156,22 @@ code is in the configured public-owner set. Premises without either field are
 left out. These comparison keys and their restricted sampling tables remain
 under `data/interim/landgrid/`.
 
+The market comparison also retains all located professional premises, including
+those without a mapped `cconac`; earlier "all premises" comparisons included
+only mapped premises and should be rerun. Zero-surface premises use the
+vintage-matched OSM building covering their point or nearest within 20 m;
+zero-surface premises matched to the same OSM feature share its footprint.
+The original surfaces remain available for comparisons and the existing
+market fallback. The restricted premises report gives gains and remaining zero
+counts by group, with small counts and associated weights suppressed.
+
+The market choice compares two-year mean commune dissimilarity for the
+sector key, typeact key, their requested footprint variants, all premises and
+individuals. Its JSON and annual scores remain in `data/interim/landgrid/`.
+Allocation applies the per-group choice if present; `--ignore-choice` rebuilds
+comparison scores without an existing choice. Choice and build checkpoints
+reject stale inputs; no real-data validation has yet been run for this change.
+
 The following checks use the department-33 `pb0010_local` partitions for
 2022 and 2024. `dteloc = '4'` defines the professional-premises universe:
 93,640 and 100,698 rows respectively. Surface sums are in m². Counts below

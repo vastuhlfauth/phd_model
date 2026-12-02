@@ -22,6 +22,48 @@ from landgrid.origins.fichiers_fonciers import load_origins_config
 from landgrid.origins.job import logged_job, open_restricted_connection
 
 
+def _apply_footprint_fallback(
+    connection: duckdb.DuckDBPyConnection, max_distance_m: float
+) -> None:
+    """Share each matched building's square metres among zero-surface premises."""
+    connection.execute("""
+        CREATE TEMP TABLE footprint_matches AS
+        WITH points AS (
+            SELECT premise_id, ST_Point(x, y) AS geom FROM premises_scoped
+            WHERE weight = 0 AND x IS NOT NULL AND y IS NOT NULL
+              AND isfinite(x) AND isfinite(y) AND x >= 0 AND y >= 0
+        ), candidates AS (
+            SELECT p.premise_id, b.osm_kind, b.osm_id, ST_Area(b.geom) AS area,
+                   row_number() OVER (
+                       PARTITION BY p.premise_id
+                       ORDER BY ST_Distance(p.geom, b.geom), b.osm_kind, b.osm_id
+                   ) AS rank
+            FROM points p JOIN buildings b
+              ON ST_Intersects(ST_Envelope(b.geom),
+                   ST_MakeEnvelope(ST_X(p.geom) - ?, ST_Y(p.geom) - ?,
+                                   ST_X(p.geom) + ?, ST_Y(p.geom) + ?))
+            WHERE ST_Distance(p.geom, b.geom) <= ? AND ST_Area(b.geom) > 0
+        ), matched AS (
+            SELECT * FROM candidates WHERE rank = 1
+        )
+        SELECT premise_id, area / count(*) OVER (
+            PARTITION BY osm_kind, osm_id
+        ) AS footprint FROM matched
+    """, [max_distance_m] * 5)
+    connection.execute("""
+        ALTER TABLE premises_scoped ADD COLUMN footprint_weight DOUBLE
+    """)
+    connection.execute("""
+        UPDATE premises_scoped SET footprint_weight =
+            CASE WHEN weight > 0 THEN weight ELSE coalesce(m.footprint, 0) END
+        FROM footprint_matches m WHERE premises_scoped.premise_id = m.premise_id
+    """)
+    connection.execute("""
+        UPDATE premises_scoped SET footprint_weight = weight
+        WHERE footprint_weight IS NULL
+    """)
+
+
 def stage_premises(
     connection: duckdb.DuckDBPyConnection,
     paths: list[Path],
@@ -29,6 +71,7 @@ def stage_premises(
     members: dict[str, str],
     config: PremisesConfig,
     resolution: int,
+    osm_path: Path | None = None,
 ) -> None:
     """Stage selected premises and aggregate cell-commune-sector weights in m²."""
     for name, columns, rows in (
@@ -69,7 +112,8 @@ def stage_premises(
         raise ValueError("invalid null, negative or nonfinite premises surface")
     connection.execute("""
         CREATE TEMP TABLE premises_scoped AS
-        SELECT p.commune, m.epci, n.x, n.y, n.typeact, n.cconlc,
+        SELECT row_number() OVER () AS premise_id,
+            p.commune, m.epci, n.x, n.y, n.typeact, n.cconlc,
             d.job_group,
             nullif(trim(n.cconac), '') IS NOT NULL AS has_cconac,
             CASE WHEN n.sprincp > 0 THEN 'sprincp'
@@ -95,11 +139,28 @@ def stage_premises(
             ON d.division = try_cast(regexp_extract(trim(n.cconac), '^(\\d{2})', 1)
                                      AS INTEGER)
     """)
+    if osm_path is not None:
+        connection.execute("LOAD spatial")
+        connection.read_parquet(str(osm_path)).create_view("osm_buildings_source")
+        connection.execute("""
+            CREATE TEMP TABLE buildings AS
+            SELECT osm_kind, osm_id, ST_GeomFromWKB(geometry_wkb) AS geom
+            FROM osm_buildings_source
+            WHERE is_building AND geometry_wkb IS NOT NULL
+              AND geometry_type IN ('POLYGON', 'MULTIPOLYGON')
+        """)
+        _apply_footprint_fallback(connection, config.footprint_max_distance_m)
+    else:
+        connection.execute(
+            "ALTER TABLE premises_scoped ADD COLUMN footprint_weight DOUBLE"
+        )
+        connection.execute("UPDATE premises_scoped SET footprint_weight = weight")
     connection.execute(
         """
         CREATE TEMP TABLE premises_aggregated AS
         SELECT (floor(y / ?)::BIGINT * 100000 + floor(x / ?)::BIGINT) AS cell_id,
                commune, job_group, sum(weight)::DOUBLE AS weight,
+               sum(footprint_weight)::DOUBLE AS footprint_weight,
                count(*)::BIGINT AS premises,
                sum(CASE WHEN public_owner THEN weight ELSE 0 END)::DOUBLE
                    AS public_weight,
@@ -112,10 +173,21 @@ def stage_premises(
         [resolution, resolution],
     )
     connection.execute("""
+        CREATE TEMP TABLE premises_all_aggregated AS
+        SELECT (floor(y / ?)::BIGINT * 100000 + floor(x / ?)::BIGINT) AS cell_id,
+               commune, sum(weight)::DOUBLE AS weight,
+               sum(footprint_weight)::DOUBLE AS footprint_weight
+        FROM premises_scoped
+        WHERE x IS NOT NULL AND y IS NOT NULL AND isfinite(x) AND isfinite(y)
+          AND x >= 0 AND y >= 0
+        GROUP BY cell_id, commune
+    """, [resolution, resolution])
+    connection.execute("""
         CREATE TEMP TABLE premises_typeact AS
         SELECT (floor(y / ?)::BIGINT * 100000 + floor(x / ?)::BIGINT) AS cell_id,
                commune, epci, substring(commune, 1, 2) AS department, typeact,
                vacancy_proxy, sum(weight)::DOUBLE AS weight,
+               sum(footprint_weight)::DOUBLE AS footprint_weight,
                count(*)::BIGINT AS premises
         FROM premises_scoped
         WHERE NOT has_cconac AND typeact IS NOT NULL
@@ -204,6 +276,20 @@ def _report(connection: duckdb.DuckDBPyConnection, threshold: int) -> str:
             "",
         ]
     )
+    lines += ["", "## OSM footprint fallback", "",
+              "| Group | Gained premises | Gained m² | Still zero |",
+              "|---|---:|---:|---:|"]
+    for group, gained, weight, remaining in connection.sql("""
+        SELECT coalesce(job_group, 'unassigned'),
+            count(*) FILTER (WHERE weight = 0 AND footprint_weight > 0),
+            sum(footprint_weight - weight),
+            count(*) FILTER (WHERE footprint_weight = 0)
+        FROM premises_scoped GROUP BY job_group ORDER BY 1
+    """).fetchall():
+        gained_text = f"<{threshold}" if gained < threshold else str(gained)
+        remaining_text = f"<{threshold}" if remaining < threshold else str(remaining)
+        weight_text = "supp." if gained < threshold else f"{weight:.2f}"
+        lines.append(f"| {group} | {gained_text} | {weight_text} | {remaining_text} |")
     return "\n".join(lines)
 
 
@@ -231,12 +317,18 @@ def build_premises(year: int, root: Path = Path(".")) -> Path:
     inputs += [epci, passage_path]
     paths = [root / pattern.format(department=department) for department in departments]
     inputs += paths
+    osm_path = (
+        root / config.report.output_directory
+        / config.premises.osm_pattern.format(vintage=vintage)
+    )
+    inputs.append(osm_path)
     for path in inputs:
         if not path.is_file():
             raise FileNotFoundError(path)
     directory = root / config.report.output_directory
     directory.mkdir(parents=True, exist_ok=True)
     output = directory / config.premises.output_pattern.format(year=year)
+    all_output = directory / config.premises.all_output_pattern.format(year=year)
     typeact_output = directory / config.premises.typeact_output_pattern.format(
         year=year
     )
@@ -245,17 +337,17 @@ def build_premises(year: int, root: Path = Path(".")) -> Path:
     )
     report = directory / config.premises.report_pattern.format(year=year)
     summary = directory / config.premises.summary_pattern.format(year=year)
-    signature = {"version": 3, "inputs": _file_signatures(inputs, root)}
+    signature = {"version": 4, "inputs": _file_signatures(inputs, root)}
     with logged_job(
         root / config.report.logs_directory,
         f"jobs_ff_premises_{year}",
         [str(p.relative_to(root)) for p in inputs],
         config.report.small_count_threshold,
     ) as job:
-        if all(path.is_file() for path in (summary, output, typeact_output,
+        if all(path.is_file() for path in (summary, output, all_output, typeact_output,
                                            typeact_samples, report)):
             previous = json.loads(summary.read_text(encoding="utf-8"))
-            output_paths = [output, typeact_output, typeact_samples, report]
+            output_paths = [output, all_output, typeact_output, typeact_samples, report]
             if previous.get("signature") == signature and previous.get(
                 "outputs"
             ) == _file_signatures(output_paths, root):
@@ -273,6 +365,7 @@ def build_premises(year: int, root: Path = Path(".")) -> Path:
                 members,
                 config.premises,
                 origins.downscale.cell_resolution_m,
+                osm_path,
             )
             temporary = output.with_suffix(".tmp.parquet")
             try:
@@ -284,6 +377,7 @@ def build_premises(year: int, root: Path = Path(".")) -> Path:
             finally:
                 temporary.unlink(missing_ok=True)
             for table, destination in (
+                ("premises_all_aggregated", all_output),
                 ("premises_typeact", typeact_output),
                 ("typeact_samples", typeact_samples),
             ):
@@ -307,7 +401,11 @@ def build_premises(year: int, root: Path = Path(".")) -> Path:
                     {
                         "signature": signature,
                         "outputs": _file_signatures(
-                            [output, typeact_output, typeact_samples, report], root
+                            [
+                                output, all_output, typeact_output,
+                                typeact_samples, report,
+                            ],
+                            root,
                         ),
                     },
                     indent=2,
@@ -318,7 +416,9 @@ def build_premises(year: int, root: Path = Path(".")) -> Path:
             summary_temp.replace(summary)
             job.outputs = [
                 str(p.relative_to(root))
-                for p in (output, typeact_output, typeact_samples, report, summary)
+                for p in (
+                    output, all_output, typeact_output, typeact_samples, report, summary
+                )
             ]
         finally:
             connection.close()

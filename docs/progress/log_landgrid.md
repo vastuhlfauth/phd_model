@@ -1,5 +1,16 @@
 # Landgrid origins
 
+## 2026-12-02 - Step 4 market footprint and choice
+
+- Add snapshot-matched OSM footprint fallback for zero-surface premises,
+  sharing a building among matched premises; retain original surfaces.
+- Compare footprint variants and select per-group keys by mean 2021/2023 D,
+  including FZ. Choice and scores are restricted and checkpointed.
+- Correct the all-premises benchmark to include unmapped professional premises;
+  the pre-choice market fallback remains the original mapped-premises key.
+- Synthetic footprint, allocation, choice, conservation and resume tests pass;
+  real-data runtimes, gains, scores and chosen methods await user runs.
+
 ## 2026-12-02 - Step 4 J3 typeact market validation
 
 - Added two restricted comparison keys: distribute no-`cconac` premises with

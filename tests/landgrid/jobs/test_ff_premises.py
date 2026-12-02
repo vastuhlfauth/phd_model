@@ -10,6 +10,59 @@ from landgrid.jobs.controls import load_jobs_config
 from landgrid.jobs.ff_premises import stage_premises
 
 
+def test_footprint_fallback_contains_nearest_and_shared() -> None:
+    con = duckdb.connect()
+    con.execute("LOAD spatial")
+    con.execute("""
+        CREATE TABLE premises_scoped AS
+        SELECT * FROM (VALUES
+            (1, 5.0, 5.0, 0.0), (2, 6.0, 5.0, 0.0),
+            (3, 25.0, 5.0, 0.0), (4, 100.0, 5.0, 0.0),
+            (5, 5.0, 5.0, 9.0)
+        ) t(premise_id, x, y, weight)
+    """)
+    con.execute("""
+        CREATE TABLE buildings AS SELECT 'way' AS osm_kind, 1 AS osm_id,
+            ST_GeomFromText('POLYGON ((0 0, 10 0, 10 10, 0 10, 0 0))') AS geom
+    """)
+    ff_premises._apply_footprint_fallback(con, 20.0)
+    assert con.sql("""
+        SELECT premise_id, footprint_weight FROM premises_scoped ORDER BY premise_id
+    """).fetchall() == [(1, 100 / 3), (2, 100 / 3), (3, 100 / 3), (4, 0), (5, 9)]
+
+
+def test_staging_includes_fallback_in_group_and_typeact(tmp_path: Path) -> None:
+    con = duckdb.connect()
+    con.execute("LOAD spatial")
+    wkb = con.sql("""
+        SELECT ST_AsWKB(ST_GeomFromText(
+            'POLYGON ((1000 2000, 1010 2000, 1010 2010, 1000 2010, 1000 2000))'
+        ))
+    """).fetchone()[0]
+    osm = tmp_path / "osm.parquet"
+    pq.write_table(pa.Table.from_pylist([{
+        "osm_kind": "way", "osm_id": 1, "is_building": True,
+        "geometry_type": "POLYGON", "geometry_wkb": wkb,
+    }]), osm)
+    source = tmp_path / "source.parquet"
+    pq.write_table(pa.Table.from_pylist([
+        {
+            "idcom": "33001", "X": x, "Y": 2005.0, "dteloc": "4",
+            "cconac": code, "cconlc": "UE", "typeact": "BUR1",
+            "sprincp": 0, "slocal": 0, "stoth": 0, "catpro2": "X",
+        }
+        for x, code in ((1005.0, "0510Z"), (1006.0, None))
+    ]), source)
+    stage_premises(con, [source], {"33001": "33001"}, {"33001": "E"},
+                   load_jobs_config().premises, 200, osm)
+    assert con.sql(
+        "SELECT weight, footprint_weight FROM premises_aggregated"
+    ).fetchone() == (0, 50)
+    assert con.sql(
+        "SELECT weight, footprint_weight FROM premises_typeact"
+    ).fetchone() == (0, 50)
+
+
 def test_section_7_2_divisions_fallback_and_combined_owners(tmp_path: Path) -> None:
     rows = [
         ("33001", 1000.0, 2000.0, "4", "0510Z", "UE", "BUR1", 5, 6, 7, "X P2"),
@@ -153,6 +206,15 @@ def test_build_and_resume_premises_with_synthetic_inputs(
         path.write_text("test", encoding="utf-8")
     for name in ("epci.zip", "passage.zip"):
         (tmp_path / name).write_bytes(b"synthetic")
+    osm_dir = tmp_path / "data" / "interim" / "landgrid"
+    osm_dir.mkdir(parents=True)
+    pq.write_table(pa.table({
+        "osm_kind": pa.array([], type=pa.string()),
+        "osm_id": pa.array([], type=pa.int64()),
+        "geometry_wkb": pa.array([], type=pa.binary()),
+        "geometry_type": pa.array([], type=pa.string()),
+        "is_building": pa.array([], type=pa.bool_()),
+    }), osm_dir / "osm_jobs_2022.parquet")
     for department in ("33", "24"):
         path = tmp_path / f"ff_{department}.parquet"
         pq.write_table(

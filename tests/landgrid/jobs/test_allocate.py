@@ -1,3 +1,4 @@
+import hashlib
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -15,11 +16,78 @@ from landgrid.jobs.allocate import (
 from landgrid.jobs.controls import _file_signatures, load_jobs_config
 
 
+def test_choice_uses_two_year_mean_and_applies_by_group() -> None:
+    scores = {
+        "BE": {
+            "market": [0.1, 0.5], "typeact": [0.2, 0.2],
+            "typeact_footprint": [0.1, 0.1], "all_footprint": [0.4, 0.4],
+            "all premises": [0.3, 0.3], "individuals": [0.5, 0.5],
+        },
+        "FZ": {
+            "market": [0.1, 0.1], "typeact": [0.3, 0.3],
+            "typeact_footprint": [0.2, 0.2], "all_footprint": [0.4, 0.4],
+            "all premises": [0.5, 0.5], "individuals": [0.6, 0.6],
+        },
+    }
+    payload = allocate._choice_payload(scores)
+    assert payload["chosen_methods"] == {"BE": "typeact_footprint", "FZ": "market"}
+    assert payload["margin_to_next"]["BE"] == pytest.approx(0.1)
+    con = duckdb.connect()
+    con.execute("""
+        CREATE TABLE allocated AS SELECT * FROM (VALUES
+          ('market', 'BE', 1, 100.0), ('typeact_footprint', 'BE', 2, 100.0),
+          ('market', 'FZ', 1, 50.0), ('typeact_footprint', 'FZ', 2, 50.0)
+        ) t(method, sector, cell_id, jobs)
+    """)
+    allocate._apply_choices(con, ["BE", "FZ"], payload["chosen_methods"])
+    assert con.sql(
+        "SELECT sector, cell_id, jobs FROM chosen_allocated ORDER BY sector"
+    ).fetchall() == [("BE", 2, 100), ("FZ", 1, 50)]
+
+
+def test_choice_file_requires_current_scores(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = load_jobs_config()
+    monkeypatch.setattr(allocate, "load_jobs_config", lambda _: config)
+    directory = tmp_path / config.report.output_directory
+    directory.mkdir(parents=True)
+    for year in (2021, 2023):
+        scores = {
+            group: {
+                method: (0.1 if method == "typeact_footprint" else 0.3)
+                for method in allocate.CHOICE_METHODS
+            }
+            for group in config.market.groups
+        }
+        path = directory / config.market.scores_pattern.format(year=year)
+        path.write_text(json.dumps(scores), encoding="utf-8")
+        premises_summary = directory / config.premises.summary_pattern.format(year=year)
+        premises_summary.write_text(json.dumps({
+            "signature": {"version": 4, "inputs": {}}, "outputs": {},
+        }), encoding="utf-8")
+        checkpoint = directory / config.market.checkpoint_pattern.format(year=year)
+        checkpoint.write_text(json.dumps({
+            "signature": {"inputs": _file_signatures([premises_summary], tmp_path)},
+            "outputs": _file_signatures([path], tmp_path),
+        }), encoding="utf-8")
+    choice_path = allocate.build_choice(tmp_path)
+    choice = json.loads(choice_path.read_text(encoding="utf-8"))
+    assert choice["chosen_methods"] == dict.fromkeys(
+        config.market.groups, "typeact_footprint"
+    )
+    assert choice["margin_to_next"]["BE"] == pytest.approx(0.2)
+    path.write_text("changed", encoding="utf-8")
+    with pytest.raises(ValueError, match="stale"):
+        allocate.build_choice(tmp_path)
+
+
 def _empty_typeact_tables(con: duckdb.DuckDBPyConnection) -> None:
     con.execute("""
         CREATE TABLE premises_typeact(
             cell_id BIGINT, commune VARCHAR, epci VARCHAR, department VARCHAR,
-            typeact VARCHAR, vacancy_proxy BOOLEAN, weight DOUBLE, premises BIGINT
+            typeact VARCHAR, vacancy_proxy BOOLEAN, weight DOUBLE, premises BIGINT,
+            footprint_weight DOUBLE
         )
     """)
     con.execute("""
@@ -27,6 +95,15 @@ def _empty_typeact_tables(con: duckdb.DuckDBPyConnection) -> None:
             scope VARCHAR, scope_code VARCHAR, typeact VARCHAR,
             job_group VARCHAR, premises BIGINT
         )
+    """)
+
+
+def _all_premises_from_groups(con: duckdb.DuckDBPyConnection) -> None:
+    con.execute("""
+        CREATE TABLE premises_all AS
+        SELECT cell_id, commune, epci, sum(weight) AS weight,
+               sum(footprint_weight) AS footprint_weight
+        FROM premises GROUP BY ALL
     """)
 
 
@@ -102,11 +179,14 @@ def test_allocation_fallbacks_and_epci_totals() -> None:
     )
     con.execute(
         "CREATE TABLE premises(cell_id BIGINT, commune VARCHAR,"
-        " epci VARCHAR, job_group VARCHAR, weight DOUBLE, public_weight DOUBLE)"
+        " epci VARCHAR, job_group VARCHAR, weight DOUBLE, public_weight DOUBLE,"
+        " footprint_weight DOUBLE)"
     )
     con.execute(
-        "INSERT INTO premises VALUES (1,'A','E1','BE',3,2), (2,'B','E1','BE',1,0)"
+        "INSERT INTO premises VALUES (1,'A','E1','BE',3,2,3), (2,'B','E1','BE',1,0,1)"
     )
+    _all_premises_from_groups(con)
+    con.execute("INSERT INTO premises_all VALUES (3, 'C', 'E1', 4, 8)")
     con.execute(
         "CREATE TABLE population(cell_id BIGINT, commune VARCHAR,"
         " epci VARCHAR, individuals DOUBLE)"
@@ -134,6 +214,14 @@ def test_allocation_fallbacks_and_epci_totals() -> None:
         ("E2", "BE", 40),
         ("E2", "FZ", 20),
     ]
+    assert con.sql("""
+        SELECT jobs FROM allocated
+        WHERE method='all_footprint' AND epci='E1' AND sector='BE' AND commune='C'
+    """).fetchone()[0] == pytest.approx(100 * 8 / 12)
+    assert con.sql("""
+        SELECT jobs FROM allocated
+        WHERE method='all premises' AND epci='E1' AND sector='BE' AND commune='C'
+    """).fetchone()[0] == pytest.approx(50)
     assert (
         con.sql(
             "SELECT count(*) FROM (SELECT method, epci, sector, sum(jobs) AS jobs "
@@ -151,12 +239,14 @@ def test_positive_control_without_any_key_is_error() -> None:
     con.execute("INSERT INTO controls VALUES ('E', 'BE', 1)")
     con.execute(
         "CREATE TABLE premises(cell_id BIGINT, commune VARCHAR,"
-        " epci VARCHAR, job_group VARCHAR, weight DOUBLE, public_weight DOUBLE)"
+        " epci VARCHAR, job_group VARCHAR, weight DOUBLE, public_weight DOUBLE,"
+        " footprint_weight DOUBLE)"
     )
     con.execute(
         "CREATE TABLE population(cell_id BIGINT, commune VARCHAR,"
         " epci VARCHAR, individuals DOUBLE)"
     )
+    _all_premises_from_groups(con)
     with pytest.raises(ValueError, match="no.*key"):
         allocate_keys(con, ["BE"], 1e-9, 30)
 
@@ -166,13 +256,14 @@ def test_typeact_split_falls_back_to_department_sample() -> None:
     con.execute("""
         CREATE TABLE premises_typeact(
             cell_id BIGINT, commune VARCHAR, epci VARCHAR, department VARCHAR,
-            typeact VARCHAR, vacancy_proxy BOOLEAN, weight DOUBLE, premises BIGINT
+            typeact VARCHAR, vacancy_proxy BOOLEAN, weight DOUBLE, premises BIGINT,
+            footprint_weight DOUBLE
         )
     """)
     con.execute("""
         INSERT INTO premises_typeact VALUES
-            (1, '33001', 'E1', '33', 'BUR1', false, 9.0, 1),
-            (2, '33002', 'E1', '33', 'BUR1', true, 6.0, 1)
+            (1, '33001', 'E1', '33', 'BUR1', false, 9.0, 1, 9.0),
+            (2, '33002', 'E1', '33', 'BUR1', true, 6.0, 1, 6.0)
     """)
     con.execute("""
         CREATE TABLE typeact_samples(
@@ -199,6 +290,8 @@ def test_typeact_split_falls_back_to_department_sample() -> None:
     """).fetchall() == [
         ("typeact", "BE", 10.0),
         ("typeact", "FZ", 5.0),
+        ("typeact_footprint", "BE", 10.0),
+        ("typeact_footprint", "FZ", 5.0),
         ("typeact_no_vacancy", "BE", 6.0),
         ("typeact_no_vacancy", "FZ", 3.0),
     ]
@@ -211,22 +304,24 @@ def test_typeact_variant_allocates_split_weight_to_each_group() -> None:
     con.execute("""
         CREATE TABLE premises(
             cell_id BIGINT, commune VARCHAR, epci VARCHAR, job_group VARCHAR,
-            weight DOUBLE, public_weight DOUBLE
+            weight DOUBLE, public_weight DOUBLE, footprint_weight DOUBLE
         )
     """)
     con.execute("""
         INSERT INTO premises VALUES
-            (1, 'A', 'E1', 'BE', 3, 0), (1, 'A', 'E1', 'FZ', 2, 0)
+            (1, 'A', 'E1', 'BE', 3, 0, 3), (1, 'A', 'E1', 'FZ', 2, 0, 2)
     """)
+    _all_premises_from_groups(con)
     con.execute("""
         CREATE TABLE premises_typeact(
             cell_id BIGINT, commune VARCHAR, epci VARCHAR, department VARCHAR,
-            typeact VARCHAR, vacancy_proxy BOOLEAN, weight DOUBLE, premises BIGINT
+            typeact VARCHAR, vacancy_proxy BOOLEAN, weight DOUBLE, premises BIGINT,
+            footprint_weight DOUBLE
         )
     """)
     con.execute("""
         INSERT INTO premises_typeact VALUES
-            (2, 'B', 'E1', '33', 'BUR1', false, 9, 1)
+            (2, 'B', 'E1', '33', 'BUR1', false, 9, 1, 18)
     """)
     con.execute("""
         CREATE TABLE typeact_samples(
@@ -256,7 +351,7 @@ def test_typeact_variant_allocates_split_weight_to_each_group() -> None:
         (method, sector, commune): jobs
         for method, sector, commune, jobs in con.sql("""
             SELECT method, sector, commune, jobs FROM allocated
-            WHERE method IN ('market', 'typeact') ORDER BY ALL
+            WHERE method IN ('market', 'typeact', 'typeact_footprint') ORDER BY ALL
         """).fetchall()
     }
     assert rows[("market", "BE", "A")] == pytest.approx(100)
@@ -265,6 +360,7 @@ def test_typeact_variant_allocates_split_weight_to_each_group() -> None:
     assert rows[("typeact", "BE", "B")] == pytest.approx(200 / 3)
     assert rows[("typeact", "FZ", "A")] == pytest.approx(40)
     assert rows[("typeact", "FZ", "B")] == pytest.approx(60)
+    assert rows[("typeact_footprint", "BE", "B")] == pytest.approx(80)
 
 
 def test_commune_validation_reports_exact_error_and_tolerance() -> None:
@@ -359,12 +455,16 @@ def test_market_build_report_and_resume(
                 "commune": "A",
                 "job_group": "BE",
                 "weight": 3.0,
+                "footprint_weight": 3.0,
                 "premises": 1,
                 "public_weight": 1.0,
                 "public_premises": 1,
             }
         ],
     )
+    all_premises = parquet("jobs_ff_premises_2021_all.parquet", [{
+        "cell_id": 1, "commune": "A", "weight": 3.0, "footprint_weight": 3.0,
+    }])
     typeact_path = directory / "jobs_ff_premises_2021_typeact.parquet"
     pq.write_table(
         pa.table({
@@ -375,6 +475,7 @@ def test_market_build_report_and_resume(
             "typeact": pa.array([], type=pa.string()),
             "vacancy_proxy": pa.array([], type=pa.bool_()),
             "weight": pa.array([], type=pa.float64()),
+            "footprint_weight": pa.array([], type=pa.float64()),
             "premises": pa.array([], type=pa.int64()),
         }),
         typeact_path,
@@ -396,13 +497,14 @@ def test_market_build_report_and_resume(
         json.dumps(
             {
                 "signature": {
-                    "version": 3,
+                    "version": 4,
                     "inputs": _file_signatures(
                         [tmp_path / "config" / "jobs.yaml"], tmp_path
                     ),
                 },
                 "outputs": _file_signatures(
-                    [premises, typeact_path, typeact_samples_path, premises_report],
+                    [premises, all_premises, typeact_path, typeact_samples_path,
+                     premises_report],
                     tmp_path,
                 ),
             }
@@ -494,3 +596,24 @@ def test_market_build_report_and_resume(
     mtime = result.stat().st_mtime_ns
     assert allocate.build_market(2021, config.market.groups, tmp_path) == result
     assert result.stat().st_mtime_ns == mtime
+    score_2021 = directory / "jobs_2021_market_scores.json"
+    score_2023 = directory / "jobs_2023_market_scores.json"
+    score_2023.write_bytes(score_2021.read_bytes())
+    choice = {
+        "years": [2021, 2023],
+        "chosen_methods": dict.fromkeys(config.market.groups, "individuals"),
+        "score_sha256": {
+            str(path.relative_to(tmp_path)): hashlib.sha256(
+                path.read_bytes()
+            ).hexdigest()
+            for path in (score_2021, score_2023)
+        },
+    }
+    (directory / config.market.choice_file).write_text(
+        json.dumps(choice), encoding="utf-8"
+    )
+    allocate.build_market(2021, config.market.groups, tmp_path)
+    assert duckdb.connect().execute(
+        "SELECT jobs FROM read_parquet(?) WHERE sector='BE' AND cell_id=2",
+        [str(result)],
+    ).fetchone()[0] == pytest.approx(100 * 20 / 120)
