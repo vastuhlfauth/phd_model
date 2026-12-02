@@ -1,5 +1,15 @@
 # Landgrid origins
 
+## 2026-12-02 - Step 4 market choice score snapshot
+
+- Both premises builds and initial market comparisons completed in the user's
+  run. The choice and 2021 allocation completed; the 2023 allocation failed
+  because the 2021 rerun rewrote score values with rounding differences.
+- Preserve the selected score snapshots when applying a choice; check both
+  years' validation inputs and score hashes before allocating.
+- Reproduced the rounding issue in a synthetic two-year workflow; the choice
+  must be rebuilt from the current scores, then both allocations rerun.
+
 ## 2026-12-02 - Step 4 market footprint and choice
 
 - Add snapshot-matched OSM footprint fallback for zero-surface premises,

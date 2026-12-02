@@ -1,5 +1,8 @@
 ## Decisions taken while coding
 
+- 2026-12-02, step 4: applying a market key choice keeps its original score
+  files immutable; validate both annual score hashes and validation inputs
+  instead of rewriting numerically nondeterministic comparison scores.
 - 2026-12-02, step 4: approved section 7.2 exception pending spec update:
   zero-surface premises use a shared OSM building footprint, covering first,
   else nearest within 20 m, using the corresponding snapshot. Compare sector,

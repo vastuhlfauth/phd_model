@@ -170,7 +170,9 @@ sector key, typeact key, their requested footprint variants, all premises and
 individuals. Its JSON and annual scores remain in `data/interim/landgrid/`.
 Allocation applies the per-group choice if present; `--ignore-choice` rebuilds
 comparison scores without an existing choice. Choice and build checkpoints
-reject stale inputs; no real-data validation has yet been run for this change.
+reject stale inputs. Applying a choice preserves the score snapshots used to
+select it and checks the validation inputs for both years. If scores have
+already changed, rebuild the choice before allocating both years again.
 
 The following checks use the department-33 `pb0010_local` partitions for
 2022 and 2024. `dteloc = '4'` defines the professional-premises universe:

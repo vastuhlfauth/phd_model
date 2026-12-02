@@ -1,5 +1,5 @@
-import hashlib
 import json
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -493,13 +493,15 @@ def test_market_build_report_and_resume(
     )
     premises_report = directory / "premises_report.md"
     premises_report.write_text("synthetic", encoding="utf-8")
+    ff_source = tmp_path / "synthetic_ff_2021"
+    ff_source.write_text("synthetic", encoding="utf-8")
     (directory / "jobs_ff_premises_2021_summary.json").write_text(
         json.dumps(
             {
                 "signature": {
                     "version": 4,
                     "inputs": _file_signatures(
-                        [tmp_path / "config" / "jobs.yaml"], tmp_path
+                        [tmp_path / "config" / "jobs.yaml", ff_source], tmp_path
                     ),
                 },
                 "outputs": _file_signatures(
@@ -596,24 +598,74 @@ def test_market_build_report_and_resume(
     mtime = result.stat().st_mtime_ns
     assert allocate.build_market(2021, config.market.groups, tmp_path) == result
     assert result.stat().st_mtime_ns == mtime
+    for old, new in (
+        ("origins_2021_200m.parquet", "origins_2023_200m.parquet"),
+        ("ff_cell_communes_2022.parquet", "ff_cell_communes_2024.parquet"),
+        ("ff_cells_2022.json", "ff_cells_2024.json"),
+        ("jobs_ff_premises_2021.parquet", "jobs_ff_premises_2023.parquet"),
+        ("jobs_ff_premises_2021_all.parquet", "jobs_ff_premises_2023_all.parquet"),
+        ("jobs_ff_premises_2021_typeact.parquet",
+         "jobs_ff_premises_2023_typeact.parquet"),
+        ("jobs_ff_premises_2021_typeact_samples.parquet",
+         "jobs_ff_premises_2023_typeact_samples.parquet"),
+        ("jobs_controls_2021_commune.parquet", "jobs_controls_2023_commune.parquet"),
+        ("jobs_controls_2021_epci.parquet", "jobs_controls_2023_epci.parquet"),
+    ):
+        (directory / new).write_bytes((directory / old).read_bytes())
+    summary = json.loads(
+        (directory / "jobs_ff_premises_2021_summary.json").read_text(encoding="utf-8")
+    )
+    ff_source_2023 = tmp_path / "synthetic_ff_2023"
+    ff_source_2023.write_text("synthetic", encoding="utf-8")
+    summary["signature"]["inputs"] = _file_signatures(
+        [tmp_path / "config" / "jobs.yaml", ff_source_2023], tmp_path
+    )
+    summary["outputs"] = _file_signatures(
+        [directory / name for name in (
+            "jobs_ff_premises_2023.parquet", "jobs_ff_premises_2023_all.parquet",
+            "jobs_ff_premises_2023_typeact.parquet",
+            "jobs_ff_premises_2023_typeact_samples.parquet", "premises_report.md",
+        )],
+        tmp_path,
+    )
+    (directory / "jobs_ff_premises_2023_summary.json").write_text(
+        json.dumps(summary), encoding="utf-8"
+    )
+    allocate.build_market(2023, config.market.groups, tmp_path, use_choice=False)
     score_2021 = directory / "jobs_2021_market_scores.json"
     score_2023 = directory / "jobs_2023_market_scores.json"
-    score_2023.write_bytes(score_2021.read_bytes())
-    choice = {
-        "years": [2021, 2023],
-        "chosen_methods": dict.fromkeys(config.market.groups, "individuals"),
-        "score_sha256": {
-            str(path.relative_to(tmp_path)): hashlib.sha256(
-                path.read_bytes()
-            ).hexdigest()
-            for path in (score_2021, score_2023)
-        },
-    }
-    (directory / config.market.choice_file).write_text(
-        json.dumps(choice), encoding="utf-8"
-    )
+    choice_path = allocate.build_choice(tmp_path)
+    choice = json.loads(choice_path.read_text(encoding="utf-8"))
+    choice["chosen_methods"] = dict.fromkeys(config.market.groups, "individuals")
+    choice_path.write_text(json.dumps(choice), encoding="utf-8")
+    original_scores = [path.read_bytes() for path in (score_2021, score_2023)]
+    market_scores = allocate._market_scores
+
+    def rounded_scores(con: duckdb.DuckDBPyConnection) -> dict[str, dict[str, float]]:
+        scores = market_scores(con)
+        scores["BE"]["market"] += 1e-16
+        return scores
+
+    monkeypatch.setattr(allocate, "_market_scores", rounded_scores)
     allocate.build_market(2021, config.market.groups, tmp_path)
+    allocate.build_market(2023, config.market.groups, tmp_path)
+    assert [path.read_bytes() for path in (score_2021, score_2023)] == original_scores
     assert duckdb.connect().execute(
         "SELECT jobs FROM read_parquet(?) WHERE sector='BE' AND cell_id=2",
         [str(result)],
     ).fetchone()[0] == pytest.approx(100 * 20 / 120)
+    score_2021.write_bytes(original_scores[0] + b" ")
+    with pytest.raises(ValueError, match="scores changed"):
+        allocate.build_market(2023, config.market.groups, tmp_path)
+    score_2021.write_bytes(original_scores[0])
+    original_ff = ff_source.read_bytes()
+    ff_stat = ff_source.stat()
+    ff_source.write_bytes(original_ff + b"changed")
+    with pytest.raises(ValueError, match="premises for 2021 changed"):
+        allocate.build_market(2023, config.market.groups, tmp_path)
+    ff_source.write_bytes(original_ff)
+    os.utime(ff_source, ns=(ff_stat.st_atime_ns, ff_stat.st_mtime_ns))
+    origin_2021 = directory / "origins_2021_200m.parquet"
+    origin_2021.write_bytes(origin_2021.read_bytes() + b"changed")
+    with pytest.raises(ValueError, match="validation inputs for 2021"):
+        allocate.build_market(2023, config.market.groups, tmp_path)

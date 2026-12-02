@@ -842,7 +842,8 @@ def build_market(
     scores_path = directory / config.market.scores_pattern.format(year=year)
     choice_path = directory / config.market.choice_file
     choices = dict.fromkeys(groups, "market")
-    if use_choice and choice_path.is_file():
+    using_choice = use_choice and choice_path.is_file()
+    if using_choice:
         payload = json.loads(choice_path.read_text(encoding="utf-8"))
         if payload.get("years") != sorted(config.premises.vintages):
             raise ValueError("invalid market choice years")
@@ -859,6 +860,45 @@ def build_market(
             score_file = root / path
             if hashlib.sha256(score_file.read_bytes()).hexdigest() != digest:
                 raise ValueError("market choice scores changed; rebuild the choice")
+        for score_year in config.premises.vintages:
+            score_checkpoint = (
+                directory / config.market.checkpoint_pattern.format(year=score_year)
+            )
+            state = json.loads(score_checkpoint.read_text(encoding="utf-8"))
+            saved = state["signature"]
+            original_inputs = {
+                path: value for path, value in saved["inputs"].items()
+                if path != str(choice_path.relative_to(root))
+            }
+            if (
+                saved.get("version") != 3
+                or saved.get("groups") != sorted(groups)
+                or original_inputs != _file_signatures(
+                    [root / path for path in original_inputs], root
+                )
+                or (
+                    score_year == year
+                    and original_inputs != _file_signatures(inputs, root)
+                )
+            ):
+                raise ValueError(
+                    f"market validation inputs for {score_year} changed; "
+                    "rebuild scores and choice"
+                )
+            summary_path = (
+                directory / config.premises.summary_pattern.format(year=score_year)
+            )
+            premises_validation = json.loads(summary_path.read_text(encoding="utf-8"))
+            if premises_validation["signature"]["version"] != 4 or any(
+                field != _file_signatures([root / path for path in field], root)
+                for field in (
+                    premises_validation["signature"]["inputs"],
+                    premises_validation["outputs"],
+                )
+            ):
+                raise ValueError(
+                    f"premises for {score_year} changed; rebuild scores and choice"
+                )
         choices = payload["chosen_methods"]
         inputs.append(choice_path)
     checkpoint = directory / config.market.checkpoint_pattern.format(year=year)
@@ -950,7 +990,7 @@ def build_market(
                 config.market.typeact_min_premises,
             )
             report_text = _validation_report(connection, config, groups)
-            scores = _market_scores(connection)
+            scores = _market_scores(connection) if not using_choice else None
             _apply_choices(connection, groups, choices)
             temporary = output.with_suffix(".tmp.parquet")
             try:
@@ -965,15 +1005,16 @@ def build_market(
             report_temp = report.with_suffix(".tmp.md")
             report_temp.write_text(report_text, encoding="utf-8")
             report_temp.replace(report)
-            scores_temp = scores_path.with_suffix(".tmp.json")
-            try:
-                scores_temp.write_text(
-                    json.dumps(scores, indent=2, sort_keys=True) + "\n",
-                    encoding="utf-8",
-                )
-                scores_temp.replace(scores_path)
-            finally:
-                scores_temp.unlink(missing_ok=True)
+            if scores is not None:
+                scores_temp = scores_path.with_suffix(".tmp.json")
+                try:
+                    scores_temp.write_text(
+                        json.dumps(scores, indent=2, sort_keys=True) + "\n",
+                        encoding="utf-8",
+                    )
+                    scores_temp.replace(scores_path)
+                finally:
+                    scores_temp.unlink(missing_ok=True)
             checkpoint_temp = checkpoint.with_suffix(".tmp.json")
             checkpoint_temp.write_text(
                 json.dumps(
