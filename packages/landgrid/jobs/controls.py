@@ -1,40 +1,125 @@
-"""Build jobs workplace control totals for section 7.2."""
+"""Workplace employment controls in jobs, implementing section 7.2."""
 
 from __future__ import annotations
 
 import argparse
 import json
+import math
+import shutil
 import tempfile
 import zipfile
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import duckdb
 import yaml
-from acquire.manifest import load_manifest
-from common.duckdb_io import open_connection
-from pydantic import BaseModel, ConfigDict, Field
+from acquire.manifest import SourceFile, load_manifest
+from common.config import load_pilot_config
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from landgrid.origins.job import logged_job, open_restricted_connection
 
 
 class SizeClass(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    """Half-open commune size interval, in jobs."""
 
+    model_config = ConfigDict(extra="forbid")
     name: str = Field(min_length=1)
-    min: int = Field(ge=0)
-    max: int | None = Field(default=None, ge=0)
+    min: float = Field(ge=0)
+    max: float | None = Field(default=None, gt=0)
+
+
+class CensusConfig(BaseModel):
+    """Configured census files and CSV archive members."""
+
+    model_config = ConfigDict(extra="forbid")
+    na38_source: str
+    na5_source: str
+    format: Literal["csv", "parquet"]
+    na38_member: str | None = None
+    na5_member: str | None = None
+    encoding: str | None = None
+
+    @model_validator(mode="after")
+    def validate_csv(self) -> CensusConfig:
+        if self.format == "csv" and not all(
+            (
+                self.na38_member,
+                self.na5_member,
+                self.encoding,
+            )
+        ):
+            raise ValueError("CSV census requires members and encoding")
+        return self
+
+
+class GeographyConfig(BaseModel):
+    """COG sources and machine-header ranges for section 7.2."""
+
+    model_config = ConfigDict(extra="forbid")
+    epci_source: str
+    passage_source: str
+    target_year: int
+    passage_range: str
+    epci_range: str
+
+
+class ReportConfig(BaseModel):
+    """Configured interim products and numerical/reporting thresholds."""
+
+    model_config = ConfigDict(extra="forbid")
+    output_directory: str
+    logs_directory: str
+    commune_pattern: str
+    epci_pattern: str
+    summary_pattern: str
+    small_count_threshold: int = Field(gt=0)
+    noise_threshold: float = Field(gt=0)
+    conservation_relative_tolerance: float = Field(gt=0)
+    source_rounding_absolute_tolerance: float = Field(ge=0)
+    department_reference_absolute_tolerance: float = Field(ge=0)
+
+    @model_validator(mode="after")
+    def validate_output_directory(self) -> ReportConfig:
+        parts = Path(self.output_directory).parts
+        if parts[:2] != ("data", "interim") or ".." in parts:
+            raise ValueError("jobs controls must be written under data/interim")
+        return self
 
 
 class JobsConfig(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    """Jobs classifications and input/output settings for section 7.2."""
 
+    model_config = ConfigDict(extra="forbid")
     job_groups: dict[str, list[str]]
     na5: dict[str, list[str]]
     reference_na5_department_totals: dict[int, float]
     noise_size_classes_jobs: list[SizeClass]
+    census: dict[int, CensusConfig]
+    geography: GeographyConfig
+    report: ReportConfig
+
+    @model_validator(mode="after")
+    def validate_partitions(self) -> JobsConfig:
+        codes = [code for members in self.job_groups.values() for code in members]
+        if len(codes) != len(set(codes)):
+            raise ValueError("each NA38 code must occur in exactly one job group")
+        groups = [group for members in self.na5.values() for group in members]
+        if len(groups) != len(set(groups)) or set(groups) != set(self.job_groups):
+            raise ValueError("NA5 must partition the configured job groups")
+        classes = self.noise_size_classes_jobs
+        if not classes or classes[0].min != 0 or classes[-1].max is not None:
+            raise ValueError("size classes must cover all nonnegative job totals")
+        for index, size_class in enumerate(classes):
+            if size_class.max is not None and size_class.max <= size_class.min:
+                raise ValueError("size class upper bound must exceed its lower bound")
+            if index and classes[index - 1].max != size_class.min:
+                raise ValueError("size classes must be contiguous and non-overlapping")
+        return self
 
 
 def load_jobs_config(path: str | Path = "config/jobs.yaml") -> JobsConfig:
-    """Load and validate jobs classifications and report settings."""
+    """Load section 7.2 settings; thresholds and paths are in YAML."""
     with Path(path).open(encoding="utf-8") as stream:
         return JobsConfig.model_validate(yaml.safe_load(stream))
 
@@ -43,529 +128,687 @@ def map_commune_codes(
     codes: list[str] | set[str],
     passage: dict[str, str],
 ) -> dict[str, str]:
-    """Map source commune codes through a one-to-one year passage."""
-    return {code: passage.get(code, code) for code in codes}
+    """Map source communes to successors; reject missing passage codes."""
+    missing = set(codes) - passage.keys()
+    if missing:
+        raise ValueError(f"communes absent from passage: {sorted(missing)}")
+    return {code: passage[code] for code in codes}
 
 
 def na38_to_group(code: str, mapping: dict[str, str]) -> str:
-    """Map one NA38 code to one approved 12-group code."""
-    normalized = str(code).strip().upper()
-    try:
-        return mapping[normalized]
-    except KeyError as error:
-        raise ValueError(f"unknown NA38 code: {normalized}") from error
+    """Map an NA38 industry code without discarding an unknown activity."""
+    normalized = code.strip().upper()
+    if normalized not in mapping:
+        raise ValueError(f"unknown NA38 code: {normalized}")
+    return mapping[normalized]
 
 
 def aggregate_epci(
     connection: duckdb.DuckDBPyConnection,
     commune_table: str,
 ) -> list[tuple[str, float]]:
-    """Aggregate commune jobs to EPCI, retaining members outside the department."""
-    return connection.execute(
-        f"""
-        SELECT epci, sum(jobs)::DOUBLE
-        FROM {commune_table}
-        GROUP BY epci
-        ORDER BY epci
-        """
+    """Sum commune job controls by EPCI (section 7.2)."""
+    return connection.sql(
+        f"SELECT epci, sum(jobs)::DOUBLE FROM {commune_table} "
+        "GROUP BY epci ORDER BY epci"
     ).fetchall()
 
 
-def _source_path(sources: list[Any], source_id: str) -> Path:
+def _source_path(sources: list[SourceFile], source_id: str) -> Path:
     matches = [source for source in sources if source.id == source_id]
     if len(matches) != 1:
         raise ValueError(f"manifest must contain exactly one source {source_id}")
     return Path(matches[0].local_path)
 
 
-def _extract_zip_member(zip_path: Path, suffix: str, directory: Path) -> Path:
-    with zipfile.ZipFile(zip_path) as archive:
-        matches = [name for name in archive.namelist() if name.endswith(suffix)]
+def _extract_zip_member(path: Path, member: str, directory: Path) -> Path:
+    with zipfile.ZipFile(path) as archive:
+        matches = [name for name in archive.namelist() if name == member]
         if len(matches) != 1:
-            raise ValueError(f"{zip_path} must contain exactly one {suffix}")
+            raise ValueError(f"{path.name} must contain exactly one {member}")
         return Path(archive.extract(matches[0], directory))
 
 
-def _build_na38_mapping(config: JobsConfig) -> dict[str, str]:
-    mapping: dict[str, str] = {}
-    for group, codes in config.job_groups.items():
-        for code in codes:
-            if code in mapping and mapping[code] != group:
-                raise ValueError(f"NA38 code {code} maps to two groups")
-            mapping[code] = group
-    return mapping
-
-
-def _excel_column(number: int) -> str:
-    letters = ""
-    while number:
-        number, remainder = divmod(number - 1, 26)
-        letters = chr(65 + remainder) + letters
-    return letters
-
-
-def _read_passage(zip_path: Path, year: int) -> dict[str, str]:
-    """Read source-year commune codes and map them to 2026."""
-    with tempfile.TemporaryDirectory(prefix="jobs_passage_") as temp_name:
-        with zipfile.ZipFile(zip_path) as archive:
-            workbooks = [
-                name for name in archive.namelist()
-                if name.lower().endswith(".xlsx")
+def _read_workbook(
+    path: Path,
+    sheet: str,
+    cell_range: str,
+    query: str,
+) -> list[tuple[Any, ...]]:
+    with tempfile.TemporaryDirectory(prefix="jobs_cog_") as directory:
+        with zipfile.ZipFile(path) as archive:
+            members = [
+                name for name in archive.namelist() if name.lower().endswith(".xlsx")
             ]
-            if len(workbooks) != 1:
-                raise ValueError("COG passage archive must contain one workbook")
-            workbook = Path(archive.extract(workbooks[0], temp_name))
-
-        connection = open_connection()
-        try:
+            if len(members) != 1:
+                raise ValueError("COG archive must contain exactly one workbook")
+            workbook = Path(archive.extract(members[0], directory))
+        with duckdb.connect() as connection:
             connection.execute("LOAD excel")
-            target_col = 2 + 2 * (2026 - 2003)
-            source_name = f"CODGEO_{year}"
-            last_column = _excel_column(target_col)
-            rows = connection.execute(
-                f"""
-                SELECT CAST({source_name} AS VARCHAR),
-                       CAST(CODGEO_2026 AS VARCHAR)
-                FROM read_xlsx(
-                    ?,
-                    sheet='COM',
-                    all_varchar=true,
-                    header=true,
-                    range='A6:{last_column}100000'
-                )
-                WHERE NIVGEO = 'COM'
-                """,
-                [str(workbook)],
-            ).fetchall()
-        finally:
-            connection.close()
+            relation = connection.sql(
+                "SELECT * FROM read_xlsx(?, sheet=?, range=?, "
+                "header=true, all_varchar=true)",
+                params=[str(workbook), sheet, cell_range],
+            )
+            relation.create_view("cog_workbook")
+            return connection.sql(query).fetchall()
 
-    passage: dict[str, str] = {}
+
+def _read_passage(
+    path: Path,
+    year: int,
+    settings: GeographyConfig | None = None,
+    *,
+    selected_communes: set[str] | None = None,
+) -> dict[str, str]:
+    """Map COM codes to 2026 using row-6 headers, without allocating splits."""
+    settings = settings or load_jobs_config().geography
+    rows = _read_workbook(
+        path,
+        "COM",
+        settings.passage_range,
+        f"SELECT CODGEO_{year}, CODGEO_{settings.target_year} "
+        "FROM cog_workbook WHERE NIVGEO = 'COM'",
+    )
+    targets: dict[str, set[str]] = {}
     for source, target in rows:
-        if source is not None and target is not None:
-            source_code = str(source).strip()
-            target_code = str(target).strip()
-            if source_code and target_code:
-                passage[source_code] = target_code
+        if source and target:
+            source, target = str(source).strip(), str(target).strip()
+            targets.setdefault(source, set()).add(target)
+    passage: dict[str, str] = {}
+    for source, successors in targets.items():
+        if len(successors) > 1:
+            if selected_communes is None or successors & selected_communes:
+                raise ValueError(f"ambiguous commune passage for {source}")
+            # Unrelated splits are outside the pilot; never pick one successor.
+            continue
+        passage[source] = next(iter(successors))
     return passage
 
 
 def _read_epci_members(
-    zip_path: Path,
+    path: Path,
     department: str,
+    settings: GeographyConfig | None = None,
 ) -> dict[str, str]:
-    """Map 2026 communes to EPCI for EPCIs containing the department."""
-    with tempfile.TemporaryDirectory(prefix="jobs_epci_") as temp_name:
-        with zipfile.ZipFile(zip_path) as archive:
-            workbooks = [
-                name for name in archive.namelist()
-                if name.lower().endswith(".xlsx")
-            ]
-            if len(workbooks) != 1:
-                raise ValueError("EPCI archive must contain one workbook")
-            workbook = Path(archive.extract(workbooks[0], temp_name))
-
-        connection = open_connection()
-        try:
-            connection.execute("LOAD excel")
-            rows = connection.execute(
-                """
-                SELECT CAST(CODGEO AS VARCHAR),
-                       CAST(EPCI AS VARCHAR),
-                       CAST(DEP AS VARCHAR)
-                FROM read_xlsx(
-                    ?,
-                    sheet='Composition_communale',
-                    all_varchar=true,
-                    header=true,
-                    range='A6:F100000'
-                )
-                """,
-                [str(workbook)],
-            ).fetchall()
-        finally:
-            connection.close()
-
-    selected_epcis = {
-        str(epci).strip()
-        for commune, epci, dep in rows
-        if commune is not None
-        and epci is not None
-        and dep is not None
-        and str(dep).strip() == department
-    }
+    """Select full 2026 EPCIs, including communes outside the pilot department."""
+    settings = settings or load_jobs_config().geography
+    rows = _read_workbook(
+        path,
+        "Composition_communale",
+        settings.epci_range,
+        "SELECT CODGEO, EPCI, DEP FROM cog_workbook",
+    )
+    selected = {epci for commune, epci, dep in rows if dep == department and epci}
     members: dict[str, str] = {}
-    for commune, epci, dep in rows:
-        if commune is not None and epci is not None:
-            epci_code = str(epci).strip()
-            commune_code = str(commune).strip()
-            if epci_code in selected_epcis:
-                members[commune_code] = epci_code
+    for commune, epci, _dep in rows:
+        if commune and epci in selected:
+            if commune in members and members[commune] != epci:
+                raise ValueError(f"ambiguous EPCI membership for {commune}")
+            members[str(commune)] = str(epci)
+    if not members:
+        raise ValueError("no EPCI members selected for the pilot department")
     return members
 
 
-def _read_2021_na38(
-    connection: duckdb.DuckDBPyConnection,
-    zip_path: Path,
-    temporary_directory: Path,
-) -> list[tuple[str, str, float]]:
-    csv_path = _extract_zip_member(zip_path, "TD_EMP2_2021.csv", temporary_directory)
-    return connection.execute(
-        """
-        SELECT TRIM(CAST(CODGEO AS VARCHAR)) AS commune,
-               upper(TRIM(CAST(NA38 AS VARCHAR))) AS sector,
-               sum(CAST(NB AS DOUBLE)) AS jobs
-        FROM read_csv_auto(?, delim=';', header=true,
-                           encoding='Windows-1252', all_varchar=true)
-        WHERE TRIM(CAST(NIVGEO AS VARCHAR)) = 'COM'
-          AND upper(TRIM(CAST(SEXE AS VARCHAR))) = '_T'
-          AND upper(TRIM(CAST(STATR AS VARCHAR))) = '_T'
-          AND upper(TRIM(CAST(NA38 AS VARCHAR))) <> '_T'
-        GROUP BY commune, sector
-        """,
-        [str(csv_path)],
-    ).fetchall()
-
-
-def _read_na38(
+def _load_census(
     connection: duckdb.DuckDBPyConnection,
     year: int,
+    classification: Literal["na38", "na5"],
     root: Path,
-    sources: list[Any],
-    temporary_directory: Path,
-) -> list[tuple[str, str, float]]:
-    if year == 2021:
-        zip_path = root / _source_path(sources, "emp-2021-td-emp2")
-        return _read_2021_na38(connection, zip_path, temporary_directory)
-
-    parquet_path = root / _source_path(sources, "emp-2023-empformactivity")
-    return connection.execute(
-        """
-        SELECT TRIM(CAST(GEO AS VARCHAR)) AS commune,
-               upper(TRIM(CAST(EMP_ACTIVITY AS VARCHAR))) AS sector,
-               sum(OBS_VALUE)::DOUBLE AS jobs
-        FROM read_parquet(?)
-        WHERE GEO_OBJECT = 'COM'
-          AND SEX = '_T'
-          AND EMPFORM = '_T'
-          AND EMPSTA_ENQ = '1'
-          AND RP_MEASURE = 'NBEMP'
-          AND EMP_ACTIVITY <> '_T'
-        GROUP BY commune, sector
-        """,
-        [str(parquet_path)],
-    ).fetchall()
-
-
-def _read_na5(
-    connection: duckdb.DuckDBPyConnection,
-    year: int,
-    root: Path,
-    sources: list[Any],
-    temporary_directory: Path,
-) -> list[tuple[str, str, float]]:
-    if year == 2021:
-        zip_path = root / _source_path(sources, "emp-2021-td-emp3")
-        csv_path = _extract_zip_member(
-            zip_path, "TD_EMP3_2021.csv", temporary_directory
+    sources: list[SourceFile],
+    settings: CensusConfig,
+    directory: Path,
+) -> str:
+    """Create a lazy, selected workplace observation view; values are in jobs."""
+    source_id = (
+        settings.na38_source if classification == "na38" else settings.na5_source
+    )
+    path = root / _source_path(sources, source_id)
+    source_name = f"source_{year}_{classification}"
+    result_name = f"raw_{year}_{classification}"
+    if settings.format == "csv":
+        member = (
+            settings.na38_member if classification == "na38" else settings.na5_member
         )
-        return connection.execute(
-            """
-            SELECT TRIM(CAST(CODGEO AS VARCHAR)) AS commune,
-                   upper(TRIM(CAST(NA5 AS VARCHAR))) AS sector,
-                   sum(CAST(NB AS DOUBLE)) AS jobs
-            FROM read_csv_auto(?, delim=';', header=true,
-                               encoding='Windows-1252', all_varchar=true)
-            WHERE TRIM(CAST(NIVGEO AS VARCHAR)) = 'COM'
-              AND upper(TRIM(CAST(SEXE AS VARCHAR))) = '_T'
-              AND upper(TRIM(CAST(NA5 AS VARCHAR))) <> '_T'
-            GROUP BY commune, sector
-            """,
-            [str(csv_path)],
-        ).fetchall()
+        if member is None or settings.encoding is None:
+            raise ValueError("CSV census requires an archive member and encoding")
+        path = _extract_zip_member(path, member, directory)
+        utf8_path = path.with_suffix(".utf8.csv")
+        with path.open(encoding=settings.encoding) as source:
+            with utf8_path.open("w", encoding="utf-8", newline="") as destination:
+                shutil.copyfileobj(source, destination)
+        connection.read_csv(
+            str(utf8_path),
+            delimiter=";",
+            header=True,
+            all_varchar=True,
+        ).create_view(source_name)
+        query = (
+            f"SELECT trim(CODGEO) AS commune, upper(trim({classification})) AS sector, "
+            f"CAST(NB AS DOUBLE) AS jobs FROM {source_name} WHERE NIVGEO = 'COM'"
+        )
+    else:
+        connection.read_parquet(str(path)).create_view(source_name)
+        dimension = "EMPFORM" if classification == "na38" else "PCS"
+        query = (
+            "SELECT trim(GEO) AS commune, upper(trim(EMP_ACTIVITY)) AS sector, "
+            f"OBS_VALUE::DOUBLE AS jobs FROM {source_name} "
+            f"WHERE GEO_OBJECT = 'COM' AND SEX = '_T' AND {dimension} = '_T' "
+            "AND EMPSTA_ENQ = '1' AND RP_MEASURE = 'NBEMP' "
+            f"AND TIME_PERIOD = DATE '{year}-01-01' AND FREQ = 'A' "
+            "AND EMP_ACTIVITY <> '_T'"
+        )
+    connection.sql(query).create_view(result_name)
+    return result_name
 
-    parquet_path = root / _source_path(sources, "emp-2023-pcsactivity")
-    return connection.execute(
-        """
-        SELECT TRIM(CAST(GEO AS VARCHAR)) AS commune,
-               upper(TRIM(CAST(EMP_ACTIVITY AS VARCHAR))) AS sector,
-               sum(OBS_VALUE)::DOUBLE AS jobs
-        FROM read_parquet(?)
-        WHERE GEO_OBJECT = 'COM'
-          AND SEX = '_T'
-          AND PCS = '_T'
-          AND EMPSTA_ENQ = '1'
-          AND RP_MEASURE = 'NBEMP'
-          AND EMP_ACTIVITY <> '_T'
-        GROUP BY commune, sector
+
+def _register_config(
+    connection: duckdb.DuckDBPyConnection,
+    config: JobsConfig,
+    passage: dict[str, str],
+    members: dict[str, str],
+) -> None:
+    """Materialize small code mappings; all national table operations stay in SQL."""
+    tables = {
+        "passage": ("native VARCHAR, commune VARCHAR", list(passage.items())),
+        "members": ("commune VARCHAR, epci VARCHAR", list(members.items())),
+        "groups": ("sector VARCHAR", [(group,) for group in config.job_groups]),
+        "na38_groups": (
+            "sector VARCHAR, job_group VARCHAR",
+            [
+                (code, group)
+                for group, codes in config.job_groups.items()
+                for code in codes
+            ],
+        ),
+        "group_na5": (
+            "job_group VARCHAR, sector VARCHAR",
+            [
+                (group, sector)
+                for sector, groups in config.na5.items()
+                for group in groups
+            ],
+        ),
+        "na5_sectors": ("sector VARCHAR", [(sector,) for sector in config.na5]),
+    }
+    for name, (columns, rows) in tables.items():
+        connection.execute(f"CREATE TEMP TABLE {name} ({columns})")
+        placeholders = ", ".join("?" for _ in rows[0])
+        connection.executemany(f"INSERT INTO {name} VALUES ({placeholders})", rows)
+
+
+def _scope_observations(
+    connection: duckdb.DuckDBPyConnection,
+    raw: str,
+    name: str,
+) -> None:
+    connection.execute(
+        f"CREATE TEMP TABLE {name} AS "
+        f"SELECT p.commune, m.epci, r.sector, r.jobs FROM {raw} r "
+        "JOIN passage p ON r.commune = p.native "
+        "JOIN members m ON p.commune = m.commune"
+    )
+    invalid = connection.sql(
+        f"SELECT count(*) FROM {name} "
+        "WHERE jobs IS NULL OR NOT isfinite(jobs) OR jobs < 0"
+    ).fetchone()[0]
+    if invalid:
+        raise ValueError(f"{name}: missing or invalid pilot employment observations")
+    missing = connection.sql(
+        f"SELECT count(*) FROM members m ANTI JOIN {name} s USING (commune)"
+    ).fetchone()[0]
+    if missing:
+        raise ValueError(f"{name}: census missing selected EPCI member communes")
+
+
+def _complete_controls(connection: duckdb.DuckDBPyConnection) -> None:
+    """Sum merges before completing observed communes' absent sectors with zero."""
+    connection.execute("""
+        CREATE TEMP TABLE commune_groups AS
+        WITH totals AS (
+            SELECT s.commune, s.epci, g.job_group AS sector, sum(s.jobs) AS jobs
+            FROM scoped_na38 s JOIN na38_groups g USING (sector)
+            GROUP BY s.commune, s.epci, g.job_group
+        )
+        SELECT m.commune, m.epci, g.sector, coalesce(t.jobs, 0)::DOUBLE AS jobs
+        FROM members m CROSS JOIN groups g
+        LEFT JOIN totals t USING (commune, epci, sector)
+    """)
+    connection.execute("""
+        CREATE TEMP TABLE commune_na5 AS
+        WITH totals AS (
+            SELECT commune, epci, sector, sum(jobs) AS jobs
+            FROM scoped_na5 GROUP BY commune, epci, sector
+        )
+        SELECT m.commune, m.epci, n.sector, coalesce(t.jobs, 0)::DOUBLE AS jobs
+        FROM members m CROSS JOIN na5_sectors n
+        LEFT JOIN totals t USING (commune, epci, sector)
+    """)
+    for classification in ("groups", "na5"):
+        connection.execute(
+            f"CREATE TEMP TABLE epci_{classification} AS "
+            f"SELECT epci, sector, sum(jobs)::DOUBLE AS jobs "
+            f"FROM commune_{classification} GROUP BY epci, sector"
+        )
+
+
+def _total(connection: duckdb.DuckDBPyConnection, relation: str) -> float:
+    return float(connection.sql(f"SELECT sum(jobs) FROM {relation}").fetchone()[0])
+
+
+def _na5_validation(
+    connection: duckdb.DuckDBPyConnection,
+    level: Literal["commune", "epci"],
+    absolute_tolerance: float,
+) -> dict[str, float | int]:
+    """Compare derived and independent NA5 controls at the same geographic level."""
+    row = connection.execute(
+        f"""
+        WITH derived AS (
+            SELECT c.{level}, n.sector, sum(c.jobs) AS jobs
+            FROM {level}_groups c
+            JOIN group_na5 n ON c.sector = n.job_group
+            GROUP BY c.{level}, n.sector
+        )
+        SELECT max(abs(d.jobs - r.jobs)),
+               count(*) FILTER (WHERE abs(d.jobs - r.jobs) > ?)
+        FROM derived d JOIN {level}_na5 r USING ({level}, sector)
         """,
-        [str(parquet_path)],
-    ).fetchall()
+        [absolute_tolerance],
+    ).fetchone()
+    return {"max_absolute_error_jobs": float(row[0]), "cells_outside_tolerance": row[1]}
 
 
-def _sum_by_key(rows: list[tuple[str, str, float]], key_index: int) -> dict[str, float]:
-    totals: dict[str, float] = {}
-    for row in rows:
-        key = row[key_index]
-        totals[key] = totals.get(key, 0.0) + float(row[-1])
-    return totals
+def _noise(
+    connection: duckdb.DuckDBPyConnection,
+    config: JobsConfig,
+) -> dict[str, dict[str, int | float | None]]:
+    """Include every configured group and zero in the below-threshold share."""
+    result = {}
+    for size_class in config.noise_size_classes_jobs:
+        row = connection.execute(
+            """
+            WITH totals AS (
+                SELECT commune, sum(jobs) AS total FROM commune_groups GROUP BY commune
+            )
+            SELECT count(DISTINCT c.commune),
+                   avg(CAST(c.jobs = 0 AS INTEGER)),
+                   avg(CAST(c.jobs < ? AS INTEGER))
+            FROM commune_groups c JOIN totals t USING (commune)
+            WHERE t.total >= ? AND (? IS NULL OR t.total < ?)
+            """,
+            [
+                config.report.noise_threshold,
+                size_class.min,
+                size_class.max,
+                size_class.max,
+            ],
+        ).fetchone()
+        result[size_class.name] = {
+            "commune_count": row[0],
+            "zero_share": row[1],
+            "below_5_share": row[2],
+        }
+    return result
 
 
-def build_controls(
-    year: int,
-    root: Path = Path("."),
-) -> dict[str, Any]:
-    """Build commune and EPCI employment controls for one census year."""
-    if year not in (2021, 2023):
-        raise ValueError("year must be 2021 or 2023")
-
-    root = root.resolve()
-    config = load_jobs_config(root / "config/jobs.yaml")
-    sources = load_manifest(root / "config/sources.yaml")
-    na38_mapping = _build_na38_mapping(config)
-
-    with (root / "config/pilot.yaml").open(encoding="utf-8") as stream:
-        department = str(yaml.safe_load(stream)["department"])
-
-    epci_path = root / _source_path(sources, "cog-epci-2026")
-    passage_path = root / _source_path(sources, "cog-passage-annuelle-2026")
-    commune_to_epci = _read_epci_members(epci_path, department)
-    passage = _read_passage(passage_path, year)
-
-    output_directory = root / "data/interim"
-    output_directory.mkdir(parents=True, exist_ok=True)
-    commune_output = output_directory / f"jobs_controls_{year}_commune.parquet"
-    epci_output = output_directory / f"jobs_controls_{year}_epci.parquet"
-    summary_output = output_directory / f"jobs_controls_{year}_summary.json"
-
-    connection = open_connection()
+def _write_controls(
+    connection: duckdb.DuckDBPyConnection,
+    level: Literal["commune", "epci"],
+    destination: Path,
+) -> None:
+    key = "commune, epci" if level == "commune" else "epci"
+    temporary = destination.with_suffix(".tmp.parquet")
     try:
-        with tempfile.TemporaryDirectory(
-            prefix="jobs_controls_", dir=output_directory
-        ) as temp_name:
-            temporary_directory = Path(temp_name)
-            na38_rows = _read_na38(
-                connection, year, root, sources, temporary_directory
-            )
-            na5_rows = _read_na5(
-                connection, year, root, sources, temporary_directory
-            )
+        connection.sql(
+            f"SELECT {key}, 'group' AS classification, sector, jobs "
+            f"FROM {level}_groups UNION ALL "
+            f"SELECT {key}, 'NA5' AS classification, 'NA5:' || sector AS sector, jobs "
+            f"FROM {level}_na5 ORDER BY ALL"
+        ).write_parquet(str(temporary))
+        temporary.replace(destination)
+    finally:
+        temporary.unlink(missing_ok=True)
 
-        native_communes = {str(row[0]).strip() for row in na38_rows}
-        unmapped_communes: set[str] = set()
-        commune_group_rows: list[tuple[str, str, str, float]] = []
-        commune_na5_rows: list[tuple[str, str, str, float]] = []
-        commune_na38_totals: dict[str, float] = {}
-        group_totals: dict[str, float] = {}
 
-        for native_commune, sector, jobs in na38_rows:
-            commune = passage.get(native_commune, native_commune)
-            if commune not in commune_to_epci:
-                unmapped_communes.add(native_commune)
-                continue
-            try:
-                group = na38_to_group(sector, na38_mapping)
-            except ValueError:
-                continue
-            jobs_value = float(jobs)
-            commune_group_rows.append(
-                (commune, commune_to_epci[commune], group, jobs_value)
-            )
-            commune_na38_totals[commune] = (
-                commune_na38_totals.get(commune, 0.0) + jobs_value
-            )
-            group_totals[group] = group_totals.get(group, 0.0) + jobs_value
+def _file_signatures(paths: list[Path], root: Path) -> dict[str, list[int]]:
+    return {
+        str(path.relative_to(root)): [path.stat().st_size, path.stat().st_mtime_ns]
+        for path in paths
+        if path.is_file()
+    }
 
-        for native_commune, sector, jobs in na5_rows:
-            commune = passage.get(native_commune, native_commune)
-            if commune in commune_to_epci:
-                commune_na5_rows.append(
-                    (
-                        commune,
-                        commune_to_epci[commune],
-                        sector,
-                        float(jobs),
+
+def _compare_codes(
+    connection: duckdb.DuckDBPyConnection,
+    year: int,
+    raw: str,
+    root: Path,
+    directory: Path,
+    sources: list[SourceFile],
+    config: JobsConfig,
+    warnings: list[str],
+) -> dict[str, Any]:
+    """Compare observed NA38 and derived group codes in the two census sources."""
+    codes_by_year = {}
+    configured_codes = {
+        code for values in config.job_groups.values() for code in values
+    }
+    for census_year, census in config.census.items():
+        if not (root / _source_path(sources, census.na38_source)).is_file():
+            warnings.append(f"NA38 code comparison unavailable for {census_year}")
+            continue
+        relation = (
+            raw
+            if census_year == year
+            else _load_census(
+                connection,
+                census_year,
+                "na38",
+                root,
+                sources,
+                census,
+                directory,
+            )
+        )
+        codes = [
+            row[0]
+            for row in connection.sql(
+                f"SELECT DISTINCT sector FROM {relation} ORDER BY sector"
+            ).fetchall()
+        ]
+        unknown = set(codes) - configured_codes
+        if unknown:
+            raise ValueError(f"unknown NA38 codes in {census_year}: {sorted(unknown)}")
+        codes_by_year[census_year] = codes
+    group_codes = {
+        census_year: sorted(
+            {
+                group
+                for group, codes in config.job_groups.items()
+                if any(code in observed for code in codes)
+            }
+        )
+        for census_year, observed in codes_by_year.items()
+    }
+    available = len(codes_by_year) == len(config.census)
+    return {
+        "available": available,
+        "na38_codes_by_year": codes_by_year,
+        "group_codes_by_year": group_codes,
+        "same_na38_codes": available
+        and all(codes == codes_by_year[year] for codes in codes_by_year.values()),
+        "same_group_codes": available
+        and all(codes == group_codes[year] for codes in group_codes.values()),
+    }
+
+
+def _summarize_controls(
+    connection: duckdb.DuckDBPyConnection,
+    config: JobsConfig,
+    year: int,
+    department: str,
+    raw_na5: str,
+    warnings: list[str],
+) -> dict[str, Any]:
+    """Check same-scope conservation and independent rounded NA5 estimates, in jobs."""
+    settings = config.report
+    na38_total = _total(connection, "scoped_na38")
+    totals = {
+        "na38": na38_total,
+        "groups": _total(connection, "commune_groups"),
+        "na5": _total(connection, "commune_na5"),
+        "groups_epci": _total(connection, "epci_groups"),
+        "na5_epci": _total(connection, "epci_na5"),
+    }
+    conserved = all(
+        math.isclose(
+            totals[actual],
+            totals[reference],
+            rel_tol=settings.conservation_relative_tolerance,
+        )
+        for actual, reference in (
+            ("groups", "na38"),
+            ("groups_epci", "na38"),
+            ("na5_epci", "na5"),
+        )
+    )
+    if not conserved:
+        raise ValueError("job controls do not conserve source totals")
+    validations = {
+        level: _na5_validation(
+            connection,
+            level,
+            settings.source_rounding_absolute_tolerance,
+        )
+        for level in ("commune", "epci")
+    }
+    consistent = abs(
+        na38_total - totals["na5"]
+    ) <= settings.source_rounding_absolute_tolerance and all(
+        v["cells_outside_tolerance"] == 0 for v in validations.values()
+    )
+    department_total = float(
+        connection.execute(
+            f"SELECT sum(jobs) FROM {raw_na5} WHERE starts_with(commune, ?)",
+            [department],
+        ).fetchone()[0]
+    )
+    reference = config.reference_na5_department_totals[year]
+    reference_matches = (
+        abs(department_total - reference)
+        <= settings.department_reference_absolute_tolerance
+    )
+    if not consistent:
+        warnings.append(
+            "NA38 and independent NA5 differ beyond source rounding tolerance"
+        )
+    if not reference_matches:
+        warnings.append("Department NA5 differs from its documented rounded reference")
+    below = connection.execute(
+        "SELECT count(*) FROM epci_groups WHERE jobs < ?",
+        [settings.small_count_threshold],
+    ).fetchone()[0]
+    return {
+        "totals": {
+            **totals,
+            "conserved": conserved,
+            "consistent_within_tolerance": consistent,
+        },
+        "na5_validation": validations,
+        "department_na5": {
+            "department": department,
+            "total": department_total,
+            "reference": reference,
+            "difference_jobs": department_total - reference,
+            "absolute_tolerance_jobs": settings.department_reference_absolute_tolerance,
+            "matches_reference": reference_matches,
+        },
+        "epci_group_cells_below_50": below,
+        "noise_by_commune_jobs_size": _noise(connection, config),
+    }
+
+
+def build_controls(year: int, root: Path = Path(".")) -> dict[str, Any]:
+    """Build resumable section 7.2 controls; preserve fractional source job totals."""
+    root = root.resolve()
+    config = load_jobs_config(root / "config" / "jobs.yaml")
+    if year not in config.census:
+        raise ValueError(f"year must be one of {sorted(config.census)}")
+    pilot = load_pilot_config(root / "config" / "pilot.yaml")
+    sources = load_manifest(root / "config" / "sources.yaml")
+    settings = config.report
+    directory = root / settings.output_directory
+    directory.mkdir(parents=True, exist_ok=True)
+    outputs = [
+        directory / settings.commune_pattern.format(year=year),
+        directory / settings.epci_pattern.format(year=year),
+    ]
+    summary_path = directory / settings.summary_pattern.format(year=year)
+    geo = config.geography
+    inputs = [
+        root / "config" / name for name in ("jobs.yaml", "pilot.yaml", "sources.yaml")
+    ] + [
+        root / _source_path(sources, source)
+        for source in (
+            geo.epci_source,
+            geo.passage_source,
+            *[
+                source
+                for census in config.census.values()
+                for source in (census.na38_source, census.na5_source)
+            ],
+        )
+    ]
+    signature = {"version": 2, "inputs": _file_signatures(inputs, root)}
+    with logged_job(
+        root / settings.logs_directory,
+        f"jobs_controls_{year}",
+        [str(path.relative_to(root)) for path in inputs],
+        settings.small_count_threshold,
+    ) as job:
+        if summary_path.is_file() and all(path.is_file() for path in outputs):
+            previous = json.loads(summary_path.read_text(encoding="utf-8"))
+            if previous.get("signature") == signature and previous.get(
+                "output_signatures"
+            ) == _file_signatures(outputs, root):
+                job.outputs = [
+                    str(path.relative_to(root)) for path in outputs + [summary_path]
+                ]
+                job.warnings = previous["warnings"].copy()
+                return previous
+        members = _read_epci_members(
+            root / _source_path(sources, geo.epci_source),
+            pilot.department,
+            geo,
+        )
+        passage = _read_passage(
+            root / _source_path(sources, geo.passage_source),
+            year,
+            geo,
+            selected_communes=set(members),
+        )
+        connection, spill = open_restricted_connection(directory)
+        try:
+            with tempfile.TemporaryDirectory(
+                prefix="jobs_census_", dir=directory
+            ) as temp:
+                _register_config(connection, config, passage, members)
+                raw = {
+                    classification: _load_census(
+                        connection,
+                        year,
+                        classification,
+                        root,
+                        sources,
+                        config.census[year],
+                        Path(temp),
                     )
+                    for classification in ("na38", "na5")
+                }
+                compatibility = _compare_codes(
+                    connection,
+                    year,
+                    raw["na38"],
+                    root,
+                    Path(temp),
+                    sources,
+                    config,
+                    job.warnings,
                 )
 
-        if not commune_group_rows:
-            raise ValueError("no commune jobs could be mapped to selected 2026 EPCIs")
-
-        connection.execute(
-            "CREATE TEMP TABLE commune_groups "
-            "(commune VARCHAR, epci VARCHAR, sector VARCHAR, jobs DOUBLE)"
-        )
-        connection.executemany(
-            "INSERT INTO commune_groups VALUES (?, ?, ?, ?)",
-            commune_group_rows,
-        )
-        connection.execute("""
-            CREATE TEMP TABLE commune_groups_12 AS
-            SELECT commune, epci, sector, sum(jobs)::DOUBLE AS jobs
-            FROM commune_groups
-            GROUP BY commune, epci, sector
-        """)
-        connection.execute(
-            "CREATE TEMP TABLE commune_na5 "
-            "(commune VARCHAR, epci VARCHAR, sector VARCHAR, jobs DOUBLE)"
-        )
-        connection.executemany(
-            "INSERT INTO commune_na5 VALUES (?, ?, ?, ?)",
-            commune_na5_rows,
-        )
-
-        connection.execute(
-            f"""
-            COPY (
-                SELECT commune, sector, sum(jobs)::DOUBLE AS jobs
-                FROM commune_groups_12
-                GROUP BY commune, sector
-                UNION ALL
-                SELECT commune, ('NA5:' || sector) AS sector,
-                       sum(jobs)::DOUBLE AS jobs
-                FROM commune_na5
-                GROUP BY commune, sector
-            ) TO '{commune_output.as_posix()}' (FORMAT PARQUET)
-            """
-        )
-
-        connection.execute(
-            f"""
-            COPY (
-                SELECT epci, sector, sum(jobs)::DOUBLE AS jobs
-                FROM commune_groups_12
-                GROUP BY epci, sector
-                UNION ALL
-                SELECT epci, ('NA5:' || sector) AS sector,
-                       sum(jobs)::DOUBLE AS jobs
-                FROM commune_na5
-                GROUP BY epci, sector
-            ) TO '{epci_output.as_posix()}' (FORMAT PARQUET)
-            """
-        )
-
-        na38_total = sum(float(row[2]) for row in na38_rows)
-        group_total = sum(group_totals.values())
-        na5_total = sum(float(row[2]) for row in na5_rows)
-        tolerance = 1e-6
-
-        department_na5 = sum(
-            float(jobs)
-            for native_commune, sector, jobs in na5_rows
-            if str(native_commune).startswith(department)
-        )
-        reference = float(
-            config.reference_na5_department_totals[year]
-        )
-        department_na5_matches_reference = abs(department_na5 - reference) <= tolerance
-
-        epci_below_50 = connection.execute(
-            """
-            SELECT count(*) FROM (
-                SELECT epci, sector
-                FROM commune_groups_12
-                GROUP BY epci, sector
-                HAVING sum(jobs) < 50
-            )
-            """
-        ).fetchone()[0]
-
-        noise: dict[str, dict[str, int | float]] = {}
-        commune_job_totals = connection.execute(
-            "SELECT commune, sum(jobs)::DOUBLE FROM commune_groups_12 "
-            "GROUP BY commune"
-        ).fetchall()
-        connection.execute(
-            "CREATE TEMP TABLE noise_cells AS "
-            "SELECT c.commune, g.sector, "
-            "coalesce(sum(v.jobs), 0)::DOUBLE AS jobs "
-            "FROM (SELECT DISTINCT commune FROM commune_groups_12) c "
-            "CROSS JOIN (SELECT DISTINCT sector FROM commune_groups_12) g "
-            "LEFT JOIN commune_groups_12 v "
-            "  ON v.commune = c.commune AND v.sector = g.sector "
-            "GROUP BY c.commune, g.sector"
-        )
-        for size_class in config.noise_size_classes_jobs:
-            commune_codes = [
-                commune for commune, jobs in commune_job_totals
-                if jobs >= size_class.min
-                and (size_class.max is None or jobs <= size_class.max)
-            ]
-            if not commune_codes:
-                noise[size_class.name] = {
-                    "commune_count": 0,
-                    "zero_share": 0.0,
-                    "below_5_share": 0.0,
+                unmapped = [
+                    row[0]
+                    for row in connection.execute(
+                        f"SELECT DISTINCT r.commune FROM {raw['na38']} r "
+                        "ANTI JOIN passage p ON r.commune = p.native "
+                        "WHERE starts_with(r.commune, ?) ORDER BY r.commune",
+                        [pilot.department],
+                    ).fetchall()
+                ]
+                if unmapped:
+                    raise ValueError(
+                        f"pilot communes absent from COG passage: {unmapped}"
+                    )
+                outside = connection.sql(
+                    f"SELECT count(DISTINCT r.commune) FROM {raw['na38']} r "
+                    "LEFT JOIN passage p ON r.commune = p.native "
+                    "ANTI JOIN members m ON p.commune = m.commune"
+                ).fetchone()[0]
+                for classification in ("na38", "na5"):
+                    _scope_observations(
+                        connection,
+                        raw[classification],
+                        f"scoped_{classification}",
+                    )
+                unknown_na5 = connection.sql(
+                    "SELECT DISTINCT s.sector FROM scoped_na5 s "
+                    "ANTI JOIN na5_sectors n USING (sector)"
+                ).fetchall()
+                if unknown_na5:
+                    raise ValueError(f"unknown NA5 codes: {unknown_na5}")
+                _complete_controls(connection)
+                statistics = _summarize_controls(
+                    connection,
+                    config,
+                    year,
+                    pilot.department,
+                    raw["na5"],
+                    job.warnings,
+                )
+                summary = {
+                    "year": year,
+                    "scope": f"full_{geo.target_year}_pilot_epcis",
+                    "selected_epci_count": len(set(members.values())),
+                    "selected_epci_member_count": len(members),
+                    "outside_scope_commune_count": outside,
+                    "unmapped_commune_count": len(unmapped),
+                    "unmapped_communes": unmapped,
+                    **statistics,
+                    "code_compatibility": compatibility,
+                    "warnings": job.warnings.copy(),
+                    "outputs": [str(path.relative_to(root)) for path in outputs],
+                    "summary": str(summary_path.relative_to(root)),
+                    "signature": signature,
                 }
-                continue
-            placeholders = ",".join(["?"] * len(commune_codes))
-            values = connection.execute(
-                f"""
-                SELECT
-                    count(*) FILTER (WHERE jobs = 0)::DOUBLE
-                        / count(*)::DOUBLE AS zero_share,
-                    count(*) FILTER (WHERE jobs > 0 AND jobs < 5)::DOUBLE
-                        / count(*)::DOUBLE AS below_5_share
-                FROM noise_cells
-                WHERE commune IN ({placeholders})
-                """,
-                commune_codes,
-            ).fetchone()
-            noise[size_class.name] = {
-                "commune_count": len(commune_codes),
-                "zero_share": float(values[0]),
-                "below_5_share": float(values[1]),
-            }
-
-        summary: dict[str, Any] = {
-            "year": year,
-            "native_commune_count": len(native_communes),
-            "selected_epci_count": len(set(commune_to_epci.values())),
-            "selected_epci_member_count": len(commune_to_epci),
-            "unmapped_commune_count": len(unmapped_communes),
-            "unmapped_communes": sorted(unmapped_communes),
-            "totals": {
-                "na38": na38_total,
-                "groups": group_total,
-                "na5": na5_total,
-                "consistent_within_tolerance": (
-                    abs(na38_total - group_total) <= tolerance
-                    and abs(na38_total - na5_total) <= tolerance
-                ),
-            },
-            "department_na5": {
-                "department": department,
-                "total": department_na5,
-                "reference": reference,
-                "matches_reference": department_na5_matches_reference,
-            },
-            "epci_group_cells_below_50": epci_below_50,
-            "noise_by_commune_jobs_size": noise,
-            "same_na38_and_group_codes": sorted(na38_mapping),
-            "outputs": [
-                str(commune_output.relative_to(root)),
-                str(epci_output.relative_to(root)),
-            ],
-        }
-        summary_output.write_text(
-            json.dumps(summary, indent=2, ensure_ascii=False) + "\n",
-            encoding="utf-8",
-        )
-        summary["summary"] = str(summary_output.relative_to(root))
-        return summary
-    finally:
-        connection.close()
+                for level, output in zip(("commune", "epci"), outputs, strict=True):
+                    _write_controls(connection, level, output)
+                summary["output_signatures"] = _file_signatures(outputs, root)
+                temporary = summary_path.with_suffix(".tmp.json")
+                try:
+                    temporary.write_text(
+                        json.dumps(summary, indent=2, allow_nan=False) + "\n",
+                        encoding="utf-8",
+                    )
+                    temporary.replace(summary_path)
+                finally:
+                    temporary.unlink(missing_ok=True)
+                job.counts = {
+                    "selected_epcis": len(set(members.values())),
+                    "selected_member_communes": len(members),
+                    "outside_scope_communes": outside,
+                    "unmapped_communes": len(unmapped),
+                    "small_epci_group_cells": statistics["epci_group_cells_below_50"],
+                }
+                job.outputs = [
+                    str(path.relative_to(root)) for path in outputs + [summary_path]
+                ]
+                return summary
+        finally:
+            connection.close()
+            spill.cleanup()
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(
-        description="Build INSEE jobs workplace control totals"
-    )
-    parser.add_argument("--year", type=int, choices=(2021, 2023), required=True)
+    """Run a configured census year and print only aggregate diagnostics."""
+    parser = argparse.ArgumentParser(description="Build workplace employment controls")
+    parser.add_argument("--year", type=int, required=True)
     parser.add_argument("--root", type=Path, default=Path("."))
     args = parser.parse_args(argv)
     summary = build_controls(args.year, args.root)
-    print(json.dumps(summary, indent=2, ensure_ascii=False))
+    print(f"Summary: {summary['summary']}")
+    print(f"Scoped job totals: {summary['totals']}")
     return 0
 
 

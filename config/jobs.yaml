@@ -2,7 +2,22 @@ job_groups:
   AZ:
     - AZ
   BE:
-    - BE
+    - BZ
+    - CA
+    - CB
+    - CC
+    - CD
+    - CE
+    - CF
+    - CG
+    - CH
+    - CI
+    - CJ
+    - CK
+    - CL
+    - CM
+    - DZ
+    - EZ
   FZ:
     - FZ
   GZ:
@@ -12,10 +27,14 @@ job_groups:
   IZ:
     - IZ
   JZ-NZ:
-    - JZ
+    - JA
+    - JB
+    - JC
     - KZ
     - LZ
-    - MZ
+    - MA
+    - MB
+    - MC
     - NZ
   OZ:
     - OZ
@@ -38,22 +57,58 @@ na5:
   FZ:
     - FZ
   GU:
-    - GU
+    - GZ
+    - HZ
+    - IZ
+    - JZ-NZ
+    - RZ-UZ
   OQ:
-    - OQ
+    - OZ
+    - PZ
+    - QA
+    - QB
 reference_na5_department_totals:
   2021: 727918.13
   2023: 762345.73
 noise_size_classes_jobs:
   - name: under_50
     min: 0
-    max: 49
+    max: 50
   - name: 50_to_499
     min: 50
-    max: 499
+    max: 500
   - name: 500_to_4999
     min: 500
-    max: 4999
+    max: 5000
   - name: 5000_plus
     min: 5000
     max: null
+report:
+  output_directory: data/interim/landgrid
+  logs_directory: logs
+  commune_pattern: jobs_controls_{year}_commune.parquet
+  epci_pattern: jobs_controls_{year}_epci.parquet
+  summary_pattern: jobs_controls_{year}_summary.json
+  small_count_threshold: 50
+  noise_threshold: 5
+  conservation_relative_tolerance: 1.0e-9
+  source_rounding_absolute_tolerance: 0.01
+  department_reference_absolute_tolerance: 0.005
+geography:
+  epci_source: cog-epci-2026
+  passage_source: cog-passage-annuelle-2026
+  target_year: 2026
+  passage_range: A6:AW100000
+  epci_range: A6:F100000
+census:
+  2021:
+    na38_source: emp-2021-td-emp2
+    na5_source: emp-2021-td-emp3
+    na38_member: TD_EMP2_2021.csv
+    na5_member: TD_EMP3_2021.csv
+    format: csv
+    encoding: Windows-1252
+  2023:
+    na38_source: emp-2023-empformactivity
+    na5_source: emp-2023-pcsactivity
+    format: parquet

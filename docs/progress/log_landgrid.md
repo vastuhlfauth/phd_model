@@ -1,5 +1,27 @@
 # Landgrid origins
 
+## 2026-12-02 - Step 4 J1 scoped totals and census classification repair
+
+- Correct the NA38-to-12 mapping for industry (BZ, CA-CM, DZ, EZ) and
+  information/professional services (JA-JC, MA-MC); reject unknown activities.
+- Sum 2021 detailed sexes/statuses, not absent `_T` rows; explicitly select
+  2023 period, frequency, geography and total dimensions.
+- Aggregate jobs in DuckDB after commune passage and full-EPCI selection;
+  compare NA38, groups and independent NA5 on that same scope.
+- Separate outside-scope communes from pilot mapping failures. Unrelated COG
+  splits are excluded; splits touching selected EPCIs remain explicit errors.
+- Complete all 12 groups, include zeros below five, and use half-open size
+  classes. Compare rounded department references within half a cent.
+- Products now use configured `data/interim/landgrid`; filter classification
+  `group` for controls, `NA5` for references. Old interim-root products are
+  superseded. Keep fractional controls in DOUBLE without rescaling.
+- Add input/output-signature resume, atomic writes and aggregate job reports.
+- Synthetic acceptance tests cover both full census paths, zero groups, exact
+  EPCI conservation, unknown/null inputs, scope, rounding, splits and resume.
+- Controls tests: 14 passed; Ruff passed; Pylance reports no errors.
+- Real checks used bounded census-code samples and the small COG workbooks
+  only; no full census build was run. Rerun both year commands.
+
 ## 2026-12-02 - Step 4 J1 COG Excel header fix
 
 - Reproduced the reported EPCI binding error and the same passage-reader

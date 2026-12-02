@@ -1,5 +1,14 @@
 ## Decisions taken while coding
 
+- 2026-12-02, step 4 J1: correct the classification using the actual 38 census
+  NA38 codes, not section-level BE/JZ/MZ placeholders. NA5 is independent
+  validation; distinguish it from controls with `classification` in Parquet.
+  Conserve scoped fractional controls in DOUBLE at relative tolerance 1e-9;
+  disclose independent NA5 errors above 0.01 jobs and compare two-decimal
+  department references within 0.005 jobs. These are rounding checks, not
+  smoothing or rescaling. Noise classes are half-open and below-five includes
+  zeros. New configured landgrid products supersede incorrect interim-root
+  outputs; never allocate a COG split touching selected EPCIs without a rule.
 - 2026-12-02, step 4 J1: read COG Excel machine headers from row 6 with
   `header=true`, binding named columns rather than inferred positional names.
   Filter the annual passage to `NIVGEO = 'COM'` before commune mapping.

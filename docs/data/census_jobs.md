@@ -86,6 +86,37 @@ confirms the same five codes and their 2021 aggregate variables:
 These are NA5 aggregates, not individual NACE sections. `OQ` is an activity
 sector, not a public-ownership indicator.
 
+### NA38 controls (step 4 J1, section 7.2)
+
+The 2021 TD_EMP2 rows use `SEXE` and `STATR` codes `1` and `2`, not `_T`.
+Sum all sexes and statuses after selecting `NIVGEO = 'COM'`. For 2023
+empformactivity select `GEO_OBJECT = 'COM'`, `SEX = '_T'`, `EMPFORM = '_T'`,
+`EMPSTA_ENQ = '1'`, `RP_MEASURE = 'NBEMP'`, the requested `TIME_PERIOD`
+and annual `FREQ = 'A'`; exclude the total `EMP_ACTIVITY = '_T'`.
+The same period/frequency selection applies to 2023 pcsactivity.
+
+Bounded samples of both vintages contain these 38 NA38 codes. The approved
+12 groups are configured in `config/jobs.yaml`:
+
+| Group | NA38 codes |
+|---|---|
+| AZ | AZ |
+| BE | BZ, CA, CB, CC, CD, CE, CF, CG, CH, CI, CJ, CK, CL, CM, DZ, EZ |
+| FZ | FZ |
+| GZ | GZ |
+| HZ | HZ |
+| IZ | IZ |
+| JZ-NZ | JA, JB, JC, KZ, LZ, MA, MB, MC, NZ |
+| OZ | OZ |
+| PZ | PZ |
+| QA | QA |
+| QB | QB |
+| RZ-UZ | RZ, SZ, TZ, UZ |
+
+NA5 `GU` combines GZ, HZ, IZ, JZ-NZ and RZ-UZ; `OQ` combines OZ, PZ,
+QA and QB. NA5 remains an independent validation source, not a second jobs
+control added to the 12-group total.
+
 ### Gironde, native census commune geography
 
 | Sector | 2021 jobs | 2023 jobs |
@@ -128,6 +159,33 @@ minimum 3,523.33 (Fronsadais), median 6,721.92 and maximum 460,138.12
 totals include jobs outside Gironde; their combined sum is 728,882.58.
 No relevant 2021 commune maps to multiple selected EPCI and no selected
 2021 job value is blank.
+
+## Control products
+
+Run `python -m landgrid.jobs.controls --year 2021` or `--year 2023`.
+The configured output directory is `data/interim/landgrid/`; the two Parquet
+files are `jobs_controls_{year}_commune.parquet` and
+`jobs_controls_{year}_epci.parquet`, with `jobs_controls_{year}_summary.json`.
+Filter `classification = 'group'` for the 12-group controls. Rows with
+`classification = 'NA5'` and `NA5:`-prefixed sectors are independent references;
+never sum both classifications together. Commune rows also carry the 2026 EPCI.
+Fractional source controls remain DOUBLE to preserve control totals.
+
+All summary control totals use the same full selected EPCI scope; communes
+outside that scope are counted separately from pilot mapping failures.
+Unknown activities, missing pilot observations and passage splits touching
+the pilot are errors. Unrelated passage splits do not require allocation.
+The noise report includes all 12 groups, including zeros, uses half-open job
+size intervals, and includes zeros in the below-five share.
+
+Aggregation conservation uses relative tolerance `1e-9`. Independent NA5
+comparisons disclose errors above the configured source rounding tolerance;
+the documented two-decimal department totals use a half-cent absolute
+tolerance. Neither check rescales or smooths the controls.
+Completed products resume only when input and output signatures still match.
+Aggregate logs and suppressed-count Markdown summaries are written under
+`logs/`. Earlier controls directly under `data/interim/` are superseded and
+must not be used: their 12-group mapping and scope comparison were incomplete.
 
 ## Sample
 
