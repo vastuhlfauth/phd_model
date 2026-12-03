@@ -83,7 +83,7 @@ decisions in `decisions.md`, and the step row, assumptions and open points below
 | 2d | France OSM sizes, resilient acquisition batches and reruns | merged | `fix/osm-size` | France uses HEAD sizes without MD5 sidecars; OSM discovery refreshes all 28 extracts. Failed acquisitions no longer abort the batch; summary counts/reasons and exit 1 on failures. Recorded matching files skip network requests and preserve verification/date. Tests first; Ruff clean; 81 tests pass. |
 | 2e | Acquisition robustness, own GTFS archives, offline feed checks, Filosofi 2019 | merged | `fix/acquire-robustness` | Per-file atomic manifest persistence; Windows replacement retries and short-lived readers; strict latest-own-archive fallback; offline GTFS inventory command; covered-resource exclusions; both Filosofi 2019 archives acquired. Tests first; Ruff clean; 108 tests pass. Offline check: 551 downloaded, 536 passing feeds, 47 expired, 15 invalid/unusable, 18 flex indicators; no files deleted. |
 | 3 | `landgrid/origins` | merged | `step/landgrid-origins` | Proportional wins within tolerance of the best regression; otherwise the lower-error regression wins. Configured section 6.6 1 km aliases, FF stocks and derived ratios are implemented; run the 2021/2023 commands. Eurostat mapping is an approved exception pending a spec update. |
-| 4 | `landgrid/jobs` | in progress | `step/landgrid-jobs` | Both attributed market allocations succeeded. Public/AZ signatures are now stage-scoped; rebuild their legacy sources, comparisons and choices, then all six allocations. |
+| 4 | `landgrid/jobs` | in progress | `step/landgrid-jobs` | J6b final 200 m/1 km products and validation are implemented. Rebuild stale public/AZ sources, choices and all six allocations before running both output years; inspect the reports. |
 | 5 | `landgrid/services`, `nature`, `social`, `destinations` | not started | | |
 | 6 | `mobgrid/osm` | merged | `step/mobgrid-osm` | OSRM queries complete; fit stalled, calibration disabled by default; report rerun pending |
 | 7 | `mobgrid/energy` | review | `step/mobgrid-energy` | Notes moved to `docs/progress/log_networks.md` (Step 7: notes from the steps table) |
@@ -111,6 +111,11 @@ Status values: not started, in progress, review, merged.
 
 ## Assumptions to check
 
+- 2026-12-03, step 4 J6b: the final output command checks current allocation
+  checkpoints/choice provenance, EPCI-by-group controls and nested grid totals.
+  Its validation covers selected commune totals, independent NA5 controls and
+  all-premises/individuals all-jobs benchmarks. No production outputs were run;
+  run both years after refreshing the stale public/AZ inputs and allocations.
 - 2026-12-02, step 4 allocations: both attributed market products were written
   in the user's run. Public and both farm sources failed legacy signatures.
   Stage-scoped signatures are implemented; no legacy checkpoints are certified
@@ -324,7 +329,8 @@ Each item stays open until a value is decided; the value goes into `config/`.
   fallback jobs and commune validation before allocating both years.
 - [ ] Step 4: rebuild legacy public and farm sources for both years, refresh
   public/AZ comparisons and choices, inspect changed/unchanged choice entries,
-  then rebuild all six allocations and confirm cell-sector sums/EPCI totals.
+  then rebuild all six allocations and run both final output/validation
+  commands; inspect their aggregate reports.
 - [ ] Step 4: validate FF numeric-only activity codes and the NAF-to-NA5
   crosswalk, and decide treatment of zero surfaces.
 - [ ] Step 4: locate the cited Overture-to-NACE mapping; none is in the

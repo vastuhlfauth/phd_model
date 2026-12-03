@@ -1,5 +1,11 @@
 ## Decisions taken while coding
 
+- 2026-12-03, step 4 J6b: retain the approved section 7.2 exceptions pending
+  a spec update: for an unmatched public amenity use the median footprint of
+  its type in the department; compare AZ OSM farmland by type with equal
+  hectare weights, plus farmyards/buildings, and compare FF agricultural
+  premises. Final outputs report selected group keys and score all-premises
+  and individuals benchmarks against the EPCI total of all groups at once.
 - 2026-12-02, step 4 checkpoint repair: public-site/farm-land builds and
   public/AZ comparisons, choices and allocations fingerprint only consumed
   configuration values and selected source paths. Do not certify or migrate

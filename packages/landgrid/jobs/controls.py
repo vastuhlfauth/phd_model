@@ -88,6 +88,28 @@ class ReportConfig(BaseModel):
         return self
 
 
+class JobsOutputsConfig(BaseModel):
+    """Section 7.6 products and validation outputs."""
+
+    model_config = ConfigDict(extra="forbid")
+    output_200m_pattern: str
+    output_1km_pattern: str
+    validation_pattern: str
+    checkpoint_pattern: str
+
+    @model_validator(mode="after")
+    def validate_patterns(self) -> JobsOutputsConfig:
+        for pattern in (
+            self.output_200m_pattern,
+            self.output_1km_pattern,
+            self.validation_pattern,
+            self.checkpoint_pattern,
+        ):
+            if Path(pattern).name != pattern or "{year}" not in pattern:
+                raise ValueError("jobs output patterns must be local and year-specific")
+        return self
+
+
 class PremisesConfig(BaseModel):
     """Division keys and output names for FF premises."""
 
@@ -331,6 +353,7 @@ class JobsConfig(BaseModel):
     census: dict[int, CensusConfig]
     geography: GeographyConfig
     report: ReportConfig
+    outputs: JobsOutputsConfig
 
     @model_validator(mode="after")
     def validate_partitions(self) -> JobsConfig:

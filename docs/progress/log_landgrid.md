@@ -1,5 +1,19 @@
 # Landgrid origins
 
+## 2026-12-03 - Step 4 J6b final jobs outputs and validation
+
+- Added the resumable section 7.6 command for 200 m and nested 1 km jobs.
+- It verifies current allocation checkpoints and choice provenance, then
+  checks every EPCI-by-group control before writing cell totals.
+- The final report compares selected totals and NA5 sectors by commune,
+  includes choice-file mean D and runner-up margins, and scores the
+  all-premises and individuals benchmarks against all jobs at once.
+- Added synthetic coverage proving EPCI attribution errors fail even when
+  national group totals still match.
+- `test_outputs.py`: 5 passed; Ruff clean after final formatting.
+- No real-data runs were made; run both annual output commands after current
+  choices and allocations are rebuilt.
+
 ## 2026-12-02 - Step 4 public and AZ scoped checkpoint repair
 
 - User-run market allocations succeeded for both years. Public sources failed

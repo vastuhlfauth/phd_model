@@ -376,3 +376,24 @@ closed ways as polygons, so a nonzero highway area need not be a mapped site.
 Agricultural land use is an approved section 7.2 exception pending a spec
 update. Construction mapping is date-sensitive. These inventory areas are
 not a calibrated jobs allocation.
+
+### Final grid outputs and validation
+
+After rebuilding the current public/AZ choices and all six annual allocations,
+run the final section 7.6 products:
+
+```text
+python -m landgrid.jobs.outputs --year 2021
+python -m landgrid.jobs.outputs --year 2023
+```
+
+Each command writes the 200 m and nested 1 km jobs tables plus
+`jobs_{year}_validation.md` under `data/interim/landgrid/`. It refuses stale
+allocation checkpoints or choice provenance, checks every EPCI-by-group
+allocation against its controls, and checks both grid totals. The report
+compares selected jobs with the commune total and independent NA5 controls,
+gives the choice-file key, mean D, runner-up and margin for each group, and
+compares all-premises and individuals benchmarks against the EPCI total of all
+12 groups at once. Counts below 50 are suppressed. These are real-data runs
+and may exceed two minutes; run them locally after the upstream products are
+current.

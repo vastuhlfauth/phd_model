@@ -208,6 +208,11 @@ report:
   conservation_relative_tolerance: 1.0e-9
   source_rounding_absolute_tolerance: 0.01
   department_reference_absolute_tolerance: 0.005
+outputs:
+  output_200m_pattern: jobs_{year}_200m.parquet
+  output_1km_pattern: jobs_{year}_1km.parquet
+  validation_pattern: jobs_{year}_validation.md
+  checkpoint_pattern: jobs_{year}_outputs_checkpoint.json
 geography:
   epci_source: cog-epci-2026
   passage_source: cog-passage-annuelle-2026
