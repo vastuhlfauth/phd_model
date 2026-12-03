@@ -174,6 +174,21 @@ def _choice_payload(
     }
 
 
+def _choice_change_messages(
+    previous: dict[str, str], selected: dict[str, str]
+) -> list[str]:
+    """Report changed or unchanged group entries without restricted counts."""
+    return [
+        f"Choice {group}: unchanged ({method})"
+        if previous.get(group) == method
+        else (
+            f"Choice {group}: {previous.get(group, 'not previously chosen')} "
+            f"-> {method}"
+        )
+        for group, method in sorted(selected.items())
+    ]
+
+
 def _market_choice_payload(
     annual_scores: list[dict[str, dict[str, float]]],
     groups: list[str],
@@ -1788,17 +1803,17 @@ def _check_public_sources(root: Path, config: JobsConfig, year: int) -> None:
         ),
         (
             directory / config.public_sites.checkpoint_pattern.format(year=year),
-            2,
-            None,
+            3,
+            "public_sites",
             [directory / config.public_sites.output_pattern.format(year=year)],
         ),
     ):
         state = json.loads(path.read_text(encoding="utf-8"))
         signature = state["signature"]
-        if signature.get("version") != version or (
-            stage is not None
-            and signature.get("config")
-            != _stage_config_signature(root, config, "premises", year)
+        if (
+            signature.get("version") != version
+            or signature.get("config")
+            != _stage_config_signature(root, config, stage, year)
         ):
             raise ValueError(f"{path.name} is stale; rebuild its source")
         for field in (signature["inputs"], state["outputs"]):
@@ -1825,10 +1840,10 @@ def _check_public_scores(
         if path != str((directory / config.market.choice_file).relative_to(root))
     }
     if (
-        signature.get("version") != 2
+        signature.get("version") != 3
         or signature.get("groups") != sorted(settings.groups)
         or signature.get("config")
-        != _stage_config_signature(root, config, "market", year)
+        != _stage_config_signature(root, config, "public", year)
         or inputs != _file_signatures([root / path for path in inputs], root)
     ):
         raise ValueError(f"public comparison for {year} is stale; rebuild it")
@@ -1869,6 +1884,9 @@ def build_public_choice(root: Path = Path(".")) -> Path:
         payload["chosen_methods"]
     ):
         raise ValueError("market choice is missing or has incompatible years")
+    changes = _choice_change_messages(
+        payload["chosen_methods"], selected["chosen_methods"]
+    )
     for field in (
         "chosen_methods",
         "dissimilarity",
@@ -1880,12 +1898,17 @@ def build_public_choice(root: Path = Path(".")) -> Path:
         str(path.relative_to(root)): hashlib.sha256(path.read_bytes()).hexdigest()
         for path in paths
     }
+    payload["public_config_signatures"] = {
+        str(year): _stage_config_signature(root, config, "public", year)
+        for year in years
+    }
     with logged_job(
         root / config.report.logs_directory,
         "jobs_public_choice",
         [str(p.relative_to(root)) for p in paths],
         config.report.small_count_threshold,
     ) as job:
+        job.warnings.extend(changes)
         temporary = output.with_suffix(".tmp.json")
         try:
             temporary.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
@@ -1893,6 +1916,8 @@ def build_public_choice(root: Path = Path(".")) -> Path:
         finally:
             temporary.unlink(missing_ok=True)
         job.outputs = [str(output.relative_to(root))]
+    for message in changes:
+        print(message)
     return output
 
 
@@ -2041,7 +2066,6 @@ def build_public(
     contours = root / _source_path(sources, config.market.contours_source)
     passage_path = root / _source_path(sources, config.geography.passage_source)
     inputs = [
-        root / "config" / "jobs_public.yaml",
         origin,
         residences,
         metadata,
@@ -2065,6 +2089,7 @@ def build_public(
     checkpoint = directory / settings.checkpoint_pattern.format(year=year)
     choice_path = directory / config.market.choice_file
     choices = dict.fromkeys(groups, "osm")
+    choice_signature = None
     if use_choice:
         payload = json.loads(choice_path.read_text(encoding="utf-8"))
         years = sorted(config.premises.vintages)
@@ -2075,6 +2100,10 @@ def build_public(
         if (
             payload.get("years") != years
             or set(payload.get("public_score_sha256", {})) != expected
+            or payload.get("public_config_signatures") != {
+                str(y): _stage_config_signature(root, config, "public", y)
+                for y in years
+            }
         ):
             raise ValueError("public choice is missing or invalid; run --choose")
         for path, digest in payload["public_score_sha256"].items():
@@ -2085,21 +2114,26 @@ def build_public(
         choices = {group: payload["chosen_methods"][group] for group in groups}
         if any(method not in PUBLIC_METHODS for method in choices.values()):
             raise ValueError("invalid public choice methods")
-        inputs.append(choice_path)
+        choice_signature = {
+            "chosen_methods": choices,
+            "score_sha256": payload["public_score_sha256"],
+        }
+    provenance = _choice_provenance(root, choice_path, choices, applied=use_choice)
     signature = {
-        "version": 2,
+        "version": 3,
         "allocation_product_version": 2,
         "groups": sorted(groups),
         "inputs": _file_signatures(inputs, root),
-        "config": _stage_config_signature(root, config, "market", year),
-        "choice_provenance": _choice_provenance(
-            root, choice_path, choices, applied=use_choice
-        ),
+        "config": _stage_config_signature(root, config, "public", year),
+        "choice": choice_signature,
     }
     with logged_job(
         root / config.report.logs_directory,
         f"jobs_{year}_public",
-        [str(p.relative_to(root)) for p in inputs],
+        [
+            str(p.relative_to(root))
+            for p in [*inputs, *([choice_path] if use_choice else [])]
+        ],
         config.report.small_count_threshold,
     ) as job:
         if all(path.is_file() for path in (output, report, score, checkpoint)):
@@ -2191,7 +2225,7 @@ def build_public(
                 json.dumps(
                     {
                         "signature": signature,
-                        "choice_provenance": signature["choice_provenance"],
+                        "choice_provenance": provenance,
                         "outputs": _file_signatures([output, report, score], root),
                     },
                     indent=2,

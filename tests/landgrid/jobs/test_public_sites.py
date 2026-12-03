@@ -7,7 +7,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 from landgrid.jobs import public_sites
-from landgrid.jobs.controls import load_jobs_config
+from landgrid.jobs.controls import _jobs_config_signature, load_jobs_config
 from landgrid.jobs.public_sites import (
     _check_department_coverage,
     _public_report,
@@ -348,6 +348,12 @@ def test_public_build_from_files_and_resume(
     )
     monkeypatch.setattr(public_sites, "load_manifest", lambda _: [])
     monkeypatch.setattr(
+        public_sites, "_stage_config_signature",
+        lambda _root, cfg, stage, _year: {
+            "jobs": _jobs_config_signature(cfg, stage)
+        },
+    )
+    monkeypatch.setattr(
         public_sites, "_source_path",
         lambda _, source: Path(
             "epci.zip" if source == config.geography.epci_source
@@ -372,6 +378,11 @@ def test_public_build_from_files_and_resume(
     timestamp = output.stat().st_mtime_ns
     assert public_sites.build_public_sites(2021, tmp_path) == output
     assert output.stat().st_mtime_ns == timestamp
+    config.construction.population_threshold += 1
+    config.agriculture.farmyard_tag = "unrelated"
+    (config_dir / "jobs.yaml").write_text("unrelated configuration change")
+    assert public_sites.build_public_sites(2021, tmp_path) == output
+    assert output.stat().st_mtime_ns == timestamp
     checkpoint = directory / config.public_sites.checkpoint_pattern.format(year=2021)
     saved = json.loads(checkpoint.read_text(encoding="utf-8"))
     saved["signature"]["version"] = 1
@@ -384,4 +395,4 @@ def test_public_build_from_files_and_resume(
     assert public_sites.build_public_sites(2021, tmp_path) == output
     assert output.is_file()
     rebuilt = json.loads(checkpoint.read_text(encoding="utf-8"))
-    assert rebuilt["signature"]["version"] == 2
+    assert rebuilt["signature"]["version"] == 3

@@ -22,6 +22,7 @@ from landgrid.jobs.controls import (
     _file_signatures,
     _read_epci_members,
     _source_path,
+    _stage_config_signature,
     load_jobs_config,
 )
 from landgrid.jobs.public_sites import _stage_contours
@@ -732,17 +733,6 @@ def _write_json(path: Path, payload: dict[str, object]) -> None:
         temporary.unlink(missing_ok=True)
 
 
-def _signature(paths: list[Path], root: Path, values: dict[str, object]) -> str:
-    payload = {
-        "version": 1,
-        "inputs": _file_signatures(paths, root),
-        "settings": values,
-    }
-    return hashlib.sha256(
-        json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
-    ).hexdigest()
-
-
 def build_farm_land(year: int, root: Path = Path(".")) -> Path:
     """Build the restricted 200 m agricultural land table (sections 7.1, 7.2)."""
     root = root.resolve()
@@ -762,28 +752,16 @@ def build_farm_land(year: int, root: Path = Path(".")) -> Path:
     output = directory / config.agriculture.output_pattern.format(year=year)
     report = directory / config.agriculture.report_pattern.format(year=year)
     checkpoint = directory / config.agriculture.checkpoint_pattern.format(year=year)
-    inputs = [
-        root / "config" / name
-        for name in ("jobs.yaml", "origins.yaml", "pilot.yaml", "sources.yaml")
-    ] + [epci, contours, osm_path]
+    inputs = [epci, contours, osm_path]
     for path in inputs:
         if not path.is_file():
             raise FileNotFoundError(path)
-    signature = _signature(
-        inputs,
-        root,
-        {
-            "year": year,
-            "vintage": vintage,
-            "resolution_m": origins.downscale.cell_resolution_m,
-            "pilot_department": pilot.department,
-            "land_tags": [
-                tag.model_dump(mode="json") for tag in config.agriculture.land_tags
-            ],
-            "farmyard_tag": config.agriculture.farmyard_tag,
-            "farm_building_values": config.agriculture.farm_building_values,
-        },
-    )
+    signature = {
+        "version": 2,
+        "year": year,
+        "inputs": _file_signatures(inputs, root),
+        "config": _stage_config_signature(root, config, "farm_land", year),
+    }
     with logged_job(
         root / config.report.logs_directory,
         f"jobs_farm_land_{year}",
@@ -854,14 +832,9 @@ def build_farm_land(year: int, root: Path = Path(".")) -> Path:
 def _check_farm_source(root: Path, config: JobsConfig, year: int) -> None:
     """Reject stale farm land, its inputs, or its output (section 7.2)."""
     directory = root / config.report.output_directory
-    origins = load_origins_config(root / "config" / "origins.yaml")
-    pilot = load_pilot_config(root / "config" / "pilot.yaml")
     sources = load_manifest(root / "config" / "sources.yaml")
     vintage = config.premises.vintages[year]
     inputs = [
-        root / "config" / name
-        for name in ("jobs.yaml", "origins.yaml", "pilot.yaml", "sources.yaml")
-    ] + [
         root / _source_path(sources, config.geography.epci_source),
         root / _source_path(sources, config.market.contours_source),
         directory / config.premises.osm_pattern.format(vintage=vintage),
@@ -869,17 +842,12 @@ def _check_farm_source(root: Path, config: JobsConfig, year: int) -> None:
     for path in inputs:
         if not path.is_file():
             raise FileNotFoundError(path)
-    expected = _signature(inputs, root, {
+    expected = {
+        "version": 2,
         "year": year,
-        "vintage": vintage,
-        "resolution_m": origins.downscale.cell_resolution_m,
-        "pilot_department": pilot.department,
-        "land_tags": [
-            tag.model_dump(mode="json") for tag in config.agriculture.land_tags
-        ],
-        "farmyard_tag": config.agriculture.farmyard_tag,
-        "farm_building_values": config.agriculture.farm_building_values,
-    })
+        "inputs": _file_signatures(inputs, root),
+        "config": _stage_config_signature(root, config, "farm_land", year),
+    }
     state = json.loads(
         (directory / config.agriculture.checkpoint_pattern.format(year=year))
         .read_text(encoding="utf-8")
@@ -900,8 +868,6 @@ def _check_farm_scores(
     root: Path, config: JobsConfig, settings: FarmAllocationConfig, year: int
 ) -> None:
     """Verify annual comparison inputs and immutable score snapshot."""
-    from landgrid.jobs.controls import _stage_config_signature
-
     directory = root / config.report.output_directory
     state = json.loads(
         (directory / settings.checkpoint_pattern.format(year=year))
@@ -911,9 +877,9 @@ def _check_farm_scores(
     choice_name = str((directory / config.market.choice_file).relative_to(root))
     inputs = {k: v for k, v in signature["inputs"].items() if k != choice_name}
     if (
-        signature.get("version") != 3
+        signature.get("version") != 4
         or signature.get("config")
-        != _stage_config_signature(root, config, "market", year)
+        != _stage_config_signature(root, config, "agriculture", year)
         or inputs != _file_signatures([root / path for path in inputs], root)
     ):
         raise ValueError(f"agriculture comparison for {year} is stale; rebuild it")
@@ -958,7 +924,7 @@ def _check_premises_source(root: Path, config: JobsConfig, year: int) -> None:
 
 def build_farm_choice(root: Path = Path(".")) -> Path:
     """Extend the choice with the lowest two-year AZ dissimilarity (7.2)."""
-    from landgrid.jobs.allocate import _choice_payload
+    from landgrid.jobs.allocate import _choice_change_messages, _choice_payload
 
     root = root.resolve()
     config = load_jobs_config(root / "config" / "jobs.yaml")
@@ -982,6 +948,9 @@ def build_farm_choice(root: Path = Path(".")) -> Path:
         payload["chosen_methods"]
     ):
         raise ValueError("market choice is missing or has incompatible years")
+    changes = _choice_change_messages(
+        payload["chosen_methods"], selected["chosen_methods"]
+    )
     for field in (
         "chosen_methods", "dissimilarity", "mean_dissimilarity", "margin_to_next"
     ):
@@ -990,12 +959,19 @@ def build_farm_choice(root: Path = Path(".")) -> Path:
         str(path.relative_to(root)): hashlib.sha256(path.read_bytes()).hexdigest()
         for path in paths
     }
+    payload["agriculture_config_signatures"] = {
+        str(year): _stage_config_signature(root, config, "agriculture", year)
+        for year in years
+    }
     with logged_job(
         root / config.report.logs_directory, "jobs_agriculture_choice",
         [str(p.relative_to(root)) for p in paths], config.report.small_count_threshold,
     ) as job:
+        job.warnings.extend(changes)
         _write_json(output, payload)
         job.outputs = [str(output.relative_to(root))]
+    for message in changes:
+        print(message)
     return output
 
 
@@ -1140,7 +1116,7 @@ def build_farm_allocation(
         split_population,
         write_allocation_product,
     )
-    from landgrid.jobs.controls import _read_passage, _stage_config_signature
+    from landgrid.jobs.controls import _read_passage
 
     root = root.resolve()
     config = load_jobs_config(root / "config" / "jobs.yaml")
@@ -1166,7 +1142,7 @@ def build_farm_allocation(
     contours = root / _source_path(sources, config.market.contours_source)
     passage_path = root / _source_path(sources, config.geography.passage_source)
     inputs = [
-        root / "config" / "jobs_agriculture.yaml", origin, residences, metadata,
+        origin, residences, metadata,
         premises, all_premises, land, commune, epci, contours, passage_path,
         directory / config.premises.summary_pattern.format(year=year),
         directory / config.agriculture.checkpoint_pattern.format(year=year),
@@ -1182,6 +1158,7 @@ def build_farm_allocation(
     checkpoint = directory / settings.checkpoint_pattern.format(year=year)
     choice_path = directory / config.market.choice_file
     choice = "equal_land"
+    choice_signature = None
     if use_choice:
         payload = json.loads(choice_path.read_text(encoding="utf-8"))
         years = sorted(config.premises.vintages)
@@ -1190,7 +1167,13 @@ def build_farm_allocation(
             for y in years
         }
         hashes = payload.get("agriculture_score_sha256", {})
-        if payload.get("years") != years or set(hashes) != expected:
+        if (
+            payload.get("years") != years or set(hashes) != expected
+            or payload.get("agriculture_config_signatures") != {
+                str(y): _stage_config_signature(root, config, "agriculture", y)
+                for y in years
+            }
+        ):
             raise ValueError("agriculture choice is missing or invalid; run --choose")
         for path, digest in hashes.items():
             if hashlib.sha256((root / path).read_bytes()).hexdigest() != digest:
@@ -1200,19 +1183,27 @@ def build_farm_allocation(
         choice = payload["chosen_methods"]["AZ"]
         if choice not in FARM_METHODS:
             raise ValueError("invalid agriculture choice method")
-        inputs.append(choice_path)
+        choice_signature = {
+            "chosen_methods": {"AZ": choice},
+            "score_sha256": hashes,
+        }
+    provenance = _choice_provenance(
+        root, choice_path, {"AZ": choice}, applied=use_choice
+    )
     signature = {
-        "version": 3,
+        "version": 4,
         "allocation_product_version": 2,
         "inputs": _file_signatures(inputs, root),
-        "config": _stage_config_signature(root, config, "market", year),
-        "choice_provenance": _choice_provenance(
-            root, choice_path, {"AZ": choice}, applied=use_choice
-        ),
+        "config": _stage_config_signature(root, config, "agriculture", year),
+        "choice": choice_signature,
     }
     with logged_job(
         root / config.report.logs_directory, f"jobs_{year}_agriculture",
-        [str(p.relative_to(root)) for p in inputs], config.report.small_count_threshold,
+        [
+            str(p.relative_to(root))
+            for p in [*inputs, *([choice_path] if use_choice else [])]
+        ],
+        config.report.small_count_threshold,
     ) as job:
         if all(path.is_file() for path in (output, report, score, checkpoint)):
             previous = json.loads(checkpoint.read_text(encoding="utf-8"))
@@ -1334,7 +1325,7 @@ def build_farm_allocation(
                 )
             _write_json(checkpoint, {
                 "signature": signature,
-                "choice_provenance": signature["choice_provenance"],
+                "choice_provenance": provenance,
                 "outputs": _file_signatures([output, report, score], root),
             })
             job.outputs = [

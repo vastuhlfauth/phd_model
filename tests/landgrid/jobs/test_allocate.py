@@ -17,6 +17,7 @@ from landgrid.jobs.allocate import (
     split_population,
 )
 from landgrid.jobs.controls import (
+    JobsStage,
     _file_signatures,
     _jobs_config_signature,
     _stage_config_signature,
@@ -54,6 +55,58 @@ def test_scoped_config_tracks_only_consumed_other_settings(tmp_path: Path) -> No
         'department: "33"', 'department: "34"'
     ), encoding="utf-8")
     assert _stage_config_signature(tmp_path, config, "premises", 2021) != baseline
+
+
+def test_public_and_agriculture_config_scopes(tmp_path: Path) -> None:
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    for name in (
+        "origins.yaml", "pilot.yaml", "sources.yaml",
+        "jobs_public.yaml", "jobs_agriculture.yaml",
+    ):
+        shutil.copyfile(Path("config") / name, config_dir / name)
+    config = load_jobs_config()
+    stages: tuple[JobsStage, ...] = (
+        "public_sites", "public", "farm_land", "agriculture"
+    )
+    before = {
+        stage: _stage_config_signature(tmp_path, config, stage, 2021)
+        for stage in stages
+    }
+    config.market.typeact_min_premises += 1
+    config.construction.population_threshold += 1
+    config.market.output_pattern = "unrelated_{year}.parquet"
+    assert {
+        stage: _stage_config_signature(tmp_path, config, stage, 2021)
+        for stage in stages
+    } == before
+
+    config.public_sites.levels_max -= 1
+    assert _stage_config_signature(tmp_path, config, "public_sites", 2021) != (
+        before["public_sites"]
+    )
+    for stage in ("public", "farm_land", "agriculture"):
+        assert _stage_config_signature(tmp_path, config, stage, 2021) == before[stage]
+    config.agriculture.farmyard_tag = "changed"
+    assert _stage_config_signature(tmp_path, config, "farm_land", 2021) != (
+        before["farm_land"]
+    )
+    assert _stage_config_signature(tmp_path, config, "public", 2021) == before["public"]
+    assert _stage_config_signature(tmp_path, config, "agriculture", 2021) == (
+        before["agriculture"]
+    )
+    public_settings = config_dir / "jobs_public.yaml"
+    public_settings.write_text(public_settings.read_text().replace(
+        "minimum_class_communes: 10", "minimum_class_communes: 11"
+    ))
+    assert _stage_config_signature(tmp_path, config, "public", 2021) != before["public"]
+    assert _stage_config_signature(tmp_path, config, "agriculture", 2021) == (
+        before["agriculture"]
+    )
+    config.report.conservation_relative_tolerance *= 2
+    assert _stage_config_signature(tmp_path, config, "agriculture", 2021) != (
+        before["agriculture"]
+    )
 
 
 def test_choice_uses_two_year_mean_and_applies_by_group() -> None:
@@ -909,7 +962,7 @@ def test_commune_validation_reports_exact_error_and_tolerance() -> None:
 
 
 def test_market_build_report_and_resume(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     config = load_jobs_config()
     monkeypatch.setattr(
@@ -1274,10 +1327,11 @@ def test_market_build_report_and_resume(
             json.dumps(
                 {
                     "signature": {
-                        "version": 2,
-                        "inputs": _file_signatures(
-                            [tmp_path / "config" / "jobs.yaml"], tmp_path
+                        "version": 3,
+                        "config": allocate._stage_config_signature(
+                            tmp_path, config, "public_sites", year
                         ),
+                        "inputs": {},
                     },
                     "outputs": _file_signatures([sites, report_path], tmp_path),
                 }
@@ -1293,12 +1347,31 @@ def test_market_build_report_and_resume(
     with pytest.raises(ValueError, match="public comparison for 2021 is stale"):
         allocate.build_public_choice(tmp_path)
     comparison_checkpoint.write_text(original_checkpoint, encoding="utf-8")
+    before_public = json.loads(choice_path.read_text(encoding="utf-8"))
+    previous_public = {
+        "OZ": "all premises", "PZ": "osm_ff", "QA": "osm_ff", "QB": "individuals"
+    }
+    before_public["chosen_methods"].update(previous_public)
+    choice_path.write_text(json.dumps(before_public), encoding="utf-8")
     allocate.build_public_choice(tmp_path)
     updated = json.loads(choice_path.read_text(encoding="utf-8"))
+    output_text = capsys.readouterr().out
+    assert all(
+        message in output_text for message in allocate._choice_change_messages(
+            previous_public,
+            {group: updated["chosen_methods"][group] for group in public.groups},
+        )
+    )
     assert all(
         updated["chosen_methods"][g] == "individuals" for g in config.market.groups
     )
     assert set(public.groups) <= updated["chosen_methods"].keys()
+    legacy_choice = dict(updated)
+    legacy_choice.pop("public_config_signatures")
+    choice_path.write_text(json.dumps(legacy_choice), encoding="utf-8")
+    with pytest.raises(ValueError, match="public choice is missing or invalid"):
+        allocate.build_public(2021, public.groups, tmp_path)
+    choice_path.write_text(json.dumps(updated), encoding="utf-8")
     public_scores = [
         (directory / f"jobs_{year}_public_scores.json").read_bytes()
         for year in (2021, 2023)
@@ -1333,6 +1406,16 @@ def test_market_build_report_and_resume(
         for year in (2021, 2023)
     ]
     mtime = public_output.stat().st_mtime_ns
+    allocate.build_public(2023, public.groups, tmp_path)
+    assert public_output.stat().st_mtime_ns == mtime
+    config.market.typeact_min_premises += 1
+    config.construction.population_threshold += 1
+    allocate.build_public(2023, public.groups, tmp_path)
+    assert public_output.stat().st_mtime_ns == mtime
+    config.market.typeact_min_premises -= 1
+    config.construction.population_threshold -= 1
+    updated["chosen_methods"]["AZ"] = "fitted_land_individuals"
+    choice_path.write_text(json.dumps(updated), encoding="utf-8")
     allocate.build_public(2023, public.groups, tmp_path)
     assert public_output.stat().st_mtime_ns == mtime
     allocate.build_market(2023, config.market.groups, tmp_path)

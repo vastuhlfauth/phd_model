@@ -375,10 +375,13 @@ def load_jobs_config(path: str | Path = "config/jobs.yaml") -> JobsConfig:
         return JobsConfig.model_validate(yaml.safe_load(stream))
 
 
-def _jobs_config_signature(
-    config: JobsConfig, stage: Literal["premises", "market"]
-) -> str:
-    """Hash only jobs settings used by the requested market stage."""
+JobsStage = Literal[
+    "premises", "market", "public_sites", "public", "farm_land", "agriculture"
+]
+
+
+def _jobs_config_signature(config: JobsConfig, stage: JobsStage) -> str:
+    """Hash only jobs settings consumed by the requested stage."""
     report_fields = {"output_directory", "logs_directory", "small_count_threshold"}
     if stage == "premises":
         payload = {
@@ -386,7 +389,7 @@ def _jobs_config_signature(
             "geography": config.geography.model_dump(mode="json"),
             "report": config.report.model_dump(mode="json", include=report_fields),
         }
-    else:
+    elif stage == "market":
         report_fields |= {
             "commune_pattern", "epci_pattern", "conservation_relative_tolerance",
         }
@@ -409,15 +412,69 @@ def _jobs_config_signature(
                 item.model_dump(mode="json") for item in config.noise_size_classes_jobs
             ],
         }
+    elif stage in ("public_sites", "farm_land"):
+        public = stage == "public_sites"
+        payload = {
+            "premises": (
+                config.premises.model_dump(mode="json") if public
+                else config.premises.model_dump(
+                    mode="json", include={"vintages", "osm_pattern"}
+                )
+            ),
+            "geography": (
+                config.geography.model_dump(mode="json") if public
+                else config.geography.model_dump(
+                    mode="json", include={"epci_source", "epci_range", "target_year"}
+                )
+            ),
+            stage: (
+                config.public_sites.model_dump(mode="json") if public
+                else config.agriculture.model_dump(mode="json")
+            ),
+            "contours_source": config.market.contours_source,
+            "report": config.report.model_dump(mode="json", include=report_fields),
+        }
+    elif stage in ("public", "agriculture"):
+        report_fields |= {
+            "commune_pattern", "epci_pattern", "conservation_relative_tolerance",
+        }
+        payload = {
+            "premises": config.premises.model_dump(
+                mode="json", include={
+                    "vintages", "output_pattern", "all_output_pattern",
+                    "summary_pattern",
+                },
+            ),
+            "geography": config.geography.model_dump(
+                mode="json", include={"passage_source", "passage_range", "target_year"}
+            ),
+            "source_products": (
+                config.public_sites.model_dump(
+                    mode="json", include={"output_pattern", "checkpoint_pattern"}
+                ) if stage == "public" else config.agriculture.model_dump(
+                    mode="json", include={"output_pattern", "checkpoint_pattern"}
+                )
+            ),
+            "contours_source": config.market.contours_source,
+            "choice_file": config.market.choice_file,
+            "report": config.report.model_dump(mode="json", include=report_fields),
+            "noise_size_classes_jobs": [
+                item.model_dump(mode="json") for item in config.noise_size_classes_jobs
+            ],
+        }
+        if stage == "public":
+            payload["groups"] = config.na5["OQ"]
+    else:
+        raise ValueError(f"unsupported jobs stage {stage}")
     return hashlib.sha256(
         json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
     ).hexdigest()
 
 
 def _stage_config_signature(
-    root: Path, config: JobsConfig, stage: Literal["premises", "market"], year: int
+    root: Path, config: JobsConfig, stage: JobsStage, year: int
 ) -> dict[str, Any]:
-    """Snapshot only configuration values consumed by each market stage."""
+    """Snapshot only configuration values consumed by each jobs stage."""
     origin = yaml.safe_load((root / "config" / "origins.yaml").read_text(
         encoding="utf-8"
     ))
@@ -426,15 +483,22 @@ def _stage_config_signature(
     origin_values: dict[str, Any] = {
         "cell_resolution_m": origin["downscale"]["cell_resolution_m"],
     }
-    if stage == "premises":
-        origin_values["parquet_pattern"] = origin["vintages"][vintage][
-            "parquet_pattern"
-        ]
+    if stage in ("premises", "public_sites", "farm_land"):
+        if stage != "farm_land":
+            origin_values["parquet_pattern"] = origin["vintages"][vintage][
+                "parquet_pattern"
+            ]
         pilot = yaml.safe_load(
             (root / "config" / "pilot.yaml").read_text(encoding="utf-8")
         )
         origin_values["pilot_department"] = pilot["department"]
-        source_ids = [config.geography.epci_source, config.geography.passage_source]
+        if stage == "public_sites":
+            origin_values["halo_km"] = pilot["halo_km"]
+        source_ids = [config.geography.epci_source]
+        if stage != "farm_land":
+            source_ids.append(config.geography.passage_source)
+        if stage != "premises":
+            source_ids.append(config.market.contours_source)
     else:
         origin_values.update({
             "output_pattern": origin["downscale"]["output_pattern"],
@@ -443,13 +507,18 @@ def _stage_config_signature(
             "metadata_pattern": origin["report"]["metadata_pattern"],
         })
         source_ids = [config.market.contours_source, config.geography.passage_source]
-    return {
+    result = {
         "jobs": _jobs_config_signature(config, stage),
         "origins": origin_values,
         "sources": {
             source: str(_source_path(sources, source)) for source in source_ids
         },
     }
+    if stage in ("public", "agriculture"):
+        result["allocation"] = yaml.safe_load(
+            (root / "config" / f"jobs_{stage}.yaml").read_text(encoding="utf-8")
+        )
+    return result
 
 
 def map_commune_codes(

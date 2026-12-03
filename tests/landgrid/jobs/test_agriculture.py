@@ -12,7 +12,7 @@ from landgrid.jobs.agriculture import (
     fit_farm_weights,
     merge_farm_pieces,
 )
-from landgrid.jobs.controls import load_jobs_config
+from landgrid.jobs.controls import _jobs_config_signature, load_jobs_config
 
 
 def test_horticulture_unions_all_three_tags_but_retains_source_areas() -> None:
@@ -254,7 +254,7 @@ def test_agriculture_choice_and_cli_dispatch(
 
 
 def test_two_year_farm_workflow_and_full_fit(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     import shutil
 
@@ -354,6 +354,9 @@ def test_two_year_farm_workflow_and_full_fit(
     monkeypatch.setattr(
         "landgrid.jobs.controls._stage_config_signature", lambda *_: {"synthetic": True}
     )
+    monkeypatch.setattr(
+        agriculture, "_stage_config_signature", lambda *_: {"synthetic": True}
+    )
     for year in (2021, 2023):
         agriculture.build_farm_allocation(year, tmp_path, use_choice=False)
     scores = json.loads(
@@ -366,11 +369,17 @@ def test_two_year_farm_workflow_and_full_fit(
         directory / "jobs_2021_agriculture_validation.md"
     ).read_text(encoding="utf-8")
     agriculture.build_farm_choice(tmp_path)
+    assert "Choice AZ:" in capsys.readouterr().out
     choice = json.loads(choice_path.read_text(encoding="utf-8"))
     assert choice["chosen_methods"]["AZ"] == "equal_land"
     assert all(
         choice["chosen_methods"][group] == "market" for group in config.market.groups
     )
+    legacy_choice = dict(choice)
+    legacy_choice.pop("agriculture_config_signatures")
+    choice_path.write_text(json.dumps(legacy_choice), encoding="utf-8")
+    with pytest.raises(ValueError, match="agriculture choice is missing or invalid"):
+        agriculture.build_farm_allocation(2021, tmp_path)
     choice["chosen_methods"]["AZ"] = "fitted_land"
     choice_path.write_text(json.dumps(choice), encoding="utf-8")
     before = (directory / "jobs_2021_agriculture_scores.json").read_bytes()
@@ -408,6 +417,11 @@ def test_two_year_farm_workflow_and_full_fit(
         directory / "jobs_2021_agriculture_validation.md"
     ).read_text(encoding="utf-8")
     assert sum(jobs for _, jobs in allocations) == pytest.approx(300.0)
+    timestamp = result.stat().st_mtime_ns
+    choice["chosen_methods"]["OZ"] = "all premises"
+    choice_path.write_text(json.dumps(choice), encoding="utf-8")
+    agriculture.build_farm_allocation(2021, tmp_path)
+    assert result.stat().st_mtime_ns == timestamp
     score = directory / "jobs_2023_agriculture_scores.json"
     score.write_bytes(score.read_bytes() + b" ")
     with pytest.raises(ValueError, match="scores changed"):
@@ -508,6 +522,10 @@ def test_build_farm_land_from_osm_features_to_cell_table(
     )
     monkeypatch.setattr(agriculture, "load_manifest", lambda _: [])
     monkeypatch.setattr(
+        agriculture, "_stage_config_signature",
+        lambda _root, cfg, stage, _year: {"jobs": _jobs_config_signature(cfg, stage)},
+    )
+    monkeypatch.setattr(
         agriculture,
         "_source_path",
         lambda _sources, source: (
@@ -552,6 +570,20 @@ def test_build_farm_land_from_osm_features_to_cell_table(
     assert "| 33 | `landuse=greenhouse_horticulture` |" in report_text
     assert "| 33 | `landuse=plant_nursery` |" in report_text
     agriculture._check_farm_source(tmp_path, config, 2021)
+    config.public_sites.levels_max -= 1
+    config.construction.population_threshold += 1
+    (config_dir / "jobs.yaml").write_text("unrelated configuration change")
+    agriculture._check_farm_source(tmp_path, config, 2021)
+    timestamp = output.stat().st_mtime_ns
+    agriculture.build_farm_land(2021, tmp_path)
+    assert output.stat().st_mtime_ns == timestamp
+    checkpoint = directory / config.agriculture.checkpoint_pattern.format(year=2021)
+    saved = json.loads(checkpoint.read_text(encoding="utf-8"))
+    saved["signature"] = "legacy whole-file hash"
+    checkpoint.write_text(json.dumps(saved), encoding="utf-8")
+    with pytest.raises(ValueError, match="farm land.*stale"):
+        agriculture._check_farm_source(tmp_path, config, 2021)
+    agriculture.build_farm_land(2021, tmp_path)
     osm_path.write_bytes(osm_path.read_bytes() + b"changed")
     with pytest.raises(ValueError, match="farm land.*stale"):
         agriculture._check_farm_source(tmp_path, config, 2021)

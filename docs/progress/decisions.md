@@ -1,5 +1,12 @@
 ## Decisions taken while coding
 
+- 2026-12-02, step 4 checkpoint repair: public-site/farm-land builds and
+  public/AZ comparisons, choices and allocations fingerprint only consumed
+  configuration values and selected source paths. Do not certify or migrate
+  legacy whole-file signatures; rebuild sources, comparisons and choices.
+  Allocation signatures use only their groups' choice entries and score
+  hashes, while recording the original whole-file choice hash as provenance.
+  Choice commands report changed/unchanged entries against the previous file.
 - 2026-12-02, step 4 allocation outputs: retain `cell_id`, `commune`, `epci`,
   `sector`, and `jobs` in the three chosen allocation Parquets; their
   cell-sector sums remain unchanged. Record the choice-file hash and selected

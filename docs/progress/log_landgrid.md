@@ -1,5 +1,21 @@
 # Landgrid origins
 
+## 2026-12-02 - Step 4 public and AZ scoped checkpoint repair
+
+- User-run market allocations succeeded for both years. Public sources failed
+  on the legacy whole-file jobs configuration signature; both farm sources
+  also failed signature checks. Existing restricted files were not modified.
+- Added consumed-setting scopes for public sites, farm land, public comparison
+  and allocation, and AZ comparison and allocation. Choices record those
+  annual scopes; legacy checkpoints and choices require rebuilding.
+- Allocation cache keys use only their own choice entries and score hashes;
+  the original choice-file hash remains recorded as provenance.
+- Public/AZ choice commands print and summarize changes against previous entries.
+- Synthetic source, scope, allocation and choice tests: 76 passed; Ruff clean.
+- The full ordered 16-command rebuild sequence is in
+  `docs/data/osm_jobs.md`, "Rebuilding legacy public and agricultural checkpoints".
+- No real builds or choices were run; changed public/AZ entries remain unverified.
+
 ## 2026-12-02 - Step 4 allocation attribution and choice provenance
 
 - The market, public and agriculture allocation products now retain

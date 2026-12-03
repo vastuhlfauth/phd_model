@@ -17,6 +17,7 @@ from landgrid.jobs.controls import (
     _read_epci_members,
     _read_passage,
     _source_path,
+    _stage_config_signature,
     load_jobs_config,
 )
 from landgrid.jobs.ff_premises import stage_premises
@@ -556,16 +557,21 @@ def build_public_sites(year: int, root: Path = Path(".")) -> Path:
     directory = root / config.report.output_directory
     directory.mkdir(parents=True, exist_ok=True)
     osm_path = directory / config.premises.osm_pattern.format(vintage=vintage)
-    inputs = [
-        root / "config" / name
-        for name in ("jobs.yaml", "origins.yaml", "pilot.yaml", "sources.yaml")
-    ] + [epci, passage_path, contours, osm_path, *paths]
+    inputs = [epci, passage_path, contours, osm_path, *paths]
     for path in inputs:
         if not path.is_file():
             raise FileNotFoundError(path)
     input_signatures = _file_signatures(inputs, root)
-    ff_signature = {"version": 1, "inputs": input_signatures}
-    signature = {"version": 2, "inputs": input_signatures}
+    ff_signature = {
+        "version": 2,
+        "inputs": _file_signatures([epci, passage_path, osm_path, *paths], root),
+        "config": _stage_config_signature(root, config, "premises", year),
+    }
+    signature = {
+        "version": 3,
+        "inputs": input_signatures,
+        "config": _stage_config_signature(root, config, "public_sites", year),
+    }
     settings = config.public_sites
     output = directory / settings.output_pattern.format(year=year)
     report = directory / settings.report_pattern.format(year=year)

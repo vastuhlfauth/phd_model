@@ -66,6 +66,12 @@ The three chosen 200 m allocation products retain one row per
 `cell_id`, `commune`, `epci`, and `sector`, with `jobs`; summing by cell and
 sector reproduces the previous product. Each allocation checkpoint records
 the choice-file digest and the selected method for each group.
+Public and agricultural source builds now fingerprint only consumed settings
+and selected source paths, not whole configuration files. Their comparison,
+choice and allocation signatures have separate public/AZ scopes. Allocations
+fingerprint only their own choice entries and score hashes; changing another
+group's entry does not invalidate them. Source/score changes remain errors.
+Legacy checkpoints and choices require rebuilding; they are not migrated.
 
 ```text
 python -m landgrid.jobs.allocate --year 2021 --groups OZ,PZ,QA,QB --ignore-choice
@@ -294,6 +300,40 @@ origins products and market choice are ready:
 python -m landgrid.jobs.allocate --year 2021 --groups AZ --ignore-choice
 python -m landgrid.jobs.allocate --year 2023 --groups AZ --ignore-choice
 python -m landgrid.jobs.allocate --choose --groups AZ
+python -m landgrid.jobs.allocate --year 2021 --groups AZ
+python -m landgrid.jobs.allocate --year 2023 --groups AZ
+```
+
+### Rebuilding legacy public and agricultural checkpoints
+
+Run the following commands in order in the project's activated environment.
+Stop at a failed command. These runs may exceed two minutes and are for the
+user to run, not automated validation. No download or OSM extraction is needed.
+The existing controls, premises, origins and market comparison inputs must
+still be current. All detailed products remain under `data/interim/landgrid/`.
+
+The two choice commands print one changed/unchanged message per group and
+include those messages in their dated choice summaries under `logs/`. They
+compare against the entries in the choice file immediately before replacing
+their own groups, leaving other groups untouched. The current baseline is
+OZ `all premises`, PZ and QA `osm_ff`, QB `individuals`, and AZ
+`fitted_land_individuals`. No rebuilt choices have been run or certified yet.
+
+```text
+python -m landgrid.jobs.public_sites --year 2021
+python -m landgrid.jobs.public_sites --year 2023
+python -m landgrid.jobs.agriculture --year 2021
+python -m landgrid.jobs.agriculture --year 2023
+python -m landgrid.jobs.allocate --year 2021 --groups "OZ,PZ,QA,QB" --ignore-choice
+python -m landgrid.jobs.allocate --year 2023 --groups "OZ,PZ,QA,QB" --ignore-choice
+python -m landgrid.jobs.allocate --year 2021 --groups AZ --ignore-choice
+python -m landgrid.jobs.allocate --year 2023 --groups AZ --ignore-choice
+python -m landgrid.jobs.allocate --choose --groups "OZ,PZ,QA,QB"
+python -m landgrid.jobs.allocate --choose --groups AZ
+python -m landgrid.jobs.allocate --year 2021 --groups "BE,FZ,GZ,HZ,IZ,JZ-NZ,RZ-UZ"
+python -m landgrid.jobs.allocate --year 2023 --groups "BE,FZ,GZ,HZ,IZ,JZ-NZ,RZ-UZ"
+python -m landgrid.jobs.allocate --year 2021 --groups "OZ,PZ,QA,QB"
+python -m landgrid.jobs.allocate --year 2023 --groups "OZ,PZ,QA,QB"
 python -m landgrid.jobs.allocate --year 2021 --groups AZ
 python -m landgrid.jobs.allocate --year 2023 --groups AZ
 ```
