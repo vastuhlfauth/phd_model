@@ -1,0 +1,233 @@
+job_groups:
+  AZ:
+    - AZ
+  BE:
+    - BZ
+    - CA
+    - CB
+    - CC
+    - CD
+    - CE
+    - CF
+    - CG
+    - CH
+    - CI
+    - CJ
+    - CK
+    - CL
+    - CM
+    - DZ
+    - EZ
+  FZ:
+    - FZ
+  GZ:
+    - GZ
+  HZ:
+    - HZ
+  IZ:
+    - IZ
+  JZ-NZ:
+    - JA
+    - JB
+    - JC
+    - KZ
+    - LZ
+    - MA
+    - MB
+    - MC
+    - NZ
+  OZ:
+    - OZ
+  PZ:
+    - PZ
+  QA:
+    - QA
+  QB:
+    - QB
+  RZ-UZ:
+    - RZ
+    - SZ
+    - TZ
+    - UZ
+premises:
+  division_ranges:
+    AZ: [1, 3]
+    BE: [5, 39]
+    FZ: [41, 43]
+    GZ: [45, 47]
+    HZ: [49, 53]
+    IZ: [55, 56]
+    JZ-NZ: [58, 82]
+    OZ: [84, 84]
+    PZ: [85, 85]
+    QA: [86, 86]
+    QB: [87, 88]
+    RZ-UZ: [90, 99]
+  public_owners:
+    - P1
+    - P2
+    - P3
+    - P4
+    - P5
+    - P6
+    - R0
+    - R1
+    - R2
+    - R3
+    - R4
+    - R5
+    - R6
+    - R7
+    - E1
+    - E2
+    - E3
+    - S1
+    - S2
+    - F1
+    - F2
+    - M2
+  vintages:
+    2021: 2022
+    2023: 2024
+  output_pattern: jobs_ff_premises_{year}.parquet
+  all_output_pattern: jobs_ff_premises_{year}_all.parquet
+  typeact_output_pattern: jobs_ff_premises_{year}_typeact.parquet
+  typeact_samples_pattern: jobs_ff_premises_{year}_typeact_samples.parquet
+  summary_pattern: jobs_ff_premises_{year}_summary.json
+  report_pattern: jobs_ff_premises_{year}_report.md
+  osm_pattern: osm_jobs_{vintage}.parquet
+  footprint_max_distance_m: 20
+public_sites:
+  output_pattern: jobs_public_sites_{year}.parquet
+  report_pattern: jobs_public_sites_{year}_report.md
+  checkpoint_pattern: jobs_public_sites_{year}_checkpoint.json
+  ff_checkpoint_pattern: jobs_public_sites_{year}_ff_checkpoint.parquet
+  ff_checkpoint_meta_pattern: jobs_public_sites_{year}_ff_checkpoint.json
+  levels_min: 1
+  levels_max: 60
+  military_sites:
+    - {name: "Base aérienne 106", commune: "33281"}
+    - {name: "Camp de Souge", commune: "33273"}
+    - {name: "Base aérienne 120 Cazaux", commune: "33529"}
+  amenity:
+    OZ: [townhall, courthouse, police, fire_station, prison, ranger_station]
+    PZ: [school, college, university]
+    QA: [hospital, clinic]
+    QB: [social_facility, social_centre, baby_hatch]
+  office:
+    OZ: [government]
+  building:
+    OZ: [government, civic, public, fire_station]
+    PZ: [school, college, university, kindergarten]
+    QA: [hospital]
+  kindergarten:
+    amenity_value: kindergarten
+    tag: school:FR
+    value: maternelle
+    matching_group: PZ
+    other_group: QB
+  excluded_amenities:
+    - post_office
+    - post_depot
+    - library
+    - arts_centre
+    - research_institute
+    - community_centre
+    - animal_shelter
+agriculture:
+  land_tags:
+    - {tag_key: landuse, tag_value: greenhouse_horticulture, kind: horticulture, priority: 1}
+    - {tag_key: landuse, tag_value: plant_nursery, kind: horticulture, priority: 1}
+    - {tag_key: building, tag_value: greenhouse, kind: horticulture, priority: 1}
+    - {tag_key: landuse, tag_value: orchard, kind: orchard, priority: 2}
+    - {tag_key: landuse, tag_value: vineyard, kind: vineyard, priority: 3}
+    - {tag_key: landuse, tag_value: farmland, kind: farmland, priority: 4}
+    - {tag_key: landuse, tag_value: meadow, kind: meadow, priority: 5}
+  farmyard_tag: farmyard
+  farm_building_values: [farm_auxiliary, barn, greenhouse]
+  output_pattern: jobs_farm_land_{year}.parquet
+  report_pattern: jobs_farm_land_{year}_report.md
+  checkpoint_pattern: jobs_farm_land_{year}_checkpoint.json
+construction:
+  population_threshold: 200
+  site_tags:
+    - {tag_key: building, tag_value: construction}
+    - {tag_key: landuse, tag_value: construction}
+  minimum_class_communes: 10
+market:
+  groups: [BE, FZ, GZ, HZ, IZ, JZ-NZ, RZ-UZ]
+  contours_source: contours-2026
+  output_pattern: jobs_{year}_200m_market.parquet
+  validation_pattern: jobs_{year}_market_validation.md
+  checkpoint_pattern: jobs_{year}_market_checkpoint.json
+  scores_pattern: jobs_{year}_market_scores.json
+  choice_file: jobs_market_key_choice.json
+  typeact_min_premises: 30
+na5:
+  AZ:
+    - AZ
+  BE:
+    - BE
+  FZ:
+    - FZ
+  GU:
+    - GZ
+    - HZ
+    - IZ
+    - JZ-NZ
+    - RZ-UZ
+  OQ:
+    - OZ
+    - PZ
+    - QA
+    - QB
+reference_na5_department_totals:
+  2021: 727918.13
+  2023: 762345.73
+noise_size_classes_jobs:
+  - name: under_50
+    min: 0
+    max: 50
+  - name: 50_to_499
+    min: 50
+    max: 500
+  - name: 500_to_4999
+    min: 500
+    max: 5000
+  - name: 5000_plus
+    min: 5000
+    max: null
+report:
+  output_directory: data/interim/landgrid
+  logs_directory: logs
+  commune_pattern: jobs_controls_{year}_commune.parquet
+  epci_pattern: jobs_controls_{year}_epci.parquet
+  summary_pattern: jobs_controls_{year}_summary.json
+  small_count_threshold: 50
+  noise_threshold: 5
+  conservation_relative_tolerance: 1.0e-9
+  source_rounding_absolute_tolerance: 0.01
+  department_reference_absolute_tolerance: 0.005
+outputs:
+  output_200m_pattern: jobs_{year}_200m.parquet
+  output_1km_pattern: jobs_{year}_1km.parquet
+  validation_pattern: jobs_{year}_validation.md
+  checkpoint_pattern: jobs_{year}_outputs_checkpoint.json
+geography:
+  epci_source: cog-epci-2026
+  passage_source: cog-passage-annuelle-2026
+  target_year: 2026
+  passage_range: A6:AW100000
+  epci_range: A6:F100000
+census:
+  2021:
+    na38_source: emp-2021-td-emp2
+    na5_source: emp-2021-td-emp3
+    na38_member: TD_EMP2_2021.csv
+    na5_member: TD_EMP3_2021.csv
+    format: csv
+    encoding: Windows-1252
+  2023:
+    na38_source: emp-2023-empformactivity
+    na5_source: emp-2023-pcsactivity
+    format: parquet

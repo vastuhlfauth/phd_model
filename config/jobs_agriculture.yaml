@@ -1,0 +1,5 @@
+output_pattern: jobs_{year}_200m_agriculture.parquet
+validation_pattern: jobs_{year}_agriculture_validation.md
+scores_pattern: jobs_{year}_agriculture_scores.json
+checkpoint_pattern: jobs_{year}_agriculture_checkpoint.json
+minimum_class_communes: 10

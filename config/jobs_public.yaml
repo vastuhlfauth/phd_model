@@ -1,0 +1,6 @@
+groups: [OZ, PZ, QA, QB]
+output_pattern: jobs_{year}_200m_public.parquet
+validation_pattern: jobs_{year}_public_validation.md
+scores_pattern: jobs_{year}_public_scores.json
+checkpoint_pattern: jobs_{year}_public_checkpoint.json
+minimum_class_communes: 10

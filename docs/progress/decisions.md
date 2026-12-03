@@ -1,5 +1,188 @@
 ## Decisions taken while coding
 
+- 2026-12-03, step 4 J6b: retain the approved section 7.2 exceptions pending
+  a spec update: for an unmatched public amenity use the median footprint of
+  its type in the department; compare AZ OSM farmland by type with equal
+  hectare weights, plus farmyards/buildings, and compare FF agricultural
+  premises. Final outputs report selected group keys and score all-premises
+  and individuals benchmarks against the EPCI total of all groups at once.
+- 2026-12-02, step 4 checkpoint repair: public-site/farm-land builds and
+  public/AZ comparisons, choices and allocations fingerprint only consumed
+  configuration values and selected source paths. Do not certify or migrate
+  legacy whole-file signatures; rebuild sources, comparisons and choices.
+  Allocation signatures use only their groups' choice entries and score
+  hashes, while recording the original whole-file choice hash as provenance.
+  Choice commands report changed/unchanged entries against the previous file.
+- 2026-12-02, step 4 allocation outputs: retain `cell_id`, `commune`, `epci`,
+  `sector`, and `jobs` in the three chosen allocation Parquets; their
+  cell-sector sums remain unchanged. Record the choice-file hash and selected
+  method per group in each allocation checkpoint.
+- 2026-12-02, step 4 outputs: do not infer commune or EPCI attribution from
+  cell-level allocations or publish an incomplete validation as final. The
+  approved section 7.2 exceptions remain pending a spec update.
+- 2026-12-02, step 4 J5c: add full-precision scores for the three construction
+  variants and choose among all FZ candidates by mean 2021/2023 commune D;
+  replace only the FZ choice. If the fitted candidate wins, refit on all
+  selected EPCIs for final allocation, retaining the J5c fallback hierarchy.
+  This approved section 7.2 exception remains pending a spec update.
+- 2026-12-02, step 4 construction comparison: keep the three added FZ
+  variants in comparison-only tables. `--ignore-choice` updates restricted
+  scores and validation reports without rewriting the market allocation or
+  choice. The section 7.2 exception below remains pending a spec update.
+- 2026-12-02, step 4 construction: for each new FZ variant (threshold
+  individuals, OSM sites and fitted combination), an empty EPCI key falls
+  back to all professional premises, then unthresholded individuals. Report
+  allocated jobs by fallback level, variant and year. Not yet implemented.
+- 2026-12-02, step 4 construction: approved section 7.2 exception pending a
+  spec update: omit highway and railway construction lines; compare polygonal
+  building and landuse construction areas and an additional non-negative fit
+  on typeact FZ premises, all premises and individuals, with held-out EPCI
+  scores and all-EPCI coefficients for final allocation.
+- 2026-12-02, step 4 J4c: approved section 7.2 exception pending a spec update:
+  compare a non-negative AZ fit on the five agricultural land types in hectares
+  plus commune-level individuals split from the origins grid as in J2. Score
+  leave-one-EPCI-out; if selected, refit on all EPCI for the final cell key.
+  Report full coefficients, leave-one-EPCI-out ranges and fitted-job
+  attribution to individuals alongside the existing AZ candidates.
+- 2026-12-02, step 4: shared public-site contours intentionally include full
+  departments for medians; agricultural clipping must select EPCI members.
+  Existing signed farm products may contain extra departmental communes:
+  explicitly exclude and report them before AZ fitting/allocation, without
+  rebuilding land or changing the selected cross-department EPCI scope.
+- 2026-12-02, step 4: implement the approved section 7.2 AZ exception using
+  annual leave-one-EPCI-out scores and annual full-EPCI final fits. Farmyard
+  and building source areas are separately unioned, then summed. Forest/coast
+  rankings are not inferred from agricultural land; an independent source is
+  needed to name the largest EPCI for each.
+- 2026-12-02, step 4: the farm-land build clips OSM polygons to each selected
+  2026-commune and 200 m cell before applying the approved land-type priority.
+  Farmyard and farm-building areas are unioned separately per cell and commune;
+  reports contain only aggregate departmental areas.
+- 2026-12-02, step 4: combine `greenhouse_horticulture`, `plant_nursery` and
+  `building=greenhouse` into one horticulture type, using their polygon union
+  and one fitted weight. Priority is horticulture, orchard, vineyard,
+  farmland, meadow. Report each of the three source-tag areas before merging.
+
+- 2026-12-02, step 4: approved section 7.2 exception pending spec update:
+  agriculture compares merged OSM land (equal area and cross-validated
+  non-negative type weights), farmyards/buildings, FF AZ premises, all
+  premises and individuals; select lowest two-year mean D. Agricultural keys
+  fall back to all premises, then individuals.
+
+- 2026-12-02, step 4: approved section 7.1/7.2 exception pending spec update:
+  missing public variant keys use the other public source as specified, then
+  all professional premises, then individuals. OSM-plus-uncovered-FF with
+  one nonzero component uses and reports that component. The all-premises
+  benchmark falls back to individuals; the individuals key itself must exist.
+  Score each fallback within its original variant and report allocated jobs.
+
+- 2026-12-02, step 4: approved section 7.2 exception pending spec update:
+  compare OSM-only, OSM plus uncovered FF, all FF group premises across owners,
+  all professional premises and individuals for OZ, PZ, QA and QB; choose
+  lowest mean commune D over both years and retain the runner-up margin.
+  Section 7.1 still requires a zero-key error. The pilot has positive controls
+  with zero OSM-only and FF-group keys; treatment is unresolved.
+
+- 2026-12-02, step 4: replace the previous levels error/zero rule. Parse
+  numeric levels directly, average comma/semicolon lists and hyphen ranges,
+  and interpret `R+n` as n + 1 (`R` as 1). Components and results must be
+  within 1–60; malformed or out-of-range values are untagged and use one
+  footprint. Report distinct matched buildings by case and untagged raw values.
+- 2026-12-02, step 4: market checkpoints fingerprint only the configuration
+  values consumed by each stage. Legacy whole-file signatures do not establish
+  those values and require a one-time rebuild, not an unsafe migration.
+  Public-site defaults use the observed site footprint before levels, with
+  type, group and all-public departmental fallbacks. Reject defaults if the
+  configured OSM clip does not cover the whole needed department. Numeric zero
+  levels are multiplied as zero; malformed and negative levels are errors.
+- 2026-12-02, step 4: approved section 7.2 public-tag exception: use the
+  activity groups and exclusions in `config/jobs.yaml`. For a missing type
+  median, use the departmental median of the group's sites, then all public
+  sites; report the number of sites at each fallback level. Amenity and office
+  uses take precedence over a building's own tag; a building used by multiple
+  sites shares its surface equally among them. Report split buildings and
+  disagreements between building and site tags. The public jobs workflow and
+  these median defaults remain unimplemented.
+- 2026-12-02, step 4: applying a market key choice keeps its original score
+  files immutable; validate both annual score hashes and validation inputs
+  instead of rewriting numerically nondeterministic comparison scores.
+- 2026-12-02, step 4: approved section 7.2 exception pending spec update:
+  zero-surface premises use a shared OSM building footprint, covering first,
+  else nearest within 20 m, using the corresponding snapshot. Compare sector,
+  typeact, their footprint variants, all professional premises and individuals;
+  select the minimum mean 2021/2023 D per market group including FZ. Preserve
+  the old market fallback without a choice. The prior all-premises comparison
+  only included mapped `cconac`; the new benchmark includes all located
+  professional premises, so its earlier D must be recomputed.
+- 2026-12-02, step 4 J3: compare market allocation keys using job-weighted
+  dissimilarity D = 1/2 sum of absolute commune errors divided by census jobs,
+  overall and in every size class with at least 10 communes. For the two
+  comparison variants, split the weight of premises without `cconac` but with
+  `typeact` by premise-count shares from premises with both fields, over all
+  12 mapped groups; use EPCI shares at 30 or more observations, otherwise the
+  full department. The vacancy-excluded variant drops `cconlc = 'CB'` premises
+  without `cconac` when no `catpro2` token is public. Leave premises without
+  either field out. Report group weights added and communes with zero
+  predictions where census jobs are at least 20; do not choose a key. Keep
+  samples, allocations and commune-level lists in `data/interim/landgrid/`.
+- 2026-12-02, step 4: split each origins cell's individuals among its communes
+  using 2022 or 2024 FF main-residence shares, mapping native `idcom` from
+  the metadata's COG source year to 2026. A positive-population cell without
+  residences uses its 2026 contour centre; ambiguous or missing matches fail.
+  Report fallback cells and population and compare EPCI and commune sums.
+  The all-premises benchmark falls back to individuals if premises are absent;
+  a positive control without an individuals benchmark key is an error.
+- 2026-12-02, step 4: approved section 7.2 exceptions pending a spec update:
+  agriculture's main comparisons are OSM farmland area per type and farmyards
+  plus farm buildings; FF agricultural premises are a comparison. Unmatched
+  public amenities use the departmental median footprint of their type.
+  These future keys are not implemented by the premises stage.
+- 2026-12-02, step 4: classify any public code in a combined `catpro2` as
+  public, retain owner types in market keys, and use the first positive
+  `sprincp`, `slocal`, then `stoth`. The configured two-digit division mapping
+  leaves gaps unassigned, including 83; it does not validate subclasses.
+- 2026-12-02, step 4 J1: correct the classification using the actual 38 census
+  NA38 codes, not section-level BE/JZ/MZ placeholders. NA5 is independent
+  validation; distinguish it from controls with `classification` in Parquet.
+  Conserve scoped fractional controls in DOUBLE at relative tolerance 1e-9;
+  disclose independent NA5 errors above 0.01 jobs and compare two-decimal
+  department references within 0.005 jobs. These are rounding checks, not
+  smoothing or rescaling. Noise classes are half-open and below-five includes
+  zeros. New configured landgrid products supersede incorrect interim-root
+  outputs; never allocate a COG split touching selected EPCIs without a rule.
+- 2026-12-02, step 4 J1: read COG Excel machine headers from row 6 with
+  `header=true`, binding named columns rather than inferred positional names.
+  Filter the annual passage to `NIVGEO = 'COM'` before commune mapping.
+- 2026-12-02, step 4 J1: group NA38 sectors as AZ; BE; FZ; GZ; HZ; IZ;
+  JZ-NZ; OZ; PZ; QA; QB; RZ-UZ. Keep NA38 and NA5 as validation fields in
+  the JSON summary and in the commune/EPCI control outputs. Select 2026 EPCIs
+  containing a commune of the configured pilot department, then retain all
+  their member communes, including members outside the department.
+- 2026-12-01, step 4: for the OSM inventory, count features intersecting the
+  2026 Gironde union and clip footprint areas to it. Match public nodes to
+  covering building polygons and public areas to contained building polygons;
+  count each matched building once per tag and in the overall levels share.
+  These spatial matches are not a deduplicated establishment allocation.
+- 2026-12-01, step 4: use named parameters for the Gironde boundary `COPY`
+  query; the attempted positional form bound the department code as the source
+  path. A synthetic GeoJSON smoke test verified the corrected query and reuse.
+- 2026-12-01, step 4: replace item A's single `ST_ReadOSM` pass with three
+  filtered passes (relations + pilot-bbox node ids; target and member ways;
+  nodes of candidate ways + target nodes in the bbox), each checkpointed. The
+  single pass joined every French feature way to every French node and
+  spilled 196 GiB before failing on both snapshots. A way or relation is now a
+  candidate when one of its (member) way nodes lies in the bbox, instead of
+  when its bounding box overlaps it; only features crossing the whole 50 km
+  margin without a vertex in it could differ. Extraction version 2.
+- 2026-11-30, step 4: select national OSM snapshots by manifest ID
+  `osm-{year}`, checking their source type and vintage. Do not select solely
+  by vintage because neighbouring extracts share those dates.
+- 2026-11-30, step 4: item A extracts each OSM snapshot in one `ST_ReadOSM`
+  pass, retaining target features and geometry members for 2026 EPCIs
+  containing département 33 plus the configured margin. Build and checkpoint
+  candidate features separately from the clipped Parquet output. France-scale
+  runtime and counts remain unverified; compile the inventory only after the
+  user returns both snapshot summaries.
 - 2026-11-30, step 3: pending a section 6.6 spec update, set the 2021
   `residential_change` output to Eurostat `CHG_IN + CHG_OUT` (residents whose
   2020 residence differed, whether in France or abroad), retain `CHG_OUT` as

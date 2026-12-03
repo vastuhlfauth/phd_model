@@ -16,7 +16,32 @@ This file holds the current state only. Search the history for your step; don't 
   - Spec: time per mode and the mobility model (2026-11-20)
   - Mode-cell report: CLI and synthetic integration (2026-11-20)
   - Mode-cell report: reference energy calculations (2026-11-20)
-- `docs/progress/log_landgrid.md`: step 3. Latest entries:
+- `docs/progress/log_landgrid.md`: steps 3 and 4. Latest entries:
+  - Step 4 public and AZ scoped checkpoint repair (2026-12-02)
+  - Step 4 output aggregation groundwork, incomplete (2026-12-02)
+  - Step 4 construction polygon groundwork, incomplete (2026-12-02)
+  - Step 4 construction groundwork, incomplete (2026-12-02)
+  - Step 4 agricultural commune scope repair (2026-12-02)
+  - Step 4 agricultural key choice and allocation (2026-12-02)
+  - Step 4 agricultural land build (2026-12-02)
+  - Step 4 agricultural groundwork, incomplete (2026-12-02)
+  - Step 4 public-key fallback (2026-12-02)
+  - Step 4 public-key comparison and allocation (2026-12-02)
+  - Step 4 public building levels (2026-12-02)
+  - Step 4 public-site cells and market signatures (2026-12-02)
+  - Step 4 public-site groundwork, incomplete (2026-12-02)
+  - Step 4 market choice score snapshot (2026-12-02)
+  - Step 4 market footprint and choice (2026-12-02)
+  - Step 4 market premises and allocation (2026-12-02)
+  - Step 4 J1 scoped totals and census classification repair (2026-12-02)
+  - Step 4 J1 COG Excel header fix (2026-12-02)
+  - Step 4 J1 employment controls (2026-12-02)
+  - Step 4 Gironde OSM jobs inventory (2026-12-01)
+  - Step 4 boundary command parameter fix (2026-12-01)
+  - Step 4 OSM inventory boundary blocker (2026-12-01)
+  - Step 4 three-pass OSM extraction (2026-12-01)
+  - Step 4 OSM source selection fix (2026-11-30)
+  - Step 4 jobs data pages (2026-11-30)
   - Step 3 method-choice exception (2026-11-30)
   - Step 3 regression covariate clipping (2026-11-30)
   - Step 3 small-count temporal growth (2026-11-30)
@@ -57,10 +82,10 @@ decisions in `decisions.md`, and the step row, assumptions and open points below
 | 2c | Audit of the remaining 12 excluded community GTFS resources | merged | `data/source-urls` | Checked, for each of the 12 datasets with a community-tagged excluded GTFS resource, whether that dataset keeps another producer GTFS resource; all 12 do (true duplicates), so none needed a TCL-Lyon-style override. Added a `discover_gtfs` safeguard that logs a warning if a community exclusion would ever leave a dataset with zero producer GTFS resources, so a future case is caught automatically. Ruff clean; 68 tests pass. |
 | 2d | France OSM sizes, resilient acquisition batches and reruns | merged | `fix/osm-size` | France uses HEAD sizes without MD5 sidecars; OSM discovery refreshes all 28 extracts. Failed acquisitions no longer abort the batch; summary counts/reasons and exit 1 on failures. Recorded matching files skip network requests and preserve verification/date. Tests first; Ruff clean; 81 tests pass. |
 | 2e | Acquisition robustness, own GTFS archives, offline feed checks, Filosofi 2019 | merged | `fix/acquire-robustness` | Per-file atomic manifest persistence; Windows replacement retries and short-lived readers; strict latest-own-archive fallback; offline GTFS inventory command; covered-resource exclusions; both Filosofi 2019 archives acquired. Tests first; Ruff clean; 108 tests pass. Offline check: 551 downloaded, 536 passing feeds, 47 expired, 15 invalid/unusable, 18 flex indicators; no files deleted. |
-| 3 | `landgrid/origins` | in progress | `step/landgrid-origins` | Proportional wins within tolerance of the best regression; otherwise the lower-error regression wins. Configured section 6.6 1 km aliases, FF stocks and derived ratios are implemented; run the 2021/2023 commands. Eurostat mapping is an approved exception pending a spec update. |
-| 4 | `landgrid/jobs` | not started | | |
+| 3 | `landgrid/origins` | merged | `step/landgrid-origins` | Proportional wins within tolerance of the best regression; otherwise the lower-error regression wins. Configured section 6.6 1 km aliases, FF stocks and derived ratios are implemented; run the 2021/2023 commands. Eurostat mapping is an approved exception pending a spec update. |
+| 4 | `landgrid/jobs` | in progress | `step/landgrid-jobs` | J6b final 200 m/1 km products and validation are implemented. Rebuild stale public/AZ sources, choices and all six allocations before running both output years; inspect the reports. |
 | 5 | `landgrid/services`, `nature`, `social`, `destinations` | not started | | |
-| 6 | `mobgrid/osm` | in progress | `step/mobgrid-osm` | OSRM queries complete; fit stalled, calibration disabled by default; report rerun pending |
+| 6 | `mobgrid/osm` | merged | `step/mobgrid-osm` | OSRM queries complete; fit stalled, calibration disabled by default; report rerun pending |
 | 7 | `mobgrid/energy` | review | `step/mobgrid-energy` | Notes moved to `docs/progress/log_networks.md` (Step 7: notes from the steps table) |
 | 8 | `mobgrid/graph` | in progress | `step/mobgrid-osm` | Compact CSR, bounded heap/Dial searches and three products tested synthetically; pilot benchmark favours Dial for all modes |
 | 9 | `mobgrid/layers/gridgraph.py` | not started | | |
@@ -80,9 +105,81 @@ Status values: not started, in progress, review, merged.
 - [Filosofi grids](data/filosofi.md) (step 3)
 - [Eurostat census grid](data/eurostat_grid.md) (step 3)
 - [Census dossier complet](data/census_dossier_complet.md) (step 3)
+- [Census workplace employment](data/census_jobs.md) (step 4)
+- [Overture places](data/overture_places.md) (step 4)
+- [OSM jobs features](data/osm_jobs.md) (step 4)
 
 ## Assumptions to check
 
+- 2026-12-03, step 4 J6b: the final output command checks current allocation
+  checkpoints/choice provenance, EPCI-by-group controls and nested grid totals.
+  Its validation covers selected commune totals, independent NA5 controls and
+  all-premises/individuals all-jobs benchmarks. No production outputs were run;
+  run both years after refreshing the stale public/AZ inputs and allocations.
+- 2026-12-02, step 4 allocations: both attributed market products were written
+  in the user's run. Public and both farm sources failed legacy signatures.
+  Stage-scoped signatures are implemented; no legacy checkpoints are certified
+  or migrated. Rebuild sources, comparisons and choices, then all six products
+  using the ordered commands in `docs/data/osm_jobs.md`. The choice commands
+  report changes from OZ all premises, PZ/QA osm_ff, QB individuals and AZ
+  fitted_land_individuals; new choices have not yet been run. The four all-jobs
+  benchmarks need definition.
+- 2026-12-02, step 4 J5c: score all three FZ construction variants at full
+  precision and choose among them with existing FZ candidates, without
+  changing other group entries. A selected fitted key is refit on all EPCIs
+  before the J5c fallback is applied. Synthetic tests pass, but annual score
+  refresh exceeded the 118-second cap; rerun both comparisons before choice.
+  `--ignore-choice` leaves market outputs and the choice file unchanged.
+- 2026-12-02, step 4 J4c: approved section 7.2 exception pending a spec
+  update. Compare the five land types in hectares plus J2 commune-split
+  individuals, using leave-one-EPCI-out fits; if selected, allocate with the
+  all-EPCI fit. J4b baseline means: residents D 34.4%, fitted land 35.8%,
+  equal land 37.7%. The updated comparisons and choice are not yet run.
+- 2026-12-02, step 4: AZ comparison now filters older farm-land products to
+  selected EPCI membership and reports excluded rows. Future builds clip
+  only members; no land rebuild is required. Rerun the five AZ commands.
+- 2026-12-02, step 4: the three horticulture source tags form one type and
+  share one fitted weight. Report their separate pre-merge areas. The
+  annual farm-land build now writes restricted cell-commune areas and
+  aggregate departmental reports. AZ comparisons and allocation await user runs.
+- 2026-12-02, step 4: agricultural land keys are an approved section 7.2
+  exception. Each annual fitted key is cross-validated by EPCI and refitted
+  on all EPCI if chosen. Farmyard/building overlaps may be counted twice.
+- 2026-12-02, step 4: public key fallbacks are an approved section 7.1/7.2
+  exception pending a spec update. A bounded key check found both years have
+  public or all-premises keys for positive controls; the individuals benchmark
+  and complete comparison reports await the user runs.
+- 2026-12-02, step 4: public levels lists/ranges use their mean, `R+n` uses
+  n + 1, and invalid or out-of-range values use one footprint. Both annual
+  public-site and FF source checkpoints were current at the bounded check.
+- 2026-12-02, step 4: public-site builds use a type/group/all departmental
+  footprint median hierarchy. A needed incomplete-department OSM clip fails;
+  the check assumes the extract matches current pilot settings. Inspect both
+  user-run summaries and reports before public-key comparisons and choice.
+- 2026-12-02, step 4: both market comparisons, the two-year choice and both
+  allocations completed in the user's run. J5 will revisit FZ, and section
+  7.2 exceptions remain pending a spec update.
+- 2026-12-02, step 4: market population splits use FF main-residence shares
+  and 2026 cell-centre fallback where needed; real fallback counts, EPCI
+  conservation and D reports await review.
+- 2026-12-02, step 4 J3: comparison keys distribute premises without
+  `cconac` using `typeact` premise-count shares, using the EPCI at 30+ source
+  premises and otherwise the full department. The separate vacancy-excluded
+  variant uses the agreed combined-owner rule. Synthetic validation passed;
+  real D reports and the rebuilt two-year key choice await review.
+- 2026-12-02, step 4 J1: NA5 estimates are independent and may differ by
+  source rounding; differences are reported, not rescaled. Both full-scope
+  builds conserve totals and match the rounded Gironde references: 2021
+  728,882.5843 scoped jobs and -0.000525 department-reference difference;
+  2023 763,295.8236 scoped jobs and -0.00445 difference. Neither difference
+  exceeds its configured tolerance; no selected pilot commune is unmapped.
+- 2026-12-01, step 4: item A extracts OSM candidates for the 2026 EPCIs
+  containing département 33 plus the configured halo. Both pilot extracts and
+  the Gironde inventory are complete. Geometric footprint matches do not
+  resolve establishments or guarantee all buildings are mapped.
+- 2026-11-30, step 4: FF activity aggregation is provisional by division
+  prefix; numeric-only `cconac` values do not match Cerema's documented NAF
+  subclass format. Combined `catpro2` codes now use any-code public membership.
 - 2026-11-30, step 3: the method-choice rule is an approved section 6.3
   step 4 exception pending a spec update; review rebuilt cross-validation choices.
 - 2026-11-30, step 3: section 6.6 1 km outputs sum current 200 m numeric origin
@@ -223,6 +320,25 @@ Status values: not started, in progress, review, merged.
 
 Each item stays open until a value is decided; the value goes into `config/`.
 
+- [ ] Step 4: rerun both FZ construction comparisons, review their restricted
+  reports, rebuild the FZ-only two-year choice and allocate both market years.
+  The 2021 score refresh exceeded the 118-second cap; 2023 was not run.
+- [ ] Step 4: run both AZ comparisons, choice and allocations; inspect reports.
+  Establish the largest forest/coast EPCI from an independent spatial source.
+- [ ] Step 4: run both public comparisons and the two-year choice; inspect
+  fallback jobs and commune validation before allocating both years.
+- [ ] Step 4: rebuild legacy public and farm sources for both years, refresh
+  public/AZ comparisons and choices, inspect changed/unchanged choice entries,
+  then rebuild all six allocations and run both final output/validation
+  commands; inspect their aggregate reports.
+- [ ] Step 4: validate FF numeric-only activity codes and the NAF-to-NA5
+  crosswalk, and decide treatment of zero surfaces.
+- [ ] Step 4: locate the cited Overture-to-NACE mapping; none is in the
+  repository. Apply the 2021-to-2026 commune passage before EPCI joins.
+- [x] Step 4: prepare the Gironde boundary and compile the inventory from
+  both OSM pilot outputs, including public-building `building:levels` coverage.
+- [ ] Step 4: substantially accelerate OSM geometry assembly before a national
+  run; the 2022 pilot spent about 1 h 47 min in this stage.
 - [ ] Step 3: rebuild both compositions, the 2023 grid and both variant-a
   allocations, then rerun `python -m landgrid.origins.temporal report --variant a`;
   review growth fallbacks and both allocations against the 2021 reference.

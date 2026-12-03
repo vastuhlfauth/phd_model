@@ -24,16 +24,41 @@ Macro-economic dynamics enter through the totals T (for example sector growth by
 
 ## 7.2 Jobs
 
-- **Control totals:** INSEE EMP (employment at place of work) by EPCI and sector, in INSEE's simplified sector classification (aggregated NACE), 2021 and 2023. Jobs are downscaled from EPCI to 200 m and validated at commune level with the same source: the same data at two scales.
-- **Main key: Fichiers fonciers premises.** The sector of each professional premises comes from `cconac` (NAF code of the occupant, aggregated to INSEE's simplified classification); its weight is its main surface `sprincp`; `typeact` refines the type of activity. Within an EPCI and a sector only shares matter, so a constant density of jobs per m² cancels out; densities that vary by type of premises can be calibrated. Premises without `cconac` are dropped.
-- **Public sector** (administration, education, health, social work): premises of public bodies are largely exempt from property tax and poorly described in the Fichiers fonciers. Keys come from OSM building footprints, times levels where tagged:
-    - Amenities: `school`, `college`, `university`, `kindergarten`, `hospital`, `clinic`, `townhall`, `courthouse`, `police`, `fire_station`, `prison`, `post_office`, `post_depot`, `library`, `research_institute`, `social_facility`, `social_centre`, `community_centre`, `arts_centre`, `baby_hatch`, `ranger_station`, `animal_shelter`; and `office=government`.
-    - Buildings: `building=civic`, `college`, `fire_station`, `government`, `hospital`, `kindergarten`, `museum`, `public`, `school`, `train_station`, `university`.
-    - `landuse=education` and `landuse=institutional` are not used, to avoid counting the same site twice.
-- **One feature per site.** OSM maps an amenity as a node, a node on a way or on a building outline, or an area that may coincide with the building (dual tagging). Surfaces always come from building footprints: a building takes the type of its own tags, or of the amenity area it lies in, or of the amenity node it contains or carries on its outline; each building is counted once. An amenity with no building footprint gets a default surface by type [TO CONFIRM: default surfaces].
-- **Comparison method: Overture POIs** mapped to NACE, as in the existing Monte Carlo study (best configuration on Gironde), without the population-in-reach scaling. The two methods are scored on the same commune-level validation.
-- **Agriculture:** OSM land use (area times annual work units per hectare) as a comparison only.
-- **Construction:** three keys compared: (a) Fichiers fonciers premises with a construction NAF code; (b) population, in cells with more than 200 inhabitants (existing rule); (c) OSM construction sites: `building=construction`, `highway=construction`, `landuse=construction`, `railway=construction`. Construction sites are temporary, so (c) depends on the date of the OSM extract.
+- **Control totals** (decision of 2 December 2026): jobs at place of work from the census (INSEE, `TD_EMP2` for 2021, the Melodi table `DS_RP_TD_EMPLOI_LT_EMPFORMACTIVITY_COMP_2023` for 2023), by 2026 EPCI and 12 groups of NA38: AZ; BE; FZ; GZ; HZ; IZ; JZ to NZ; OZ; PZ; QA; QB; RZ to UZ. The groups separate administration, education, health and social work, whose keys differ; NA5 serves for validation. An EPCI includes all its member communes, also those outside the département. Jobs are downscaled from EPCI to 200 m and validated by commune with the same source: the same data at two scales. The error is reported as the dissimilarity D, the share of jobs placed in the wrong commune, by commune size: below 500 jobs, census values by group are mostly sampling noise (70% are zero in communes under 50 jobs).
+- **Years:** 2021 with the Fichiers fonciers 2022 and OSM of 1 January 2022; 2023 with the Fichiers fonciers 2024 and OSM of 1 January 2024.
+- **Fichiers fonciers premises** (`dteloc` = '4'). The group comes from the two-digit division of `cconac` (NAF); the weight is `sprincp`, else `slocal`, else `stoth`.
+    - A premises with no surface takes the footprint of the OSM building at its point, or of the nearest within 20 m, shared among the premises in it. In Gironde in 2022, 9,076 premises had no surface, including 2,410 of the 5,696 coded industry (establishments valued without surfaces); 663 industry premises keep none.
+    - 44% of premises have no `cconac`. They are assigned to the groups in proportion to P(group | `typeact`) among the coded premises of the EPCI (of the département below 30 premises). They are kept: leaving out those of the vacancy test (`cconlc` = 'CB', private owner, no `cconac`) made every group worse, so they hold jobs.
+- **OSM public sites.** Each tag goes to the group where the census counts its jobs:
+    - OZ: `amenity` = `townhall`, `courthouse`, `police`, `fire_station`, `prison`, `ranger_station`; `office=government`; `building` = `government`, `civic`, `public`, `fire_station`.
+    - PZ: `amenity` = `school`, `college`, `university`, and `kindergarten` with `school:FR` = `maternelle`; the matching `building` values.
+    - QA: `amenity` = `hospital`, `clinic`; `building=hospital`.
+    - QB: `amenity` = `social_facility`, `social_centre`, `baby_hatch`, and the other `kindergarten` (crèches).
+    - Left out: post offices and train stations (HZ), libraries, arts centres and museums (RZ to UZ) and research institutes (JZ to NZ), which the census counts in market groups; community centres and animal shelters, with few jobs; `landuse=education` and `institutional`, to avoid counting a site twice.
+    - A site's surface is the footprint of its buildings, each counted once, × `building:levels` where tagged (4 to 5% of public buildings; a list or range takes its mean, `R+n` counts n + 1, other values count as untagged). Use tags (`amenity`, `office`) decide over `building`; a building shared by sites of different groups is split equally. A site with no footprint takes the median footprint of its type in the département, else of its group, else of all public sites.
+- **Farm land** from OSM, merged so that overlaps count once, the more specific type winning: horticulture (`greenhouse_horticulture`, `plant_nursery`, `building=greenhouse`), orchard, vineyard, farmland, meadow. Before merging, OSM mapped 1,507 km² of vineyards in Gironde in 2022, 1,323 km² after (about 1,100 km² in reality).
+- **Construction:** individuals in cells above 200 inhabitants, and OSM construction sites (`building` or `landuse` = `construction`; lines left out), are tested as keys.
+- **Choice of key** (decision of 2 December 2026). Each group keeps the candidate with the lowest D averaged over 2021 and 2023: the premises keys above, with and without OSM footprints; all premises; OSM public sites, alone or with the premises of the group's divisions that they do not cover; the premises of those divisions alone; fitted combinations; individuals. A fitted combination is a non-negative fit of commune jobs on commune areas, surfaces and individuals, scored with leave-one-EPCI-out weights and applied to cells with the weights of all EPCI. A key that is empty in an EPCI falls back to the other public source (public groups), then to all premises, then to individuals. The choice, with every score, is in `jobs_market_key_choice.json`. Gironde:
+
+  | Group | Key kept | Mean D | Runner-up |
+  |---|---|---:|---|
+  | AZ | fitted: vineyard 0.155 jobs per hectare, farmland 0.019, meadow 0.009, and 0.003 per individual (18% of jobs) | 30.0% | individuals, 34.4% |
+  | BE | all premises, with footprints | 24.9% | premises by `typeact`, with footprints, 27.3% |
+  | FZ | fitted: individuals (67% of jobs) and all premises (30%) | 17.7% | all premises, 18.5% |
+  | GZ | all premises | 12.7% | premises by `typeact`, 12.9% |
+  | HZ | all premises, with footprints | 18.9% | all premises, 19.8% |
+  | IZ | premises by `typeact`, with footprints | 19.6% | premises by `typeact`, 19.7% |
+  | JZ to NZ | premises by `typeact` | 13.8% | the same with footprints, 14.0% |
+  | RZ to UZ | premises by `typeact` | 14.5% | the same with footprints, 14.6% |
+  | OZ | all premises | 21.8% | OSM sites and premises, 22.3% |
+  | PZ | OSM sites and premises of division 85 | 17.7% | OSM sites, 18.8% |
+  | QA | OSM sites and premises of division 86 | 11.9% | premises of division 86, 19.7% |
+  | QB | individuals | 20.7% | OSM sites and premises, 20.9% |
+
+  Margins under 0.5 points are within the noise of the census by commune; the choice is rerun for each new territory. The keys of section 7.2 as first written did worse: premises with a `cconac` only (D 15 to 33% by group), OSM construction sites (41%), individuals above 200 inhabitants (36%), Fichiers fonciers agricultural premises (64%).
+- **Result:** all jobs by commune, D 10.1% in 2021 and 9.9% in 2023, against 14.5% and 13.7% when all premises allocate all jobs at once, and 20.8% and 20.1% for individuals. By commune size in 2021: 7.4% from 5,000 jobs, 14.8% from 500 to 4,999, 18.8% from 50 to 499.
+- **Known gaps:** military sites (air bases of Mérignac and Cazaux, Camp de Souge) are not extracted, so their jobs go to the other administration keys of their EPCI; forestry (division 02, the pine forest of southern Gironde) and oyster farming (03, Arcachon basin) are in AZ without a key of their own.
+- **Comparison method: Overture POIs** mapped to NACE, as in the existing Monte Carlo study: deferred until its category mapping is in the repository.
 - **Not used:** population-in-reach scaling (possibly later); Sirene (multi-site firms booking staff at one establishment, registered offices, coarse size bands); Flores (replaced by EMP).
 - **Abroad:** NUTS3 totals (Eurostat `nama_10r_3empers`) allocated with the Overture method.
 - **Dynamics:** economic planning scenarios (continued metropolisation, decentralisation) defined as trajectories of totals by EPCI and sector, to be provided; keys change with new premises between millésimes and with scenario projects.
@@ -80,5 +105,5 @@ Groups retained:
 
 ## 7.6 Outputs and use
 
-- `jobs(year, scenario, cell_id, sector, jobs)`, `services(year, scenario, cell_id, group, count)`, `nature(year, scenario, cell_id, class, access_points)`, `social(year, scenario, cell_id, population)` at 200 m and 1 km, and `destinations(year, scenario, res, cell_id, flags)` with one bit per type.
+- `jobs(year, scenario, cell_id, jobs, jobs_az, …, jobs_rz_uz)`, one column per group of section 7.2, `services(year, scenario, cell_id, group, count)`, `nature(year, scenario, cell_id, class, access_points)`, `social(year, scenario, cell_id, population)` at 200 m and 1 km, and `destinations(year, scenario, res, cell_id, flags)` with one bit per type.
 - The economic model uses them as destination sizes; `mobgrid` uses the flags to decide which cells to record and the counts to fill the opportunity curves.

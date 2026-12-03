@@ -1,5 +1,418 @@
 # Landgrid origins
 
+## 2026-12-03 - Step 4 J6b final jobs outputs and validation
+
+- Added the resumable section 7.6 command for 200 m and nested 1 km jobs.
+- It verifies current allocation checkpoints and choice provenance, then
+  checks every EPCI-by-group control before writing cell totals.
+- The final report compares selected totals and NA5 sectors by commune,
+  includes choice-file mean D and runner-up margins, and scores the
+  all-premises and individuals benchmarks against all jobs at once.
+- Added synthetic coverage proving EPCI attribution errors fail even when
+  national group totals still match.
+- `test_outputs.py`: 5 passed; Ruff clean after final formatting.
+- No real-data runs were made; run both annual output commands after current
+  choices and allocations are rebuilt.
+
+## 2026-12-02 - Step 4 public and AZ scoped checkpoint repair
+
+- User-run market allocations succeeded for both years. Public sources failed
+  on the legacy whole-file jobs configuration signature; both farm sources
+  also failed signature checks. Existing restricted files were not modified.
+- Added consumed-setting scopes for public sites, farm land, public comparison
+  and allocation, and AZ comparison and allocation. Choices record those
+  annual scopes; legacy checkpoints and choices require rebuilding.
+- Allocation cache keys use only their own choice entries and score hashes;
+  the original choice-file hash remains recorded as provenance.
+- Public/AZ choice commands print and summarize changes against previous entries.
+- Synthetic source, scope, allocation and choice tests: 76 passed; Ruff clean.
+- The full ordered 16-command rebuild sequence is in
+  `docs/data/osm_jobs.md`, "Rebuilding legacy public and agricultural checkpoints".
+- No real builds or choices were run; changed public/AZ entries remain unverified.
+
+## 2026-12-02 - Step 4 allocation attribution and choice provenance
+
+- The market, public and agriculture allocation products now retain
+  `cell_id`, `commune`, `epci`, `sector` and `jobs`; rows aggregate only within
+  that full key, preserving the previous cell-sector sums.
+- Their checkpoints record the choice-file hash and selected method per group.
+  A product-version signature forces cell-only outputs to rebuild.
+- A synthetic shared-cell/two-commune/two-EPCI test verifies distinct output
+  rows and conservation to each EPCI for all three product paths.
+- `test_allocate.py` and `test_agriculture.py`: 35 passed; Ruff clean.
+- No real-data allocation was run. Rebuild all six annual products with the
+  current choice before downstream validation.
+
+## 2026-12-02 - Step 4 output aggregation groundwork (incomplete)
+
+- Added synthetic-tested 200 m group/total aggregation and 1 km nesting, with
+  global group-control conservation checks.
+- Existing allocation products contain only cell, sector and jobs: commune and
+  EPCI attribution is lost, so exact EPCI checks and commune validation cannot
+  be reconstructed from them. No final output command or report was added.
+- The requested four all-jobs benchmarks are not individually specified.
+- The public and agriculture checkpoints predate the current choice file;
+  their selected allocations need provenance verification before final output.
+
+## 2026-12-02 - Step 4 J5c FZ choice
+
+- Market scoring now writes full-precision D for the three construction
+  candidates; only the FZ entry expands to nine candidates.
+- The two-year choice replaces FZ only. If the fitted candidate wins, final
+  allocation refits weights on all selected EPCIs and applies the J5c fallback.
+- Synthetic allocation and choice tests: 20 passed; Ruff clean.
+- The 2021 real-data score refresh exceeded the 118-second cap; existing
+  score/choice files remain unchanged. The 2023 refresh and allocations were
+  not run. Rerun both comparisons, then choice and both annual allocations.
+
+## 2026-12-02 - Step 4 FZ construction comparison
+
+- Wired threshold individuals, merged construction-site polygons and the
+  leave-one-EPCI-out fitted combination into the FZ comparison report.
+- Added own-key, all-premises and individuals fallback with EPCI conservation.
+  The report gives FZ D by commune size class, fallback jobs and fitted
+  coefficients, ranges and term shares; counts below 50 are suppressed.
+- `--ignore-choice` is score/report-only; it does not rewrite market outputs
+  or the choice file. Existing market candidates and choice methods are intact.
+- Synthetic acceptance and all 19 allocation tests pass; Ruff is clean.
+  Production data comparisons remain for the user to run.
+
+## 2026-12-02 - Step 4 construction polygon groundwork (incomplete)
+
+- Added a synthetic-tested helper to clip and union selected OSM construction
+  polygons by 2026 commune and cell; overlapping footprints count once.
+- It excludes nonmember communes and nonpolygonal geometries. The helper is
+  not connected to a production build or allocation.
+- The FZ fallback has been clarified; production scoring, reporting, choice
+  and allocation are still incomplete. Do not run construction comparisons.
+
+## 2026-12-02 - Step 4 construction groundwork (incomplete)
+
+- Added synthetic-tested construction features: the population threshold is
+  applied before splitting a cell among communes, and the fit uses typeact FZ
+  surface, all professional surface and individuals.
+- Added non-negative leave-one-EPCI-out fitting and cell-key materialization.
+- No production workflow uses these helpers yet. OSM construction polygons,
+  fallback allocation, scoring, reports, choice and market integration remain.
+- Do not run construction comparisons or replace the existing market choice.
+
+## 2026-12-02 — Step 4 J4c: agricultural fit with individuals
+
+- Added the AZ non-negative fit using five land types in hectares plus
+  commune-split individuals, scored with leave-one-EPCI-out fits.
+- The seven AZ candidates enter the existing two-year choice; if selected,
+  allocation refits on all EPCIs. Reports give all-EPCI weights, fold ranges
+  and the fitted-job share attributed to individuals.
+- Agriculture score checkpoints were versioned so older J4b scores cannot
+  resume as current. Restricted outputs remain under `data/interim/landgrid/`.
+- Synthetic fit, key allocation and two-year workflow tests pass; Ruff clean.
+- J4b baseline: residents mean D 34.4%, fitted land 35.8%, equal land 37.7%.
+  No new real comparison or allocation was run; rerun the five AZ commands.
+
+## 2026-12-02 - Step 4 agricultural commune scope repair
+
+- Reproduced the AZ comparison failure: the farm builder used all departmental
+  contours, including nonmember communes in the neighbouring department.
+- Future builds clip only selected EPCI members. Existing signed farm-land
+  products remain usable: allocation explicitly filters to control membership
+  and reports excluded row counts and a warning.
+- Full selected EPCI scope is unchanged, including cross-department members.
+  Premises with out-of-scope communes still fail.
+- Synthetic builder and two-year workflow regressions pass: 12 tests passed;
+  Ruff clean. No real comparison or allocation was run.
+- Rerun the five documented AZ commands; no farm-land rebuild is required.
+
+## 2026-12-02 - Step 4 agricultural key choice and allocation
+
+- Compare six AZ keys with own, all-premises and individuals fallback;
+  leave-one-EPCI-out non-negative land fits score D for each year.
+- Extend the existing two-year choice; selected fitted land uses each year's
+  full-EPCI fit. Outputs, scores, weights and validation remain restricted.
+- Synthetic two-year choice, full fit, fallback and conservation tests pass.
+  Input checkpoint signatures for both years are current; no real comparison
+  or allocation was run.
+- Report forestry and oyster gaps, naming relevant EPCI. Forest/coast EPCI
+  rankings remain unverified: the available source contains neither layer.
+
+## 2026-12-02 - Step 4 agricultural land build
+
+- Added the resumable 2021/2023 OSM farm-land build for selected EPCI members:
+  commune-contour clipping, priority merges, and 200 m cell-commune areas.
+- Output includes five land types, farmyards and farm buildings in restricted
+  `data/interim/landgrid/`; report contains department aggregate areas only.
+- Horticulture's three source tags and each type's before/after merge areas
+  are reported. Feature counts and records are not disclosed.
+- Synthetic file-to-cell acceptance passed, including overlaps and cell splits.
+- No real-data build was run. Agriculture key comparison and later jobs stages
+  remain out of scope.
+
+## 2026-12-02 - Step 4 agricultural groundwork (incomplete)
+
+- Added synthetic-tested tag classification and cell-commune polygon union
+  with more-specific types taking precedence, and non-negative full and
+  leave-one-EPCI-out fits. A fixture combines the three horticulture tags.
+- The farm-land build, comparison, choice, allocation, gap report and their
+  command-line workflows are not implemented. Do not run agricultural jobs.
+- Synthetic tests: 8 passed; Ruff and Pylance diagnostics clean. No real data run.
+
+## 2026-12-02 - Step 4 public-key fallback
+
+- Public keys fall back to the other specified public source, then all
+  professional premises, then individuals; combined OSM/uncovered-FF keys
+  report use of only one component. Fallback jobs remain in variant scores.
+- Validation reports include jobs by variant, group, year and fallback level;
+  small job totals are suppressed. Public comparison checkpoints are bumped.
+- Bounded pilot key check: both years' public variants have a usable public
+  or all-premises key for every positive control. It did not check the
+  individuals benchmark; full comparisons and choice remain user runs.
+- Synthetic allocation, fallback, scoring, reporting and resume tests pass.
+
+## 2026-12-02 - Step 4 public-key comparison and allocation
+
+- Implement five public keys, two-year group choice with margin, restricted
+  200 m allocation, group and NA5 validation, and signature-checked resume.
+- The public choice extends the existing market choice; market scores and
+  selected methods remain readable. Synthetic acceptance: 17 tests passed.
+- Pilot input checkpoint metadata is current. A bounded key check found
+  positive controls with zero OSM-only and group-FF weights in both years.
+  Section 7.1 requires an error for zero-sum keys, so actual comparisons and
+  choice are blocked pending a decision; no fallback is assumed.
+- Real comparisons and allocation were not run. Commands and blocker:
+  `docs/data/osm_jobs.md`, public-key comparison section.
+
+## 2026-12-02 - Step 4 public building levels
+
+- The user completed both market builds and allocations and the 2021 public
+  build; 2023 failed on a matched public building with levels `1,2`.
+- Parse numeric, list/range and `R+n` levels; use one footprint for missing,
+  malformed or out-of-range values. Report distinct buildings by case and
+  untagged raw-value frequency, suppressing counts below the configured limit.
+- Both public years need rerunning; the changed jobs configuration also
+  invalidates their existing FF checkpoints. Market checkpoints are unaffected.
+- Synthetic parsing, shared-building report and stale public checkpoint tests
+  pass; real-data reruns and report review remain with the user.
+
+## 2026-12-02 - Step 4 public-site cells and market signatures
+
+- Market premises, comparisons and choice now fingerprint consumed config
+  values, excluding public tags. Legacy signatures cannot prove those values;
+  rebuild both premises, comparisons, the choice and allocations once.
+- Added the resumable annual public-site cell build and restricted report:
+  use-tag precedence, shared buildings, levels, three median fallbacks,
+  2026 commune points and uncovered FF footprint-fallback weights.
+- A default requires complete departmental coverage by the configured OSM
+  clip; missing coverage, absent medians and invalid levels fail explicitly.
+  The coverage check assumes the extract matches the current pilot settings.
+- The report suppresses small counts and identifies known omitted military
+  sites by selected EPCI; the list is not exhaustive.
+- Synthetic file-to-cell, shared footprint, fallback, exclusion and resume
+  tests pass. No full public-site computation was run.
+- Public-key validation, selection and allocation remain future work.
+
+## 2026-12-02 - Step 4 public-site groundwork (incomplete)
+
+- Added configured public activity tags, conditional kindergarten mapping and
+  exclusion of the listed non-public uses.
+- Added synthetic helpers for matching use sites to public building footprints,
+  sharing a building among sites, and excluding covered FF premise points.
+- This is not yet a public jobs build: departmental median defaults, reporting,
+  key comparisons, two-year choice and allocation integration remain open.
+- The jobs configuration changed, so existing market checkpoints and choices
+  must be rebuilt before applying them.
+
+## 2026-12-02 - Step 4 market choice score snapshot
+
+- Both premises builds and initial market comparisons completed in the user's
+  run. The choice and 2021 allocation completed; the 2023 allocation failed
+  because the 2021 rerun rewrote score values with rounding differences.
+- Preserve the selected score snapshots when applying a choice; check both
+  years' validation inputs and score hashes before allocating.
+- Reproduced the rounding issue in a synthetic two-year workflow; the choice
+  must be rebuilt from the current scores, then both allocations rerun.
+
+## 2026-12-02 - Step 4 market footprint and choice
+
+- Add snapshot-matched OSM footprint fallback for zero-surface premises,
+  sharing a building among matched premises; retain original surfaces.
+- Compare footprint variants and select per-group keys by mean 2021/2023 D,
+  including FZ. Choice and scores are restricted and checkpointed.
+- Correct the all-premises benchmark to include unmapped professional premises;
+  the pre-choice market fallback remains the original mapped-premises key.
+- Synthetic footprint, allocation, choice, conservation and resume tests pass;
+  real-data runtimes, gains, scores and chosen methods await user runs.
+
+## 2026-12-02 - Step 4 J3 typeact market validation
+
+- Added two restricted comparison keys: distribute no-`cconac` premises with
+  `typeact` by observed premise-count shares in all 12 groups; use EPCI shares
+  at 30 or more premises and otherwise the full department shares.
+- The second variant excludes the `cconlc = 'CB'`, private-owner vacancy proxy.
+  Premises with neither `cconac` nor `typeact` remain out; no key was selected.
+- J2's 500–4,999-job commune medians were BE 64.7% (individuals 53.6%),
+  IZ 61.7% (all premises 44.9%), RZ-UZ 53.4% (individuals 37.4%), and HZ
+  100%; these small-commune medians do not choose a key.
+- Replaced median relative error with job-weighted dissimilarity D, overall
+  and for every commune-size class containing at least 10 communes. Reports
+  include added weight by group and zero predictions where census jobs are 20+.
+- Premise counts below 50 are suppressed; validation commune counts and D
+  remain visible. Outputs and typeact samples stay in `data/interim/landgrid/`.
+- Synthetic allocation, department fallback, vacancy exclusion, D and resume
+  tests: 13 passed; Ruff and Pylance syntax/signature checks passed.
+- No real-data build was run. Run premises then market commands for both years;
+  later OSM, agriculture and construction keys remain.
+
+## 2026-12-02 - Step 4 market premises and allocation
+
+- Added configured division groups, surface fallback and combined public-owner
+  classification for the full selected EPCI scope, including department 24.
+- Cell-commune weights, public-owner counts, jobs and validation reports stay
+  in interim; signatures guard completed products. Invalid surfaces are errors.
+- Split origins individuals across 2026 communes with FF residence shares,
+  mapping native `idcom` using the FF metadata's COG source year; use 2026
+  contour centres for unsupported cells. Report and check population totals.
+- Allocate the seven market groups, with all-premises and individuals fallbacks;
+  compare both benchmarks, commune errors and available independent NA5.
+- Synthetic allocation, geometry, report and resume checks pass; Ruff passes.
+  Real builds and their reports remain pending.
+
+## 2026-12-02 - Step 4 J1 real control builds
+
+- Ran both year commands; current input/output signatures matched the
+  completed products, and the summaries report no warnings.
+- The 28 selected 2026 EPCIs include 536 member communes; no selected pilot
+  commune is unmapped. Counts include members outside Gironde.
+- 2021 scoped totals: 728,882.5843 jobs; NA38, groups and NA5 agree within
+  source precision. Gironde NA5 is 727,918.1295, within 0.005 of reference.
+- 2023 scoped totals: 763,295.8236 jobs; the independent NA5 difference is
+  within 0.01. Gironde NA5 is 762,345.72555, within 0.005 of reference.
+- Both years have identical observed NA38 and derived group codes.
+  EPCI-group counts below 50 are reported, not smoothed (4 in 2021, 1 in 2023).
+- Focused controls tests: 14 passed; Ruff passed. J1 verified; continue at J2.
+
+## 2026-12-02 - Step 4 J1 scoped totals and census classification repair
+
+- Correct the NA38-to-12 mapping for industry (BZ, CA-CM, DZ, EZ) and
+  information/professional services (JA-JC, MA-MC); reject unknown activities.
+- Sum 2021 detailed sexes/statuses, not absent `_T` rows; explicitly select
+  2023 period, frequency, geography and total dimensions.
+- Aggregate jobs in DuckDB after commune passage and full-EPCI selection;
+  compare NA38, groups and independent NA5 on that same scope.
+- Separate outside-scope communes from pilot mapping failures. Unrelated COG
+  splits are excluded; splits touching selected EPCIs remain explicit errors.
+- Complete all 12 groups, include zeros below five, and use half-open size
+  classes. Compare rounded department references within half a cent.
+- Products now use configured `data/interim/landgrid`; filter classification
+  `group` for controls, `NA5` for references. Old interim-root products are
+  superseded. Keep fractional controls in DOUBLE without rescaling.
+- Add input/output-signature resume, atomic writes and aggregate job reports.
+- Synthetic acceptance tests cover both full census paths, zero groups, exact
+  EPCI conservation, unknown/null inputs, scope, rounding, splits and resume.
+- Controls tests: 14 passed; Ruff passed; Pylance reports no errors.
+- Real checks used bounded census-code samples and the small COG workbooks
+  only; no full census build was run. Rerun both year commands.
+
+## 2026-12-02 - Step 4 J1 COG Excel header fix
+
+- Reproduced the reported EPCI binding error and the same passage-reader
+  error with synthetic XLSX archives.
+- Read the machine headers on row 6 explicitly; select `CODGEO`, `EPCI`,
+  `DEP` and year-specific passage columns by name, not `column0` positions.
+- Restrict passage rows to `COM`; preserve the first data row and code zeros.
+- Controls module: 6 tests passed; Ruff and Pylance syntax checks passed.
+- Small real COG reader check: 28 EPCIs, 536 member communes (two outside
+  Gironde); the 2021 merger maps `33409` to `33008`.
+- Full census commands and their output summaries remain unverified; rerun
+  both year commands in the user's terminal.
+
+## 2026-12-02 - Step 4 J1 employment controls
+
+- Added `landgrid.jobs.controls` to build 2021 and 2023 workplace employment
+  totals from TD_EMP2/empformactivity and NA5 validation totals.
+- 2026 COG EPCI membership includes every commune of EPCIs selected by the
+  configured department; the annual passage maps source commune codes first.
+- Output totals are written to `data/interim/` as commune and EPCI Parquet
+  tables, with group and NA5 sector fields and a JSON summary.
+- Summary checks cover NA38/group/NA5 consistency, department NA5 reference
+  totals, unmapped communes, small EPCI cells and commune-size noise.
+- Synthetic tests cover a merged commune, NA38 grouping and cross-department
+  EPCI membership; 3 passed. Ruff passed. Real-data runs were not started.
+
+## 2026-12-01 — Step 4 Gironde OSM jobs inventory
+
+- Both dated pilot extracts are inventoried against the union of 534 Gironde
+  communes; per-tag counts, clipped footprint areas, missing footprints and
+  duplicate-tag measures are in `docs/data/osm_jobs.md`.
+- Of distinct matched public-building features, 3.8% in 2022 and 5.4% in
+  2024 have a non-empty `building:levels` tag. Small counts are suppressed.
+- Agriculture and construction areas remain mapped feature sums, not
+  deduplicated land areas or calibrated job keys.
+- No France PBF was read during the inventory; each analysis query stayed
+  below one minute. Geometry assembly still needs major speedup nationally.
+
+## 2026-12-01 — Step 4 boundary command parameter fix
+
+- The user-side boundary command failed before reading contours: positional
+  `COPY` parameters bound `33` as the `ST_Read` dataset.
+- A named-parameter version produced a valid non-empty geometry on a synthetic
+  GeoJSON and reused the completed checkpoint on its second invocation.
+- Rerun the corrected command on the 2026 contours; the Gironde inventory and
+  public-building levels share remain pending.
+
+## 2026-12-01 — Step 4 OSM inventory boundary blocker
+
+- Both buffered pilot extractions completed: 2022 has 2,847,997 features in
+  6,744.2 s; 2024 has 2,894,441 features in 22,503.1 s.
+- The Gironde commune-boundary union query was interrupted after 50 s, before
+  any feature inventory query, in accordance with the user time limit.
+- Buffered pilot totals are not Gironde totals. The requested inventory and
+  public-building `building:levels` share remain pending.
+- Geometry assembly must be much faster before a national run.
+
+## 2026-12-01 — Step 4 three-pass OSM extraction
+
+- Replace the single-pass join with three filtered, checkpointed PBF passes;
+  candidate selection and its boundary limitation are recorded in decisions.
+- The 2022 buffered pilot completed: 2,847,997 features in 6,744.2 seconds.
+- User reports geometry assembly alone took about 1 h 47 min; it must be made
+  much faster before a national run.
+- The user is running 2024; defer the OSM jobs inventory until both outputs
+  are available, including the Gironde public-building `building:levels` share.
+
+## 2026-11-30 — Step 4 OSM source selection fix
+
+- Both snapshot commands stopped before scanning: the manifest contains 14 OSM
+  extracts per vintage, including neighbouring countries and regions.
+- Select the national `osm-{year}` entry and verify source type and vintage;
+  missing or mismatched entries remain explicit errors.
+- Tests cover both actual manifest snapshots, invalid source metadata, and the
+  CLI up to the extraction boundary. Verified the configured input paths exist.
+- France runs and the deferred OSM jobs inventory remain pending.
+
+## 2026-11-30 — Step 4 item A: OSM jobs extractor
+
+- Implement one-pass, checkpointed OSM candidate extraction for 2022 and 2024,
+  clipped to 2026 EPCIs containing département 33 plus the configured halo.
+- Assemble direct way polygons and multipolygon relations; retain tags,
+  feature flags and clipped WKB in Parquet with resumable checkpoints/logs.
+- The contour check selected 28 EPCIs; synthetic feature tests and the Monaco
+  PBF pilot passed. Ruff and Pylance checks are clean.
+- France snapshot scans were not run. Run the two CLI commands and return their
+  summaries before creating `docs/data/osm_jobs.md`.
+
+## 2026-11-30 — Step 4 jobs data pages
+
+- Document census workplace employment, FF professional premises and Overture
+  places for the Gironde pilot; no package code or raw data changed.
+- Census NA5 totals are fractional; 2026 EPCI membership requires the COG
+  passage for a 2021 merger, and two EPCI extend into Dordogne.
+- FF `cconac` includes numeric-only codes outside Cerema's documented NAF
+  subclass format; prefix-based NA5 results are provisional. Combined owner
+  codes, zero surfaces and missing activity need explicit treatment.
+- Overture's category-to-NACE mapping from the cited study is not present.
+- Spatial pilot counts use the 2026 commune boundary; restricted FF results
+  are aggregate-only with small counts suppressed.
+- Documentation only; no tests, data modifications, or long jobs.
+
 ## 2026-11-30 — Section 6.6 1 km origins outputs
 
 - Add `python -m landgrid.origins.outputs --year 2021` or `--year 2023` to
