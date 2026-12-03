@@ -419,6 +419,65 @@ sources:
   sha256: 0d96ead55dc0bdff59b15c42ca07b50e383bc0fcdfcc75b45f3b4bc74fe4d82c
   download_date: '2026-10-09'
   verified: false
+- id: dvvrce-2021
+  source: dvvrce
+  provider: Ministère de l'intérieur
+  vintage: '2021'
+  url: https://www.data.gouv.fr/api/1/datasets/r/8b6cd190-3b66-43a8-b609-ce130019069f
+  local_path: data/raw/dvvrce/2021/opendata-vitesse-2021-01-01-2021-12-31.csv
+  expected_size_bytes: 285295623
+  license: Licence Ouverte 2.0
+  checked_date: '2026-12-03'
+  notes: Source metadata accessed 2026-12-03; file not yet downloaded.
+- id: dvvrce-2023
+  source: dvvrce
+  provider: Ministère de l'intérieur
+  vintage: '2023'
+  url: https://www.data.gouv.fr/api/1/datasets/r/52200d61-5e80-4a4e-999f-6e1c184fa122
+  local_path: data/raw/dvvrce/2023/opendata-vitesses-pratiquees-voitures-radars-2023-01-01-2023-12-31-.csv
+  expected_size_bytes: 700085045
+  license: Licence Ouverte 2.0
+  checked_date: '2026-12-03'
+  notes: Source metadata accessed 2026-12-03; file not yet downloaded.
+- id: dvvrce-2024
+  source: dvvrce
+  provider: Ministère de l'intérieur
+  vintage: '2024'
+  url: https://www.data.gouv.fr/api/1/datasets/r/5bd2b320-fc25-4cce-a68d-bebd21ab0e85
+  local_path: data/raw/dvvrce/2024/opendata-vitesses-pratiquees-voitures-radars-2024-01-01-2024-12-31.csv
+  expected_size_bytes: 535893350
+  license: Licence Ouverte 2.0
+  checked_date: '2026-12-03'
+  notes: Source metadata accessed 2026-12-03; file not yet downloaded.
+- id: dvvrce-documentation
+  source: dvvrce
+  provider: Ministère de l'intérieur
+  vintage: '2024'
+  url: https://www.data.gouv.fr/api/1/datasets/r/aafea4cf-b6f3-407c-8216-471351d929b8
+  local_path: data/raw/dvvrce/documentation/jeu-de-donnees-des-vitesses-pratiquees-issues-des-voitures-radar-privatisees-v6.pdf
+  expected_size_bytes: 135466
+  license: Licence Ouverte 2.0
+  checked_date: '2026-12-03'
+  notes: Source metadata accessed 2026-12-03; file not yet downloaded.
+- id: rrn-stations
+  source: rrn-stations
+  provider: transport.data.gouv.fr
+  vintage: current
+  url: https://transport.data.gouv.fr/resources/79167/download
+  local_path: data/raw/rrn-stations/current/refDir.csv
+  license: Licence Ouverte 2.0
+  checked_date: '2026-12-03'
+  notes: Station reference only, not the live speed feed; source metadata accessed 2026-12-03.
+- id: avatar
+  source: avatar
+  provider: Cerema
+  vintage: current
+  url: https://avatar.cerema.fr/
+  local_path: data/raw/avatar/
+  access: manual
+  license: Not specified in data.gouv.fr catalogue; confirm before use
+  checked_date: '2026-12-03'
+  notes: "Platform metadata accessed 2026-12-03; API documentation: https://avatar.cerema.fr/api/doc. Source and query remain to be selected."
 - id: overture-places
   source: overture
   provider: Overture Maps

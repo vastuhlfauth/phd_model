@@ -1,5 +1,8 @@
 ## Decisions taken while coding
 
+- 2026-12-03, step 6: assess measured speeds before choosing a fitting source;
+  OSRM is a network check, not a speed reference. Section 8.1 still describes
+  OSRM calibration and must be reconciled before implementing the new fit.
 - 2026-12-03, step 4 J6b: retain the approved section 7.2 exceptions pending
   a spec update: for an unmatched public amenity use the median footprint of
   its type in the department; compare AZ OSM farmland by type with equal

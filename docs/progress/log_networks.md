@@ -3,6 +3,14 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Step 6: measured-speed sources (2026-12-03)
+
+- Added radar-car CSVs and documentation, the national-road station reference,
+  and AVATAR platform metadata to the source manifest; no data downloaded.
+- The source choice remains open; AVATAR's catalogue licence is unspecified.
+- Section 8.1 still calls for OSRM calibration; reconcile it before a new fit.
+- Updated steps 4 and 8 to merged and step 6's provisional-speed note.
+
 ### Step 6: optional calibration and stalled fits (2026-11-24)
 
 - The user-run OSRM fit stalled before convergence; the optimiser is unchanged.
