@@ -102,6 +102,7 @@ Status values: not started, in progress, review, merged.
 - [Commune contours](data/commune_contours.md) (step 6)
 - [BD ALTI 25 m elevation grids](data/bdalti.md) (step 6)
 - [OSM directed edges, elevation and active costs](data/osm_edges.md) (step 6)
+- [Radar-car measured speeds](data/dvvrce.md) (step 6)
 - [Fichiers fonciers](data/fichiers_fonciers.md) (step 3)
 - [Filosofi grids](data/filosofi.md) (step 3)
 - [Eurostat census grid](data/eurostat_grid.md) (step 3)
@@ -112,6 +113,9 @@ Status values: not started, in progress, review, merged.
 
 ## Assumptions to check
 
+- 2026-12-03, step 6 DVVRCE: positions are assumed WGS84; confirm the source
+  CRS. Exact outside-France shares await the user-run boundary checks in the
+  data page. Nearest-edge matches are descriptive, not verified road joins.
 - 2026-12-03, step 6: source metadata was checked, not the datasets; the
   AVATAR catalogue does not specify a licence. Radar measurements include the
   equipment's technical margin and cover only part of interurban roads.
@@ -325,6 +329,8 @@ Status values: not started, in progress, review, merged.
 Each item stays open until a value is decided; the value goes into `config/`.
 
 - [ ] Step 6: choose a measured-speed source and confirm AVATAR licensing.
+- [ ] Step 6: run the DVVRCE France-boundary checks in `docs/data/dvvrce.md`;
+  record exact outside shares and confirm the position CRS.
   Section 8.1 still calls for OSRM calibration, while OSRM is treated as a
   network check here; reconcile the spec before implementing a new fit.
 - [ ] Step 4: rerun both FZ construction comparisons, review their restricted

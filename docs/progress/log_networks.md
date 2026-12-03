@@ -3,6 +3,19 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Step 6: DVVRCE dataset checks (2026-12-03)
+
+- Documented radar-car files, provider caveats, samples and speed/time
+  distributions. Encounter direction and vehicle type are not available.
+- The 2026 Gironde boundary selects 772,239 measurements across the three
+  files; 86.93% match a 2021 physical car edge within 20 m.
+- Covered lengths and measurement-count deciles by class/context are in the
+  data page and its linked table; matching is not a validated road join.
+- The exact France polygon query exceeded one minute and was stopped; a
+  resumable, logged command is provided for each file.
+- Five synthetic tests passed; the source choice and geographic CRS
+  confirmation remain open. No fitting or spec change.
+
 ### Step 6: measured-speed sources (2026-12-03)
 
 - Added radar-car CSVs and documentation, the national-road station reference,

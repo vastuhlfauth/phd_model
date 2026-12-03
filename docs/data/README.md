@@ -11,6 +11,7 @@ One page per dataset, written with `/schema` before any step uses the dataset. A
 | BD ALTI 25 m elevation grids | [bdalti.md](bdalti.md) | Departmental editions in the manifest | 6 |
 | OSM directed edges and car costs | [osm_edges.md](osm_edges.md) | 2022 and 2024 extracts | 6 |
 | Géovélo cycle infrastructure | [geovelo.md](geovelo.md) | July 2022 | 6 |
+| Radar-car measured speeds | [dvvrce.md](dvvrce.md) | 2021, 2023, 2024 | 6 |
 | EMP 2019 public tables | [emp2019.md](emp2019.md) | Fieldwork 2018-2019; public release December 2021, updated November 2024 | 11 |
 | Fichiers fonciers | [fichiers_fonciers.md](fichiers_fonciers.md) | 2022 and 2024 (pilot 33); schema comparison 2021 and 2025 | 3, 4 |
 | Census workplace employment | [census_jobs.md](census_jobs.md) | 2021 and 2023 | 4 |

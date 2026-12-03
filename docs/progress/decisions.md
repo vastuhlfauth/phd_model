@@ -1,5 +1,8 @@
 ## Decisions taken while coding
 
+- 2026-12-03, step 6: for DVVRCE assessment, use the existing 2026 Gironde
+  commune union and the 2021 physical car network; nearest-edge matches do not
+  establish direction or road identity. Source choice is still open.
 - 2026-12-03, step 6: assess measured speeds before choosing a fitting source;
   OSRM is a network check, not a speed reference. Section 8.1 still describes
   OSRM calibration and must be reconciled before implementing the new fit.
