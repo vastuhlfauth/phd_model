@@ -117,7 +117,7 @@ Limit shares are fractions of matched measurements; other limits are included in
 
 ### Fit comparison with the previous road-density context
 
-The previous fit is retained here for comparison; cost-derived urban/context values were refreshed and other predictors were retained. Coefficients remain report-only.
+The previous fit is retained here for comparison; only the cost-derived urban/context values were refreshed; other predictors were retained. Coefficients remain report-only.
 
 | Context rule | Group | Selected variables | Coefficients | Held-out error (%) | Model-limit error (%) |
 |---|---|---|---|---:|---:|

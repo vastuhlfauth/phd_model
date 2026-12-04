@@ -81,6 +81,9 @@ class CarSpeedConfig(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    fit_file: Path | None = None
+    edge_features_file: Path | None = None
+    fit_report_path: Path | None = None
     defaults_kmh_by_context: dict[SpeedContext, PositiveSpeed]
     class_overrides_kmh_by_context: dict[SpeedContext, dict[str, PositiveSpeed]]
     default_caps_kmh_by_highway: dict[str, PositiveSpeed]
@@ -91,6 +94,14 @@ class CarSpeedConfig(BaseModel):
     speed_limit_bucket_upper_bounds_kmh: tuple[PositiveSpeed, ...]
     urban_density: UrbanDensityConfig
     delays: CarDelayConfig
+
+    @model_validator(mode="after")
+    def validate_fit_inputs(self) -> CarSpeedConfig:
+        if (self.fit_file is None) != (self.edge_features_file is None):
+            raise ValueError(
+                "car speed fit_file and edge_features_file must be configured together"
+            )
+        return self
 
     @field_validator("speed_limit_bucket_upper_bounds_kmh")
     @classmethod

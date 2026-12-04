@@ -357,13 +357,20 @@ def _forward_select(
                     ),
                 }
             )
-    final_terms = [
-        {
+    final_terms = []
+    for index, term in enumerate(terms):
+        fitted_term = {
             **term,
             "coefficient": float(coefficients[index + 1]),
         }
-        for index, term in enumerate(terms)
-    ]
+        if "level" not in term:
+            values = np.asarray(data[term["term"]], dtype=np.float64)
+            values = np.where(np.isfinite(values), values, term["impute"])
+            if not len(values):
+                raise ValueError(f"no training values for {term['term']}")
+            fitted_term["training_min"] = float(np.min(values))
+            fitted_term["training_max"] = float(np.max(values))
+        final_terms.append(fitted_term)
     return {
         "status": "fitted",
         "segments": int(len(observed)),

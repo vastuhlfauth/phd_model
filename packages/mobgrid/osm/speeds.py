@@ -11,6 +11,7 @@ import time
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
+from typing import Any
 
 import duckdb
 import numpy as np
@@ -366,6 +367,156 @@ def _file_signature(path: Path) -> dict[str, int | str]:
     }
 
 
+def speed_fit_inputs(config: NetworkConfig) -> tuple[Path, Path] | None:
+    """Resolve the configured fit and directed-edge features (8.1)."""
+    fit_file = config.car_speed.fit_file
+    features_file = config.car_speed.edge_features_file
+    if fit_file is None and features_file is None:
+        return None
+    if fit_file is None or features_file is None:
+        raise ValueError("car speed fit and edge-feature paths must be configured")
+    resolved = tuple(
+        path if path.is_absolute() else (Path.cwd() / path).resolve()
+        for path in (fit_file, features_file)
+    )
+    for path in resolved:
+        if not path.is_file():
+            raise FileNotFoundError(path)
+    return resolved
+
+
+def speed_fit_input_signature(config: NetworkConfig) -> dict[str, Any] | None:
+    """Fingerprint both fitted-speed stage inputs for cost checkpoints (8.1)."""
+    inputs = speed_fit_inputs(config)
+    if inputs is None:
+        return None
+    fit_file, features_file = inputs
+    return {
+        "fit_file": _file_signature(fit_file),
+        "edge_features_file": _file_signature(features_file),
+    }
+
+
+_FIT_NUMERIC_COLUMNS = {
+    "link_indicator": "f.link_indicator",
+    "lanes_value": "f.lanes_value",
+    "lanes_missing": "f.lanes_missing",
+    "one_way": "f.one_way",
+    "dual_carriageway": "CAST(f.dual_carriageway AS DOUBLE)",
+    "intersection_spacing_log": (
+        "CASE WHEN f.intersection_spacing_m IS NULL OR "
+        "NOT isfinite(f.intersection_spacing_m::DOUBLE) THEN NULL "
+        "ELSE ln(greatest(f.intersection_spacing_m, 1e-12)) END"
+    ),
+    "intersection_density_400m": "f.intersection_density_400m",
+    "activity_density_400m_log": "f.activity_density_400m_log",
+    "activity_density_4km_log": "f.activity_density_4km_log",
+    "curvature": "f.curvature",
+    "mean_grade": "f.mean_grade",
+}
+_FIT_CATEGORICAL_COLUMNS = {
+    "speed_limit_class": "model_speed_limit_class",
+    "road_class": "road_class",
+    "context": "context",
+}
+
+
+def _fit_log_speed_expression(
+    group_models: dict[str, Any],
+) -> tuple[str, set[str]]:
+    """Build validated SQL for group log-speed factors and required columns (8.1)."""
+    cases = []
+    required_columns = {"group_name"}
+    for group in ("A", "B"):
+        model = group_models.get(group)
+        if not isinstance(model, dict):
+            continue
+        if model.get("status") == "fallback_to_B":
+            source_group = model.get("source_group")
+            model = group_models.get(source_group)
+            if source_group != "B" or not isinstance(model, dict):
+                raise ValueError(f"invalid speed-fit fallback for group {group}")
+        if model.get("status") != "fitted":
+            continue
+        intercept = model.get("intercept")
+        if not isinstance(intercept, (int, float)) or not np.isfinite(intercept):
+            raise ValueError(f"speed-fit group {group} has an invalid intercept")
+        expression_parts = [repr(float(intercept))]
+        coefficients = model.get("coefficients")
+        if not isinstance(coefficients, list):
+            raise ValueError(f"speed-fit group {group} has invalid coefficients")
+        for item in coefficients:
+            if not isinstance(item, dict):
+                raise ValueError(f"speed-fit group {group} has an invalid term")
+            coefficient = item.get("coefficient")
+            name = item.get("term")
+            if (
+                not isinstance(name, str)
+                or not isinstance(coefficient, (int, float))
+                or not np.isfinite(coefficient)
+            ):
+                raise ValueError(f"speed-fit group {group} has an invalid term")
+            coefficient_sql = repr(float(coefficient))
+            if "level" in item:
+                source_column = _FIT_CATEGORICAL_COLUMNS.get(name)
+                level = item["level"]
+                if source_column is None or not isinstance(level, str):
+                    raise ValueError(f"unsupported categorical fit term: {name}")
+                required_columns.add(source_column)
+                expression_parts.append(
+                    f"({coefficient_sql} * CASE WHEN "
+                    f"coalesce(CAST(f.{source_column} AS VARCHAR), '(missing)') "
+                    f"= {_sql_text(level)} THEN 1.0 ELSE 0.0 END)"
+                )
+                continue
+            source_sql = _FIT_NUMERIC_COLUMNS.get(name)
+            training_min = item.get("training_min")
+            training_max = item.get("training_max")
+            mean, scale, impute = (
+                item.get("mean"),
+                item.get("scale"),
+                item.get("impute"),
+            )
+            if (
+                source_sql is None
+                or any(
+                    not isinstance(value, (int, float)) or not np.isfinite(value)
+                    for value in (training_min, training_max, mean, scale, impute)
+                )
+                or training_min > training_max
+                or scale <= 0
+            ):
+                raise ValueError(
+                    f"speed-fit term {name} has invalid training metadata"
+                )
+            source_column = (
+                "intersection_spacing_m"
+                if name == "intersection_spacing_log"
+                else name
+            )
+            required_columns.add(source_column)
+            raw_sql = (
+                f"CASE WHEN ({source_sql}) IS NULL OR "
+                f"NOT isfinite(({source_sql})::DOUBLE) THEN {float(impute)!r} "
+                f"ELSE ({source_sql})::DOUBLE END"
+            )
+            clipped_sql = (
+                f"least(greatest(({raw_sql}), {float(training_min)!r}), "
+                f"{float(training_max)!r})"
+            )
+            standardized = (
+                f"(({clipped_sql} - {float(mean)!r}) / {float(scale)!r})"
+            )
+            expression_parts.append(f"({coefficient_sql} * {standardized})")
+        cases.append(
+            f"WHEN f.group_name = {_sql_text(group)} THEN "
+            f"exp({' + '.join(expression_parts)})"
+        )
+    if not cases:
+        raise ValueError("speed-fit file contains no fitted A/B group")
+    return "CASE " + " ".join(cases) + " ELSE NULL END", required_columns
+
+
 def _default_speed_expression(config: CarSpeedConfig) -> str:
     context_cases = []
     for context, default_speed in config.defaults_kmh_by_context.items():
@@ -594,6 +745,54 @@ def build_car_costs(
     """).fetchone()[0]
     if invalid:
         raise ValueError(f"{invalid} car edges have invalid segment keys or geometry")
+    fit_inputs = speed_fit_inputs(config)
+    fit_expression = None
+    feature_join = ""
+    feature_select = ""
+    if fit_inputs is not None:
+        fit_path, features_path = fit_inputs
+        fit = json.loads(fit_path.read_text(encoding="utf-8"))
+        group_models = fit.get("groups")
+        if not isinstance(group_models, dict):
+            raise ValueError(f"speed-fit file has no groups: {fit_path}")
+        fit_expression, required_columns = _fit_log_speed_expression(group_models)
+        feature_columns = set(pq.read_schema(features_path).names)
+        missing_columns = sorted(required_columns - feature_columns)
+        if missing_columns:
+            raise ValueError(
+                f"edge features are missing columns: {', '.join(missing_columns)}"
+            )
+        feature_source = _sql_path(features_path)
+        connection.execute(f"""
+            CREATE OR REPLACE TEMP TABLE _car_edge_fit_features AS
+            SELECT * FROM read_parquet('{feature_source}')
+        """)
+        duplicate_features = connection.execute("""
+            SELECT count(*) - count(DISTINCT edge_key)
+            FROM _car_edge_fit_features
+        """).fetchone()[0]
+        missing_features, extra_features = connection.execute("""
+            SELECT
+                (SELECT count(*) FROM _car_edges e
+                 ANTI JOIN _car_edge_fit_features f USING (edge_key)),
+                (SELECT count(*) FROM _car_edge_fit_features f
+                 ANTI JOIN _car_edges e USING (edge_key))
+        """).fetchone()
+        allowed_groups = tuple(group_models)
+        allowed_group_sql = ", ".join(_sql_text(group) for group in allowed_groups)
+        invalid_groups = connection.execute(f"""
+            SELECT count(*) FROM _car_edge_fit_features
+            WHERE group_name IS NULL OR group_name NOT IN ({allowed_group_sql})
+        """).fetchone()[0]
+        if duplicate_features or missing_features or extra_features or invalid_groups:
+            raise ValueError(
+                "edge features must uniquely cover car edges and use configured "
+                f"fit groups ({duplicate_features} duplicates, "
+                f"{missing_features} missing, {extra_features} extra, "
+                f"{invalid_groups} invalid groups)"
+            )
+        feature_join = "JOIN _car_edge_fit_features f USING (edge_key)"
+        feature_select = ", f.* EXCLUDE (edge_key)"
     connection.execute("""
         CREATE OR REPLACE TEMP TABLE _car_segments AS
         SELECT way_id, segment_index, first(geom ORDER BY is_forward DESC) AS geom
@@ -682,10 +881,21 @@ def build_car_costs(
         else "i.intersection_density_400m >= "
         f"{config.car_speed.intersection_density_threshold_per_km2!r}"
     )
+    fit_factor_column = (
+        f", {fit_expression} AS fitted_speed_factor"
+        if fit_expression is not None
+        else ""
+    )
+    fit_speed_multiplier = (
+        "coalesce(fitted_speed_factor, realism_factor)"
+        if fit_expression is not None
+        else "realism_factor"
+    )
     connection.execute(f"""
         CREATE OR REPLACE TEMP TABLE _car_edge_costs AS
         WITH classified AS (
-            SELECT e.*, d.road_density_km, i.intersection_density_400m,
+            SELECT e.* {feature_select},
+                   d.road_density_km, i.intersection_density_400m,
                    CASE
                      WHEN e.speed_context = 'urban' THEN TRUE
                      WHEN e.speed_context = 'rural' THEN FALSE
@@ -698,9 +908,11 @@ def build_car_costs(
                      WHEN {density_flag} THEN 'urban'
                      ELSE 'rural'
                    END AS resolved_context
+                   {fit_factor_column}
             FROM _car_edges e
             JOIN _car_edge_densities d USING (edge_key)
             JOIN _car_intersection_densities i USING (edge_key)
+            {feature_join}
         ),
         limits AS (
             SELECT *,
@@ -714,9 +926,10 @@ def build_car_costs(
         ),
         timed AS (
             SELECT *,
-                   speed_limit_kmh * realism_factor AS effective_speed_kmh,
+                   speed_limit_kmh * {fit_speed_multiplier}
+                       AS effective_speed_kmh,
                    length_m * 3.6
-                       / (speed_limit_kmh * realism_factor)
+                       / (speed_limit_kmh * {fit_speed_multiplier})
                    + coalesce(signal_count, 0) * {config.car_speed.delays.signal_s!r}
                    + coalesce(stop_count, 0) * {config.car_speed.delays.stop_s!r}
                    + coalesce(give_way_count, 0)
@@ -913,6 +1126,14 @@ def main(argv: list[str] | None = None) -> int:
     pilot = load_pilot_config(args.pilot_config)
     if args.state not in config.states:
         raise ValueError(f"unsupported state {args.state}")
+    if (
+        config.car_speed.fit_file is not None
+        and (args.state != config.radar_speeds.state or args.area != "pilot")
+    ):
+        raise ValueError(
+            "configured free-flow fit is specific to the "
+            f"{config.radar_speeds.state} pilot"
+        )
     root = args.pilot_config.resolve().parent.parent
     network_directory = (
         root / pilot.paths["base"] / "network" / str(args.state) / args.area

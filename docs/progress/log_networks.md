@@ -3,6 +3,26 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Step 6: applying the free-flow speed fit (2026-12-04)
+
+- Configured the existing 2021 fit for pilot car costs. Fitted A/B cruising
+  speeds use the model limit multiplied by `exp(beta · x)`; numeric predictors
+  are clipped to their training ranges, control delays stay unchanged, and
+  Group C keeps configured speeds. A missing fit retains the previous behavior.
+- The fit and all-edge feature files enter the car-cost and completed-cost
+  signatures. Applying this configured fit outside the 2021 pilot now fails
+  clearly.
+- The cost command snapshots validated pre-fit aggregates/routes once, then
+  writes `docs/data/step06_speed_fit.md` with length-weighted speeds including
+  delays and paired OSRM-sample time changes. Counts below 50 are suppressed;
+  no restricted grid-cell values are written.
+- Restored the previous road-density comparison rows from commit `302b911`.
+  The pre-existing car-speed pilot report is included unchanged.
+- Synthetic tests: 41 passed; Ruff clean. The pilot rebuild exceeded the
+  two-minute real-data limit and was not run to completion. Run
+  `python -m mobgrid.osm.costs --state 2021 --area pilot` to rebuild and emit
+  the final aggregate report.
+
 ### Step 6: repeatable fit-only checkpoint validation (2026-12-04)
 
 - Fixed the rejected DVVRCE checkpoint after the context refresh: migration had

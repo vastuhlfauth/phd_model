@@ -9,23 +9,52 @@ import sys
 import time
 from datetime import date
 from pathlib import Path
+from statistics import mean, median
+from typing import TYPE_CHECKING, TypedDict
 
 import duckdb
+import pyarrow.parquet as pq
 from common.config import load_pilot_config
 from common.duckdb_io import open_connection, write_parquet
 
-from mobgrid.energy.rates import load_energy_config
+from mobgrid.energy.rates import activity_rate_kj_per_min, load_energy_config
 from mobgrid.osm import active_costs, elevation, speeds
 from mobgrid.osm.active_costs import enrich_active_edge_costs
 from mobgrid.osm.config import load_network_config
 
+if TYPE_CHECKING:
+    from mobgrid.graph.csr import CSRGraph
+
 logger = logging.getLogger(__name__)
 _BUILD_VERSION = 4
-_CAR_BUILD_VERSION = 3
+_CAR_BUILD_VERSION = 4
 _REPORT_HEADING = "## Edge costs"
 
 
-def _file_signature(path: Path) -> dict[str, int | str]:
+class _RouteResult(TypedDict):
+    pair_id: str
+    model_time_s: float | None
+    model_distance_m: float | None
+
+
+class _FileSignature(TypedDict):
+    path: str
+    size: int
+    mtime_ns: int
+
+
+class _SpeedFitBaseline(TypedDict):
+    version: int
+    car_costs: _FileSignature
+    graph: _FileSignature
+    sample: _FileSignature
+    search_config: _FileSignature
+    car_speed_config: dict[str, object]
+    speed_rows: list[tuple[str, bool, int, float]]
+    routes: list[_RouteResult]
+
+
+def _file_signature(path: Path) -> _FileSignature:
     stat = path.stat()
     return {
         "path": str(path.resolve()),
@@ -36,6 +65,12 @@ def _file_signature(path: Path) -> dict[str, int | str]:
 
 def _sql_path(path: Path) -> str:
     return str(path.resolve()).replace("\\", "/").replace("'", "''")
+
+
+def _unfitted_car_speed_config(config: dict[str, object]) -> dict[str, object]:
+    """Return speed settings with fit/report paths omitted from the baseline."""
+    fit_fields = {"fit_file", "edge_features_file", "fit_report_path"}
+    return {key: value for key, value in config.items() if key not in fit_fields}
 
 
 def _checkpoint_matches(checkpoint: Path, signature: dict, output: Path) -> bool:
@@ -207,6 +242,337 @@ def _write_report(
         temporary.unlink(missing_ok=True)
 
 
+def _car_speed_rows(
+    connection: duckdb.DuckDBPyConnection, edges: Path, car_costs: Path
+) -> list[tuple[str, bool, int, float]]:
+    """Aggregate directed-edge counts and length-weighted km/h speeds (8.1)."""
+    rows = connection.execute(f"""
+        SELECT coalesce(e.highway, '(no highway)'), c.is_urban, count(*),
+               3.6 * sum(e.length_m) / nullif(sum(c.time_s), 0),
+               count(*) FILTER (
+                   WHERE c.is_urban IS NULL OR c.time_s IS NULL OR c.time_s <= 0
+               )
+        FROM read_parquet('{_sql_path(edges)}') e
+        JOIN read_parquet('{_sql_path(car_costs)}') c USING (edge_key)
+        GROUP BY 1, 2 ORDER BY 1, 2
+    """).fetchall()
+    invalid = sum(int(row[4]) for row in rows)
+    if invalid:
+        raise ValueError(f"{invalid} car edges have invalid context or time costs")
+    return [
+        (str(road_class), bool(is_urban), int(count), float(speed))
+        for road_class, is_urban, count, speed, _ in rows
+    ]
+
+
+def _sampled_car_routes(
+    graph: CSRGraph,
+    pairs: list[dict],
+    search_config: Path,
+) -> list[_RouteResult]:
+    """Route sampled pairs; returned durations are seconds (8.1, 13)."""
+    from mobgrid.graph.config import load_search_config
+    from mobgrid.validation.osrm_report import route_pairs
+
+    settings = load_search_config(search_config)
+    cutoff = settings.cutoff_s_by_mode["car"]
+    if cutoff is None:
+        raise ValueError("OSRM check requires a configured car search cutoff")
+    return route_pairs(graph, pairs, cutoff, settings.dial_resolution_s)
+
+
+def _capture_speed_fit_baseline(
+    connection: duckdb.DuckDBPyConnection,
+    *,
+    edges: Path,
+    car_costs: Path,
+    graph_path: Path,
+    sample_path: Path,
+    search_config: Path,
+    car_speed_config: dict[str, object],
+) -> _SpeedFitBaseline:
+    """Capture validated pre-fit speeds and sampled route times (8.1)."""
+    from mobgrid.graph.csr import load_graph
+
+    pairs = pq.read_table(sample_path, filters=[("mode", "=", "car")]).to_pylist()
+    if not pairs:
+        raise ValueError(f"OSRM sample has no car pairs: {sample_path}")
+    graph = load_graph(graph_path)
+    if graph.mode != "car":
+        raise ValueError(f"baseline graph is not a car graph: {graph_path}")
+    return {
+        "version": 2,
+        "car_costs": _file_signature(car_costs),
+        "graph": _file_signature(graph_path),
+        "sample": _file_signature(sample_path),
+        "search_config": _file_signature(search_config),
+        "car_speed_config": _unfitted_car_speed_config(car_speed_config),
+        "speed_rows": _car_speed_rows(connection, edges, car_costs),
+        "routes": _sampled_car_routes(graph, pairs, search_config),
+    }
+
+
+def _load_speed_fit_baseline(path: Path) -> _SpeedFitBaseline:
+    """Read and validate the persisted aggregate-only baseline (8.1)."""
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict) or raw.get("version") != 2:
+        raise ValueError(f"unsupported speed-fit baseline: {path}")
+    try:
+        car_speed_config = raw["car_speed_config"]
+        if not isinstance(car_speed_config, dict):
+            raise TypeError("car-speed config must be an object")
+        speed_rows = [
+            (str(row[0]), bool(row[1]), int(row[2]), float(row[3]))
+            for row in raw["speed_rows"]
+        ]
+        routes = [
+            {
+                "pair_id": str(row["pair_id"]),
+                "model_time_s": (
+                    None if row["model_time_s"] is None else float(row["model_time_s"])
+                ),
+                "model_distance_m": (
+                    None
+                    if row["model_distance_m"] is None
+                    else float(row["model_distance_m"])
+                ),
+            }
+            for row in raw["routes"]
+        ]
+        signatures = {
+            key: _FileSignature(
+                path=str(raw[key]["path"]),
+                size=int(raw[key]["size"]),
+                mtime_ns=int(raw[key]["mtime_ns"]),
+            )
+            for key in ("car_costs", "graph", "sample", "search_config")
+        }
+    except (KeyError, TypeError, ValueError, IndexError) as error:
+        raise ValueError(f"invalid speed-fit baseline: {path}") from error
+    return {
+        "version": 2,
+        **signatures,
+        "car_speed_config": car_speed_config,
+        "speed_rows": speed_rows,
+        "routes": routes,
+    }
+
+
+def _validate_unfitted_checkpoints(
+    *,
+    car_checkpoint: Path,
+    cost_checkpoint: Path,
+    car_costs: Path,
+    edge_costs: Path,
+    edges: Path,
+    nodes: Path,
+    expected_car_config: dict[str, object],
+) -> None:
+    """Require pre-fit checkpoints with matching network and speed settings."""
+    if not car_checkpoint.is_file() or not cost_checkpoint.is_file():
+        raise FileNotFoundError(
+            "a validated pre-fit car-cost and edge-cost checkpoint is required "
+            "to capture the before baseline"
+        )
+    car_metadata = json.loads(car_checkpoint.read_text(encoding="utf-8"))
+    cost_metadata = json.loads(cost_checkpoint.read_text(encoding="utf-8"))
+    if not isinstance(car_metadata, dict) or not isinstance(cost_metadata, dict):
+        raise ValueError("pre-fit cost checkpoints must contain JSON objects")
+    car_signature = car_metadata.get("signature", {})
+    cost_signature = cost_metadata.get("signature", {})
+    if not isinstance(car_signature, dict) or not isinstance(cost_signature, dict):
+        raise ValueError("pre-fit cost checkpoint signatures are invalid")
+    if (
+        car_metadata.get("output") != _file_signature(car_costs)
+        or car_signature.get("edges") != _file_signature(edges)
+        or cost_metadata.get("output") != _file_signature(edge_costs)
+        or cost_signature.get("edges") != _file_signature(edges)
+        or cost_signature.get("nodes") != _file_signature(nodes)
+    ):
+        raise ValueError(
+            "pre-fit cost checkpoints do not match the current pilot files"
+        )
+    old_car_config = car_signature.get("config", {})
+    old_network = cost_signature.get("network", {})
+    if not isinstance(old_network, dict):
+        raise ValueError("pre-fit network configuration is invalid")
+    old_cost_config = old_network.get("car_speed", {})
+    if not isinstance(old_car_config, dict) or not isinstance(old_cost_config, dict):
+        raise ValueError("pre-fit car-speed configuration is invalid")
+    expected_unfitted = _unfitted_car_speed_config(expected_car_config)
+    if any(
+        config.get(key) is not None
+        for config in (old_car_config, old_cost_config)
+        for key in ("fit_file", "edge_features_file")
+    ):
+        raise ValueError("the available cost checkpoint already uses a speed fit")
+    if any(
+        _unfitted_car_speed_config(config) != expected_unfitted
+        for config in (old_car_config, old_cost_config)
+    ):
+        raise ValueError(
+            "pre-fit cost checkpoint uses different car-speed settings; "
+            "rebuild the unfitted baseline first"
+        )
+
+
+def _build_car_routing_graph(
+    connection: duckdb.DuckDBPyConnection,
+    *,
+    edges: Path,
+    costs: Path,
+    nodes: Path,
+    reference_mass_kg: float,
+    bike_mass_kg: float,
+    car_energy_kj_per_s: float,
+) -> CSRGraph:
+    """Build the simplified car graph from costs in SI units (10.2)."""
+    from mobgrid.graph.build import _kept_node_mask
+    from mobgrid.graph.csr import build_csr_graph
+    from mobgrid.graph.simplify import contract_degree_two, largest_strong_component
+
+    graph = build_csr_graph(
+        connection,
+        edges,
+        costs,
+        "car",
+        reference_mass_kg=reference_mass_kg,
+        bike_mass_kg=bike_mass_kg,
+        car_energy_kj_per_s=car_energy_kj_per_s,
+    )
+    component = largest_strong_component(graph)
+    kept = _kept_node_mask(connection, edges, nodes, "car", component)
+    return contract_degree_two(component, kept)
+
+
+def _write_speed_fit_report(
+    connection: duckdb.DuckDBPyConnection,
+    *,
+    edges: Path,
+    car_costs: Path,
+    edge_costs: Path,
+    nodes: Path,
+    graph_path: Path,
+    sample_path: Path,
+    search_config: Path,
+    baseline: _SpeedFitBaseline,
+    report: Path,
+    reference_mass_kg: float,
+    bike_mass_kg: float,
+    car_energy_kj_per_s: float,
+) -> None:
+    """Write km/h and seconds comparisons without restricted cell data (8.1)."""
+    pairs = pq.read_table(sample_path, filters=[("mode", "=", "car")]).to_pylist()
+    if _file_signature(sample_path) != baseline["sample"]:
+        raise ValueError("OSRM sample changed since the saved speed baseline")
+    if _file_signature(search_config) != baseline["search_config"]:
+        raise ValueError("search settings changed since the saved speed baseline")
+    if len({pair["pair_id"] for pair in pairs}) != len(pairs):
+        raise ValueError("OSRM sample contains duplicate car pair IDs")
+    before_routes = baseline["routes"]
+    if len({row["pair_id"] for row in before_routes}) != len(before_routes):
+        raise ValueError("saved OSRM baseline contains duplicate car pair IDs")
+    if {row["pair_id"] for row in before_routes} != {
+        pair["pair_id"] for pair in pairs
+    }:
+        raise ValueError("saved OSRM baseline does not match the sampled car pairs")
+    if _file_signature(graph_path) != baseline["graph"]:
+        raise ValueError("baseline graph changed since the saved speed baseline")
+    after_graph = _build_car_routing_graph(
+        connection,
+        edges=edges,
+        costs=edge_costs,
+        nodes=nodes,
+        reference_mass_kg=reference_mass_kg,
+        bike_mass_kg=bike_mass_kg,
+        car_energy_kj_per_s=car_energy_kj_per_s,
+    )
+    after_routes = _sampled_car_routes(after_graph, pairs, search_config)
+    before_by_id = {row["pair_id"]: row["model_time_s"] for row in before_routes}
+    after_by_id = {row["pair_id"]: row["model_time_s"] for row in after_routes}
+    common = [
+        (before_by_id[pair_id], after_by_id[pair_id])
+        for pair_id in before_by_id.keys() & after_by_id.keys()
+        if before_by_id[pair_id] is not None and after_by_id[pair_id] is not None
+    ]
+    if not common:
+        raise ValueError("no sampled car pairs are routable before and after fitting")
+    changes = [after - before for before, after in common]
+    before_speeds = {
+        (road_class, is_urban): (count, speed)
+        for road_class, is_urban, count, speed in baseline["speed_rows"]
+    }
+    after_speeds = {
+        (road_class, is_urban): (count, speed)
+        for road_class, is_urban, count, speed in _car_speed_rows(
+            connection, edges, car_costs
+        )
+    }
+    lines = [
+        "# Free-flow car speed fit (2021 pilot)",
+        "",
+        "The configured radar fit adjusts cruising speed on fitted road groups "
+        "using edge features clipped to each term's training range. Control "
+        "delays are unchanged. Speeds are length-weighted and include delays: "
+        "3.6 × total directed length / total edge time.",
+        "",
+        "| Road class | Context | Edges | Before (km/h) | After (km/h) | Change (%) |",
+        "|---|---|---:|---:|---:|---:|",
+    ]
+    for key in sorted(before_speeds.keys() | after_speeds.keys()):
+        before_count, before_speed = before_speeds.get(key, (0, None))
+        after_count, after_speed = after_speeds.get(key, (0, None))
+        count_text = (
+            "<50"
+            if min(before_count, after_count) < 50
+            else f"{before_count:,}"
+        )
+        change = (
+            "n/a"
+            if before_speed is None or after_speed is None or before_speed == 0
+            else f"{100 * (after_speed / before_speed - 1):+.1f}%"
+        )
+        lines.append(
+            f"| {key[0]} | {'urban' if key[1] else 'rural'} | {count_text} | "
+            f"{'n/a' if before_speed is None else f'{before_speed:.2f}'} | "
+            f"{'n/a' if after_speed is None else f'{after_speed:.2f}'} | "
+            f"{change} |"
+        )
+    reachable_before = sum(value is not None for value in before_by_id.values())
+    reachable_after = sum(value is not None for value in after_by_id.values())
+    pair_count = "<50" if len(pairs) < 50 else f"{len(pairs):,}"
+    common_count = "<50" if len(common) < 50 else f"{len(common):,}"
+    lines.extend(
+        [
+            "",
+            "## OSRM sampled-pair car times",
+            "",
+            "Paired shortest-path times on the car pairs sampled for the OSRM "
+            "network check; only pairs reachable both before and after are "
+            "included. OSRM remains an independent network check, not a speed "
+            "reference.",
+            "",
+            "| Sampled pairs | Paired routes | Routable before | Routable after | "
+            "Paired mean change (s) | Paired median change (s) |",
+            "|---:|---:|---:|---:|---:|---:|",
+            f"| {pair_count} | {common_count} | "
+            f"{'<50' if reachable_before < 50 else f'{reachable_before:,}'} | "
+            f"{'<50' if reachable_after < 50 else f'{reachable_after:,}'} | "
+            f"{mean(changes):+.1f} | {median(changes):+.1f} |",
+            "",
+            f"Sample source: `{sample_path}`. Baseline graph: `{graph_path}`. "
+            "Restricted origins/jobs cell values are not written.",
+        ]
+    )
+    report.parent.mkdir(parents=True, exist_ok=True)
+    temporary = report.with_suffix(".tmp.md")
+    try:
+        temporary.write_text("\n".join(lines) + "\n", encoding="utf-8")
+        temporary.replace(report)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
 def main(argv: list[str] | None = None) -> int:
     """Run elevation and B1 costs, with resumable outputs and timing (8.1)."""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -219,6 +585,7 @@ def main(argv: list[str] | None = None) -> int:
         "--energy-config", type=Path, default=Path("config/energy.yaml")
     )
     parser.add_argument("--pilot-config", type=Path, default=Path("config/pilot.yaml"))
+    parser.add_argument("--osrm-config", type=Path, default=Path("config/osrm.yaml"))
     parser.add_argument("--report", type=Path)
     parser.add_argument("--log", type=Path)
     parser.add_argument("--summary", type=Path)
@@ -228,6 +595,21 @@ def main(argv: list[str] | None = None) -> int:
     pilot = load_pilot_config(args.pilot_config)
     if args.state not in network.states:
         raise ValueError(f"unsupported state {args.state}")
+    if (
+        network.car_speed.fit_file is not None
+        and (
+            args.state != network.radar_speeds.state or args.area != "pilot"
+        )
+    ):
+        raise ValueError(
+            "configured free-flow fit is specific to the "
+            f"{network.radar_speeds.state} pilot"
+        )
+    speed_fit_signature = speeds.speed_fit_input_signature(network)
+    if speed_fit_signature is not None and network.car_speed.fit_report_path is None:
+        raise ValueError(
+            "car_speed.fit_report_path is required when a fit is configured"
+        )
     root = args.pilot_config.resolve().parent.parent
     base = root / pilot.paths["base"] / "network" / str(args.state) / args.area
     cache = (
@@ -244,6 +626,49 @@ def main(argv: list[str] | None = None) -> int:
         if args.state == 2021 and args.area == "pilot"
         else f"step06_osm_{args.area}_{args.state}.md"
     )
+    fit_report = None
+    sample_path = graph_path = search_config = baseline_path = None
+    if speed_fit_signature is not None:
+        configured_report = network.car_speed.fit_report_path
+        fit_report = (
+            configured_report
+            if configured_report.is_absolute()
+            else root / configured_report
+        )
+        osrm_config_path = (
+            args.osrm_config
+            if args.osrm_config.is_absolute()
+            else root / args.osrm_config
+        )
+        from mobgrid.validation.osrm import load_query_settings
+
+        osrm_settings = load_query_settings(osrm_config_path)
+        if osrm_settings.sampling is None:
+            raise ValueError(
+                "OSRM sampling settings are required for the speed-fit report"
+            )
+        sampling = osrm_settings.sampling
+        sample_path = (
+            osrm_settings.sample_path
+            if osrm_settings.sample_path.is_absolute()
+            else root / osrm_settings.sample_path
+        )
+        graph_directory = (
+            sampling.graph_directory
+            if sampling.graph_directory.is_absolute()
+            else root / sampling.graph_directory
+        )
+        graph_path = graph_directory / "car.npz"
+        search_config = (
+            sampling.search_config
+            if sampling.search_config.is_absolute()
+            else root / sampling.search_config
+        )
+        baseline_path = (
+            root
+            / network.radar_speeds.output_directory
+            / f"speed_fit_baseline_{args.state}_{args.area}.json"
+        )
     task = f"osm_costs_{args.state}_{args.area}"
     log = args.log or root / "logs" / f"{date.today().isoformat()}_{task}.log"
     summary = (
@@ -286,11 +711,75 @@ def main(argv: list[str] | None = None) -> int:
             "nodes": _file_signature(nodes),
             "network": network.model_dump(mode="json"),
             "energy": energy.model_dump(mode="json"),
+            "speed_fit": speed_fit_signature,
         }
         checkpoint = cache / "completed.json"
         reused = _checkpoint_matches(checkpoint, signature, output)
+        car_signature = {
+            "version": _CAR_BUILD_VERSION,
+            "edges": _file_signature(edges),
+            "config": network.car_speed.model_dump(mode="json"),
+            "speed_fit": speed_fit_signature,
+        }
+        car_checkpoint = cache / "car.json"
         connection = open_connection()
         try:
+            speed_fit_baseline = None
+            if speed_fit_signature is not None:
+                if (
+                    baseline_path is None
+                    or sample_path is None
+                    or graph_path is None
+                    or search_config is None
+                ):
+                    raise ValueError("speed-fit baseline inputs are incomplete")
+                stage = time.perf_counter()
+                if baseline_path.is_file():
+                    speed_fit_baseline = _load_speed_fit_baseline(baseline_path)
+                    if speed_fit_baseline["car_speed_config"] != (
+                        _unfitted_car_speed_config(
+                            network.car_speed.model_dump(mode="json")
+                        )
+                    ):
+                        raise ValueError(
+                            "saved speed-fit baseline uses different car-speed settings"
+                        )
+                elif _checkpoint_matches(car_checkpoint, car_signature, car):
+                    raise FileNotFoundError(
+                        f"speed-fit baseline is missing after fitted costs exist: "
+                        f"{baseline_path}"
+                    )
+                else:
+                    _validate_unfitted_checkpoints(
+                        car_checkpoint=car_checkpoint,
+                        cost_checkpoint=checkpoint,
+                        car_costs=car,
+                        edge_costs=output,
+                        edges=edges,
+                        nodes=nodes,
+                        expected_car_config=network.car_speed.model_dump(mode="json"),
+                    )
+                    speed_fit_baseline = _capture_speed_fit_baseline(
+                        connection,
+                        edges=edges,
+                        car_costs=car,
+                        graph_path=graph_path,
+                        sample_path=sample_path,
+                        search_config=search_config,
+                        car_speed_config=network.car_speed.model_dump(mode="json"),
+                    )
+                    baseline_path.parent.mkdir(parents=True, exist_ok=True)
+                    temporary = baseline_path.with_suffix(".tmp.json")
+                    try:
+                        temporary.write_text(
+                            json.dumps(speed_fit_baseline, indent=2, sort_keys=True),
+                            encoding="utf-8",
+                        )
+                        temporary.replace(baseline_path)
+                    finally:
+                        temporary.unlink(missing_ok=True)
+                timings["fit_baseline"] = time.perf_counter() - stage
+                logger.info("speed-fit baseline ready at %s", baseline_path)
             if reused:
                 logger.info("reusing completed edge costs %s", output)
                 for name in ("car", "active", "join"):
@@ -298,12 +787,6 @@ def main(argv: list[str] | None = None) -> int:
                     logger.info("%s reused in %.2f s", name, timings[name])
             else:
                 stage = time.perf_counter()
-                car_signature = {
-                    "version": _CAR_BUILD_VERSION,
-                    "edges": _file_signature(edges),
-                    "config": network.car_speed.model_dump(mode="json"),
-                }
-                car_checkpoint = cache / "car.json"
                 if _checkpoint_matches(car_checkpoint, car_signature, car):
                     logger.info("reusing car costs %s", car)
                 else:
@@ -360,6 +843,41 @@ def main(argv: list[str] | None = None) -> int:
                 _save_checkpoint(checkpoint, signature, output)
             stage = time.perf_counter()
             _write_report(connection, edges, output, report)
+            if speed_fit_signature is not None:
+                stage = time.perf_counter()
+                if (
+                    speed_fit_baseline is None
+                    or fit_report is None
+                    or sample_path is None
+                    or graph_path is None
+                    or search_config is None
+                ):
+                    raise ValueError("speed-fit report inputs are incomplete")
+                _write_speed_fit_report(
+                    connection,
+                    edges=edges,
+                    car_costs=car,
+                    edge_costs=output,
+                    nodes=nodes,
+                    graph_path=graph_path,
+                    sample_path=sample_path,
+                    search_config=search_config,
+                    baseline=speed_fit_baseline,
+                    report=fit_report,
+                    reference_mass_kg=energy.reference_mass_kg,
+                    bike_mass_kg=energy.bike.bike_mass_kg,
+                    car_energy_kj_per_s=activity_rate_kj_per_min(
+                        energy.activity_rates["driving_free_flow"],
+                        energy.rate_set,
+                        energy.reference_mass_kg,
+                    )
+                    / 60.0,
+                )
+                timings["speed_fit_report"] = time.perf_counter() - stage
+                logger.info(
+                    "speed-fit report completed in %.2f s",
+                    timings["speed_fit_report"],
+                )
             edge_count, incomplete = connection.execute(
                 f"SELECT count(*), count(*) FILTER (WHERE climb_m IS NULL) "
                 f"FROM read_parquet('{_sql_path(edges)}')"
@@ -372,7 +890,9 @@ def main(argv: list[str] | None = None) -> int:
         summary.write_text(
             "# OSM edge costs run summary\n\n"
             f"- Inputs: `{edges}`, `{nodes}` and elevation grids/ways.\n"
-            f"- Outputs: `{output}`, `{report}`.\n"
+            f"- Outputs: `{output}`, `{report}`"
+            + (f", `{fit_report}`" if fit_report is not None else "")
+            + ".\n"
             f"- Status: {'reused' if reused else 'built'}.\n"
             f"- Directed edges: {edge_count:,}; incomplete elevation: {incomplete:,}.\n"
             f"- Warnings: {incomplete:,} incomplete profiles; "
@@ -392,7 +912,9 @@ def main(argv: list[str] | None = None) -> int:
                 "# OSM edge costs run summary\n\n"
                 f"- Status: failed; see `{log}` for the error.\n"
                 f"- Inputs: `{edges}`, `{nodes}`.\n"
-                f"- Expected outputs: `{output}`, `{report}`.\n"
+                f"- Expected outputs: `{output}`, `{report}`"
+                + (f", `{fit_report}`" if fit_report is not None else "")
+                + ".\n"
                 f"- Elapsed: {time.perf_counter() - started:.2f} s\n",
                 encoding="utf-8",
             )

@@ -1,5 +1,13 @@
 ## Decisions taken while coding
 
+- 2026-12-04, step 6: apply the configured 2021 radar fit to A/B car cruising
+  speeds as `speed_limit × exp(beta · x)`, clipping each numeric predictor to
+  its stored training range. Preserve control delays, Group C configured
+  speeds, and all prior behavior when no fit is configured. Fingerprint both
+  the fit and edge-feature file in cost checkpoints, and reject use outside
+  the 2021 pilot. The aggregate before/after report pairs model times on the
+  OSRM check sample; OSRM remains a network check, not a speed reference. Counts below
+  50 stay suppressed and restricted cell values are never committed.
 - 2026-12-04, step 6 checkpoint repair: fingerprint radar matching functions
   rather than the whole report/fit module. Permit verified legacy checkpoint
   migration and repeated reuse only with unchanged assignment inputs and output;

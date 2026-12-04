@@ -205,6 +205,9 @@ speed_context_values:
   FR:zone30: zone30
   FR:motorway: motorway
 car_speed:
+  fit_file: data/interim/speeds/free_flow_fit_2021.json
+  edge_features_file: data/interim/speeds/edge_features_2021.parquet
+  fit_report_path: docs/data/step06_speed_fit.md
   # TODO(confirm): validate these class/context defaults against the pilot.
   defaults_kmh_by_context:
     urban: 50
