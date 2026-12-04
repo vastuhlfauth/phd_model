@@ -1,5 +1,11 @@
 ## Decisions taken while coding
 
+- 2026-12-04, step 6 baseline repair: construct the before-fit comparison
+  from separately checkpointed no-fit costs on the current network and
+  context rule. Do not accept stale joined costs or route the old OSRM graph
+  as though they shared the refreshed context. Keep the original production
+  costs untouched while preparing this baseline; fingerprint its edges,
+  nodes, sample and search settings for resumed runs.
 - 2026-12-04, step 6: apply the configured 2021 radar fit to A/B car cruising
   speeds as `speed_limit × exp(beta · x)`, clipping each numeric predictor to
   its stored training range. Preserve control delays, Group C configured

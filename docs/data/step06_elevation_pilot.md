@@ -68,6 +68,7 @@ Classes are OSM highway classes, separated by directed travel mode.
 | 549564600:0:bike:r | 549564600 | bike | path | 1693.7 | 0.201 |
 | 318261931:0:bike:f | 318261931 | bike | path | 1693.2 | -0.276 |
 | 318261931:0:bike:r | 318261931 | bike | path | 1693.2 | 0.276 |
+
 ## Smoothing sensitivity
 
 Car climb per kilometre of complete directed car-edge length; climb is in metres and distance in kilometres.

@@ -348,6 +348,7 @@ def test_speed_fit_report_suppresses_small_counts_and_reports_pair_change(
         sample,
     )
     graph.write_bytes(b"synthetic graph")
+    nodes.write_bytes(b"synthetic nodes")
     search_config.write_text("synthetic settings", encoding="utf-8")
     monkeypatch.setattr(costs, "_build_car_routing_graph", lambda *args, **kwargs: None)
     monkeypatch.setattr(
@@ -365,7 +366,9 @@ def test_speed_fit_report_suppresses_small_counts_and_reports_pair_change(
         ],
     )
     baseline = {
-        "version": 2,
+        "version": 3,
+        "edges": costs._file_signature(edges),
+        "nodes": costs._file_signature(nodes),
         "car_costs": costs._file_signature(car_costs),
         "graph": costs._file_signature(graph),
         "sample": costs._file_signature(sample),
@@ -412,70 +415,131 @@ def test_speed_fit_report_suppresses_small_counts_and_reports_pair_change(
     assert "| <50 | <50 | <50 | <50 | +10.0 | +10.0 |" in text
 
 
-def test_unfitted_baseline_requires_matching_car_speed_configuration(tmp_path):
+def test_unfitted_baseline_rebuilds_without_legacy_checkpoints_and_resumes(
+    tmp_path, monkeypatch
+):
+    """Section 8.1: stale joined costs must not block a matched no-fit baseline."""
     import mobgrid.osm.costs as costs
 
-    car_costs = tmp_path / "car.parquet"
-    edge_costs = tmp_path / "edge_costs.parquet"
+    edges = tmp_path / "edges.parquet"
+    edges.write_bytes(b"current elevation-enriched edges")
+    cache = tmp_path / "baseline"
+    network = load_network_config(ROOT / "config" / "network.yaml")
+    calls = []
+
+    def build_unfitted(
+        connection, edges_path, output_path, *, config, cache_directory
+    ):
+        assert edges_path == edges
+        assert config.car_speed.fit_file is None
+        assert config.car_speed.edge_features_file is None
+        assert config.car_speed.context_rule == network.car_speed.context_rule
+        assert config.car_speed.delays == network.car_speed.delays
+        calls.append(True)
+        output_path.write_bytes(b"unfitted costs")
+
+    monkeypatch.setattr(costs.speeds, "build_car_costs", build_unfitted)
+    with duckdb.connect() as connection:
+        output = costs._prepare_unfitted_costs(
+            connection, edges=edges, config=network, cache=cache
+        )
+        assert output.read_bytes() == b"unfitted costs"
+        assert costs._prepare_unfitted_costs(
+            connection, edges=edges, config=network, cache=cache
+        ) == output
+        assert len(calls) == 1
+        edges.write_bytes(b"changed elevation-enriched edges")
+        costs._prepare_unfitted_costs(
+            connection, edges=edges, config=network, cache=cache
+        )
+        assert len(calls) == 2
+        changed_network = network.model_copy(
+            update={
+                "car_speed": network.car_speed.model_copy(
+                    update={
+                        "defaults_kmh_by_context": {
+                            **network.car_speed.defaults_kmh_by_context,
+                            "urban": 40.0,
+                        }
+                    }
+                )
+            }
+        )
+        costs._prepare_unfitted_costs(
+            connection, edges=edges, config=changed_network, cache=cache
+        )
+        assert len(calls) == 3
+
+
+def test_baseline_routes_use_current_unfitted_costs_not_stale_graph(tmp_path):
+    """Section 8.1: compare only the fit, not a previous context or old graph."""
+    import mobgrid.osm.costs as costs
+
     edges = tmp_path / "edges.parquet"
     nodes = tmp_path / "nodes.parquet"
-    for path in (car_costs, edge_costs, edges, nodes):
-        path.write_bytes(b"synthetic")
-    old_config = {
-        "context_rule": "intersection_density",
-        "fit_file": None,
-        "edge_features_file": None,
-    }
-    car_checkpoint = tmp_path / "car.json"
-    cost_checkpoint = tmp_path / "completed.json"
-    car_checkpoint.write_text(
-        json.dumps(
+    car_costs = tmp_path / "car_costs.parquet"
+    sample = tmp_path / "pairs.parquet"
+    graph = tmp_path / "car.npz"
+    graph.write_bytes(b"obsolete graph must not be loaded")
+    pq.write_table(
+        pa.table(
             {
-                "signature": {
-                    "edges": costs._file_signature(edges),
-                    "config": old_config,
-                },
-                "output": costs._file_signature(car_costs),
+                "edge_key": ["a", "b"],
+                "from_node_id": [1, 2],
+                "to_node_id": [2, 1],
+                "way_id": [1, 2],
+                "mode": ["car", "car"],
+                "highway": ["primary", "primary"],
+                "length_m": [100.0, 100.0],
+                "climb_m": [0.0, 0.0],
             }
         ),
-        encoding="utf-8",
+        edges,
     )
-    cost_checkpoint.write_text(
-        json.dumps(
+    pq.write_table(
+        pa.table(
             {
-                "signature": {
-                    "edges": costs._file_signature(edges),
-                    "nodes": costs._file_signature(nodes),
-                    "network": {"car_speed": old_config},
-                },
-                "output": costs._file_signature(edge_costs),
+                "edge_key": ["a", "b"],
+                "time_s": [20.0, 30.0],
+                "is_urban": [False, False],
+                "speed_limit_bucket": ["80", "80"],
             }
         ),
-        encoding="utf-8",
+        car_costs,
     )
-    expected_config = {
-        **old_config,
-        "fit_file": "free_flow_fit.json",
-        "edge_features_file": "edge_features.parquet",
-        "fit_report_path": "step06_speed_fit.md",
-    }
-    costs._validate_unfitted_checkpoints(
-        car_checkpoint=car_checkpoint,
-        cost_checkpoint=cost_checkpoint,
-        car_costs=car_costs,
-        edge_costs=edge_costs,
-        edges=edges,
-        nodes=nodes,
-        expected_car_config=expected_config,
+    pq.write_table(
+        pa.table(
+            {
+                "mode": ["car"],
+                "pair_id": ["car-1"],
+                "origin_node_id": [1],
+                "destination_node_id": [2],
+            }
+        ),
+        sample,
     )
-    expected_config["context_rule"] = "road_density"
-    with pytest.raises(ValueError, match="different car-speed settings"):
-        costs._validate_unfitted_checkpoints(
-            car_checkpoint=car_checkpoint,
-            cost_checkpoint=cost_checkpoint,
-            car_costs=car_costs,
-            edge_costs=edge_costs,
+    with duckdb.connect() as connection:
+        connection.execute(
+            """
+            COPY (SELECT node_id, map()::MAP(VARCHAR, VARCHAR) AS tags
+                  FROM (VALUES (1::BIGINT), (2::BIGINT)) t(node_id))
+            TO ? (FORMAT PARQUET)
+            """,
+            [str(nodes)],
+        )
+        baseline = costs._capture_speed_fit_baseline(
+            connection,
             edges=edges,
             nodes=nodes,
-            expected_car_config=expected_config,
+            car_costs=car_costs,
+            graph_path=graph,
+            sample_path=sample,
+            search_config=ROOT / "config" / "search.yaml",
+            car_speed_config={"context_rule": "intersection_density"},
+            reference_mass_kg=74.0,
+            bike_mass_kg=15.0,
+            car_energy_kj_per_s=0.1,
         )
+    assert baseline["routes"][0]["model_time_s"] == pytest.approx(20.0)
+    assert baseline["routes"][0]["model_distance_m"] == pytest.approx(100.0)
+    assert baseline["speed_rows"] == [("primary", False, 2, 14.4)]

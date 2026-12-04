@@ -3,6 +3,24 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Step 6: rebuilding a consistent no-fit baseline (2026-12-04)
+
+- The user-run fitted cost build failed before speed calculation: elevation
+  rewrote edge/node fingerprints, while the joined-cost checkpoint still
+  described the old context rule. Those costs cannot be certified as the
+  current intersection-density baseline.
+- Build separate unfitted car costs under `data/interim/speeds/`, using the
+  current edges, context settings and unchanged delays. Checkpoint this
+  substage independently; do not require or modify legacy cost checkpoints.
+- Build the baseline routing graph from those unfitted costs, not the old
+  OSRM graph. Both comparison graphs now use the same network and context.
+- Baseline snapshots also fingerprint edges and nodes; stale snapshots fail
+  before replacing production costs. Keep the regenerated elevation report
+  so its completion fingerprint remains valid.
+- Synthetic regressions: 10 cost-module tests pass; Ruff and Pylance clean.
+  No real rebuild was run. Resume with
+  `python -m mobgrid.osm.costs --state 2021 --area pilot`.
+
 ### Step 6: applying the free-flow speed fit (2026-12-04)
 
 - Configured the existing 2021 fit for pilot car costs. Fitted A/B cruising
