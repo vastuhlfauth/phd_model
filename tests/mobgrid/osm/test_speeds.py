@@ -334,8 +334,11 @@ def _fitted_config(tmp_path, records):
     fit_path.write_text(
         json.dumps(
             {
+                "group_b_regime_boundary_kmh": 70.0,
                 "groups": {
-                    "B": {
+                    "A": {"status": "factor_one"},
+                    "B50": {"status": "factor_one"},
+                    "B70+": {
                         "status": "fitted",
                         "intercept": 0.0,
                         "coefficients": [
@@ -459,6 +462,83 @@ def test_fitted_speed_clips_predictors_to_training_range(tmp_path):
 
     expected_speed = 80.0 * np.exp(0.1 * 10.0)
     assert time_s == pytest.approx(100 * 3.6 / expected_speed)
+
+
+def test_regime_prediction_routes_on_actual_model_limit_and_small_group():
+    from mobgrid.osm.speeds import _fit_log_speed_expression
+
+    models = {
+        "A": {"status": "factor_one", "segments": 199},
+        "B50": {"status": "fitted", "intercept": np.log(0.9), "coefficients": []},
+        "B70+": {"status": "fitted", "intercept": np.log(0.8), "coefficients": []},
+        "C": {"status": "diagnostic_only"},
+    }
+    expression, _ = _fit_log_speed_expression(models, 70.0)
+    con = duckdb.connect()
+    try:
+        rows = con.execute(
+            f"""SELECT {expression} FROM (VALUES
+            ('B', 50.0), ('B', 60.0), ('B', 70.0), ('A', 80.0), ('C', 30.0)
+            ) AS f(group_name, speed_limit_kmh)"""
+        ).fetchall()
+    finally:
+        con.close()
+    assert [row[0] for row in rows] == pytest.approx([0.9, 0.9, 0.8, 1.0, None])
+    models["B50"] = {"status": "factor_one", "segments": 199}
+    expression, _ = _fit_log_speed_expression(models, 70.0)
+    con = duckdb.connect()
+    try:
+        factor = con.execute(
+            f"SELECT {expression} FROM (SELECT 'B' AS group_name, "
+            "50.0 AS speed_limit_kmh) f"
+        ).fetchone()[0]
+    finally:
+        con.close()
+    assert factor == 1.0
+
+
+def test_car_costs_use_resolved_limit_for_regime(tmp_path):
+    records = [
+        {
+            **_record(
+                str(limit), f"LINESTRING ({index * 10000} 0, {index * 10000 + 100} 0)",
+                highway="primary", maxspeed_kmh=limit, speed_context="rural",
+            ),
+            "intersection_density_400m": 0.0,
+            "activity_density_4km_log": 0.0,
+        }
+        for index, limit in enumerate((50.0, 60.0, 70.0))
+    ]
+    edges = tmp_path / "edges.parquet"
+    output = tmp_path / "costs.parquet"
+    _write_edges(edges, records)
+    config = _fitted_config(tmp_path, records)
+    config.car_speed.fit_file.write_text(
+        json.dumps({
+            "group_b_regime_boundary_kmh": 70.0,
+            "groups": {
+                "A": {"status": "factor_one"},
+                "B50": {"status": "factor_one"},
+                "B70+": {
+                    "status": "fitted", "intercept": np.log(0.8), "coefficients": []
+                },
+                "C": {"status": "diagnostic_only"},
+            },
+        }),
+        encoding="utf-8",
+    )
+    con = duckdb.connect()
+    try:
+        build_car_costs(con, edges, output, config=config)
+        times = dict(con.execute(
+            "SELECT split_part(edge_key, ':', 1), time_s FROM read_parquet(?)",
+            [str(output)],
+        ).fetchall())
+    finally:
+        con.close()
+    assert times["50.0"] == pytest.approx(360 / 50)
+    assert times["60.0"] == pytest.approx(360 / 60)
+    assert times["70.0"] == pytest.approx(360 / (70 * 0.8))
 
 
 def test_speed_without_fit_file_keeps_configured_speed_and_delays(tmp_path):

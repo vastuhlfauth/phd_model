@@ -423,21 +423,26 @@ _FIT_CATEGORICAL_COLUMNS = {
 
 def _fit_log_speed_expression(
     group_models: dict[str, Any],
+    regime_boundary_kmh: float,
 ) -> tuple[str, set[str]]:
     """Build validated SQL for group log-speed factors and required columns (8.1)."""
     cases = []
     required_columns = {"group_name"}
-    for group in ("A", "B"):
+    for group in ("A", "B50", "B70+"):
         model = group_models.get(group)
         if not isinstance(model, dict):
+            raise ValueError(f"speed-fit group {group} is missing; refit car speeds")
+        road_group = "B" if group.startswith("B") else group
+        condition = f"f.group_name = {_sql_text(road_group)}"
+        if group == "B50":
+            condition += f" AND f.speed_limit_kmh < {float(regime_boundary_kmh)!r}"
+        elif group == "B70+":
+            condition += f" AND f.speed_limit_kmh >= {float(regime_boundary_kmh)!r}"
+        if model.get("status") == "factor_one":
+            cases.append(f"WHEN {condition} THEN 1.0")
             continue
-        if model.get("status") == "fallback_to_B":
-            source_group = model.get("source_group")
-            model = group_models.get(source_group)
-            if source_group != "B" or not isinstance(model, dict):
-                raise ValueError(f"invalid speed-fit fallback for group {group}")
         if model.get("status") != "fitted":
-            continue
+            raise ValueError(f"invalid speed-fit status for group {group}")
         intercept = model.get("intercept")
         if not isinstance(intercept, (int, float)) or not np.isfinite(intercept):
             raise ValueError(f"speed-fit group {group} has an invalid intercept")
@@ -509,7 +514,7 @@ def _fit_log_speed_expression(
             )
             expression_parts.append(f"({coefficient_sql} * {standardized})")
         cases.append(
-            f"WHEN f.group_name = {_sql_text(group)} THEN "
+            f"WHEN {condition} THEN "
             f"exp({' + '.join(expression_parts)})"
         )
     if not cases:
@@ -755,7 +760,17 @@ def build_car_costs(
         group_models = fit.get("groups")
         if not isinstance(group_models, dict):
             raise ValueError(f"speed-fit file has no groups: {fit_path}")
-        fit_expression, required_columns = _fit_log_speed_expression(group_models)
+        boundary = fit.get("group_b_regime_boundary_kmh")
+        if (
+            not isinstance(boundary, (int, float))
+            or not np.isfinite(boundary)
+            or boundary <= 0
+            or boundary != config.radar_speeds.fit.group_b_regime_boundary_kmh
+        ):
+            raise ValueError("speed-fit regime boundary is missing or stale; refit")
+        fit_expression, required_columns = _fit_log_speed_expression(
+            group_models, boundary
+        )
         feature_columns = set(pq.read_schema(features_path).names)
         missing_columns = sorted(required_columns - feature_columns)
         if missing_columns:
@@ -778,7 +793,7 @@ def build_car_costs(
                 (SELECT count(*) FROM _car_edge_fit_features f
                  ANTI JOIN _car_edges e USING (edge_key))
         """).fetchone()
-        allowed_groups = tuple(group_models)
+        allowed_groups = ("A", "B", "C")
         allowed_group_sql = ", ".join(_sql_text(group) for group in allowed_groups)
         invalid_groups = connection.execute(f"""
             SELECT count(*) FROM _car_edge_fit_features
@@ -908,7 +923,6 @@ def build_car_costs(
                      WHEN {density_flag} THEN 'urban'
                      ELSE 'rural'
                    END AS resolved_context
-                   {fit_factor_column}
             FROM _car_edges e
             JOIN _car_edge_densities d USING (edge_key)
             JOIN _car_intersection_densities i USING (edge_key)
@@ -923,6 +937,9 @@ def build_car_costs(
                    {_realism_factor_expression(config.car_speed)}
                        AS realism_factor
             FROM classified
+        ),
+        fitted AS (
+            SELECT f.* {fit_factor_column} FROM limits f
         ),
         timed AS (
             SELECT *,
@@ -944,7 +961,7 @@ def build_car_costs(
                        THEN {config.car_speed.delays.at_to_node_s!r}
                        ELSE 0
                      END AS time_s
-            FROM limits
+            FROM fitted
         )
         SELECT edge_key, time_s, is_urban, highway AS road_class,
                {_bucket_expression(config.car_speed, "speed_limit_kmh")}

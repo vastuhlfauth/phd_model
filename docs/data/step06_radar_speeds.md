@@ -1,5 +1,10 @@
 # Radar-car speeds: pilot network
 
+> The fit results below describe the previous single Group B model. The
+> approved two-regime refit has not been run; regenerate this report with
+> `python -m mobgrid.osm.radar_speeds --state 2021`. The edge fingerprint
+> changed since matching, so the prior match checkpoints cannot be reused.
+
 Sections 8.1 and 12. Radar observations mix directions and vehicle types; the technical margin is unspecified and matching does not prove road identity.
 Positions assume WGS84; matching distances use EPSG:3035. The network includes its halo and all measurement years use the requested pilot state.
 Weekday peaks excluded: 07:00–09:30, 16:30–19:00, start inclusive and end exclusive; weekends retained. Peak periods are provisional.

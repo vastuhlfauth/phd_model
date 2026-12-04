@@ -223,6 +223,7 @@ def _predict_cv(
 def _forward_select(
     data: dict[str, np.ndarray],
     fit_config: RadarFitConfig,
+    folds: np.ndarray | None = None,
 ) -> dict[str, Any]:
     """Select predictors by grouped tile CV; speeds are in km/h (section 8.1)."""
     observed = np.asarray(data["observed_kmh"], dtype=np.float64)
@@ -237,11 +238,12 @@ def _forward_select(
             f"cross-validation needs at least {fit_config.cv_folds} "
             f"10 km tiles; found {len(unique_tiles)}"
         )
-    tile_folds = {
-        int(tile): index % fit_config.cv_folds
-        for index, tile in enumerate(unique_tiles)
-    }
-    folds = np.asarray([tile_folds[int(tile)] for tile in tile_values])
+    if folds is None:
+        tile_folds = {
+            int(tile): index % fit_config.cv_folds
+            for index, tile in enumerate(unique_tiles)
+        }
+        folds = np.asarray([tile_folds[int(tile)] for tile in tile_values])
     selected: list[str] = []
     remaining = list(_CANDIDATES)
     baseline_error, _ = _predict_cv(
@@ -388,59 +390,6 @@ def _forward_select(
         "cv_tile_size_m": fit_config.cv_tile_size_m,
         "metric": "measurement-weighted median absolute relative speed error (%)",
     }
-
-
-def _fallback_error(
-    source: dict[str, np.ndarray],
-    target: dict[str, np.ndarray],
-    model: dict[str, Any],
-    fit_config: RadarFitConfig,
-) -> float | None:
-    """Score Group B's fit on a fallback group's own segment predictors (8.1)."""
-    if not len(target["observed_kmh"]):
-        return None
-    names = source.keys()
-    combined = {name: np.concatenate((source[name], target[name])) for name in names}
-    source_rows = np.arange(len(source["observed_kmh"]))
-    target_rows = np.arange(
-        len(source_rows), len(source_rows) + len(target["observed_kmh"])
-    )
-    weights = np.minimum(
-        combined["measurement_count"], fit_config.measurement_weight_cap
-    )
-    prediction_data = combined
-    if "speed_limit_class" in combined:
-        prediction_data = {
-            **combined,
-            "speed_limit_class": combined["model_speed_limit_class"],
-        }
-    matrices = _feature_matrix(
-        tuple(model["selected_features"]),
-        combined,
-        source_rows,
-        target_rows,
-        weights,
-        prediction_data,
-    )
-    if matrices is None:
-        raise ValueError("Group B fallback has an unestimable feature")
-    source_matrix, target_matrix, _ = matrices
-    source_response = np.log(
-        combined["observed_kmh"][source_rows]
-        / combined["recorded_limit_kmh"][source_rows]
-    )
-    coefficients = _fit_coefficients(
-        source_matrix, source_response, weights[source_rows]
-    )
-    predictions = combined["model_limit_kmh"][target_rows] * np.exp(
-        target_matrix @ coefficients
-    )
-    errors = (
-        100
-        * np.abs(predictions - combined["observed_kmh"][target_rows])
-        / combined["observed_kmh"][target_rows]
-    )
-    return _weighted_median(errors, weights[target_rows])
 
 
 def _build_fit_features(
@@ -802,7 +751,7 @@ def _fit_data(table: pa.Table, group: str) -> dict[str, np.ndarray]:
 
 
 def _fit_all_groups(table: pa.Table, fit_config: RadarFitConfig) -> dict[str, Any]:
-    """Fit consistent A/B segments; C is diagnostic only (sections 8.1 and 12)."""
+    """Fit consistent segments and compare B regimes on shared tiles (8.1)."""
     consistent = np.asarray(table["recorded_limit_share"].to_numpy()) >= (
         fit_config.min_recorded_limit_share
     )
@@ -811,6 +760,12 @@ def _fit_all_groups(table: pa.Table, fit_config: RadarFitConfig) -> dict[str, An
     roads = np.asarray(table["road_class"].to_pylist())
     contexts = np.asarray(table["context"].to_pylist())
     measurements = np.asarray(table["measurement_count"].to_numpy())
+    recorded = np.asarray(table["recorded_limit_kmh"].to_numpy())
+    boundary = fit_config.group_b_regime_boundary_kmh
+    regime_exclusions = {
+        "B50": int(((groups == "B") & ~consistent & (recorded < boundary)).sum()),
+        "B70+": int(((groups == "B") & ~consistent & (recorded >= boundary)).sum()),
+    }
     for group in ("A", "B", "C"):
         for road, context in sorted(set(zip(roads, contexts))):
             mask = (
@@ -832,36 +787,156 @@ def _fit_all_groups(table: pa.Table, fit_config: RadarFitConfig) -> dict[str, An
     table = table.filter(pa.array(consistent))
     data_by_group = {group: _fit_data(table, group) for group in ("A", "B", "C")}
     counts = {group: len(data["observed_kmh"]) for group, data in data_by_group.items()}
-    if counts["B"] < fit_config.min_training_segments:
-        raise ValueError(
-            "Group B has fewer than "
-            f"{fit_config.min_training_segments} training segments and cannot "
-            "supply the configured small-group fallback"
-        )
     fitted: dict[str, Any] = {"groups": {}, "consistency_exclusions": exclusions}
-    for group in ("B", "A"):
-        if counts[group] < fit_config.min_training_segments and group != "B":
-            fitted["groups"][group] = {
-                "status": "fallback_to_B",
-                "segments": counts[group],
-                "source_group": "B",
-                "features_computed_on_group_edges": True,
-                "selected_features": fitted["groups"]["B"]["selected_features"],
-                "median_absolute_relative_error_percent": _fallback_error(
-                    data_by_group["B"],
-                    data_by_group[group],
-                    fitted["groups"]["B"],
-                    fit_config,
-                ),
-            }
-            continue
-        fitted["groups"][group] = _forward_select(data_by_group[group], fit_config)
+    b_data = data_by_group["B"]
+    tiles = np.unique(b_data["tile_id"])
+    tile_folds = {int(tile): i % fit_config.cv_folds for i, tile in enumerate(tiles)}
+    b_folds = np.asarray([tile_folds[int(tile)] for tile in b_data["tile_id"]])
+    masks = {
+        "B50": b_data["recorded_limit_kmh"] < boundary,
+        "B70+": b_data["recorded_limit_kmh"] >= boundary,
+    }
+    for group in ("A", "B", "B50", "B70+"):
+        if group in masks:
+            mask = masks[group]
+            data = {name: values[mask] for name, values in b_data.items()}
+            folds = b_folds[mask]
+        else:
+            data = data_by_group[group]
+            folds = b_folds if group == "B" else None
+        n = len(data["observed_kmh"])
+        if n < fit_config.min_training_segments:
+            fitted["groups"][group] = {"status": "factor_one", "segments": n}
+        else:
+            fitted["groups"][group] = _forward_select(data, fit_config, folds)
     fitted["groups"]["C"] = {"status": "diagnostic_only", "segments": counts["C"]}
     for group in ("A", "B", "C"):
         fitted["groups"][group]["excluded_inconsistent_segments"] = sum(
             row["segments"] for row in exclusions if row["group"] == group
         )
+    for group in ("B50", "B70+"):
+        fitted["groups"][group]["excluded_inconsistent_segments"] = (
+            regime_exclusions[group]
+        )
+    fitted["group_b_regime_boundary_kmh"] = boundary
+    fitted["group_b_comparison"] = _compare_b_regimes(
+        b_data, b_folds, masks, fitted["groups"], fit_config
+    )
     return fitted
+
+
+def _compare_b_regimes(
+    data: dict[str, np.ndarray],
+    folds: np.ndarray,
+    masks: dict[str, np.ndarray],
+    models: dict[str, Any],
+    fit_config: RadarFitConfig,
+) -> list[dict[str, Any]]:
+    """Compare recorded and applied predictions on identical B tile folds (8.1)."""
+    observed = data["observed_kmh"]
+    weights = np.minimum(data["measurement_count"], fit_config.measurement_weight_cap)
+
+    def predictions(subset: dict[str, np.ndarray], subset_folds: np.ndarray,
+                    model: dict[str, Any]) -> np.ndarray:
+        if model["status"] == "factor_one":
+            return subset["recorded_limit_kmh"].copy()
+        _, result = _predict_cv(
+            tuple(model["selected_features"]),
+            subset,
+            np.log(subset["observed_kmh"] / subset["recorded_limit_kmh"]),
+            subset["recorded_limit_kmh"],
+            subset["observed_kmh"],
+            np.minimum(subset["measurement_count"], fit_config.measurement_weight_cap),
+            subset_folds,
+        )
+        return result
+
+    if not len(observed):
+        return []
+    baseline = predictions(data, folds, models["B"])
+    split = np.full(len(observed), np.nan)
+    for regime, mask in masks.items():
+        if mask.any():
+            subset = {name: values[mask] for name, values in data.items()}
+            split[mask] = predictions(subset, folds[mask], models[regime])
+    model_data = {**data, "speed_limit_class": data["model_speed_limit_class"]}
+    model_limits = data["model_limit_kmh"]
+    if models["B"]["status"] == "factor_one":
+        model_baseline = model_limits.copy()
+    else:
+        _, model_baseline = _predict_cv(
+            tuple(models["B"]["selected_features"]), data,
+            np.log(observed / data["recorded_limit_kmh"]), model_limits,
+            observed, weights, folds, model_data,
+        )
+    model_split = np.full(len(observed), np.nan)
+    boundary = fit_config.group_b_regime_boundary_kmh
+    model_masks = {"B50": model_limits < boundary, "B70+": model_limits >= boundary}
+    for regime, test_mask in model_masks.items():
+        model = models[regime]
+        if model["status"] == "factor_one":
+            model_split[test_mask] = model_limits[test_mask]
+            continue
+        for fold in np.unique(folds):
+            train = np.flatnonzero(masks[regime] & (folds != fold))
+            test = np.flatnonzero(test_mask & (folds == fold))
+            if not len(test):
+                continue
+            if not len(train):
+                raise ValueError(f"{regime} has no training data in fold {fold}")
+            matrices = _feature_matrix(
+                tuple(model["selected_features"]),
+                data, train, test, weights, model_data,
+            )
+            if matrices is None:
+                raise ValueError(f"{regime} is not estimable in held-out fold {fold}")
+            train_matrix, test_matrix, _ = matrices
+            response = np.log(
+                observed[train] / data["recorded_limit_kmh"][train]
+            )
+            coefficients = _fit_coefficients(train_matrix, response, weights[train])
+            model_split[test] = model_limits[test] * np.exp(test_matrix @ coefficients)
+
+    if not all(np.isfinite(values).all() for values in (
+        baseline, split, model_baseline, model_split
+    )):
+        raise ValueError("Group B held-out predictions are incomplete")
+    rows = []
+    for basis, basis_masks, single, regime_predictions in (
+        ("recorded", masks, baseline, split),
+        ("model", model_masks, model_baseline, model_split),
+    ):
+        for regime, mask in basis_masks.items():
+            for dimension in ("overall", "road_class", "context"):
+                values = (
+                    ["all"]
+                    if dimension == "overall"
+                    else sorted(set(data[dimension][mask]))
+                )
+                for value in values:
+                    selected = mask.copy()
+                    if dimension != "overall":
+                        selected &= data[dimension] == value
+                    selected &= np.isfinite(single) & np.isfinite(regime_predictions)
+                    if not selected.any():
+                        continue
+                    rows.append({
+                        "basis": basis,
+                        "regime": regime,
+                        "dimension": dimension,
+                        "value": str(value),
+                        "segments": int(selected.sum()),
+                        "single_error_percent": _weighted_median(
+                            100 * np.abs(single[selected] - observed[selected])
+                            / observed[selected], weights[selected]
+                        ),
+                        "regime_error_percent": _weighted_median(
+                            100
+                            * np.abs(regime_predictions[selected] - observed[selected])
+                            / observed[selected], weights[selected]
+                        ),
+                    })
+    return rows
 
 
 def run_fit(
@@ -895,8 +970,8 @@ def run_fit(
         "logic_sha256": logic_digest,
         "fit_config": network.radar_speeds.fit.model_dump(mode="json"),
         "car_config": network.car_speed.model_dump(mode="json"),
-        "oneway_yes": network.oneway_yes,
-        "oneway_reverse": network.oneway_reverse,
+        "oneway_yes": list(network.oneway_yes),
+        "oneway_reverse": list(network.oneway_reverse),
     }
     if _checkpoint_matches(features_checkpoint, inputs, features_path):
         logger.info("reusing radar fit features %s", features_path)
@@ -945,7 +1020,7 @@ def run_fit(
         ),
     }
     fitted["decision"] = (
-        "report-only coefficients; existing network speed defaults are unchanged"
+        "apply fitted A and B-regime coefficients; undersized models use factor one"
     )
     temporary_json = fit_path.with_suffix(".tmp.json")
     try:

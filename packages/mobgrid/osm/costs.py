@@ -83,6 +83,57 @@ def _checkpoint_matches(checkpoint: Path, signature: dict, output: Path) -> bool
     return metadata == {"signature": signature, "output": _file_signature(output)}
 
 
+def _validate_speed_fit_features(
+    network: NetworkConfig, edges: Path, nodes: Path
+) -> None:
+    """Reject stale fitted models or edge predictors before computing costs (8.1)."""
+    paths = speeds.speed_fit_inputs(network)
+    if paths is None:
+        return
+    fit, features = paths
+    model = json.loads(fit.read_text(encoding="utf-8"))
+    boundary = model.get("group_b_regime_boundary_kmh")
+    if boundary != network.radar_speeds.fit.group_b_regime_boundary_kmh:
+        raise ValueError("speed-fit regime boundary is missing or stale; refit")
+    groups = model.get("groups")
+    if not isinstance(groups, dict):
+        raise ValueError("speed-fit groups are missing; refit")
+    speeds._fit_log_speed_expression(groups, boundary)
+    fit_checkpoint = fit.with_suffix(".checkpoint.json")
+    feature_checkpoint = features.with_suffix(".json")
+    if not fit_checkpoint.is_file() or not feature_checkpoint.is_file():
+        raise ValueError(
+            "speed fit or edge-feature checkpoint missing; rebuild features"
+        )
+    fit_meta = json.loads(fit_checkpoint.read_text(encoding="utf-8"))
+    feature_meta = json.loads(feature_checkpoint.read_text(encoding="utf-8"))
+    fit_inputs = fit_meta.get("signature", {})
+    feature_signature = feature_meta.get("signature", {})
+    feature_inputs = feature_signature.get("inputs", {})
+    training = fit_inputs.get("features")
+    training_path = (
+        Path(training["path"])
+        if isinstance(training, dict) and isinstance(training.get("path"), str)
+        else None
+    )
+    if (
+        fit_meta.get("output") != _file_signature(fit)
+        or feature_meta.get("output") != _file_signature(features)
+        or training is None
+        or training != feature_signature.get("fit")
+        or training_path is None
+        or not training_path.is_file()
+        or training != _file_signature(training_path)
+        or fit_inputs.get("fit_config")
+        != network.radar_speeds.fit.model_dump(mode="json")
+        or feature_inputs.get("edges") != _file_signature(edges)
+        or feature_inputs.get("nodes") != _file_signature(nodes)
+    ):
+        raise ValueError(
+            "speed fit or edge features are stale; refit and rebuild features"
+        )
+
+
 def _save_checkpoint(checkpoint: Path, signature: dict, output: Path) -> None:
     checkpoint.parent.mkdir(parents=True, exist_ok=True)
     temporary = checkpoint.with_suffix(".tmp.json")
@@ -765,6 +816,7 @@ def main(argv: list[str] | None = None) -> int:
         )
         timings["elevation"] = time.perf_counter() - stage
         logger.info("elevation completed in %.2f s", timings["elevation"])
+        _validate_speed_fit_features(network, edges, nodes)
         signature = {
             "version": _BUILD_VERSION,
             "edges": _file_signature(edges),

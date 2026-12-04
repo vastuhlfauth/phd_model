@@ -173,6 +173,7 @@ class RadarFitConfig(BaseModel):
 
     class_groups: dict[Literal["A", "B", "C"], tuple[str, ...]]
     min_training_segments: int = Field(gt=0)
+    group_b_regime_boundary_kmh: PositiveSpeed
     cv_folds: int = Field(ge=2)
     cv_tile_size_m: int = Field(gt=0)
     measurement_weight_cap: int = Field(gt=0)

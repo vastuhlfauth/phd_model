@@ -501,6 +501,7 @@ radar_speeds:
         - unclassified
       C: [residential, living_street, service, track, road, busway, pedestrian, path, footway, cycleway]
     min_training_segments: 200
+    group_b_regime_boundary_kmh: 70
     cv_folds: 5
     cv_tile_size_m: 10000
     measurement_weight_cap: 50

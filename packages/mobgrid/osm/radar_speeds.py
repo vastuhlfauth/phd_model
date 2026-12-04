@@ -576,11 +576,9 @@ def write_report(
             lines.extend(
                 [
                     "",
-                    "### Fit comparison with the previous road-density context",
+                    "### Fit comparison with the previous run",
                     "",
-                    "The previous fit is retained here for comparison; only the "
-                    "cost-derived urban/context values were refreshed; other "
-                    "predictors were retained. Coefficients remain report-only.",
+                    "The previous fit is retained here for comparison.",
                     "",
                     "| Context rule | Group | Selected variables | Coefficients | "
                     "Held-out error (%) | Model-limit error (%) |",
@@ -588,8 +586,8 @@ def write_report(
                 ]
             )
             for label, result in (
-                ("Previous road-density", previous_fit_result),
-                ("Refreshed intersection-density", fit_result),
+                ("Previous", previous_fit_result),
+                ("Current", fit_result),
             ):
                 previous_groups = result.get("groups", {})
                 for group in ("A", "B", "C"):
@@ -627,17 +625,16 @@ def write_report(
             lines.extend(
                 [
                     "",
-                    "#### Group B model-limit error by context",
+                    "#### Single Group B model-limit error by context",
                     "",
-                    "| Context | Previous road-density (%) | "
-                    "Refreshed intersection-density (%) |",
+                    "| Context | Previous (%) | Current (%) |",
                     "|---|---:|---:|",
                 ]
             )
             context_errors: dict[str, dict[str, float]] = {}
             for label, result in (
-                ("Previous road-density", previous_fit_result),
-                ("Refreshed intersection-density", fit_result),
+                ("Previous", previous_fit_result),
+                ("Current", fit_result),
             ):
                 model = result.get("groups", {}).get("B", {})
                 for row in model.get("heldout_breakdowns", {}).get("context", []):
@@ -645,10 +642,8 @@ def write_report(
                         "model_error_percent"
                     ]
             for context in sorted(context_errors):
-                previous_error = context_errors[context].get("Previous road-density")
-                refreshed_error = context_errors[context].get(
-                    "Refreshed intersection-density"
-                )
+                previous_error = context_errors[context].get("Previous")
+                refreshed_error = context_errors[context].get("Current")
                 lines.append(
                     f"| {context} | "
                     f"{'n/a' if previous_error is None else f'{previous_error:.2f}'} | "
@@ -670,8 +665,8 @@ def write_report(
                 "and its class. Validation holds out whole "
                 "spatial tiles; the reported error is the measurement-weighted "
                 "median absolute "
-                "relative speed error. Coefficients are report-only; configured "
-                "car defaults and realism factors are unchanged. Mean grade uses "
+                "relative speed error. The fitted factors apply to car cruising "
+                "speeds; control delays are unchanged. Mean grade uses "
                 "its absolute value because the radar records do not identify "
                 "travel direction. Dual carriageways are identified from nearby "
                 "oppositely directed one-way segments; the configured matching "
@@ -687,8 +682,9 @@ def write_report(
                     f"{group}: {', '.join(classes)}"
                     for group, classes in class_groups.items()
                 )
-                + ". Only Group A can fall back to Group B below the training "
-                "minimum. Group C is diagnostic only and keeps configured speeds "
+                + ". A and both B regimes use factor 1 below the training "
+                "minimum; no model is borrowed. Group C is diagnostic only and "
+                "keeps configured speeds "
                 "until survey-based calibration."
             )
             lines.append("")
@@ -723,7 +719,7 @@ def write_report(
             )
         lines.append("")
         groups = fit_result.get("groups", {})
-        for group in ("A", "B", "C"):
+        for group in ("A", "B", "B50", "B70+", "C"):
             model = groups.get(group)
             if model is None:
                 continue
@@ -754,20 +750,11 @@ def write_report(
                     ]
                 )
                 continue
-            if status == "fallback_to_B":
-                error = model["median_absolute_relative_error_percent"]
-                lines.extend(
-                    [
-                        "- Uses Group B coefficients; predictors were computed "
-                        "on this group's own edges.",
-                        f"- Group B applied-model median absolute relative "
-                        f"error on these edges (not cross-validated): "
-                        f"{'n/a' if error is None else f'{error:.2f}%'}",
-                        f"- Group B features: "
-                        f"{', '.join(model['selected_features']) or 'intercept only'}",
-                    ]
-                )
-                lines.append("")
+            if status == "factor_one":
+                lines.extend([
+                    "- Below the training minimum: cruising speed equals the limit.",
+                    "",
+                ])
                 continue
             lines.extend(
                 [
@@ -775,7 +762,7 @@ def write_report(
                     f"- Intercept-only held-out error: "
                     f"{model['baseline_cv_error_percent']:.2f}%",
                     f"- Final held-out error: {model['final_cv_error_percent']:.2f}%",
-                    f"- Model-limit held-out error: "
+                    f"- Model-limit held-out error (within training group): "
                     f"{model['model_limit_cv_error_percent']:.2f}%",
                     f"- Selected features: "
                     f"{', '.join(model['selected_features']) or 'intercept only'}",
@@ -838,6 +825,32 @@ def write_report(
                     level = f"{level} / baseline {baseline}"
                 lines.append(
                     f"| {term['term']} | {level} | {term['coefficient']:.6g} |"
+                )
+            lines.append("")
+        comparison = fit_result.get("group_b_comparison", [])
+        if comparison:
+            lines.extend(
+                [
+                    "### Group B regimes versus single model",
+                    "",
+                    f"B50 uses recorded limits below "
+                    f"{fit_result['group_b_regime_boundary_kmh']:g} km/h; B70+ uses "
+                    "limits at or above it. At prediction the model limit selects "
+                    "the regime. Recorded-limit errors use the recorded regime; "
+                    "model-limit errors route by model limit, training on the "
+                    "recorded regime. Both models use identical held-out tile folds.",
+                    "",
+                    "| Limit | Regime | Dimension | Category | Segments | "
+                    "Single B (%) | Regime (%) |",
+                    "|---|---|---|---|---:|---:|---:|",
+                ]
+            )
+            for row in comparison:
+                lines.append(
+                    f"| {row['basis']} | {row['regime']} | {row['dimension']} | "
+                    f"{row['value']} | "
+                    f"{count(row['segments'])} | {row['single_error_percent']:.2f} | "
+                    f"{row['regime_error_percent']:.2f} |"
                 )
             lines.append("")
     lines.extend(
@@ -934,6 +947,11 @@ def main(argv: list[str] | None = None) -> int:
             "edges": _file_signature(edges),
             "config": network.car_speed.model_dump(mode="json"),
         }
+        if car_checkpoint.is_file():
+            saved = json.loads(car_checkpoint.read_text(encoding="utf-8"))
+            previous_signature = saved.get("signature", {})
+            if "speed_fit" in previous_signature:
+                car_signature["speed_fit"] = previous_signature["speed_fit"]
         if not _checkpoint_matches(car_checkpoint, car_signature, costs):
             raise ValueError(
                 "car costs checkpoint does not match edges and configuration"

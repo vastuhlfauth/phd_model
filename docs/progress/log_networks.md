@@ -3,6 +3,21 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Step 6: Group B speed regimes (2026-12-04)
+
+- Split B at 70 km/h, using recorded limits to train and model limits to
+  predict; limits from 50 to below 70 go to B50. Below 200 consistent
+  segments, A and either B regime use factor 1 without borrowing.
+- Compare single and split B models on shared tile folds, by regime, class
+  and context, with recorded-limit and model-limit predictions.
+- Reject old single-B fits and stale all-edge features at cost build. Reuse
+  fit-feature checkpoints reliably; validate fitted car-cost checkpoints.
+- Elevation changed the edge fingerprint after matching; the prior matches
+  and all-edge features are stale. Rematch and rebuild edge features before
+  costs. Cached counts are A 620, B50 358, B70+ 10,517, before rebuilding.
+- Synthetic tests: 61 passed; Ruff and Pylance clean. The refit, coefficients
+  and cost/route comparisons have not been run.
+
 ### Step 6: preserving sampled endpoints during contraction (2026-12-04)
 
 - Reproduced the reported routing failure: degree-2 contraction removed

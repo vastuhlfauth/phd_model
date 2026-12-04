@@ -199,8 +199,15 @@ def test_cost_stage_recomputes_after_speed_change_without_rebuilding_edges(
     fit_path.write_text(
         json.dumps(
             {
+                "group_b_regime_boundary_kmh": 70.0,
                 "groups": {
-                    "B": {
+                    "A": {"status": "factor_one"},
+                    "B50": {
+                        "status": "fitted",
+                        "intercept": float(np.log(0.5)),
+                        "coefficients": [],
+                    },
+                    "B70+": {
                         "status": "fitted",
                         "intercept": float(np.log(0.5)),
                         "coefficients": [],
@@ -214,6 +221,28 @@ def test_cost_stage_recomputes_after_speed_change_without_rebuilding_edges(
     car_keys = pq.read_table(base / "car_costs.parquet")["edge_key"]
     pq.write_table(
         pa.table({"edge_key": car_keys, "group_name": ["B"] * len(car_keys)}),
+        features_path,
+    )
+    training_path = tmp_path / "training.parquet"
+    pq.write_table(pa.table({"segment": [0]}), training_path)
+    training_signature = costs._file_signature(training_path)
+    costs._save_checkpoint(
+        fit_path.with_suffix(".checkpoint.json"),
+        {
+            "features": training_signature,
+            "fit_config": network.radar_speeds.fit.model_dump(mode="json"),
+        },
+        fit_path,
+    )
+    costs._save_checkpoint(
+        features_path.with_suffix(".json"),
+        {
+            "fit": training_signature,
+            "inputs": {
+                "edges": costs._file_signature(base / "edges.parquet"),
+                "nodes": costs._file_signature(base / "nodes.parquet"),
+            },
+        },
         features_path,
     )
     fit_report = tmp_path / "speed_fit.md"
@@ -247,6 +276,11 @@ def test_cost_stage_recomputes_after_speed_change_without_rebuilding_edges(
     osrm_path = config_dir / "osrm.yaml"
     osrm_path.write_text(yaml.safe_dump(osrm_data), encoding="utf-8")
     fit_args = [*args, "--osrm-config", str(osrm_path)]
+    with pytest.raises(ValueError, match="edge features are stale"):
+        costs._validate_speed_fit_features(
+            load_network_config(network_path), interim / "ways.parquet",
+            base / "nodes.parquet",
+        )
     assert costs.main(fit_args) == 0
     fitted_car = next(
         row for row in pq.read_table(output).to_pylist() if row["car_time_s"]

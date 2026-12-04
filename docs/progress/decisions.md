@@ -1,5 +1,11 @@
 ## Decisions taken while coding
 
+- 2026-12-04, step 6: as an approved exception pending a section 8.1 update,
+  split Group B at 70 km/h: B50 means below 70, including 60; B70+ means
+  70 or above. Use recorded limits for fitting and model limits for prediction.
+  Any A or B regime with fewer than 200 consistent training segments uses
+  factor 1; Group A no longer borrows Group B. Compare both B regimes with
+  the single B model on the same held-out tile folds.
 - 2026-12-04, step 6 comparison graphs: preserve all OSRM-sample endpoints
   when contracting both no-fit and fitted car graphs. Contraction boundaries
   may change with cost metadata, but the sampled OSM node IDs must remain

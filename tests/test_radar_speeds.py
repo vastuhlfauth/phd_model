@@ -20,7 +20,6 @@ from mobgrid.osm.radar_speeds import (
     write_report,
 )
 from mobgrid.osm.speed_fit import (
-    _fallback_error,
     _fit_all_groups,
     _forward_select,
     _predict_cv,
@@ -272,6 +271,7 @@ def test_synthetic_spatial_join_and_report(tmp_path, monkeypatch):
             "version": _CAR_BUILD_VERSION,
             "edges": _file_signature(base / "edges.parquet"),
             "config": network.car_speed.model_dump(mode="json"),
+            "speed_fit": {"fit_file": {"path": "previous-fit"}},
         },
         base / "car_costs.parquet",
     )
@@ -426,38 +426,6 @@ def test_model_limit_prediction_uses_model_limit_class():
     assert predictions == pytest.approx(np.full(20, 25.0))
 
 
-def test_small_group_fallback_uses_group_b_intercept_and_target_edges():
-    fit_config = load_network_config("config/network.yaml").radar_speeds.fit
-    source = {
-        "observed_kmh": np.array([50.0, 100.0]),
-        "model_limit_kmh": np.array([50.0, 50.0]),
-        "recorded_limit_kmh": np.array([50.0, 50.0]),
-        "measurement_count": np.array([10.0, 10.0]),
-    }
-    target = {
-        "observed_kmh": np.array([70.0]),
-        "model_limit_kmh": np.array([50.0]),
-        "recorded_limit_kmh": np.array([50.0]),
-        "measurement_count": np.array([10.0]),
-    }
-
-    error = _fallback_error(source, target, {"selected_features": []}, fit_config)
-
-    expected_prediction = 50 * np.sqrt(2)
-    assert error == pytest.approx(
-        100 * abs(expected_prediction - 70) / 70,
-    )
-    assert (
-        _fallback_error(
-            source,
-            {name: values[:0] for name, values in target.items()},
-            {"selected_features": []},
-            fit_config,
-        )
-        is None
-    )
-
-
 def test_fit_features_use_200m_origin_and_jobs_activity(tmp_path):
     con = duckdb.connect()
     con.execute("LOAD spatial")
@@ -581,6 +549,8 @@ def test_consistency_filter_and_group_c_not_fitted(tmp_path):
     result = _fit_all_groups(table, fit)
 
     assert result["groups"]["B"]["segments"] == 5
+    assert result["groups"]["B70+"]["segments"] == 5
+    assert result["groups"]["B50"]["status"] == "factor_one"
     assert result["groups"]["B"]["excluded_inconsistent_segments"] == 5
     assert result["groups"]["C"]["status"] == "diagnostic_only"
     assert "intercept" not in result["groups"]["C"]
@@ -631,6 +601,9 @@ def test_consistency_filter_and_group_c_not_fitted(tmp_path):
     )
     text = report.read_text(encoding="utf-8")
     assert "| B | primary | urban | <50 | <50 |" in text
-    assert "Model-limit held-out error: 37.50%" in text
+    assert "Model-limit held-out error (within training group): 37.50%" in text
     assert "| primary | <50 | 0.00 | 37.50 |" in text
     assert "Not fitted or borrowed" in text
+    assert "Group B regimes versus single model" in text
+    assert "| model | B50 | context | urban | <50 |" in text
+    assert "Below the training minimum: cruising speed equals the limit." in text
