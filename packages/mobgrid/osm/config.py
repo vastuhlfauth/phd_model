@@ -81,9 +81,7 @@ class CarSpeedConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     defaults_kmh_by_context: dict[SpeedContext, PositiveSpeed]
-    class_overrides_kmh_by_context: dict[
-        SpeedContext, dict[str, PositiveSpeed]
-    ]
+    class_overrides_kmh_by_context: dict[SpeedContext, dict[str, PositiveSpeed]]
     default_caps_kmh_by_highway: dict[str, PositiveSpeed]
     rural_oneway_speed_kmh_by_highway: dict[str, PositiveSpeed]
     realism_factor_by_highway: dict[str, PositiveSpeed]
@@ -154,6 +152,44 @@ class RadarFileConfig(BaseModel):
     delimiter: Literal[";", ","]
 
 
+class RadarFitConfig(BaseModel):
+    """Cross-validated free-flow car speed model settings (8.1)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    class_groups: dict[Literal["A", "B", "C"], tuple[str, ...]]
+    min_training_segments: int = Field(gt=0)
+    cv_folds: int = Field(ge=2)
+    cv_tile_size_m: int = Field(gt=0)
+    measurement_weight_cap: int = Field(gt=0)
+    min_error_reduction_percentage_points: float = Field(ge=0, allow_inf_nan=False)
+    spatial_index_cell_m: int = Field(gt=0)
+    activity_grid_cell_m: int = Field(gt=0)
+    activity_density_radii_m: tuple[int, int]
+    intersection_density_radius_m: int = Field(gt=0)
+    dual_carriageway_match_distance_m: float = Field(gt=0, allow_inf_nan=False)
+    dual_carriageway_parallel_cosine_threshold: float = Field(
+        ge=-1, lt=0, allow_inf_nan=False
+    )
+    speed_limit_classes_kmh: dict[str, tuple[float | None, float | None]]
+
+    @model_validator(mode="after")
+    def validate_class_groups(self) -> "RadarFitConfig":
+        if set(self.class_groups) != {"A", "B", "C"}:
+            raise ValueError("radar fit class groups must be A, B and C")
+        classes = [highway for group in self.class_groups.values() for highway in group]
+        if len(classes) != len(set(classes)):
+            raise ValueError("radar fit class groups must not overlap")
+        near_radius, wide_radius = self.activity_density_radii_m
+        if near_radius <= 0 or wide_radius <= near_radius:
+            raise ValueError("activity density radii must be positive and increasing")
+        for label, bounds in self.speed_limit_classes_kmh.items():
+            lower, upper = bounds
+            if upper is None or upper <= 0 or (lower is not None and lower > upper):
+                raise ValueError(f"invalid speed-limit class bounds for {label}")
+        return self
+
+
 class RadarSpeedConfig(BaseModel):
     """Pilot radar matching, peak periods and output locations (8.1)."""
 
@@ -164,7 +200,10 @@ class RadarSpeedConfig(BaseModel):
     files: tuple[RadarFileConfig, ...]
     peak_periods: tuple[tuple[time, time], ...]
     match_distance_m: float = Field(gt=0, allow_inf_nan=False)
+    match_preference_classes: tuple[str, ...]
+    match_preferred_classes: tuple[str, ...]
     report_suppression_count: int = Field(gt=0)
+    fit: RadarFitConfig
     boundary_path: str
     output_directory: str
     report_path: str
@@ -200,9 +239,7 @@ class NetworkConfig(BaseModel):
     signal_highways: tuple[str, ...]
     maxspeed_tokens_kmh: dict[str, float | None]
     speed_context_tags: tuple[str, ...]
-    speed_context_values: dict[
-        str, Literal["urban", "rural", "zone30", "motorway"]
-    ]
+    speed_context_values: dict[str, Literal["urban", "rural", "zone30", "motorway"]]
     car_speed: CarSpeedConfig
     mph_to_kmh: float = Field(gt=0)
     busway_values: tuple[str, ...]

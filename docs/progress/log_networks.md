@@ -3,6 +3,22 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Step 6: radar preference and free-flow speed fit (2026-12-04)
+
+- Prefer unclassified-or-higher roads within 20 m when the nearest match is
+  service, track, path, footway, cycleway, living street or residential;
+  report moved measurements by source and destination class.
+- Add untagged recorded-limit shares by class and urban/rural model context.
+  Keep the configured car-speed defaults: untagged urban trunk is only 0.02 km.
+- Fit groups A/B/C with measurement weights capped at 50, five-fold 10 km tile
+  validation and forward selection stopping below a 0.5 percentage-point gain.
+  Groups under 200 segments use Group B coefficients and their own predictors.
+- Origins and jobs activity, intersection density/spacing, curvature, grade,
+  limits, road class and context are used; coefficients remain report-only.
+- Dual-carriageway matching radius remains provisional. The full pilot was not
+  run; the existing report is marked as a pre-preference baseline.
+- Synthetic radar tests: 12 passed; Ruff clean.
+
 ### Step 6: radar segment matching (2026-12-04)
 
 - Added the resumable pilot off-peak radar match, segment-year percentiles and

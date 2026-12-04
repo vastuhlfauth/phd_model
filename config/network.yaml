@@ -462,7 +462,58 @@ radar_speeds:
     - ["07:00", "09:30"]
     - ["16:30", "19:00"]
   match_distance_m: 20
+  match_preference_classes:
+    - service
+    - track
+    - path
+    - footway
+    - cycleway
+    - living_street
+    - residential
+  match_preferred_classes:
+    - unclassified
+    - tertiary
+    - tertiary_link
+    - secondary
+    - secondary_link
+    - primary
+    - primary_link
+    - trunk
+    - trunk_link
+    - motorway
+    - motorway_link
   report_suppression_count: 50
+  fit:
+    class_groups:
+      A: [motorway, motorway_link, trunk, trunk_link]
+      B:
+        - primary
+        - primary_link
+        - secondary
+        - secondary_link
+        - tertiary
+        - tertiary_link
+        - unclassified
+      C: [residential, living_street, service, track, road, busway, pedestrian, path, footway, cycleway]
+    min_training_segments: 200
+    cv_folds: 5
+    cv_tile_size_m: 10000
+    measurement_weight_cap: 50
+    min_error_reduction_percentage_points: 0.5
+    spatial_index_cell_m: 200
+    activity_grid_cell_m: 200
+    activity_density_radii_m: [400, 4000]
+    intersection_density_radius_m: 400
+    # TODO(confirm): validate the parallel-carriageway matching radius.
+    dual_carriageway_match_distance_m: 50
+    dual_carriageway_parallel_cosine_threshold: -0.8
+    speed_limit_classes_kmh:
+      "<=30": [null, 30]
+      "50": [50, 50]
+      "70": [70, 70]
+      "80-90": [80, 90]
+      "110": [110, 110]
+      "130": [130, 130]
   boundary_path: data/interim/landgrid/osm_jobs_gironde_2026_boundary.parquet
   output_directory: data/interim/speeds
   report_path: docs/data/step06_radar_speeds.md

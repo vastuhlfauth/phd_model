@@ -19,7 +19,7 @@ from common.config import load_pilot_config
 from common.duckdb_io import open_connection
 from shapely import STRtree
 
-from mobgrid.osm import speeds
+from mobgrid.osm import speed_fit, speeds
 from mobgrid.osm.config import NetworkConfig, load_network_config
 from mobgrid.osm.costs import (
     _CAR_BUILD_VERSION,
@@ -38,19 +38,68 @@ logger = logging.getLogger(__name__)
 
 
 def match_points(
-    edges: np.ndarray, points: np.ndarray, max_distance: float
+    edges: np.ndarray,
+    points: np.ndarray,
+    max_distance: float,
+    *,
+    highways: np.ndarray | None = None,
+    prefer_if_nearest: tuple[str, ...] = (),
+    preferred_classes: tuple[str, ...] = (),
 ) -> np.ndarray:
-    """Find nearest segment in metres, breaking ties by sorted edge key (8.1)."""
+    """Find nearest segments, preferring higher roads after a low-class snap (8.1)."""
     result = np.full(len(points), -1, dtype=np.int64)
     if not len(points) or not len(edges):
         return result
-    pairs, distances = STRtree(edges).query_nearest(
-        points, max_distance=max_distance, return_distance=True, all_matches=True
+
+    def nearest(
+        candidate_edges: np.ndarray,
+        candidate_indices: np.ndarray,
+        candidate_points: np.ndarray,
+        point_indices: np.ndarray,
+    ) -> None:
+        pairs, distances = STRtree(candidate_edges).query_nearest(
+            candidate_points,
+            max_distance=max_distance,
+            return_distance=True,
+            all_matches=True,
+        )
+        order = np.lexsort(
+            (candidate_indices[pairs[1]], distances, point_indices[pairs[0]])
+        )
+        pairs = pairs[:, order]
+        _, first = np.unique(point_indices[pairs[0]], return_index=True)
+        result[point_indices[pairs[0, first]]] = candidate_indices[pairs[1, first]]
+
+    nearest(
+        edges,
+        np.arange(len(edges), dtype=np.int64),
+        points,
+        np.arange(len(points), dtype=np.int64),
     )
-    order = np.lexsort((pairs[1], distances, pairs[0]))
-    pairs = pairs[:, order]
-    _, first = np.unique(pairs[0], return_index=True)
-    result[pairs[0, first]] = pairs[1, first]
+    if highways is None:
+        return result
+    if len(highways) != len(edges):
+        raise ValueError("one highway class is required per edge geometry")
+    if not prefer_if_nearest or not preferred_classes:
+        return result
+    classes = np.asarray(highways, dtype=object)
+    preferred_indices = np.flatnonzero(
+        np.isin(classes, np.asarray(preferred_classes, dtype=object))
+    )
+    if not len(preferred_indices):
+        return result
+    needs_preference = np.flatnonzero(
+        (result >= 0)
+        & np.isin(classes[np.maximum(result, 0)], np.asarray(prefer_if_nearest))
+    )
+    if not len(needs_preference):
+        return result
+    nearest(
+        edges[preferred_indices],
+        preferred_indices,
+        points[needs_preference],
+        needs_preference,
+    )
     return result
 
 
@@ -136,8 +185,13 @@ def load_segments(
     con.execute(
         f"""CREATE OR REPLACE TEMP TABLE radar_directions AS
         WITH classified AS (
-            SELECT e.edge_key, e.way_id, e.highway, e.length_m, e.geometry_wkb,
-                   e.maxspeed_kmh, e.oneway, e.speed_context, c.is_urban,
+            SELECT e.edge_key, e.way_id,
+                   try_cast(split_part(e.edge_key, ':', 2) AS BIGINT)
+                       AS segment_index,
+                   e.highway, e.length_m, e.geometry_wkb, e.is_forward,
+                   e.from_node_id, e.to_node_id, e.to_degree, e.lanes,
+                   e.oneway, e.motorroad, e.mean_grade,
+                   e.maxspeed_kmh, e.speed_context, c.is_urban,
                 CASE WHEN e.speed_context IN ('urban', 'rural', 'zone30', 'motorway')
                      THEN e.speed_context
                      WHEN c.is_urban THEN 'urban' ELSE 'rural' END AS resolved_context
@@ -145,8 +199,9 @@ def load_segments(
             JOIN read_parquet('{_sql_path(costs)}') c USING (edge_key)
             WHERE e.mode = 'car'
         )
-        SELECT edge_key, way_id, split_part(edge_key, ':', 2) AS segment_index,
-               highway, length_m, is_urban, geometry_wkb,
+        SELECT edge_key, way_id, segment_index, highway, length_m, is_urban,
+               geometry_wkb, is_forward, from_node_id, to_node_id, to_degree,
+               lanes, oneway, motorroad, mean_grade,
                maxspeed_kmh IS NULL AS untagged,
                coalesce(maxspeed_kmh, {_default_speed_expression(network.car_speed)})
                    AS model_limit_kmh,
@@ -177,18 +232,33 @@ def load_segments(
         """WITH physical AS (
             SELECT min(edge_key) AS first_key, list(edge_key ORDER BY edge_key)
                        AS edge_keys,
+                   first(way_id ORDER BY edge_key) AS way_id,
+                   first(segment_index ORDER BY edge_key)::BIGINT AS segment_index,
                    first(highway ORDER BY edge_key) AS highway,
                    first(is_urban ORDER BY edge_key) AS is_urban,
                    first(length_m ORDER BY edge_key)::FLOAT AS length_m,
+                   first(from_node_id ORDER BY is_forward DESC)::BIGINT
+                       AS from_node_id,
+                   first(to_node_id ORDER BY is_forward DESC)::BIGINT AS to_node_id,
+                   max(to_degree)::BIGINT AS to_degree,
+                   first(lanes ORDER BY edge_key) AS lanes,
+                   first(oneway ORDER BY edge_key) AS oneway,
+                   bool_or(motorroad) AS motorroad,
+                   abs(first(mean_grade ORDER BY is_forward DESC))::FLOAT
+                       AS abs_mean_grade,
                    first(model_limit_kmh ORDER BY edge_key)::FLOAT AS model_limit_kmh,
                    first(model_limit_kmh * factor ORDER BY edge_key)::FLOAT
                        AS cruising_kmh,
                    bool_and(untagged) AS untagged,
-                   first(geometry_wkb ORDER BY edge_key) AS geometry_wkb
+                   first(
+                       CASE WHEN is_forward THEN geometry_wkb
+                            ELSE ST_AsWKB(ST_Reverse(ST_GeomFromWKB(geometry_wkb)))
+                       END ORDER BY edge_key
+                   ) AS geometry_wkb
             FROM radar_directions GROUP BY way_id, segment_index
         )
         SELECT (row_number() OVER (ORDER BY first_key) - 1)::BIGINT AS segment,
-               * EXCLUDE (first_key, geometry_wkb),
+               * EXCLUDE (first_key),
                geometry_wkb AS geom
         FROM physical ORDER BY first_key"""
     ).to_arrow_table()
@@ -207,6 +277,10 @@ def match_file(
     geometries: np.ndarray,
     distance_m: float,
     output: Path,
+    *,
+    highways: np.ndarray | None = None,
+    prefer_if_nearest: tuple[str, ...] = (),
+    preferred_classes: tuple[str, ...] = (),
 ) -> tuple[int, int]:
     """Select the department and match off-peak points in EPSG:3035 metres (8.1)."""
     points = read_measurements(
@@ -222,20 +296,40 @@ def match_file(
             SELECT ST_Transform(ST_Point(lon, lat), 'EPSG:4326', 'EPSG:3035',
                                 always_xy := true) AS p FROM radar_points)"""
     ).to_arrow_table()
-    indices = match_points(
+    points_3035 = shapely.points(xy.column(0).to_numpy(), xy.column(1).to_numpy())
+    original_indices = match_points(
         geometries,
-        shapely.points(xy.column(0).to_numpy(), xy.column(1).to_numpy()),
+        points_3035,
         distance_m,
     )
+    indices = match_points(
+        geometries,
+        points_3035,
+        distance_m,
+        highways=highways,
+        prefer_if_nearest=prefer_if_nearest,
+        preferred_classes=preferred_classes,
+    )
     found = indices >= 0
+    moved = found & (indices != original_indices)
+    if highways is None:
+        moved_from = np.full(len(points), None, dtype=object)
+    else:
+        moved_from = np.full(len(points), None, dtype=object)
+        moved_from[moved] = np.asarray(highways, dtype=object)[original_indices[moved]]
     selected = points.filter(pa.array(found)).select(["year", "mesure", "limite"])
     selected = selected.append_column("segment", pa.array(indices[found]))
+    selected = selected.append_column(
+        "moved_from_highway", pa.array(moved_from[found], type=pa.string())
+    )
     temporary = output.with_name(output.stem + ".tmp.parquet")
     try:
         pq.write_table(selected, temporary)
         temporary.replace(output)
     finally:
         temporary.unlink(missing_ok=True)
+    if moved.any():
+        logger.info("moved %s measurements to higher-class roads", int(moved.sum()))
     return len(points), int(found.sum())
 
 
@@ -246,8 +340,10 @@ def write_report(
     output: Path,
     threshold: int,
     periods: tuple[tuple[time, time], ...],
+    match_distance_m: float,
+    fit_result: dict[str, object] | None = None,
 ) -> None:
-    """Write aggregate class/context spot-speed diagnostics in km/h (8.1)."""
+    """Write aggregate matching, recorded-limit and speed-fit diagnostics (8.1)."""
     con.register("radar_edges", segments)
     paths = ", ".join(_sql_text(_sql_path(path)) for path in matched)
     con.execute(f"""CREATE OR REPLACE TEMP TABLE radar_matched AS
@@ -297,15 +393,78 @@ def write_report(
             f"| {km:.2f} | {count(n)} | {speed:.1f} | {cruising:.1f} "
             f"| {agreement:.1%} |"
         )
+    moves = con.execute(
+        """SELECT moved_from_highway, highway, count(*) AS measurements
+        FROM radar_matched
+        WHERE moved_from_highway IS NOT NULL
+        GROUP BY moved_from_highway, highway
+        ORDER BY moved_from_highway, highway"""
+    ).fetchall()
     lines.extend(
         [
             "",
+            "## Matching preference",
+            "",
+            "When the nearest segment is service, track, path, footway, cycleway, "
+            "living_street or residential, it is replaced by the nearest "
+            f"unclassified-or-higher road within the same {match_distance_m:g} m "
+            "when one exists. "
+            "Otherwise the original match is retained.",
+            "",
+            "| Nearest class before preference | Matched class after preference "
+            "| Measurements moved |",
+            "|---|---|---:|",
+        ]
+    )
+    if moves:
+        for source, destination, count_value in moves:
+            lines.append(f"| {source} | {destination} | {count(count_value)} |")
+    else:
+        lines.append("| — | — | 0 |")
+    lines.extend(
+        [
+            "",
+            "## Recorded limits by model context",
+            "",
+            "Only measurements on edges without an OSM `maxspeed` are included. "
+            "Context is the model's urban/rural classification; each share uses "
+            "all recorded limits in its class/context as the denominator.",
+            "",
+            "| Class | Model context | Measurements | ≤50 km/h | 70 km/h "
+            "| 80 km/h | 90 km/h | 110 km/h | 130 km/h |",
+            "|---|---|---:|---:|---:|---:|---:|---:|---:|",
+        ]
+    )
+    limit_rows = con.execute(
+        """SELECT coalesce(highway, '(unknown)') AS class,
+                  CASE WHEN is_urban THEN 'urban' ELSE 'rural' END AS context,
+                  count(*) AS measurements,
+                  avg((limite <= 50)::INTEGER) AS le_50,
+                  avg((limite = 70)::INTEGER) AS s70,
+                  avg((limite = 80)::INTEGER) AS s80,
+                  avg((limite = 90)::INTEGER) AS s90,
+                  avg((limite = 110)::INTEGER) AS s110,
+                  avg((limite = 130)::INTEGER) AS s130
+        FROM radar_matched
+        WHERE untagged
+        GROUP BY 1, 2 ORDER BY 1, 2"""
+    ).fetchall()
+    for road, context, n, *shares in limit_rows:
+        lines.append(
+            f"| {road} | {context} | {count(n)} | "
+            + " | ".join(f"{share:.1%}" for share in shares)
+            + " |"
+        )
+    lines.extend(
+        [
+            "",
+            "",
             "## Untagged urban trunk defaults",
             "",
-            "The existing configuration uses 90 km/h for untagged urban trunk roads "
-            "and 80 km/h for trunk links. Section 8.1 specifies a 50 km/h urban "
-            "default except for motorways and their links. This comparison uses "
-            "the existing model, not a correction of either source.",
+            "The existing 90 km/h trunk and 80 km/h trunk-link defaults are "
+            "unchanged. Section 8.1 specifies a 50 km/h urban default except for "
+            "motorways and their links; the untagged urban trunk length in this "
+            "pilot is only 0.02 km.",
             "Limit shares are fractions of matched measurements; other limits are "
             "included in the denominator.",
             "",
@@ -342,9 +501,138 @@ def write_report(
                 + " | ".join(f"{share:.1%}" for share in shares)
                 + " |"
             )
+    if fit_result is not None:
+        lines.extend(
+            [
+                "",
+                "## Free-flow speed fit",
+                "",
+                "The 2021, 2023 and 2024 off-peak radar observations are pooled by "
+                "physical segment. The target is the segment median speed; "
+                "weighted least squares fits log(observed speed / model limit), "
+                "using the configured measurement weights. Predictions are "
+                "model limit × exp(linear predictor). Validation holds out whole "
+                "spatial tiles; the reported error is the measurement-weighted "
+                "median absolute "
+                "relative speed error. Coefficients are report-only; configured "
+                "car defaults and realism factors are unchanged. Mean grade uses "
+                "its absolute value because the radar records do not identify "
+                "travel direction. Dual carriageways are identified from nearby "
+                "oppositely directed one-way segments; the configured matching "
+                "radius remains provisional.",
+                "",
+            ]
+        )
+        class_groups = fit_result.get("class_groups")
+        if isinstance(class_groups, dict):
+            lines.append(
+                "Road-class groups: "
+                + "; ".join(
+                    f"{group}: {', '.join(classes)}"
+                    for group, classes in class_groups.items()
+                )
+                + ". Groups below the configured training minimum use Group B "
+                "coefficients with predictors computed on their own edges."
+            )
+            lines.append("")
+        validation = fit_result.get("validation")
+        if isinstance(validation, dict):
+            lines.extend(
+                [
+                    f"Validation: {validation['cv_folds']}-fold, "
+                    f"{validation['cv_tile_size_m'] / 1000:g} km tile groups; "
+                    f"measurement weights capped at "
+                    f"{validation['measurement_weight_cap']}; stop forward "
+                    f"selection below "
+                    f"{validation['min_error_reduction_percentage_points']:.2f} "
+                    "percentage-point improvement.",
+                    "",
+                ]
+            )
+        groups = fit_result.get("groups", {})
+        for group in ("A", "B", "C"):
+            model = groups.get(group)
+            if model is None:
+                continue
+            lines.extend(
+                [
+                    f"### Group {group}",
+                    "",
+                ]
+            )
+            status = model["status"]
+            lines.append(
+                f"- Status: {status}; training segments: {count(model['segments'])}."
+            )
+            if status == "fallback_to_B":
+                error = model["median_absolute_relative_error_percent"]
+                lines.extend(
+                    [
+                        "- Uses Group B coefficients; predictors were computed "
+                        "on this group's own edges.",
+                        f"- Group B applied-model median absolute relative "
+                        f"error on these edges (not cross-validated): "
+                        f"{'n/a' if error is None else f'{error:.2f}%'}",
+                        f"- Group B features: "
+                        f"{', '.join(model['selected_features']) or 'intercept only'}",
+                    ]
+                )
+                lines.append("")
+                continue
+            lines.extend(
+                [
+                    f"- 10 km tiles: {count(model['tiles'])}",
+                    f"- Intercept-only held-out error: "
+                    f"{model['baseline_cv_error_percent']:.2f}%",
+                    f"- Final held-out error: {model['final_cv_error_percent']:.2f}%",
+                    f"- Selected features: "
+                    f"{', '.join(model['selected_features']) or 'intercept only'}",
+                    "",
+                ]
+            )
+            for step in model["steps"]:
+                lines.extend(
+                    [
+                        f"#### Forward-selection step {step['step']}",
+                        "",
+                        "| Candidate tried | Held-out error (%) | "
+                        "Reduction (percentage points) |",
+                        "|---|---:|---:|",
+                    ]
+                )
+                for trial in step["trials"]:
+                    error = trial["heldout_error_percent"]
+                    reduction = trial["reduction_percentage_points"]
+                    lines.append(
+                        f"| {trial['candidate']} | "
+                        f"{'n/a' if error is None else f'{error:.2f}'} | "
+                        f"{'n/a' if reduction is None else f'{reduction:.2f}'} |"
+                    )
+                if step["selected"] is not None:
+                    lines.append(f"\nSelected: `{step['selected']}`.")
+                elif step["stop_reason"]:
+                    lines.append(f"\nStopped: {step['stop_reason']}.")
+                lines.append("")
+            lines.extend(
+                [
+                    "Final coefficients (standardized continuous predictors):",
+                    "",
+                    "| Term | Level / baseline | Coefficient |",
+                    "|---|---|---:|",
+                    f"| intercept | — | {model['intercept']:.6g} |",
+                ]
+            )
+            for term in model["coefficients"]:
+                level = term.get("level", "—")
+                baseline = term.get("baseline")
+                if baseline is not None:
+                    level = f"{level} / baseline {baseline}"
+                lines.append(
+                    f"| {term['term']} | {level} | {term['coefficient']:.6g} |"
+                )
+            lines.append("")
     lines.extend(
         [
-            "",
             "## Output",
             "",
             "The segment Parquet contains one row per physical segment and actual "
@@ -353,8 +641,10 @@ def write_report(
             "measurement-level agreement share with the model limit. Tied modal "
             "limits use the lower value. It also retains class, context, length, "
             "model limit and cruising speed. Per-file matching checkpoints support "
-            "resumption. The origins and restricted jobs grids are not used in "
-            "this matching stage.",
+            "resumption. Fit features, the restricted-grid-derived activity "
+            "densities and aggregate coefficients are cached under "
+            "`data/interim/speeds/`; no cell-level jobs values are written to "
+            "this report.",
         ]
     )
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -400,7 +690,9 @@ def main(argv: list[str] | None = None) -> int:
     handler = logging.FileHandler(log, encoding="utf-8")
     handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
     logger.addHandler(handler)
+    speed_fit.logger.addHandler(handler)
     logger.setLevel(logging.INFO)
+    speed_fit.logger.setLevel(logging.INFO)
     started = clock.monotonic()
     con = open_connection()
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -467,6 +759,9 @@ def main(argv: list[str] | None = None) -> int:
                     geometries,
                     cfg.match_distance_m,
                     part,
+                    highways=np.asarray(segments["highway"].to_pylist(), dtype=object),
+                    prefer_if_nearest=cfg.match_preference_classes,
+                    preferred_classes=cfg.match_preferred_classes,
                 )
                 _save_checkpoint(checkpoint, signature, part)
                 counts.append(
@@ -477,6 +772,28 @@ def main(argv: list[str] | None = None) -> int:
             matched.append(part)
         if not sum(pq.read_metadata(path).num_rows for path in matched):
             raise ValueError("no off-peak radar observations matched a car segment")
+        fit_result = speed_fit.run_fit(
+            con,
+            edges_path=edges,
+            nodes_path=base / "nodes.parquet",
+            costs_path=costs,
+            origins_path=(
+                root
+                / pilot.paths["interim"]
+                / "landgrid"
+                / f"origins_{args.state}_200m_composition.parquet"
+            ),
+            jobs_path=(
+                root
+                / pilot.paths["interim"]
+                / "landgrid"
+                / f"jobs_{args.state}_200m.parquet"
+            ),
+            matched_paths=matched,
+            segments=segments,
+            network=network,
+            output_directory=output_dir,
+        )
         result = aggregate_segments(con, matched, segments)
         output = output_dir / f"radar_segments_{args.state}.parquet"
         temporary = output.with_name(output.stem + ".tmp.parquet")
@@ -492,6 +809,8 @@ def main(argv: list[str] | None = None) -> int:
             report,
             cfg.report_suppression_count,
             cfg.peak_periods,
+            cfg.match_distance_m,
+            fit_result,
         )
         summary.write_text(
             "# Radar speeds run summary\n\n"
@@ -500,6 +819,7 @@ def main(argv: list[str] | None = None) -> int:
             + "\n\n"
             + "\n".join(f"- {item}" for item in counts)
             + f"\n- Segment-year rows: {len(result):,}"
+            + f"\n- Fitted model: {output_dir / f'free_flow_fit_{args.state}.json'}"
             + f"\n- Elapsed: {clock.monotonic() - started:.1f} s"
             + "\n- Warnings: approximate matching; assumed WGS84; provisional peaks. "
             "See log for invalid coordinates and other warnings."
@@ -516,6 +836,7 @@ def main(argv: list[str] | None = None) -> int:
     finally:
         con.close()
         logger.removeHandler(handler)
+        speed_fit.logger.removeHandler(handler)
         handler.close()
     return 0
 

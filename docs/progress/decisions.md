@@ -1,5 +1,13 @@
 ## Decisions taken while coding
 
+- 2026-12-04, step 6: implement the free-flow fit with Groups A (motorway and
+  trunk), B (primary through tertiary and unclassified) and C (remaining
+  classes). Groups below 200 segments use Group B coefficients with predictors
+  computed on their own edges. Select predictors by five-fold 10 km tile CV,
+  measurement-weighted median absolute relative error, weights capped at 50,
+  stopping below a 0.5 percentage-point reduction. Prefer a higher-class
+  segment within 20 m after a nearest low-class match. Keep configured car
+  defaults unchanged; untagged urban trunk coverage is only 0.02 km.
 - 2026-12-04, step 6: compare radar spot speeds to the existing model
   configuration, including its 90 km/h untagged urban trunk default. Do not
   change configuration or specification; flag the section 8.1 mismatch and
