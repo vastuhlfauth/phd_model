@@ -1,10 +1,5 @@
 # Radar-car speeds: pilot network
 
-> Historical result from the prior model-limit fit: the coefficients and errors
-> below, including Group C, are superseded and must not be used. Rerun
-> `python -m mobgrid.osm.radar_speeds --state 2021 --fit-only` to refresh them
-> from the validated matching checkpoints without rematching.
-
 Sections 8.1 and 12. Radar observations mix directions and vehicle types; the technical margin is unspecified and matching does not prove road identity.
 Positions assume WGS84; matching distances use EPSG:3035. The network includes its halo and all measurement years use the requested pilot state.
 Weekday peaks excluded: 07:00–09:30, 16:30–19:00, start inclusive and end exclusive; weekends retained. Peak periods are provisional.
@@ -122,37 +117,91 @@ Limit shares are fractions of matched measurements; other limits are included in
 
 ## Free-flow speed fit
 
-The 2021, 2023 and 2024 off-peak radar observations are pooled by physical segment. The target is the segment median speed; weighted least squares fits log(observed speed / model limit), using the configured measurement weights. Predictions are model limit × exp(linear predictor). Validation holds out whole spatial tiles; the reported error is the measurement-weighted median absolute relative speed error. Coefficients are report-only; configured car defaults and realism factors are unchanged. Mean grade uses its absolute value because the radar records do not identify travel direction. Dual carriageways are identified from nearby oppositely directed one-way segments; the configured matching radius remains provisional.
+The 2021, 2023 and 2024 off-peak radar observations are pooled by physical segment. The target is the segment median speed; weighted least squares fits log(observed speed / modal recorded limit) on segments whose modal limit covers at least the configured share of measurements. Validation uses the recorded limit and its class; network predictions use the model limit and its class. Validation holds out whole spatial tiles; the reported error is the measurement-weighted median absolute relative speed error. Coefficients are report-only; configured car defaults and realism factors are unchanged. Mean grade uses its absolute value because the radar records do not identify travel direction. Dual carriageways are identified from nearby oppositely directed one-way segments; the configured matching radius remains provisional.
 
-Road-class groups: A: motorway, motorway_link, trunk, trunk_link; B: primary, primary_link, secondary, secondary_link, tertiary, tertiary_link, unclassified; C: residential, living_street, service, track, road, busway, pedestrian, path, footway, cycleway. Groups below the configured training minimum use Group B coefficients with predictors computed on their own edges.
+Road-class groups: A: motorway, motorway_link, trunk, trunk_link; B: primary, primary_link, secondary, secondary_link, tertiary, tertiary_link, unclassified; C: residential, living_street, service, track, road, busway, pedestrian, path, footway, cycleway. Only Group A can fall back to Group B below the training minimum. Group C is diagnostic only and keeps configured speeds until survey-based calibration.
 
 Validation: 5-fold, 10 km tile groups; measurement weights capped at 50; stop forward selection below 0.50 percentage-point improvement.
+Minimum modal recorded-limit share: 80%.
+
+### Segments excluded by recorded-limit consistency
+
+| Group | Class | Context | Segments | Measurements |
+|---|---|---|---:|---:|
+| A | motorway | rural | <50 | 98 |
+| A | motorway | urban | <50 | 243 |
+| A | motorway_link | urban | <50 | 83 |
+| A | trunk | rural | <50 | 911 |
+| A | trunk | urban | <50 | 309 |
+| A | trunk_link | urban | <50 | <50 |
+| B | primary | rural | 192 | 13,973 |
+| B | primary | urban | 170 | 3,904 |
+| B | primary_link | urban | <50 | <50 |
+| B | secondary | rural | 252 | 11,976 |
+| B | secondary | urban | 325 | 3,996 |
+| B | tertiary | rural | 77 | 3,106 |
+| B | tertiary | urban | 60 | 636 |
+| B | tertiary_link | rural | <50 | <50 |
+| B | unclassified | rural | 63 | 356 |
+| B | unclassified | urban | <50 | 259 |
+| C | residential | rural | <50 | 131 |
+| C | residential | urban | 51 | 366 |
+| C | service | rural | <50 | 94 |
+| C | service | urban | <50 | 110 |
 
 ### Group A
 
-- Status: fitted; training segments: 732.
+- Status: fitted; training segments: 620.
+- Segments excluded by limit consistency: 112.
 - 10 km tiles: <50
-- Intercept-only held-out error: 6.44%
-- Final held-out error: 6.44%
+- Intercept-only held-out error: 5.30%
+- Final held-out error: 5.30%
+- Model-limit held-out error: 5.52%
 - Selected features: intercept only
+
+#### Held-out error by road class
+
+| Category | Segments | Recorded limit (%) | Model limit (%) |
+|---|---:|---:|---:|
+| motorway | 320 | 6.58 | 6.76 |
+| motorway_link | 114 | 22.62 | 33.20 |
+| trunk | 138 | 2.28 | 2.97 |
+| trunk_link | <50 | 7.36 | 20.88 |
+
+#### Held-out error by context
+
+| Category | Segments | Recorded limit (%) | Model limit (%) |
+|---|---:|---:|---:|
+| rural | 159 | 2.28 | 2.76 |
+| urban | 461 | 10.59 | 9.69 |
+
+#### Held-out error by speed limit class
+
+| Category | Segments | Recorded limit (%) | Model limit (%) |
+|---|---:|---:|---:|
+| 110 | 129 | 8.81 | 9.48 |
+| 130 | 228 | 5.08 | 5.08 |
+| 50 | <50 | 34.28 | 7.99 |
+| 70 | <50 | 26.19 | 15.20 |
+| 80-90 | 232 | 3.46 | 4.07 |
 
 #### Forward-selection step 1
 
 | Candidate tried | Held-out error (%) | Reduction (percentage points) |
 |---|---:|---:|
-| speed_limit_class | 7.84 | -1.40 |
-| road_class | 7.77 | -1.32 |
-| context | 6.44 | 0.01 |
-| link_indicator | 6.69 | -0.25 |
-| lanes | 6.83 | -0.39 |
+| speed_limit_class | 8.26 | -2.96 |
+| road_class | 12.57 | -7.27 |
+| context | 6.78 | -1.48 |
+| link_indicator | 7.07 | -1.77 |
+| lanes | 7.15 | -1.85 |
 | one_way | n/a | n/a |
-| dual_carriageway | 6.60 | -0.16 |
-| intersection_spacing_log | 6.58 | -0.14 |
-| intersection_density_400m | 6.24 | 0.20 |
-| activity_density_400m_log | 6.67 | -0.23 |
-| activity_density_4km_log | 7.22 | -0.78 |
-| curvature | 6.77 | -0.33 |
-| mean_grade | 6.72 | -0.27 |
+| dual_carriageway | 5.74 | -0.44 |
+| intersection_spacing_log | 6.06 | -0.76 |
+| intersection_density_400m | 5.47 | -0.17 |
+| activity_density_400m_log | 5.38 | -0.08 |
+| activity_density_4km_log | 6.98 | -1.68 |
+| curvature | 6.94 | -1.63 |
+| mean_grade | 5.91 | -0.61 |
 
 Stopped: best reduction below configured tolerance.
 
@@ -160,124 +209,118 @@ Final coefficients (standardized continuous predictors):
 
 | Term | Level / baseline | Coefficient |
 |---|---|---:|
-| intercept | — | 0.0264518 |
+| intercept | — | 0.00490226 |
 
 ### Group B
 
-- Status: fitted; training segments: 12,041.
+- Status: fitted; training segments: 10,875.
+- Segments excluded by limit consistency: 1,166.
 - 10 km tiles: 112
-- Intercept-only held-out error: 10.20%
-- Final held-out error: 8.63%
-- Selected features: activity_density_400m_log
+- Intercept-only held-out error: 16.55%
+- Final held-out error: 8.49%
+- Model-limit held-out error: 9.94%
+- Selected features: intersection_density_400m, context, activity_density_400m_log
+
+#### Held-out error by road class
+
+| Category | Segments | Recorded limit (%) | Model limit (%) |
+|---|---:|---:|---:|
+| primary | 3,295 | 8.74 | 9.97 |
+| primary_link | <50 | 26.45 | 54.03 |
+| secondary | 4,285 | 7.70 | 9.16 |
+| secondary_link | <50 | 60.79 | 46.88 |
+| tertiary | 1,687 | 10.40 | 14.18 |
+| tertiary_link | <50 | 22.85 | 44.89 |
+| unclassified | 1,559 | 10.41 | 10.14 |
+
+#### Held-out error by context
+
+| Category | Segments | Recorded limit (%) | Model limit (%) |
+|---|---:|---:|---:|
+| rural | 6,337 | 6.99 | 7.04 |
+| urban | 4,538 | 17.43 | 32.90 |
+
+#### Held-out error by speed limit class
+
+| Category | Segments | Recorded limit (%) | Model limit (%) |
+|---|---:|---:|---:|
+| 110 | 108 | 13.99 | 33.70 |
+| 130 | <50 | 82.25 | 35.80 |
+| 50 | 358 | 30.94 | 29.17 |
+| 70 | 943 | 11.50 | 9.78 |
+| 80-90 | 9,419 | 7.83 | 9.77 |
 
 #### Forward-selection step 1
 
 | Candidate tried | Held-out error (%) | Reduction (percentage points) |
 |---|---:|---:|
-| speed_limit_class | 10.76 | -0.56 |
-| road_class | 10.06 | 0.14 |
-| context | 10.52 | -0.31 |
-| link_indicator | 10.16 | 0.05 |
-| lanes | 10.15 | 0.05 |
-| one_way | 10.18 | 0.03 |
-| dual_carriageway | 10.09 | 0.11 |
-| intersection_spacing_log | 9.60 | 0.60 |
-| intersection_density_400m | 9.35 | 0.85 |
-| activity_density_400m_log | 8.63 | 1.58 |
-| activity_density_4km_log | 9.18 | 1.03 |
-| curvature | 9.74 | 0.46 |
-| mean_grade | 10.02 | 0.18 |
+| speed_limit_class | 16.88 | -0.33 |
+| road_class | 16.52 | 0.04 |
+| context | 10.35 | 6.21 |
+| link_indicator | 16.56 | -0.00 |
+| lanes | 16.66 | -0.10 |
+| one_way | 16.47 | 0.08 |
+| dual_carriageway | 16.54 | 0.01 |
+| intersection_spacing_log | 15.02 | 1.53 |
+| intersection_density_400m | 9.79 | 6.76 |
+| activity_density_400m_log | 13.24 | 3.31 |
+| activity_density_4km_log | 14.14 | 2.42 |
+| curvature | 15.92 | 0.64 |
+| mean_grade | 16.41 | 0.14 |
 
-Selected: `activity_density_400m_log`.
-
-#### Forward-selection step 2
-
-| Candidate tried | Held-out error (%) | Reduction (percentage points) |
-|---|---:|---:|
-| speed_limit_class | 9.26 | -0.63 |
-| road_class | 8.63 | -0.01 |
-| context | 9.03 | -0.41 |
-| link_indicator | 8.65 | -0.02 |
-| lanes | 8.66 | -0.04 |
-| one_way | 8.64 | -0.01 |
-| dual_carriageway | 8.62 | 0.01 |
-| intersection_spacing_log | 8.80 | -0.18 |
-| intersection_density_400m | 8.62 | 0.00 |
-| activity_density_4km_log | 8.58 | 0.04 |
-| curvature | 8.41 | 0.22 |
-| mean_grade | 8.63 | -0.01 |
-
-Stopped: best reduction below configured tolerance.
-
-Final coefficients (standardized continuous predictors):
-
-| Term | Level / baseline | Coefficient |
-|---|---|---:|
-| intercept | — | -0.0831895 |
-| activity_density_400m_log | — | -0.0390307 |
-
-### Group C
-
-- Status: fitted; training segments: 2,877.
-- 10 km tiles: 100
-- Intercept-only held-out error: 46.99%
-- Final held-out error: 19.12%
-- Selected features: road_class, activity_density_400m_log
-
-#### Forward-selection step 1
-
-| Candidate tried | Held-out error (%) | Reduction (percentage points) |
-|---|---:|---:|
-| speed_limit_class | 21.19 | 25.79 |
-| road_class | 20.31 | 26.68 |
-| context | 41.54 | 5.45 |
-| link_indicator | n/a | n/a |
-| lanes | 45.85 | 1.14 |
-| one_way | 47.78 | -0.79 |
-| dual_carriageway | 46.98 | 0.00 |
-| intersection_spacing_log | 46.02 | 0.97 |
-| intersection_density_400m | 45.82 | 1.17 |
-| activity_density_400m_log | 38.88 | 8.11 |
-| activity_density_4km_log | 45.82 | 1.17 |
-| curvature | 44.85 | 2.14 |
-| mean_grade | 46.70 | 0.29 |
-
-Selected: `road_class`.
+Selected: `intersection_density_400m`.
 
 #### Forward-selection step 2
 
 | Candidate tried | Held-out error (%) | Reduction (percentage points) |
 |---|---:|---:|
-| speed_limit_class | 20.21 | 0.10 |
-| context | 20.20 | 0.11 |
-| link_indicator | n/a | n/a |
-| lanes | 20.82 | -0.51 |
-| one_way | 20.10 | 0.21 |
-| dual_carriageway | 20.22 | 0.09 |
-| intersection_spacing_log | 20.15 | 0.16 |
-| intersection_density_400m | 19.87 | 0.44 |
-| activity_density_400m_log | 19.12 | 1.20 |
-| activity_density_4km_log | 20.01 | 0.30 |
-| curvature | 20.19 | 0.12 |
-| mean_grade | 20.28 | 0.03 |
+| speed_limit_class | 10.29 | -0.49 |
+| road_class | 9.71 | 0.09 |
+| context | 9.09 | 0.71 |
+| link_indicator | 9.78 | 0.02 |
+| lanes | 9.74 | 0.06 |
+| one_way | 9.84 | -0.05 |
+| dual_carriageway | 9.80 | -0.01 |
+| intersection_spacing_log | 9.84 | -0.05 |
+| activity_density_400m_log | 9.26 | 0.54 |
+| activity_density_4km_log | 9.17 | 0.62 |
+| curvature | 9.37 | 0.42 |
+| mean_grade | 9.62 | 0.18 |
 
-Selected: `activity_density_400m_log`.
+Selected: `context`.
 
 #### Forward-selection step 3
 
 | Candidate tried | Held-out error (%) | Reduction (percentage points) |
 |---|---:|---:|
-| speed_limit_class | 18.79 | 0.33 |
-| context | 19.17 | -0.06 |
-| link_indicator | n/a | n/a |
-| lanes | 19.48 | -0.37 |
-| one_way | 19.06 | 0.05 |
-| dual_carriageway | 19.09 | 0.03 |
-| intersection_spacing_log | 19.35 | -0.23 |
-| intersection_density_400m | 18.88 | 0.23 |
-| activity_density_4km_log | 19.13 | -0.01 |
-| curvature | 19.19 | -0.07 |
-| mean_grade | 19.06 | 0.06 |
+| speed_limit_class | 9.59 | -0.50 |
+| road_class | 9.04 | 0.05 |
+| link_indicator | 9.03 | 0.06 |
+| lanes | 9.05 | 0.04 |
+| one_way | 9.05 | 0.04 |
+| dual_carriageway | 9.02 | 0.07 |
+| intersection_spacing_log | 9.27 | -0.18 |
+| activity_density_400m_log | 8.49 | 0.60 |
+| activity_density_4km_log | 8.53 | 0.56 |
+| curvature | 8.76 | 0.33 |
+| mean_grade | 8.86 | 0.23 |
+
+Selected: `activity_density_400m_log`.
+
+#### Forward-selection step 4
+
+| Candidate tried | Held-out error (%) | Reduction (percentage points) |
+|---|---:|---:|
+| speed_limit_class | 8.51 | -0.02 |
+| road_class | 8.41 | 0.08 |
+| link_indicator | 8.45 | 0.03 |
+| lanes | 8.55 | -0.06 |
+| one_way | 8.53 | -0.05 |
+| dual_carriageway | 8.50 | -0.01 |
+| intersection_spacing_log | 8.69 | -0.20 |
+| activity_density_4km_log | 8.63 | -0.14 |
+| curvature | 8.33 | 0.16 |
+| mean_grade | 8.52 | -0.03 |
 
 Stopped: best reduction below configured tolerance.
 
@@ -285,12 +328,16 @@ Final coefficients (standardized continuous predictors):
 
 | Term | Level / baseline | Coefficient |
 |---|---|---:|
-| intercept | — | 0.854669 |
-| road_class | living_street / baseline footway | 0.0400583 |
-| road_class | residential / baseline footway | -0.698864 |
-| road_class | service / baseline footway | 0.208756 |
-| road_class | track / baseline footway | 0.0958659 |
-| activity_density_400m_log | — | -0.113543 |
+| intercept | — | -0.151929 |
+| intersection_density_400m | — | -0.0904898 |
+| context | urban / baseline rural | -0.123007 |
+| activity_density_400m_log | — | -0.0753912 |
+
+### Group C
+
+- Status: diagnostic_only; consistent segments: 2,786.
+- Segments excluded by limit consistency: 91.
+- Not fitted or borrowed: the matched observations are diagnostic only; configured speeds remain unchanged.
 
 ## Output
 

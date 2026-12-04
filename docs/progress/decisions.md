@@ -1,5 +1,9 @@
 ## Decisions taken while coding
 
+- 2026-12-04, step 6: report radar-limit distributions on untagged edges by
+  class and urban/rural model context to evaluate the context rule. Retain the
+  configured speed defaults, including the urban trunk value, and suppress
+  report counts below 50; do not publish restricted-grid cell values.
 - 2026-12-04, step 6: fit log(segment median / modal recorded radar limit)
   only where that limit covers at least 80% of measurements. Use its class
   for training and the model limit/class for network predictions. Report

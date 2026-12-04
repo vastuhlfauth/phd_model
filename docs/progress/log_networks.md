@@ -3,6 +3,21 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Step 6: radar preference and context-limit report refresh (2026-12-04)
+
+- The report includes the preference-aware measurement moves by source and
+  destination class, plus untagged recorded-limit shares by class and urban/
+  rural model context.
+- It retains the configured car-speed defaults; 0.02 km of untagged urban
+  trunk remains too little to justify a config change. The context-limit table
+  reports observed disagreement without changing the context rule.
+- The refreshed fit output is aggregate-only; counts below 50 are suppressed,
+  and restricted-grid cell values are not written to committed files.
+- Matching preference is covered by synthetic cases for service-to-primary
+  reassignment and retaining an isolated residential match.
+- Synthetic radar tests: 15 passed; Ruff clean. No pilot computation was
+  started during this task.
+
 ### Step 6: recorded-limit fit correction (2026-12-04)
 
 - Fit A/B against the segment's modal recorded limit when its share is at
