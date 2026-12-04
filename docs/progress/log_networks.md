@@ -3,6 +3,19 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Step 6: urban/rural context-rule comparison (2026-12-04)
+
+- Compared road-length density, intersection density and contiguous inhabited
+  200 m cells. Thresholds were fitted on tagged directed edges; built-up cells
+  connect through edge or corner contact.
+- OSM-tag agreement: 88.3%, 87.7% and 81.0%; untagged radar-limit agreement:
+  75.2%, 82.5% and 64.8%, respectively. Class and 10 km tile summaries are in
+  `docs/data/step06_radar_speeds.md`.
+- Alternatives (b) and (c) change 10,380.39 km and 31,261.46 km of directed
+  fallback edge length versus (a). Keep the current road-density rule in use.
+- Report contains aggregates only; counts below 50 are suppressed. Pilot run:
+  8.1 s. Synthetic tests: 3 passed; Ruff clean.
+
 ### Step 6: all-edge radar fit features (2026-12-04)
 
 - Added resumable directed car-edge features using the unchanged radar fit

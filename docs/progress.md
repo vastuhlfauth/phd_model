@@ -91,7 +91,7 @@ decisions in `decisions.md`, and the step row, assumptions and open points below
 | 3 | `landgrid/origins` | merged | `step/landgrid-origins` | Proportional wins within tolerance of the best regression; otherwise the lower-error regression wins. Configured section 6.6 1 km aliases, FF stocks and derived ratios are implemented; run the 2021/2023 commands. Eurostat mapping is an approved exception pending a spec update. |
 | 4 | `landgrid/jobs` | merged | `step/landgrid-jobs` | Gironde jobs 2021 and 2023 at 200 m and 1 km; keys chosen per group (section 7.2) |
 | 5 | `landgrid/services`, `nature`, `social`, `destinations` | not started | | |
-| 6 | `mobgrid/osm` | in progress | `step/mobgrid-speed-fit` | Recorded-limit A/B fit and all-edge feature builder implemented; run the latter and check its matched-edge comparison. Group C retains configured speeds; OSRM remains a network check. |
+| 6 | `mobgrid/osm` | in progress | `step/mobgrid-speed-fit` | Recorded-limit A/B fit, all-edge features and 2021 context-rule comparison implemented; retain road-density rule. Group C retains configured speeds; OSRM remains a network check. |
 | 7 | `mobgrid/energy` | review | `step/mobgrid-energy` | Notes moved to `docs/progress/log_networks.md` (Step 7: notes from the steps table) |
 | 8 | `mobgrid/graph` | merged | `step/mobgrid-osm` | Compact CSR, bounded heap/Dial searches and three products tested synthetically; pilot benchmark favours Dial for all modes |
 | 9 | `mobgrid/layers/gridgraph.py` | not started | | |
@@ -120,7 +120,8 @@ Status values: not started, in progress, review, merged.
 ## Assumptions to check
 
 - 2026-12-04, step 6: edge predictors retain the fit's group, dual-carriageway,
-  absolute-grade and centroid definitions; the full-edge build is not yet run.
+  absolute-grade and centroid definitions; the 2021 all-edge pilot build and
+  matched-edge comparison are complete.
 - 2026-12-04, step 6: Group C radar matches are diagnostic only; its configured
   speeds remain until the section 12 survey calibration. The corrected A/B
   fit and held-out model-limit errors are in the refreshed pilot report.
@@ -128,9 +129,9 @@ Status values: not started, in progress, review, merged.
   report contains only 0.02 km of untagged urban trunk. Weekday peak exclusions
   07:00–09:30 and 16:30–19:00 remain provisional (`TODO(confirm)`). The
   dual-carriageway detector's 50 m radius also remains provisional.
-- 2026-12-04, step 6: untagged recorded-limit distributions by model context
-  are diagnostic evidence for reviewing the urban/rural rule; they do not
-  change configured speeds or the context rule in this item.
+- 2026-12-04, step 6: compare all three context rules against tagged edges and
+  untagged radar limits in `docs/data/step06_radar_speeds.md`; retain the
+  road-density rule. The comparison is diagnostic and does not change speeds.
 - 2026-12-04, step 6 AVATAR: speed availability is a one-hour corrected-data
   snapshot, not an exhaustive capability or history inventory. Operator
   licences and raw-data access require confirmation; predicted values are
@@ -350,7 +351,7 @@ Status values: not started, in progress, review, merged.
 
 Each item stays open until a value is decided; the value goes into `config/`.
 
-- [ ] Step 6: run `python -m mobgrid.osm.speed_features --state 2021` and
+- [x] Step 6: run `python -m mobgrid.osm.speed_features --state 2021` and
   inspect its summary and matched-edge comparison.
 - [ ] Step 6: review the refreshed matching report and free-flow fit; confirm
   peak periods and the dual-carriageway radius. Confirm AVATAR licensing and obtain

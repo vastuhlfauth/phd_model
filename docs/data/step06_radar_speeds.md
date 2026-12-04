@@ -345,12 +345,204 @@ The segment Parquet contains one row per physical segment and actual measurement
 
 ## All car-edge features
 
-Pending the user-run `python -m mobgrid.osm.speed_features --state 2021`.
-It writes one row per directed car edge, compares all cached matched-segment
-predictors against the existing fit without rerunning it, and replaces this
-section with aggregate group quantiles, missing shares and class counts.
-Unclassified belongs to Group B; the fit uses absolute grade, line centroids
-and a nearby opposite one-way segment for dual carriageways. Activity is
-residents plus jobs per km²; restricted row-level outputs stay under
-`data/interim/speeds/`. Activity reflects the available pilot grids, including
-their coverage limits. Batch checkpoints permit resumption.
+Directed edges; fit definitions and centroid-based radii. Activity densities are residents plus jobs per km²; curvature is radians/km, spacing metres, grade absolute. Quantiles are min, P25, median, P75 and max. Counts below 50 are shown as <50. Activity reflects the available pilot grids, including their coverage limits.
+
+| Group | Variable | Edges | Missing | Min | P25 | Median | P75 | Max |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| A | activity_density_400m | 3,604 | 0.0% | 0 | 0 | 2.07 | 689 | 9.1e+03 |
+| A | activity_density_400m_log | 3,604 | 0.0% | 0 | 0 | 1.12 | 6.54 | 9.12 |
+| A | activity_density_4km | 3,604 | 0.0% | 0 | 0 | 54.7 | 814 | 6.85e+03 |
+| A | activity_density_4km_log | 3,604 | 0.0% | 0 | 0 | 4.02 | 6.7 | 8.83 |
+| A | curvature | 3,604 | 0.0% | 0 | 0.00236 | 0.301 | 3 | 79.6 |
+| A | dual_carriageway | 3,604 | 0.0% | 0 | 0 | 0 | 1 | 1 |
+| A | intersection_density_400m | 3,604 | 0.0% | 0 | 9.95 | 37.8 | 85.5 | 436 |
+| A | intersection_spacing_m | 3,604 | 56.1% | 3.17 | 92.6 | 310 | 575 | 1.04e+04 |
+| A | lanes_missing | 3,604 | 0.0% | 0 | 0 | 0 | 0 | 1 |
+| A | lanes_value | 3,604 | 20.5% | 1 | 1 | 2 | 2 | 19 |
+| A | link_indicator | 3,604 | 0.0% | 0 | 0 | 0 | 1 | 1 |
+| A | mean_grade | 3,604 | 0.0% | 2.47e-06 | 0.00255 | 0.00673 | 0.0148 | 0.23 |
+| A | model_limit_kmh | 3,604 | 0.0% | 20 | 80 | 90 | 110 | 130 |
+| A | one_way | 3,604 | 0.0% | 0 | 1 | 1 | 1 | 1 |
+| A | untagged | 3,604 | 0.0% | 0 | 0 | 0 | 1 | 1 |
+| A | urban | 3,604 | 0.0% | 0 | 1 | 1 | 1 | 1 |
+| B | activity_density_400m | 534,916 | 0.0% | 0 | 0 | 0 | 57.1 | 3.42e+04 |
+| B | activity_density_400m_log | 534,916 | 0.0% | 0 | 0 | 0 | 4.06 | 10.4 |
+| B | activity_density_4km | 534,916 | 0.0% | 0 | 0 | 0 | 66.9 | 9.4e+03 |
+| B | activity_density_4km_log | 534,916 | 0.0% | 0 | 0 | 0 | 4.22 | 9.15 |
+| B | curvature | 534,916 | 0.0% | 0 | 0 | 1.25 | 4.11 | 512 |
+| B | dual_carriageway | 534,916 | 0.0% | 0 | 0 | 0 | 0 | 1 |
+| B | intersection_density_400m | 534,916 | 0.0% | 0 | 5.97 | 15.9 | 49.7 | 649 |
+| B | intersection_spacing_m | 534,916 | 26.9% | 0.115 | 47.7 | 144 | 408 | 1.25e+04 |
+| B | lanes_missing | 534,916 | 0.0% | 0 | 1 | 1 | 1 | 1 |
+| B | lanes_value | 534,916 | 87.1% | 1 | 2 | 2 | 2 | 9 |
+| B | link_indicator | 534,916 | 0.0% | 0 | 0 | 0 | 0 | 1 |
+| B | mean_grade | 534,916 | 0.0% | 0 | 0.00398 | 0.011 | 0.0258 | 0.619 |
+| B | model_limit_kmh | 534,916 | 0.0% | 10 | 50 | 80 | 80 | 110 |
+| B | one_way | 534,916 | 0.0% | 0 | 0 | 0 | 0 | 1 |
+| B | untagged | 534,916 | 0.0% | 0 | 1 | 1 | 1 | 1 |
+| B | urban | 534,916 | 0.0% | 0 | 0 | 0 | 1 | 1 |
+| C | activity_density_400m | 623,125 | 0.0% | 0 | 0 | 0 | 1.13e+03 | 3.64e+04 |
+| C | activity_density_400m_log | 623,125 | 0.0% | 0 | 0 | 0 | 7.03 | 10.5 |
+| C | activity_density_4km | 623,125 | 0.0% | 0 | 0 | 0 | 358 | 9.45e+03 |
+| C | activity_density_4km_log | 623,125 | 0.0% | 0 | 0 | 0 | 5.88 | 9.15 |
+| C | curvature | 623,125 | 0.0% | 0 | 0 | 1.56 | 11.8 | 1.6e+03 |
+| C | dual_carriageway | 623,125 | 0.0% | 0 | 0 | 0 | 0 | 1 |
+| C | intersection_density_400m | 623,125 | 0.0% | 0 | 25.9 | 67.6 | 135 | 657 |
+| C | intersection_spacing_m | 623,125 | 48.2% | 0.208 | 29.7 | 63.1 | 121 | 5.32e+03 |
+| C | lanes_missing | 623,125 | 0.0% | 0 | 1 | 1 | 1 | 1 |
+| C | lanes_value | 623,125 | 91.9% | 1 | 2 | 2 | 2 | 42 |
+| C | link_indicator | 623,125 | 0.0% | 0 | 0 | 0 | 0 | 0 |
+| C | mean_grade | 623,125 | 0.0% | 0 | 0.0033 | 0.00906 | 0.0229 | 0.547 |
+| C | model_limit_kmh | 623,125 | 0.0% | 5 | 20 | 20 | 50 | 90 |
+| C | one_way | 623,125 | 0.0% | 0 | 0 | 0 | 0 | 1 |
+| C | untagged | 623,125 | 0.0% | 0 | 1 | 1 | 1 | 1 |
+| C | urban | 623,125 | 0.0% | 0 | 0 | 1 | 1 | 1 |
+
+| Group | Variable | Value | Edges |
+|---|---|---|---:|
+| A | road_class | motorway | 1,213 |
+| A | road_class | motorway_link | 1,061 |
+| A | road_class | trunk | 814 |
+| A | road_class | trunk_link | 516 |
+| B | road_class | primary | 39,224 |
+| B | road_class | primary_link | 684 |
+| B | road_class | secondary | 88,475 |
+| B | road_class | secondary_link | 447 |
+| B | road_class | tertiary | 144,278 |
+| B | road_class | tertiary_link | 374 |
+| B | road_class | unclassified | 261,434 |
+| C | road_class | bridleway | <50 |
+| C | road_class | cycleway | 192 |
+| C | road_class | footway | 162 |
+| C | road_class | living_street | 5,745 |
+| C | road_class | path | 147 |
+| C | road_class | pedestrian | 338 |
+| C | road_class | residential | 287,737 |
+| C | road_class | road | 110 |
+| C | road_class | service | 327,460 |
+| C | road_class | track | 1,224 |
+| A | model_speed_limit_class | 110 | 614 |
+| A | model_speed_limit_class | 130 | 889 |
+| A | model_speed_limit_class | 50 | 251 |
+| A | model_speed_limit_class | 70 | 248 |
+| A | model_speed_limit_class | 80-90 | 1,571 |
+| A | model_speed_limit_class | <=30 | <50 |
+| B | model_speed_limit_class | 110 | 488 |
+| B | model_speed_limit_class | 50 | 158,060 |
+| B | model_speed_limit_class | 70 | 10,821 |
+| B | model_speed_limit_class | 80-90 | 349,008 |
+| B | model_speed_limit_class | <=30 | 16,268 |
+| B | model_speed_limit_class | other | 271 |
+| C | model_speed_limit_class | 50 | 256,261 |
+| C | model_speed_limit_class | 70 | 310 |
+| C | model_speed_limit_class | 80-90 | 464 |
+| C | model_speed_limit_class | <=30 | 365,785 |
+| C | model_speed_limit_class | other | 305 |
+| A | context | rural | 862 |
+| A | context | urban | 2,742 |
+| B | context | rural | 367,060 |
+| B | context | urban | 167,856 |
+| C | context | rural | 211,216 |
+| C | context | urban | 411,909 |
+
+## Urban/rural context-rule comparison
+
+The three cutoffs are fitted by maximum length-weighted agreement on directed car edges with urban/rural OSM context tags; tagged contexts are the in-sample labels. Rule (a) reuses the current road-density fit. Rule (b) uses the all-edge intersection-density feature. Rule (c) uses 200 m origin cells with `ind > 0`, joined by edge or corner contact; an edge is a member when its centroid falls in such a cell. Its threshold is the minimum contiguous area size. Radar-limit labels are on untagged matched segments; limits ≤50 km/h are urban, ≥70 km/h are rural, and other values are excluded. For mixed segment labels, the directed-edge score is the share of qualifying measurements that agree. Directed car-edge length weights all scores and context changes. Counts below 50 are shown as <50.
+
+| Rule | Fitted threshold | Tagged agreement |
+|---|---:|---:|
+| a | 5.01214 km of road within 500 m | 88.3% |
+| b | 45.757 intersections per km² within 400 m | 87.7% |
+| c | 3.44 km² in the contiguous inhabited-cell area | 81.0% |
+
+Length-weighted label agreement overall and by road class. The tile columns summarize per-10 km-tile agreements (P10, median, P90); tile identifiers are not published.
+
+| Rule | Labels | Scope | Directed km | Edges | Agreement | Tile P10 | Tile median | Tile P90 | Tiles |
+|---|---|---|---:|---:|---:|---:|---:|---:|---:|
+| a | OSM tags | All classes | 741.57 | 6,908 | 88.3% | 50.5% | 98.7% | 100.0% | 81 |
+| a | OSM tags | primary | 228.25 | 1,569 | 85.0% | 58.7% | 98.7% | 100.0% | <50 |
+| a | OSM tags | primary_link | 0.60 | <50 | 0.0% | 0.0% | 0.0% | 0.0% | <50 |
+| a | OSM tags | residential | 77.75 | 1,334 | 88.5% | 28.3% | 100.0% | 100.0% | <50 |
+| a | OSM tags | secondary | 238.38 | 2,179 | 90.7% | 33.2% | 100.0% | 100.0% | <50 |
+| a | OSM tags | secondary_link | 0.20 | <50 | 100.0% | 100.0% | 100.0% | 100.0% | <50 |
+| a | OSM tags | service | 2.10 | <50 | 100.0% | 100.0% | 100.0% | 100.0% | <50 |
+| a | OSM tags | tertiary | 124.53 | 1,327 | 91.8% | 0.0% | 100.0% | 100.0% | <50 |
+| a | OSM tags | tertiary_link | 0.12 | <50 | 100.0% | 100.0% | 100.0% | 100.0% | <50 |
+| a | OSM tags | unclassified | 69.67 | 464 | 84.3% | 3.6% | 100.0% | 100.0% | <50 |
+| b | OSM tags | All classes | 741.57 | 6,908 | 87.7% | 42.6% | 98.2% | 100.0% | 81 |
+| b | OSM tags | primary | 228.25 | 1,569 | 86.6% | 60.8% | 99.6% | 100.0% | <50 |
+| b | OSM tags | primary_link | 0.60 | <50 | 100.0% | 100.0% | 100.0% | 100.0% | <50 |
+| b | OSM tags | residential | 77.75 | 1,334 | 87.1% | 52.9% | 100.0% | 100.0% | <50 |
+| b | OSM tags | secondary | 238.38 | 2,179 | 88.4% | 13.5% | 100.0% | 100.0% | <50 |
+| b | OSM tags | secondary_link | 0.20 | <50 | 100.0% | 100.0% | 100.0% | 100.0% | <50 |
+| b | OSM tags | service | 2.10 | <50 | 86.2% | 20.0% | 100.0% | 100.0% | <50 |
+| b | OSM tags | tertiary | 124.53 | 1,327 | 91.0% | 0.0% | 96.1% | 100.0% | <50 |
+| b | OSM tags | tertiary_link | 0.12 | <50 | 100.0% | 100.0% | 100.0% | 100.0% | <50 |
+| b | OSM tags | unclassified | 69.67 | 464 | 83.7% | 0.0% | 100.0% | 100.0% | <50 |
+| c | OSM tags | All classes | 741.57 | 6,908 | 81.0% | 0.0% | 84.7% | 100.0% | 81 |
+| c | OSM tags | primary | 228.25 | 1,569 | 88.7% | 0.0% | 99.1% | 100.0% | <50 |
+| c | OSM tags | primary_link | 0.60 | <50 | 100.0% | 100.0% | 100.0% | 100.0% | <50 |
+| c | OSM tags | residential | 77.75 | 1,334 | 48.3% | 0.0% | 0.0% | 100.0% | <50 |
+| c | OSM tags | secondary | 238.38 | 2,179 | 82.3% | 0.0% | 81.7% | 100.0% | <50 |
+| c | OSM tags | secondary_link | 0.20 | <50 | 17.8% | 10.0% | 50.0% | 90.0% | <50 |
+| c | OSM tags | service | 2.10 | <50 | 72.3% | 16.4% | 81.9% | 96.4% | <50 |
+| c | OSM tags | tertiary | 124.53 | 1,327 | 87.1% | 0.0% | 98.8% | 100.0% | <50 |
+| c | OSM tags | tertiary_link | 0.12 | <50 | 100.0% | 100.0% | 100.0% | 100.0% | <50 |
+| c | OSM tags | unclassified | 69.67 | 464 | 76.9% | 0.0% | 86.4% | 100.0% | <50 |
+| a | Radar limits | All classes | 4230.23 | 19,027 | 75.2% | 52.1% | 84.1% | 100.0% | 111 |
+| a | Radar limits | footway | 0.66 | <50 | 100.0% | 100.0% | 100.0% | 100.0% | <50 |
+| a | Radar limits | living_street | 5.73 | 50 | 39.2% | 0.0% | 0.0% | 61.6% | <50 |
+| a | Radar limits | motorway_link | 20.16 | 63 | 4.0% | 0.0% | 0.0% | 10.6% | <50 |
+| a | Radar limits | primary | 584.92 | 3,104 | 76.5% | 0.0% | 74.5% | 100.0% | 55 |
+| a | Radar limits | primary_link | 3.72 | <50 | 20.7% | 0.0% | 7.5% | 100.0% | <50 |
+| a | Radar limits | residential | 400.78 | 2,433 | 39.0% | 0.0% | 44.1% | 100.0% | 87 |
+| a | Radar limits | secondary | 1187.09 | 5,379 | 80.7% | 22.9% | 91.2% | 100.0% | 93 |
+| a | Radar limits | secondary_link | 0.42 | <50 | 27.3% | 0.0% | 100.0% | 100.0% | <50 |
+| a | Radar limits | service | 325.38 | 2,396 | 60.7% | 20.4% | 69.4% | 100.0% | 88 |
+| a | Radar limits | tertiary | 641.35 | 2,460 | 83.4% | 47.4% | 89.2% | 100.0% | 85 |
+| a | Radar limits | tertiary_link | 0.98 | <50 | 47.9% | 0.0% | 0.0% | 83.4% | <50 |
+| a | Radar limits | track | 3.77 | <50 | 68.5% | 0.0% | 50.0% | 100.0% | <50 |
+| a | Radar limits | trunk | 0.04 | <50 | 0.0% | 0.0% | 0.0% | 0.0% | <50 |
+| a | Radar limits | trunk_link | 10.21 | <50 | 9.8% | 0.0% | 0.0% | 27.9% | <50 |
+| a | Radar limits | unclassified | 1045.00 | 3,037 | 83.9% | 60.3% | 90.8% | 100.0% | 96 |
+| b | Radar limits | All classes | 4230.23 | 19,027 | 82.5% | 63.6% | 90.2% | 100.0% | 111 |
+| b | Radar limits | footway | 0.66 | <50 | 100.0% | 100.0% | 100.0% | 100.0% | <50 |
+| b | Radar limits | living_street | 5.73 | 50 | 45.5% | 0.0% | 32.5% | 100.0% | <50 |
+| b | Radar limits | motorway_link | 20.16 | 63 | 41.4% | 0.0% | 40.8% | 100.0% | <50 |
+| b | Radar limits | primary | 584.92 | 3,104 | 84.9% | 8.1% | 87.6% | 100.0% | 55 |
+| b | Radar limits | primary_link | 3.72 | <50 | 31.1% | 0.0% | 0.0% | 100.0% | <50 |
+| b | Radar limits | residential | 400.78 | 2,433 | 53.1% | 10.9% | 59.4% | 100.0% | 87 |
+| b | Radar limits | secondary | 1187.09 | 5,379 | 85.4% | 43.9% | 92.8% | 100.0% | 93 |
+| b | Radar limits | secondary_link | 0.42 | <50 | 27.3% | 0.0% | 100.0% | 100.0% | <50 |
+| b | Radar limits | service | 325.38 | 2,396 | 67.9% | 26.5% | 78.9% | 100.0% | 88 |
+| b | Radar limits | tertiary | 641.35 | 2,460 | 87.8% | 58.0% | 94.4% | 100.0% | 85 |
+| b | Radar limits | tertiary_link | 0.98 | <50 | 56.3% | 0.0% | 58.5% | 100.0% | <50 |
+| b | Radar limits | track | 3.77 | <50 | 90.6% | 30.0% | 100.0% | 100.0% | <50 |
+| b | Radar limits | trunk | 0.04 | <50 | 0.0% | 0.0% | 0.0% | 0.0% | <50 |
+| b | Radar limits | trunk_link | 10.21 | <50 | 36.7% | 0.0% | 46.4% | 71.5% | <50 |
+| b | Radar limits | unclassified | 1045.00 | 3,037 | 92.0% | 74.4% | 98.3% | 100.0% | 96 |
+| c | Radar limits | All classes | 4230.23 | 19,027 | 64.8% | 33.7% | 72.3% | 100.0% | 111 |
+| c | Radar limits | footway | 0.66 | <50 | 100.0% | 100.0% | 100.0% | 100.0% | <50 |
+| c | Radar limits | living_street | 5.73 | 50 | 12.0% | 0.0% | 0.0% | 20.0% | <50 |
+| c | Radar limits | motorway_link | 20.16 | 63 | 70.0% | 12.5% | 100.0% | 100.0% | <50 |
+| c | Radar limits | primary | 584.92 | 3,104 | 59.9% | 5.8% | 58.7% | 99.5% | 55 |
+| c | Radar limits | primary_link | 3.72 | <50 | 25.7% | 0.0% | 0.0% | 100.0% | <50 |
+| c | Radar limits | residential | 400.78 | 2,433 | 28.9% | 0.0% | 34.7% | 100.0% | 87 |
+| c | Radar limits | secondary | 1187.09 | 5,379 | 75.7% | 7.6% | 91.9% | 100.0% | 93 |
+| c | Radar limits | secondary_link | 0.42 | <50 | 11.0% | 0.0% | 0.0% | 100.0% | <50 |
+| c | Radar limits | service | 325.38 | 2,396 | 60.0% | 4.2% | 61.9% | 100.0% | 88 |
+| c | Radar limits | tertiary | 641.35 | 2,460 | 69.5% | 30.0% | 81.6% | 100.0% | 85 |
+| c | Radar limits | tertiary_link | 0.98 | <50 | 43.7% | 0.0% | 44.6% | 100.0% | <50 |
+| c | Radar limits | track | 3.77 | <50 | 68.5% | 0.0% | 50.0% | 100.0% | <50 |
+| c | Radar limits | trunk | 0.04 | <50 | 0.0% | 0.0% | 0.0% | 0.0% | <50 |
+| c | Radar limits | trunk_link | 10.21 | <50 | 68.6% | 23.1% | 89.4% | 100.0% | <50 |
+| c | Radar limits | unclassified | 1045.00 | 3,037 | 67.7% | 34.4% | 80.3% | 100.0% | 96 |
+
+Context changes apply only where no OSM context tag overrides the fallback rule. They are directed car-edge length; the road-density radius is 500 m and the intersection density radius is 400 m.
+
+| Alternative vs (a) | Changed km | Rural to urban (km) | Urban to rural (km) |
+|---|---:|---:|---:|
+| b | 10380.39 | 1382.66 | 8997.73 |
+| c | 31261.46 | 7883.32 | 23378.13 |
+
+This comparison is diagnostic only; the existing road-density context rule remains in use.

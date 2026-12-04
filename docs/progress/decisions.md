@@ -1,5 +1,10 @@
 ## Decisions taken while coding
 
+- 2026-12-04, step 6: compare the road-density, intersection-density and
+  contiguous inhabited-cell rules on directed edge lengths. Tagged agreement
+  is 88.3%, 87.7% and 81.0%; untagged radar-limit agreement is 75.2%, 82.5%
+  and 64.8%. Keep the existing road-density rule in use; the comparison is
+  diagnostic and the aggregate report suppresses counts below 50.
 - 2026-12-04, step 6: the existing radar-fit definitions supersede the F2
   prompt: unclassified is Group B; dual carriageway uses nearby opposite
   one-way segments; grade is absolute; spatial radii use line centroids.
