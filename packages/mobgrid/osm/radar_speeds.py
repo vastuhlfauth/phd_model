@@ -36,6 +36,11 @@ from mobgrid.osm.speeds import (
 
 logger = logging.getLogger(__name__)
 
+# The matching implementation in db79217; later edits only affect fit/report.
+_PREVIOUS_MATCHING_SHA256 = (
+    "0609dcef5f8b4e8294e5749a7e694a588aa16700918c982440eeaeef662ade29"
+)
+
 
 def match_points(
     edges: np.ndarray,
@@ -509,9 +514,11 @@ def write_report(
                 "",
                 "The 2021, 2023 and 2024 off-peak radar observations are pooled by "
                 "physical segment. The target is the segment median speed; "
-                "weighted least squares fits log(observed speed / model limit), "
-                "using the configured measurement weights. Predictions are "
-                "model limit × exp(linear predictor). Validation holds out whole "
+                "weighted least squares fits log(observed speed / modal recorded "
+                "limit) on segments whose modal limit covers at least the "
+                "configured share of measurements. Validation uses the recorded "
+                "limit and its class; network predictions use the model limit "
+                "and its class. Validation holds out whole "
                 "spatial tiles; the reported error is the measurement-weighted "
                 "median absolute "
                 "relative speed error. Coefficients are report-only; configured "
@@ -531,8 +538,9 @@ def write_report(
                     f"{group}: {', '.join(classes)}"
                     for group, classes in class_groups.items()
                 )
-                + ". Groups below the configured training minimum use Group B "
-                "coefficients with predictors computed on their own edges."
+                + ". Only Group A can fall back to Group B below the training "
+                "minimum. Group C is diagnostic only and keeps configured speeds "
+                "until survey-based calibration."
             )
             lines.append("")
         validation = fit_result.get("validation")
@@ -546,9 +554,25 @@ def write_report(
                     f"selection below "
                     f"{validation['min_error_reduction_percentage_points']:.2f} "
                     "percentage-point improvement.",
+                    f"Minimum modal recorded-limit share: "
+                    f"{validation['min_recorded_limit_share']:.0%}.",
                     "",
                 ]
             )
+        lines.extend(
+            [
+                "### Segments excluded by recorded-limit consistency",
+                "",
+                "| Group | Class | Context | Segments | Measurements |",
+                "|---|---|---|---:|---:|",
+            ]
+        )
+        for row in fit_result.get("consistency_exclusions", []):
+            lines.append(
+                f"| {row['group']} | {row['road_class']} | {row['context']} | "
+                f"{count(row['segments'])} | {count(row['measurements'])} |"
+            )
+        lines.append("")
         groups = fit_result.get("groups", {})
         for group in ("A", "B", "C"):
             model = groups.get(group)
@@ -561,9 +585,26 @@ def write_report(
                 ]
             )
             status = model["status"]
-            lines.append(
-                f"- Status: {status}; training segments: {count(model['segments'])}."
+            segment_label = (
+                "consistent segments" if status == "diagnostic_only"
+                else "training segments"
             )
+            lines.append(
+                f"- Status: {status}; {segment_label}: {count(model['segments'])}."
+            )
+            lines.append(
+                "- Segments excluded by limit consistency: "
+                f"{count(model['excluded_inconsistent_segments'])}."
+            )
+            if status == "diagnostic_only":
+                lines.extend(
+                    [
+                        "- Not fitted or borrowed: the matched observations are "
+                        "diagnostic only; configured speeds remain unchanged.",
+                        "",
+                    ]
+                )
+                continue
             if status == "fallback_to_B":
                 error = model["median_absolute_relative_error_percent"]
                 lines.extend(
@@ -585,11 +626,30 @@ def write_report(
                     f"- Intercept-only held-out error: "
                     f"{model['baseline_cv_error_percent']:.2f}%",
                     f"- Final held-out error: {model['final_cv_error_percent']:.2f}%",
+                    f"- Model-limit held-out error: "
+                    f"{model['model_limit_cv_error_percent']:.2f}%",
                     f"- Selected features: "
                     f"{', '.join(model['selected_features']) or 'intercept only'}",
                     "",
                 ]
             )
+            for dimension, rows in model["heldout_breakdowns"].items():
+                lines.extend(
+                    [
+                        f"#### Held-out error by {dimension.replace('_', ' ')}",
+                        "",
+                        "| Category | Segments | Recorded limit (%) | "
+                        "Model limit (%) |",
+                        "|---|---:|---:|---:|",
+                    ]
+                )
+                for row in rows:
+                    lines.append(
+                        f"| {row['value']} | {count(row['segments'])} | "
+                        f"{row['recorded_error_percent']:.2f} | "
+                        f"{row['model_error_percent']:.2f} |"
+                    )
+                lines.append("")
             for step in model["steps"]:
                 lines.extend(
                     [
@@ -665,6 +725,11 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--pilot-config", type=Path, default=Path("config/pilot.yaml"))
     parser.add_argument("--manifest", type=Path, default=Path("config/sources.yaml"))
+    parser.add_argument(
+        "--fit-only",
+        action="store_true",
+        help="reuse validated matching checkpoints; never run radar matching",
+    )
     args = parser.parse_args(argv)
     network = load_network_config(args.network_config)
     pilot = load_pilot_config(args.pilot_config)
@@ -749,6 +814,20 @@ def main(argv: list[str] | None = None) -> int:
                 matched_count = pq.read_metadata(part).num_rows
                 counts.append(f"{file.source_id}: {matched_count:,} matched (reused)")
                 logger.info("reused %s", part)
+            elif args.fit_only:
+                # db79217 checkpoints predate the fit-only configuration change.
+                legacy_config = cfg.model_dump(mode="json")
+                legacy_config["fit"].pop("min_recorded_limit_share")
+                legacy_signature = {
+                    **signature,
+                    "logic_sha256": _PREVIOUS_MATCHING_SHA256,
+                    "radar_config": legacy_config,
+                }
+                if not _checkpoint_matches(checkpoint, legacy_signature, part):
+                    raise ValueError(f"matching checkpoint is missing or stale: {part}")
+                matched_count = pq.read_metadata(part).num_rows
+                counts.append(f"{file.source_id}: {matched_count:,} matched (reused)")
+                logger.info("reused verified db79217 checkpoint %s", part)
             else:
                 total, matched_count = match_file(
                     con,

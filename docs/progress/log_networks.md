@@ -3,6 +3,18 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Step 6: recorded-limit fit correction (2026-12-04)
+
+- Fit A/B against the segment's modal recorded limit when its share is at
+  least 80%; use the recorded limit class in training and the model class
+  for network predictions. Report both held-out errors and exclusions.
+- Group C is diagnostic only; keep configured speeds pending survey calibration.
+- `--fit-only` requires validated matching checkpoints, including the previous
+  preference-aware run, and never starts matching. Feature caches are rebuilt.
+- The prior report is retained as historical; rerun before interpreting results.
+- Peak periods and the dual-carriageway radius remain provisional.
+- Synthetic radar tests: 15 passed; Ruff clean. No real fit was run.
+
 ### Step 6: radar preference and free-flow speed fit (2026-12-04)
 
 - Prefer unclassified-or-higher roads within 20 m when the nearest match is

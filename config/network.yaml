@@ -499,6 +499,7 @@ radar_speeds:
     cv_folds: 5
     cv_tile_size_m: 10000
     measurement_weight_cap: 50
+    min_recorded_limit_share: 0.8
     min_error_reduction_percentage_points: 0.5
     spatial_index_cell_m: 200
     activity_grid_cell_m: 200

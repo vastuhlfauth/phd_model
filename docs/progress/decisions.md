@@ -1,9 +1,14 @@
 ## Decisions taken while coding
 
+- 2026-12-04, step 6: fit log(segment median / modal recorded radar limit)
+  only where that limit covers at least 80% of measurements. Use its class
+  for training and the model limit/class for network predictions. Report
+  both held-out errors and consistency exclusions. Group C is diagnostic
+  only; retain configured speeds until survey calibration, without borrowing.
 - 2026-12-04, step 6: implement the free-flow fit with Groups A (motorway and
   trunk), B (primary through tertiary and unclassified) and C (remaining
-  classes). Groups below 200 segments use Group B coefficients with predictors
-  computed on their own edges. Select predictors by five-fold 10 km tile CV,
+  classes). Group A below 200 segments uses Group B coefficients with predictors
+  computed on its own edges. Select predictors by five-fold 10 km tile CV,
   measurement-weighted median absolute relative error, weights capped at 50,
   stopping below a 0.5 percentage-point reduction. Prefer a higher-class
   segment within 20 m after a nearest low-class match. Keep configured car

@@ -1,3 +1,4 @@
+import json
 from datetime import time
 from types import SimpleNamespace
 
@@ -18,7 +19,12 @@ from mobgrid.osm.radar_speeds import (
     read_measurements,
     write_report,
 )
-from mobgrid.osm.speed_fit import _fallback_error, _forward_select
+from mobgrid.osm.speed_fit import (
+    _fallback_error,
+    _fit_all_groups,
+    _forward_select,
+    _predict_cv,
+)
 from shapely import LineString, Point
 
 
@@ -305,10 +311,24 @@ def test_synthetic_spatial_join_and_report(tmp_path, monkeypatch):
     modified = part.stat().st_mtime_ns
     assert radar_speeds.main(args) == 0
     assert part.stat().st_mtime_ns == modified
+    metadata_path = root / "output" / "dvvrce-2021_matched.json"
+    metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+    metadata["signature"]["logic_sha256"] = radar_speeds._PREVIOUS_MATCHING_SHA256
+    metadata["signature"]["radar_config"]["fit"].pop("min_recorded_limit_share")
+    metadata_path.write_text(json.dumps(metadata), encoding="utf-8")
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            radar_speeds,
+            "match_file",
+            lambda *args, **kwargs: pytest.fail("fit-only must not match"),
+        )
+        assert radar_speeds.main([*args, "--fit-only"]) == 0
     assert pq.read_table(root / "output" / "radar_segments_2021.parquet").num_rows == 1
     assert (root / "report.md").is_file()
     with csv.open("a", encoding="utf-8") as stream:
         stream.write("2021-01-04T10:01;45 0.005;80;90\n")
+    with pytest.raises(ValueError, match="matching checkpoint is missing or stale"):
+        radar_speeds.main([*args, "--fit-only"])
     assert radar_speeds.main(args) == 0
     result = pq.read_table(root / "output" / "radar_segments_2021.parquet")
     assert result["measurements"].to_pylist() == [2]
@@ -320,6 +340,8 @@ def test_forward_selection_chooses_context_when_it_reduces_heldout_error():
     data = {
         "observed_kmh": np.where(context == "urban", 40.0, 70.0),
         "model_limit_kmh": np.full(50, 50.0),
+        "recorded_limit_kmh": np.full(50, 50.0),
+        "model_speed_limit_class": np.full(50, "50", dtype=object),
         "measurement_count": np.full(50, 20.0),
         "tile_id": np.repeat(np.arange(10), 5),
         "speed_limit_class": np.full(50, "50", dtype=object),
@@ -347,16 +369,75 @@ def test_forward_selection_chooses_context_when_it_reduces_heldout_error():
     assert result["final_cv_error_percent"] < 1e-10
 
 
+def test_fit_uses_recorded_limit_not_wrong_model_limit():
+    fit_config = load_network_config("config/network.yaml").radar_speeds.fit
+    data = {
+        "observed_kmh": np.full(50, 72.0),
+        "recorded_limit_kmh": np.full(50, 80.0),
+        "model_limit_kmh": np.full(50, 50.0),
+        "measurement_count": np.ones(50),
+        "tile_id": np.repeat(np.arange(10), 5),
+        "speed_limit_class": np.full(50, "80-90", dtype=object),
+        "model_speed_limit_class": np.full(50, "50", dtype=object),
+        "road_class": np.full(50, "primary", dtype=object),
+        "context": np.full(50, "urban", dtype=object),
+        "lanes_value": np.ones(50),
+        "lanes_missing": np.zeros(50),
+    }
+    for name in (
+        "link_indicator",
+        "one_way",
+        "dual_carriageway",
+        "intersection_spacing_log",
+        "intersection_density_400m",
+        "activity_density_400m_log",
+        "activity_density_4km_log",
+        "curvature",
+        "mean_grade",
+    ):
+        data[name] = np.zeros(50)
+
+    result = _forward_select(data, fit_config)
+
+    assert result["intercept"] == pytest.approx(np.log(0.9))
+    assert result["final_cv_error_percent"] == pytest.approx(0, abs=1e-10)
+    assert result["model_limit_cv_error_percent"] == pytest.approx(37.5)
+
+
+def test_model_limit_prediction_uses_model_limit_class():
+    data = {
+        "speed_limit_class": np.array(["50", "80-90"] * 10),
+        "model_speed_limit_class": np.array(["50"] * 20),
+    }
+    recorded = np.array([50.0, 80.0] * 10)
+    observed = np.array([25.0, 80.0] * 10)
+    weights = np.ones(20)
+    folds = np.repeat(np.arange(5), 4)
+    _, predictions = _predict_cv(
+        ("speed_limit_class",),
+        data,
+        np.log(observed / recorded),
+        np.full(20, 50.0),
+        observed,
+        weights,
+        folds,
+        {**data, "speed_limit_class": data["model_speed_limit_class"]},
+    )
+    assert predictions == pytest.approx(np.full(20, 25.0))
+
+
 def test_small_group_fallback_uses_group_b_intercept_and_target_edges():
     fit_config = load_network_config("config/network.yaml").radar_speeds.fit
     source = {
         "observed_kmh": np.array([50.0, 100.0]),
         "model_limit_kmh": np.array([50.0, 50.0]),
+        "recorded_limit_kmh": np.array([50.0, 50.0]),
         "measurement_count": np.array([10.0, 10.0]),
     }
     target = {
         "observed_kmh": np.array([70.0]),
         "model_limit_kmh": np.array([50.0]),
+        "recorded_limit_kmh": np.array([50.0]),
         "measurement_count": np.array([10.0]),
     }
 
@@ -440,7 +521,10 @@ def test_fit_features_use_200m_origin_and_jobs_activity(tmp_path):
     pq.write_table(pa.table({"cell_id": [cell_id], "ind": [100.0]}), origins)
     pq.write_table(pa.table({"cell_id": [cell_id], "jobs": [20.0]}), jobs)
     matched = tmp_path / "matched.parquet"
-    pq.write_table(pa.table({"segment": [0], "mesure": [80], "limite": [90]}), matched)
+    pq.write_table(
+        pa.table({"segment": [0] * 5, "mesure": [72] * 5, "limite": [80] * 4 + [50]}),
+        matched,
+    )
 
     features = radar_speeds.speed_fit._build_fit_features(
         con,
@@ -456,5 +540,97 @@ def test_fit_features_use_200m_origin_and_jobs_activity(tmp_path):
     assert features["group_name"].to_pylist() == ["A"]
     assert features["context"].to_pylist() == ["urban"]
     assert features["speed_limit_class"].to_pylist() == ["80-90"]
+    assert features["recorded_limit_kmh"].to_pylist() == [80]
+    assert features["recorded_limit_share"].to_pylist() == pytest.approx([0.8])
+    assert features["model_speed_limit_class"].to_pylist() == ["80-90"]
     assert features["activity_density_400m_log"][0].as_py() > 0
     assert features["curvature"].to_pylist() == [0.0]
+
+
+def test_consistency_filter_and_group_c_not_fitted(tmp_path):
+    network = load_network_config("config/network.yaml")
+    fit = network.radar_speeds.fit.model_copy(update={"min_training_segments": 5})
+    n = 15
+    table = pa.table(
+        {
+            "group_name": ["B"] * 10 + ["C"] * 5,
+            "observed_kmh": [72.0] * n,
+            "model_limit_kmh": [50.0] * n,
+            "recorded_limit_kmh": [80.0] * n,
+            "recorded_limit_share": [0.8] * 5 + [0.79] * 5 + [1.0] * 5,
+            "measurement_count": [5] * n,
+            "tile_id": list(range(5)) * 3,
+            "speed_limit_class": ["80-90"] * n,
+            "model_speed_limit_class": ["50"] * n,
+            "road_class": ["primary"] * 10 + ["service"] * 5,
+            "context": ["urban"] * n,
+            "lanes_value": [1.0] * n,
+            "lanes_missing": [0.0] * n,
+            "link_indicator": [0.0] * n,
+            "one_way": [0.0] * n,
+            "dual_carriageway": [0.0] * n,
+            "intersection_spacing_m": [100.0] * n,
+            "intersection_density_400m": [0.0] * n,
+            "activity_density_400m_log": [0.0] * n,
+            "activity_density_4km_log": [0.0] * n,
+            "curvature": [0.0] * n,
+            "mean_grade": [0.0] * n,
+        }
+    )
+
+    result = _fit_all_groups(table, fit)
+
+    assert result["groups"]["B"]["segments"] == 5
+    assert result["groups"]["B"]["excluded_inconsistent_segments"] == 5
+    assert result["groups"]["C"]["status"] == "diagnostic_only"
+    assert "intercept" not in result["groups"]["C"]
+    assert "source_group" not in result["groups"]["C"]
+    result["validation"] = {
+        "cv_folds": fit.cv_folds,
+        "cv_tile_size_m": fit.cv_tile_size_m,
+        "measurement_weight_cap": fit.measurement_weight_cap,
+        "min_recorded_limit_share": fit.min_recorded_limit_share,
+        "min_error_reduction_percentage_points": (
+            fit.min_error_reduction_percentage_points
+        ),
+    }
+    matched = tmp_path / "matched.parquet"
+    pq.write_table(
+        pa.table(
+            {
+                "segment": [0] * 5,
+                "year": [2021] * 5,
+                "mesure": [72] * 5,
+                "limite": [80] * 5,
+                "moved_from_highway": [None] * 5,
+            }
+        ),
+        matched,
+    )
+    segments = pa.table(
+        {
+            "segment": [0],
+            "highway": ["primary"],
+            "is_urban": [True],
+            "length_m": [100.0],
+            "cruising_kmh": [50.0],
+            "model_limit_kmh": [50.0],
+            "untagged": [True],
+        }
+    )
+    report = tmp_path / "report.md"
+    write_report(
+        duckdb.connect(),
+        [matched],
+        segments,
+        report,
+        50,
+        network.radar_speeds.peak_periods,
+        20,
+        result,
+    )
+    text = report.read_text(encoding="utf-8")
+    assert "| B | primary | urban | <50 | <50 |" in text
+    assert "Model-limit held-out error: 37.50%" in text
+    assert "| primary | <50 | 0.00 | 37.50 |" in text
+    assert "Not fitted or borrowed" in text

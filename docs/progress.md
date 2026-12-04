@@ -7,6 +7,7 @@ Read this file at the start of every task and update it at the end.
 This file holds the current state only. Search the history for your step; don't read it whole.
 
 - `docs/progress/log_networks.md`: steps 6, 8, 9 and 10. Latest entries:
+  - Step 6: recorded-limit fit correction (2026-12-04)
   - Step 6: radar preference and free-flow speed fit (2026-12-04)
   - Step 6: radar segment matching (2026-12-04)
   - Step 6: measured speeds V1a–V1c (2026-12-04)
@@ -89,7 +90,7 @@ decisions in `decisions.md`, and the step row, assumptions and open points below
 | 3 | `landgrid/origins` | merged | `step/landgrid-origins` | Proportional wins within tolerance of the best regression; otherwise the lower-error regression wins. Configured section 6.6 1 km aliases, FF stocks and derived ratios are implemented; run the 2021/2023 commands. Eurostat mapping is an approved exception pending a spec update. |
 | 4 | `landgrid/jobs` | merged | `step/landgrid-jobs` | Gironde jobs 2021 and 2023 at 200 m and 1 km; keys chosen per group (section 7.2) |
 | 5 | `landgrid/services`, `nature`, `social`, `destinations` | not started | | |
-| 6 | `mobgrid/osm` | in progress | `step/mobgrid-speed-fit` | Preference-aware radar matching and grouped free-flow fit implemented; run the 2021 pilot to refresh the report and review fit results. OSRM remains a network check. |
+| 6 | `mobgrid/osm` | in progress | `step/mobgrid-speed-fit` | Recorded-limit A/B fit implemented; Group C retains configured speeds. Rerun fit-only from matching checkpoints and review results. OSRM remains a network check. |
 | 7 | `mobgrid/energy` | review | `step/mobgrid-energy` | Notes moved to `docs/progress/log_networks.md` (Step 7: notes from the steps table) |
 | 8 | `mobgrid/graph` | merged | `step/mobgrid-osm` | Compact CSR, bounded heap/Dial searches and three products tested synthetically; pilot benchmark favours Dial for all modes |
 | 9 | `mobgrid/layers/gridgraph.py` | not started | | |
@@ -117,6 +118,9 @@ Status values: not started, in progress, review, merged.
 
 ## Assumptions to check
 
+- 2026-12-04, step 6: Group C radar matches are diagnostic only; its configured
+  speeds remain until the section 12 survey calibration. The corrected A/B
+  fit and its held-out model-limit errors await a fit-only rerun.
 - 2026-12-04, step 6: retain the configured car-speed defaults; the radar
   report contains only 0.02 km of untagged urban trunk. Weekday peak exclusions
   07:00–09:30 and 16:30–19:00 remain provisional (`TODO(confirm)`). The
@@ -340,7 +344,7 @@ Status values: not started, in progress, review, merged.
 
 Each item stays open until a value is decided; the value goes into `config/`.
 
-- [ ] Step 6: run `python -m mobgrid.osm.radar_speeds --state 2021`, review
+- [ ] Step 6: run `python -m mobgrid.osm.radar_speeds --state 2021 --fit-only`, review
   the refreshed matching report and free-flow fit; confirm peak periods and
   the dual-carriageway radius. Confirm AVATAR licensing and obtain
   operator-specific raw-data access if needed. Establish full

@@ -162,6 +162,7 @@ class RadarFitConfig(BaseModel):
     cv_folds: int = Field(ge=2)
     cv_tile_size_m: int = Field(gt=0)
     measurement_weight_cap: int = Field(gt=0)
+    min_recorded_limit_share: float = Field(gt=0, le=1, allow_inf_nan=False)
     min_error_reduction_percentage_points: float = Field(ge=0, allow_inf_nan=False)
     spatial_index_cell_m: int = Field(gt=0)
     activity_grid_cell_m: int = Field(gt=0)

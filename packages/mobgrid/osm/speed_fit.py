@@ -113,6 +113,7 @@ def _feature_matrix(
     train: np.ndarray,
     predict: np.ndarray,
     weights: np.ndarray,
+    prediction_data: dict[str, np.ndarray] | None = None,
 ) -> tuple[np.ndarray, np.ndarray, list[dict[str, Any]]] | None:
     """Encode categorical and continuous predictors for the 8.1 speed fit."""
     training: list[np.ndarray] = []
@@ -121,7 +122,9 @@ def _feature_matrix(
     for feature in features:
         if feature in _CATEGORICAL_FEATURES:
             train_values = np.asarray(data[feature][train], dtype=object)
-            predict_values = np.asarray(data[feature][predict], dtype=object)
+            predict_values = np.asarray(
+                (prediction_data or data)[feature][predict], dtype=object
+            )
             train_values = np.asarray(
                 [
                     str(value) if value is not None else "(missing)"
@@ -192,6 +195,7 @@ def _predict_cv(
     observed: np.ndarray,
     weights: np.ndarray,
     folds: np.ndarray,
+    prediction_data: dict[str, np.ndarray] | None = None,
 ) -> tuple[float | None, np.ndarray]:
     """Validate predictions in km/h and return weighted error percent (8.1)."""
     predictions = np.full(len(response), np.nan, dtype=np.float64)
@@ -200,7 +204,9 @@ def _predict_cv(
         train = np.flatnonzero(folds != fold)
         if not len(test) or not len(train):
             continue
-        matrices = _feature_matrix(features, data, train, test, weights)
+        matrices = _feature_matrix(
+            features, data, train, test, weights, prediction_data
+        )
         if matrices is None:
             return None, predictions
         train_matrix, test_matrix, _ = matrices
@@ -219,7 +225,7 @@ def _forward_select(
 ) -> dict[str, Any]:
     """Select predictors by grouped tile CV; speeds are in km/h (section 8.1)."""
     observed = np.asarray(data["observed_kmh"], dtype=np.float64)
-    limits = np.asarray(data["model_limit_kmh"], dtype=np.float64)
+    limits = np.asarray(data["recorded_limit_kmh"], dtype=np.float64)
     counts = np.asarray(data["measurement_count"], dtype=np.float64)
     weights = np.minimum(counts, fit_config.measurement_weight_cap)
     response = np.log(observed / limits)
@@ -311,6 +317,45 @@ def _forward_select(
         raise ValueError("final speed model contains an unestimable feature")
     train_matrix, _, terms = matrices
     coefficients = _fit_coefficients(train_matrix, response, weights)
+    _, recorded_predictions = _predict_cv(
+        tuple(selected), data, response, limits, observed, weights, folds
+    )
+    model_data = {**data, "speed_limit_class": data["model_speed_limit_class"]}
+    model_error, model_predictions = _predict_cv(
+        tuple(selected),
+        data,
+        response,
+        data["model_limit_kmh"],
+        observed,
+        weights,
+        folds,
+        model_data,
+    )
+    breakdowns: dict[str, list[dict[str, Any]]] = {}
+    for dimension in ("road_class", "context", "speed_limit_class"):
+        breakdowns[dimension] = []
+        for value in sorted(set(data[dimension])):
+            mask = (data[dimension] == value) & np.isfinite(recorded_predictions)
+            if not mask.any():
+                continue
+            breakdowns[dimension].append(
+                {
+                    "value": str(value),
+                    "segments": int(mask.sum()),
+                    "recorded_error_percent": _weighted_median(
+                        100
+                        * np.abs(recorded_predictions[mask] - observed[mask])
+                        / observed[mask],
+                        weights[mask],
+                    ),
+                    "model_error_percent": _weighted_median(
+                        100
+                        * np.abs(model_predictions[mask] - observed[mask])
+                        / observed[mask],
+                        weights[mask],
+                    ),
+                }
+            )
     final_terms = [
         {
             **term,
@@ -324,6 +369,8 @@ def _forward_select(
         "tiles": int(len(unique_tiles)),
         "baseline_cv_error_percent": baseline_error,
         "final_cv_error_percent": current_error,
+        "model_limit_cv_error_percent": model_error,
+        "heldout_breakdowns": breakdowns,
         "selected_features": selected,
         "steps": steps,
         "intercept": float(coefficients[0]),
@@ -353,18 +400,26 @@ def _fallback_error(
     weights = np.minimum(
         combined["measurement_count"], fit_config.measurement_weight_cap
     )
+    prediction_data = combined
+    if "speed_limit_class" in combined:
+        prediction_data = {
+            **combined,
+            "speed_limit_class": combined["model_speed_limit_class"],
+        }
     matrices = _feature_matrix(
         tuple(model["selected_features"]),
         combined,
         source_rows,
         target_rows,
         weights,
+        prediction_data,
     )
     if matrices is None:
         raise ValueError("Group B fallback has an unestimable feature")
     source_matrix, target_matrix, _ = matrices
     source_response = np.log(
-        combined["observed_kmh"][source_rows] / combined["model_limit_kmh"][source_rows]
+        combined["observed_kmh"][source_rows]
+        / combined["recorded_limit_kmh"][source_rows]
     )
     coefficients = _fit_coefficients(
         source_matrix, source_response, weights[source_rows]
@@ -400,16 +455,19 @@ def _build_fit_features(
     grid_cell_m = fit.activity_grid_cell_m
     near_radius_m, wide_radius_m = fit.activity_density_radii_m
     intersection_radius_m = fit.intersection_density_radius_m
-    limit_classes = " ".join(
-        "WHEN "
-        + (
-            f"model_limit_kmh <= {upper!r}"
-            if lower is None
-            else f"model_limit_kmh BETWEEN {lower!r} AND {upper!r}"
+
+    def limit_classes(column: str) -> str:
+        return " ".join(
+            "WHEN "
+            + (
+                f"{column} <= {upper!r}"
+                if lower is None
+                else f"{column} BETWEEN {lower!r} AND {upper!r}"
+            )
+            + f" THEN {_sql_text(label)}"
+            for label, (lower, upper) in fit.speed_limit_classes_kmh.items()
         )
-        + f" THEN {_sql_text(label)}"
-        for label, (lower, upper) in fit.speed_limit_classes_kmh.items()
-    )
+
     junction_cells = math.ceil(intersection_radius_m / spatial_cell_m)
     activity_cells = math.ceil(wide_radius_m / spatial_cell_m)
     parallel_cells = math.ceil(fit.dual_carriageway_match_distance_m / spatial_cell_m)
@@ -417,15 +475,24 @@ def _build_fit_features(
     con.register("fit_segments", fit_segments)
     con.execute(
         """CREATE OR REPLACE TEMP TABLE _fit_targets AS
-        SELECT segment, count(*)::BIGINT AS measurement_count,
-               median(mesure)::DOUBLE AS observed_kmh
-        FROM read_parquet(?) GROUP BY segment""",
+        WITH measurements AS (SELECT * FROM read_parquet(?)),
+        grouped AS (
+            SELECT segment, count(*)::BIGINT AS measurement_count,
+                   median(mesure)::DOUBLE AS observed_kmh,
+                   mode(limite ORDER BY limite)::DOUBLE AS recorded_limit_kmh
+            FROM measurements GROUP BY segment
+        )
+        SELECT g.*, avg((m.limite = g.recorded_limit_kmh)::INTEGER)::DOUBLE
+                    AS recorded_limit_share
+        FROM grouped g JOIN measurements m USING (segment)
+        GROUP BY ALL""",
         [[str(path) for path in matched_paths]],
     )
     con.execute(
         """CREATE OR REPLACE TEMP TABLE _fit_base AS
         WITH matched AS (
             SELECT s.*, t.measurement_count, t.observed_kmh,
+                   t.recorded_limit_kmh, t.recorded_limit_share,
                    ST_GeomFromWKB(s.geom) AS line,
                    ST_Centroid(ST_GeomFromWKB(s.geom)) AS center
             FROM _fit_targets t JOIN fit_segments s USING (segment)
@@ -439,7 +506,8 @@ def _build_fit_features(
                floor(y / {spatial_cell_m})::BIGINT AS gy,
                floor(y / {tile_m})::BIGINT * 100000
                  + floor(x / {tile_m})::BIGINT AS tile_id,
-               CASE {limit_classes} ELSE 'other' END AS speed_limit_class,
+               CASE {recorded_classes} ELSE 'other' END AS speed_limit_class,
+               CASE {model_classes} ELSE 'other' END AS model_speed_limit_class,
                CASE WHEN ends_with(lower(coalesce(highway, '')), '_link')
                     THEN 1.0 ELSE 0.0 END AS link_indicator,
                try_cast(lanes AS DOUBLE) AS lanes_value,
@@ -457,7 +525,8 @@ def _build_fit_features(
         FROM located""".format(
             tile_m=fit.cv_tile_size_m,
             spatial_cell_m=spatial_cell_m,
-            limit_classes=limit_classes,
+            recorded_classes=limit_classes("recorded_limit_kmh"),
+            model_classes=limit_classes("model_limit_kmh"),
             oneway_values=oneway_yes_sql,
             reverse_values=reverse_sql,
             group_a=", ".join(_sql_text(value) for value in fit.class_groups["A"]),
@@ -626,7 +695,8 @@ def _build_fit_features(
     result = con.execute(
         """SELECT b.segment, b.group_name,
                   coalesce(b.highway, '(unknown)') AS road_class,
-                  b.speed_limit_class, b.link_indicator, b.context,
+                  b.speed_limit_class, b.model_speed_limit_class,
+                  b.link_indicator, b.context,
                   b.lanes_value, b.lanes_missing, b.one_way,
                   coalesce(d.dual_carriageway, false) AS dual_carriageway,
                   s.intersection_spacing_m,
@@ -637,7 +707,8 @@ def _build_fit_features(
                   ln(1 + greatest(a.activity_density_4km, 0))
                       AS activity_density_4km_log,
                   abs(b.abs_mean_grade) AS mean_grade,
-                  b.model_limit_kmh, b.observed_kmh, b.measurement_count,
+                  b.model_limit_kmh, b.recorded_limit_kmh, b.recorded_limit_share,
+                  b.observed_kmh, b.measurement_count,
                   b.tile_id, b.geom
         FROM _fit_base b
         LEFT JOIN _fit_intersection_density i USING (segment)
@@ -690,12 +761,18 @@ def _fit_data(table: pa.Table, group: str) -> dict[str, np.ndarray]:
         "model_limit_kmh": np.asarray(
             selected["model_limit_kmh"].to_numpy(), dtype=np.float64
         ),
+        "recorded_limit_kmh": np.asarray(
+            selected["recorded_limit_kmh"].to_numpy(), dtype=np.float64
+        ),
         "measurement_count": np.asarray(
             selected["measurement_count"].to_numpy(), dtype=np.float64
         ),
         "tile_id": np.asarray(selected["tile_id"].to_numpy(), dtype=np.int64),
         "speed_limit_class": np.asarray(
             selected["speed_limit_class"].to_pylist(), dtype=object
+        ),
+        "model_speed_limit_class": np.asarray(
+            selected["model_speed_limit_class"].to_pylist(), dtype=object
         ),
         "road_class": np.asarray(selected["road_class"].to_pylist(), dtype=object),
         "context": np.asarray(selected["context"].to_pylist(), dtype=object),
@@ -726,7 +803,34 @@ def _fit_data(table: pa.Table, group: str) -> dict[str, np.ndarray]:
 
 
 def _fit_all_groups(table: pa.Table, fit_config: RadarFitConfig) -> dict[str, Any]:
-    """Fit A/B/C, falling back to B below the configured segment count (8.1)."""
+    """Fit consistent A/B segments; C is diagnostic only (sections 8.1 and 12)."""
+    consistent = np.asarray(table["recorded_limit_share"].to_numpy()) >= (
+        fit_config.min_recorded_limit_share
+    )
+    exclusions: list[dict[str, Any]] = []
+    groups = np.asarray(table["group_name"].to_pylist())
+    roads = np.asarray(table["road_class"].to_pylist())
+    contexts = np.asarray(table["context"].to_pylist())
+    measurements = np.asarray(table["measurement_count"].to_numpy())
+    for group in ("A", "B", "C"):
+        for road, context in sorted(set(zip(roads, contexts))):
+            mask = (
+                (groups == group)
+                & (roads == road)
+                & (contexts == context)
+                & ~consistent
+            )
+            if mask.any():
+                exclusions.append(
+                    {
+                        "group": group,
+                        "road_class": road,
+                        "context": context,
+                        "segments": int(mask.sum()),
+                        "measurements": int(measurements[mask].sum()),
+                    }
+                )
+    table = table.filter(pa.array(consistent))
     data_by_group = {group: _fit_data(table, group) for group in ("A", "B", "C")}
     counts = {group: len(data["observed_kmh"]) for group, data in data_by_group.items()}
     if counts["B"] < fit_config.min_training_segments:
@@ -735,8 +839,8 @@ def _fit_all_groups(table: pa.Table, fit_config: RadarFitConfig) -> dict[str, An
             f"{fit_config.min_training_segments} training segments and cannot "
             "supply the configured small-group fallback"
         )
-    fitted: dict[str, Any] = {"groups": {}}
-    for group in ("B", "A", "C"):
+    fitted: dict[str, Any] = {"groups": {}, "consistency_exclusions": exclusions}
+    for group in ("B", "A"):
         if counts[group] < fit_config.min_training_segments and group != "B":
             fitted["groups"][group] = {
                 "status": "fallback_to_B",
@@ -753,6 +857,11 @@ def _fit_all_groups(table: pa.Table, fit_config: RadarFitConfig) -> dict[str, An
             }
             continue
         fitted["groups"][group] = _forward_select(data_by_group[group], fit_config)
+    fitted["groups"]["C"] = {"status": "diagnostic_only", "segments": counts["C"]}
+    for group in ("A", "B", "C"):
+        fitted["groups"][group]["excluded_inconsistent_segments"] = sum(
+            row["segments"] for row in exclusions if row["group"] == group
+        )
     return fitted
 
 
@@ -824,13 +933,14 @@ def run_fit(
     fitted["class_groups"] = network.radar_speeds.fit.class_groups
     fitted["candidate_features"] = list(_CANDIDATES)
     fitted["fit_estimator"] = (
-        "measurement-weighted least squares of log(observed speed / model limit)"
+        "measurement-weighted least squares of log(observed speed / recorded limit)"
     )
     fitted["minimum_training_segments"] = network.radar_speeds.fit.min_training_segments
     fitted["validation"] = {
         "cv_folds": network.radar_speeds.fit.cv_folds,
         "cv_tile_size_m": network.radar_speeds.fit.cv_tile_size_m,
         "measurement_weight_cap": network.radar_speeds.fit.measurement_weight_cap,
+        "min_recorded_limit_share": (network.radar_speeds.fit.min_recorded_limit_share),
         "min_error_reduction_percentage_points": (
             network.radar_speeds.fit.min_error_reduction_percentage_points
         ),
