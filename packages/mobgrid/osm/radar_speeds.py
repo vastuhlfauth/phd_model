@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import inspect
 import json
 import logging
 import time as clock
@@ -40,6 +41,10 @@ logger = logging.getLogger(__name__)
 # The matching implementation in db79217; later edits only affect fit/report.
 _PREVIOUS_MATCHING_SHA256 = (
     "0609dcef5f8b4e8294e5749a7e694a588aa16700918c982440eeaeef662ade29"
+)
+# The context-refresh run before the final report-only wording edit (3189621).
+_CONTEXT_REFRESH_MATCHING_SHA256 = (
+    "01e5e0b37dff2d26e3ee20abab179ade512afcb2f410d87a945257efd1469b3b"
 )
 
 
@@ -339,17 +344,39 @@ def match_file(
     return len(points), int(found.sum())
 
 
+def _matching_logic_sha256() -> str:
+    """Fingerprint point assignment, not fitting/reporting code (section 8.1)."""
+    source = "\n".join(
+        inspect.getsource(function)
+        for function in (
+            match_points,
+            read_measurements,
+            load_segments,
+            match_file,
+            _sql_path,
+            _sql_text,
+        )
+    )
+    return hashlib.sha256(source.encode("utf-8")).hexdigest()
+
+
 def _matching_checkpoint_matches_fit_only(
     checkpoint: Path,
     output: Path,
     signature: dict[str, object],
 ) -> bool:
     """Validate a match cache using only inputs that affect point assignment."""
+    if not checkpoint.is_file() or not output.is_file():
+        return False
     metadata = json.loads(checkpoint.read_text(encoding="utf-8"))
     actual = metadata.get("signature", {})
     if metadata.get("output") != _file_signature(output):
         return False
-    if actual.get("logic_sha256") != _PREVIOUS_MATCHING_SHA256:
+    if actual.get("logic_sha256") not in (
+        signature.get("logic_sha256"),
+        _PREVIOUS_MATCHING_SHA256,
+        _CONTEXT_REFRESH_MATCHING_SHA256,
+    ):
         return False
     if any(
         actual.get(key) != signature.get(key)
@@ -917,7 +944,7 @@ def main(argv: list[str] | None = None) -> int:
         matched: list[Path] = []
         counts: list[str] = []
         signature_base = {
-            "logic_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+            "logic_sha256": _matching_logic_sha256(),
             "speeds_sha256": hashlib.sha256(
                 Path(speeds.__file__).read_bytes()
             ).hexdigest(),

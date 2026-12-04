@@ -3,6 +3,21 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Step 6: repeatable fit-only checkpoint validation (2026-12-04)
+
+- Fixed the rejected DVVRCE checkpoint after the context refresh: migration had
+  saved a whole-module hash before the final report-only edit, while reuse
+  accepted only the earlier pre-migration hash.
+- Matching now fingerprints its assignment/reading/segment-building functions
+  and SQL helpers, independently of fitting and reporting. Recognize the verified
+  context-refresh digest and allow repeat validation of migrated checkpoints.
+- Retain output fingerprints, edge/boundary/CSV fingerprints, matching settings
+  and schema checks; missing caches produce the standard stale-checkpoint error.
+- Synthetic regressions failed before the fix; 4 tests pass after it. Ruff and
+  Pylance are clean. All three actual match checkpoints validated read-only.
+- No real fit or feature refresh was run; existing reports were left untouched.
+  Resume with `python -m mobgrid.osm.radar_speeds --state 2021 --fit-only`.
+
 ### Step 6: intersection-density fit refresh (2026-12-04)
 
 - Refreshed `urban` and `context` in the radar-fit and all-edge feature caches

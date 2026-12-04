@@ -7,6 +7,7 @@ Read this file at the start of every task and update it at the end.
 This file holds the current state only. Search the history for your step; don't read it whole.
 
 - `docs/progress/log_networks.md`: steps 6, 8, 9 and 10. Latest entries:
+  - Step 6: repeatable fit-only checkpoint validation (2026-12-04)
   - Step 6: context-rule decision recorded (2026-12-04)
   - Step 6: all-edge radar fit features (2026-12-04)
   - Step 6: recorded-limit fit correction (2026-12-04)
@@ -358,6 +359,10 @@ Each item stays open until a value is decided; the value goes into `config/`.
   car-cost checkpoint signatures.
 - [x] Step 6: refresh 2021 urban/context feature columns from rebuilt car costs,
   update dependent signatures, refit A/B and inspect the side-by-side report.
+- [x] Step 6: repair fit-only reuse after the context-refresh checkpoint migration;
+  matching fingerprints now exclude report-only edits. All three existing
+  measurement checkpoints validate; resume the interrupted fit with
+  `python -m mobgrid.osm.radar_speeds --state 2021 --fit-only`.
 - [x] Step 6: run `python -m mobgrid.osm.speed_features --state 2021` and
   inspect its summary and matched-edge comparison.
 - [ ] Step 6: review the refreshed matching report and free-flow fit; confirm

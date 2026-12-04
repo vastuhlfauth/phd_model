@@ -1,5 +1,9 @@
 ## Decisions taken while coding
 
+- 2026-12-04, step 6 checkpoint repair: fingerprint radar matching functions
+  rather than the whole report/fit module. Permit verified legacy checkpoint
+  migration and repeated reuse only with unchanged assignment inputs and output;
+  a report-only edit must not force radar rematching.
 - 2026-12-04, step 6: refresh only the cost-derived `urban`/`context` fields in
   existing radar-fit and all-edge feature caches using edge-key joins. Reuse
   radar matches in fit-only mode only when their assignment inputs and stored
