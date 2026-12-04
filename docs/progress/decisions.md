@@ -1,5 +1,9 @@
 ## Decisions taken while coding
 
+- 2026-12-04, step 6: the existing radar-fit definitions supersede the F2
+  prompt: unclassified is Group B; dual carriageway uses nearby opposite
+  one-way segments; grade is absolute; spatial radii use line centroids.
+  Reuse these definitions for every directed edge without rerunning the fit.
 - 2026-12-04, step 6: report radar-limit distributions on untagged edges by
   class and urban/rural model context to evaluate the context rule. Retain the
   configured speed defaults, including the urban trunk value, and suppress

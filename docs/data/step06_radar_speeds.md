@@ -342,3 +342,15 @@ Final coefficients (standardized continuous predictors):
 ## Output
 
 The segment Parquet contains one row per physical segment and actual measurement year, both available directional edge keys, measurement count, P15, median and P85 speeds, the modal radar limit and its measurement-level agreement share with the model limit. Tied modal limits use the lower value. It also retains class, context, length, model limit and cruising speed. Per-file matching checkpoints support resumption. Fit features, the restricted-grid-derived activity densities and aggregate coefficients are cached under `data/interim/speeds/`; no cell-level jobs values are written to this report.
+
+## All car-edge features
+
+Pending the user-run `python -m mobgrid.osm.speed_features --state 2021`.
+It writes one row per directed car edge, compares all cached matched-segment
+predictors against the existing fit without rerunning it, and replaces this
+section with aggregate group quantiles, missing shares and class counts.
+Unclassified belongs to Group B; the fit uses absolute grade, line centroids
+and a nearby opposite one-way segment for dual carriageways. Activity is
+residents plus jobs per km²; restricted row-level outputs stay under
+`data/interim/speeds/`. Activity reflects the available pilot grids, including
+their coverage limits. Batch checkpoints permit resumption.

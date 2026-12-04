@@ -3,6 +3,18 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Step 6: all-edge radar fit features (2026-12-04)
+
+- Added resumable directed car-edge features using the unchanged radar fit
+  builder, with a mandatory comparison to the validated matched-feature cache.
+- Group B includes unclassified; dual carriageway uses opposite nearby one-way
+  segments, grade is absolute, and radii use line centroids, as in the fit.
+- The output includes activity densities and their fit log transforms. Only
+  aggregate quantiles and missing shares enter the report; small counts are
+  suppressed. Edge and batch products stay under data/interim.
+- Synthetic spatial and resume tests: 2 passed; Ruff clean. The real build and its
+  matched-edge comparison remain for the user to run. The fit was not rerun.
+
 ### Step 6: radar preference and context-limit report refresh (2026-12-04)
 
 - The report includes the preference-aware measurement moves by source and

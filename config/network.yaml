@@ -520,3 +520,6 @@ radar_speeds:
   report_path: docs/data/step06_radar_speeds.md
   log_directory: logs
 tile_size_m: 50000
+speed_features:
+  batch_segments: 10000
+  comparison_tolerance: 1.0e-9

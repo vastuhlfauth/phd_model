@@ -221,6 +221,15 @@ class RadarSpeedConfig(BaseModel):
         return self
 
 
+class SpeedFeaturesConfig(BaseModel):
+    """Batching and comparison settings for edge features (8.1)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    batch_segments: int = Field(gt=0)
+    comparison_tolerance: float = Field(ge=0, allow_inf_nan=False)
+
+
 class NetworkConfig(BaseModel):
     """Validated OSM extraction and tiling parameters."""
 
@@ -249,6 +258,7 @@ class NetworkConfig(BaseModel):
     bike_edge_costs: BikeEdgeCostConfig
     geovelo_report: GeoveloReportConfig
     radar_speeds: RadarSpeedConfig
+    speed_features: SpeedFeaturesConfig
     tile_size_m: int = Field(gt=0)
 
 

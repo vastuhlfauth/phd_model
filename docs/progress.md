@@ -7,6 +7,7 @@ Read this file at the start of every task and update it at the end.
 This file holds the current state only. Search the history for your step; don't read it whole.
 
 - `docs/progress/log_networks.md`: steps 6, 8, 9 and 10. Latest entries:
+  - Step 6: all-edge radar fit features (2026-12-04)
   - Step 6: recorded-limit fit correction (2026-12-04)
   - Step 6: radar preference and free-flow speed fit (2026-12-04)
   - Step 6: radar segment matching (2026-12-04)
@@ -90,7 +91,7 @@ decisions in `decisions.md`, and the step row, assumptions and open points below
 | 3 | `landgrid/origins` | merged | `step/landgrid-origins` | Proportional wins within tolerance of the best regression; otherwise the lower-error regression wins. Configured section 6.6 1 km aliases, FF stocks and derived ratios are implemented; run the 2021/2023 commands. Eurostat mapping is an approved exception pending a spec update. |
 | 4 | `landgrid/jobs` | merged | `step/landgrid-jobs` | Gironde jobs 2021 and 2023 at 200 m and 1 km; keys chosen per group (section 7.2) |
 | 5 | `landgrid/services`, `nature`, `social`, `destinations` | not started | | |
-| 6 | `mobgrid/osm` | in progress | `step/mobgrid-speed-fit` | Preference-aware matching and recorded-limit A/B fit implemented; the report contains the refreshed fit and context-limit diagnostics. Group C retains configured speeds; OSRM remains a network check. |
+| 6 | `mobgrid/osm` | in progress | `step/mobgrid-speed-fit` | Recorded-limit A/B fit and all-edge feature builder implemented; run the latter and check its matched-edge comparison. Group C retains configured speeds; OSRM remains a network check. |
 | 7 | `mobgrid/energy` | review | `step/mobgrid-energy` | Notes moved to `docs/progress/log_networks.md` (Step 7: notes from the steps table) |
 | 8 | `mobgrid/graph` | merged | `step/mobgrid-osm` | Compact CSR, bounded heap/Dial searches and three products tested synthetically; pilot benchmark favours Dial for all modes |
 | 9 | `mobgrid/layers/gridgraph.py` | not started | | |
@@ -118,6 +119,8 @@ Status values: not started, in progress, review, merged.
 
 ## Assumptions to check
 
+- 2026-12-04, step 6: edge predictors retain the fit's group, dual-carriageway,
+  absolute-grade and centroid definitions; the full-edge build is not yet run.
 - 2026-12-04, step 6: Group C radar matches are diagnostic only; its configured
   speeds remain until the section 12 survey calibration. The corrected A/B
   fit and held-out model-limit errors are in the refreshed pilot report.
@@ -347,6 +350,8 @@ Status values: not started, in progress, review, merged.
 
 Each item stays open until a value is decided; the value goes into `config/`.
 
+- [ ] Step 6: run `python -m mobgrid.osm.speed_features --state 2021` and
+  inspect its summary and matched-edge comparison.
 - [ ] Step 6: review the refreshed matching report and free-flow fit; confirm
   peak periods and the dual-carriageway radius. Confirm AVATAR licensing and obtain
   operator-specific raw-data access if needed. Establish full
