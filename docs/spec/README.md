@@ -18,7 +18,7 @@ This folder is the Markdown version of the proposal (version 10, 16 October 2026
 | `09_trip_legs_energy.md` | 9 | Time and energy of every trip leg, reference rates, monetary cost, daily travel time per mode |
 | `10_od_accessibility.md` | 10 | Searches by mode, the three products, storage, performance, mobility model (10.4) |
 | `11_scenario_engine.md` | 11 | Timeline, triage, edit catalogue, bounds, checks |
-| `12_congestion.md` | 12 | Congestion loop and Google data |
+| `12_congestion.md` | 12 | Peak factors from measured speeds (paper 1), congestion loop (later) |
 | `13_validation.md` | 13 | Validation plan |
 | `14_implementation.md` | 14 | Stack, repository, conventions, script review, steps, packages, algorithms, roadmap |
 | `15_risks.md` | 15 | Risks and open points |

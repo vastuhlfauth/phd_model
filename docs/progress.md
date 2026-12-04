@@ -7,6 +7,8 @@ Read this file at the start of every task and update it at the end.
 This file holds the current state only. Search the history for your step; don't read it whole.
 
 - `docs/progress/log_networks.md`: steps 6, 8, 9 and 10. Latest entries:
+  - Step 6: measured speeds V1a–V1c (2026-12-04)
+  - Step 6: measured-speed sources (2026-12-03)
   - Step 6b: standalone Géovélo comparison (2026-11-24)
   - Step 6b: elevation climb sensitivity (2026-11-24)
   - Step 6b: edge-cost groundwork (2026-11-21)
@@ -83,11 +85,11 @@ decisions in `decisions.md`, and the step row, assumptions and open points below
 | 2d | France OSM sizes, resilient acquisition batches and reruns | merged | `fix/osm-size` | France uses HEAD sizes without MD5 sidecars; OSM discovery refreshes all 28 extracts. Failed acquisitions no longer abort the batch; summary counts/reasons and exit 1 on failures. Recorded matching files skip network requests and preserve verification/date. Tests first; Ruff clean; 81 tests pass. |
 | 2e | Acquisition robustness, own GTFS archives, offline feed checks, Filosofi 2019 | merged | `fix/acquire-robustness` | Per-file atomic manifest persistence; Windows replacement retries and short-lived readers; strict latest-own-archive fallback; offline GTFS inventory command; covered-resource exclusions; both Filosofi 2019 archives acquired. Tests first; Ruff clean; 108 tests pass. Offline check: 551 downloaded, 536 passing feeds, 47 expired, 15 invalid/unusable, 18 flex indicators; no files deleted. |
 | 3 | `landgrid/origins` | merged | `step/landgrid-origins` | Proportional wins within tolerance of the best regression; otherwise the lower-error regression wins. Configured section 6.6 1 km aliases, FF stocks and derived ratios are implemented; run the 2021/2023 commands. Eurostat mapping is an approved exception pending a spec update. |
-| 4 | `landgrid/jobs` | in progress | `step/landgrid-jobs` | J6b final 200 m/1 km products and validation are implemented. Rebuild stale public/AZ sources, choices and all six allocations before running both output years; inspect the reports. |
+| 4 | `landgrid/jobs` | merged | `step/landgrid-jobs` | Gironde jobs 2021 and 2023 at 200 m and 1 km; keys chosen per group (section 7.2) |
 | 5 | `landgrid/services`, `nature`, `social`, `destinations` | not started | | |
-| 6 | `mobgrid/osm` | merged | `step/mobgrid-osm` | OSRM queries complete; fit stalled, calibration disabled by default; report rerun pending |
+| 6 | `mobgrid/osm` | merged | `step/mobgrid-osm` | Pilot network done; OSRM is a network check, not a speed reference; car speeds provisional until fitted on measured speeds (sources under review: radar cars, national-road feed, AVATAR) |
 | 7 | `mobgrid/energy` | review | `step/mobgrid-energy` | Notes moved to `docs/progress/log_networks.md` (Step 7: notes from the steps table) |
-| 8 | `mobgrid/graph` | in progress | `step/mobgrid-osm` | Compact CSR, bounded heap/Dial searches and three products tested synthetically; pilot benchmark favours Dial for all modes |
+| 8 | `mobgrid/graph` | merged | `step/mobgrid-osm` | Compact CSR, bounded heap/Dial searches and three products tested synthetically; pilot benchmark favours Dial for all modes |
 | 9 | `mobgrid/layers/gridgraph.py` | not started | | |
 | 10 | `mobgrid/od` | not started | | |
 | 11 | `mobgrid/budget` | review | `step/mobgrid-budget-entd2008` | Notes moved to `docs/progress/log_time_budget.md` (Step 11: notes from the steps table) |
@@ -101,6 +103,8 @@ Status values: not started, in progress, review, merged.
 - [Commune contours](data/commune_contours.md) (step 6)
 - [BD ALTI 25 m elevation grids](data/bdalti.md) (step 6)
 - [OSM directed edges, elevation and active costs](data/osm_edges.md) (step 6)
+- [Radar-car measured speeds](data/dvvrce.md) (step 6)
+- [AVATAR traffic counting points](data/avatar.md) (step 6)
 - [Fichiers fonciers](data/fichiers_fonciers.md) (step 3)
 - [Filosofi grids](data/filosofi.md) (step 3)
 - [Eurostat census grid](data/eurostat_grid.md) (step 3)
@@ -111,6 +115,16 @@ Status values: not started, in progress, review, merged.
 
 ## Assumptions to check
 
+- 2026-12-04, step 6 AVATAR: speed availability is a one-hour corrected-data
+  snapshot, not an exhaustive capability or history inventory. Operator
+  licences and raw-data access require confirmation; predicted values are
+  not direct observations. See `docs/data/avatar.md`.
+- 2026-12-03, step 6 DVVRCE: positions are assumed WGS84; confirm the source
+  CRS. Exact outside-France shares await the user-run boundary checks in the
+  data page. Nearest-edge matches are descriptive, not verified road joins.
+- 2026-12-03, step 6: source metadata was checked, not the datasets; the
+  AVATAR catalogue does not specify a licence. Radar measurements include the
+  equipment's technical margin and cover only part of interurban roads.
 - 2026-12-03, step 4 J6b: the final output command checks current allocation
   checkpoints/choice provenance, EPCI-by-group controls and nested grid totals.
   Its validation covers selected commune totals, independent NA5 controls and
@@ -320,6 +334,13 @@ Status values: not started, in progress, review, merged.
 
 Each item stays open until a value is decided; the value goes into `config/`.
 
+- [ ] Step 6: choose a measured-speed source, confirm AVATAR licensing and
+  obtain operator-specific raw-data access if needed. Establish full
+  station-by-station speed-history starts before fitting.
+- [ ] Step 6: run the DVVRCE France-boundary checks in `docs/data/dvvrce.md`;
+  record exact outside shares and confirm the position CRS.
+  Section 8.1 still calls for OSRM calibration, while OSRM is treated as a
+  network check here; reconcile the spec before implementing a new fit.
 - [ ] Step 4: rerun both FZ construction comparisons, review their restricted
   reports, rebuild the FZ-only two-year choice and allocate both market years.
   The 2021 score refresh exceeded the 118-second cap; 2023 was not run.

@@ -3,6 +3,42 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Step 6: measured speeds V1a–V1c (2026-12-04)
+
+- V1a source inventory remains open for selection; V1b DVVRCE checks are
+  documented in `docs/data/dvvrce.md`.
+- V1c AVATAR: documented the public catalogue, Gironde operator/road
+  inventory, a seven-point corrected six-minute weekday sample, RRN keys,
+  and nearest pilot motorway/trunk distances.
+- 154 DIR Atlantique points had corrected speed in the sampled hour; the
+  seven sample points have speed from 2023-10-25 in the tested 2020–2023
+  window. The full station-by-station start is not established.
+- Raw measurements require an Orion account and operator-specific AVATAR
+  rights; per-operator AVATAR licence remains unconfirmed. Corrected
+  predictions are flagged and raw missingness is unknown.
+- No source choice, speed fit, package code or specification change.
+
+### Step 6: DVVRCE dataset checks (2026-12-03)
+
+- Documented radar-car files, provider caveats, samples and speed/time
+  distributions. Encounter direction and vehicle type are not available.
+- The 2026 Gironde boundary selects 772,239 measurements across the three
+  files; 86.93% match a 2021 physical car edge within 20 m.
+- Covered lengths and measurement-count deciles by class/context are in the
+  data page and its linked table; matching is not a validated road join.
+- The exact France polygon query exceeded one minute and was stopped; a
+  resumable, logged command is provided for each file.
+- Five synthetic tests passed; the source choice and geographic CRS
+  confirmation remain open. No fitting or spec change.
+
+### Step 6: measured-speed sources (2026-12-03)
+
+- Added radar-car CSVs and documentation, the national-road station reference,
+  and AVATAR platform metadata to the source manifest; no data downloaded.
+- The source choice remains open; AVATAR's catalogue licence is unspecified.
+- Section 8.1 still calls for OSRM calibration; reconcile it before a new fit.
+- Updated steps 4 and 8 to merged and step 6's provisional-speed note.
+
 ### Step 6: optional calibration and stalled fits (2026-11-24)
 
 - The user-run OSRM fit stalled before convergence; the optimiser is unchanged.
