@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import time
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -11,6 +12,7 @@ from pydantic import (
     ConfigDict,
     Field,
     field_validator,
+    model_validator,
 )
 
 Mode = Literal["car", "bike", "foot"]
@@ -143,6 +145,42 @@ class GeoveloReportConfig(BaseModel):
     match_sample_spacing_m: float = Field(gt=0, allow_inf_nan=False)
 
 
+class RadarFileConfig(BaseModel):
+    """Source identifier and CSV delimiter for a radar file (8.1)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    source_id: str
+    delimiter: Literal[";", ","]
+
+
+class RadarSpeedConfig(BaseModel):
+    """Pilot radar matching, peak periods and output locations (8.1)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    state: int = Field(gt=0)
+    department: str = Field(pattern=r"^\d{2}[AB]?$")
+    files: tuple[RadarFileConfig, ...]
+    peak_periods: tuple[tuple[time, time], ...]
+    match_distance_m: float = Field(gt=0, allow_inf_nan=False)
+    report_suppression_count: int = Field(gt=0)
+    boundary_path: str
+    output_directory: str
+    report_path: str
+    log_directory: str
+
+    @model_validator(mode="after")
+    def validate_periods(self) -> "RadarSpeedConfig":
+        if not self.files or not self.peak_periods:
+            raise ValueError("radar files and peak periods must not be empty")
+        if any(start >= end for start, end in self.peak_periods):
+            raise ValueError("peak periods must start before they end")
+        if len({file.source_id for file in self.files}) != len(self.files):
+            raise ValueError("radar source identifiers must be unique")
+        return self
+
+
 class NetworkConfig(BaseModel):
     """Validated OSM extraction and tiling parameters."""
 
@@ -172,6 +210,7 @@ class NetworkConfig(BaseModel):
     bike_speed_table: BikeSpeedTableConfig
     bike_edge_costs: BikeEdgeCostConfig
     geovelo_report: GeoveloReportConfig
+    radar_speeds: RadarSpeedConfig
     tile_size_m: int = Field(gt=0)
 
 

@@ -447,4 +447,24 @@ geovelo_report:
     - oneway=-1+oneway:bicycle=no
   match_tolerance_m: 15
   match_sample_spacing_m: 5
+radar_speeds:
+  state: 2021
+  department: "33"
+  files:
+    - source_id: dvvrce-2021
+      delimiter: ";"
+    - source_id: dvvrce-2023
+      delimiter: ";"
+    - source_id: dvvrce-2024
+      delimiter: ","
+  # TODO(confirm): weekday peak periods; endpoints are start-inclusive, end-exclusive.
+  peak_periods:
+    - ["07:00", "09:30"]
+    - ["16:30", "19:00"]
+  match_distance_m: 20
+  report_suppression_count: 50
+  boundary_path: data/interim/landgrid/osm_jobs_gironde_2026_boundary.parquet
+  output_directory: data/interim/speeds
+  report_path: docs/data/step06_radar_speeds.md
+  log_directory: logs
 tile_size_m: 50000

@@ -3,6 +3,18 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Step 6: radar segment matching (2026-12-04)
+
+- Added the resumable pilot off-peak radar match, segment-year percentiles and
+  measurement-weighted class/context report; no model fit is performed yet.
+- Weekday peak windows are provisional; weekends remain. Tie matches use the
+  lowest edge key; both available directions are retained.
+- User chose the existing speed model baseline, including urban trunk 90 km/h;
+  the report flags its section 8.1 mismatch and tabulates radar limit shares.
+- Matching uses EPSG:3035; source coordinates assume WGS84. Radar speeds mix
+  directions and vehicle types and include an unspecified technical margin.
+- Synthetic tests: 6 passed; Ruff clean. The full pilot command remains to run.
+
 ### Step 6: measured speeds V1a–V1c (2026-12-04)
 
 - V1a source inventory remains open for selection; V1b DVVRCE checks are

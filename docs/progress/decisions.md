@@ -1,5 +1,9 @@
 ## Decisions taken while coding
 
+- 2026-12-04, step 6: compare radar spot speeds to the existing model
+  configuration, including its 90 km/h untagged urban trunk default. Do not
+  change configuration or specification; flag the section 8.1 mismatch and
+  report matched urban trunk and trunk-link limit distributions for review.
 - 2026-12-03, step 6: for DVVRCE assessment, use the existing 2026 Gironde
   commune union and the 2021 physical car network; nearest-edge matches do not
   establish direction or road identity. Source choice is still open.

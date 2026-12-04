@@ -7,6 +7,7 @@ Read this file at the start of every task and update it at the end.
 This file holds the current state only. Search the history for your step; don't read it whole.
 
 - `docs/progress/log_networks.md`: steps 6, 8, 9 and 10. Latest entries:
+  - Step 6: radar segment matching (2026-12-04)
   - Step 6: measured speeds V1a–V1c (2026-12-04)
   - Step 6: measured-speed sources (2026-12-03)
   - Step 6b: standalone Géovélo comparison (2026-11-24)
@@ -87,7 +88,7 @@ decisions in `decisions.md`, and the step row, assumptions and open points below
 | 3 | `landgrid/origins` | merged | `step/landgrid-origins` | Proportional wins within tolerance of the best regression; otherwise the lower-error regression wins. Configured section 6.6 1 km aliases, FF stocks and derived ratios are implemented; run the 2021/2023 commands. Eurostat mapping is an approved exception pending a spec update. |
 | 4 | `landgrid/jobs` | merged | `step/landgrid-jobs` | Gironde jobs 2021 and 2023 at 200 m and 1 km; keys chosen per group (section 7.2) |
 | 5 | `landgrid/services`, `nature`, `social`, `destinations` | not started | | |
-| 6 | `mobgrid/osm` | merged | `step/mobgrid-osm` | Pilot network done; OSRM is a network check, not a speed reference; car speeds provisional until fitted on measured speeds (sources under review: radar cars, national-road feed, AVATAR) |
+| 6 | `mobgrid/osm` | in progress | `step/mobgrid-speed-fit` | Radar matching and baseline report implemented; run the pilot command before reviewing coverage and fitting car speeds. OSRM remains a network check. |
 | 7 | `mobgrid/energy` | review | `step/mobgrid-energy` | Notes moved to `docs/progress/log_networks.md` (Step 7: notes from the steps table) |
 | 8 | `mobgrid/graph` | merged | `step/mobgrid-osm` | Compact CSR, bounded heap/Dial searches and three products tested synthetically; pilot benchmark favours Dial for all modes |
 | 9 | `mobgrid/layers/gridgraph.py` | not started | | |
@@ -115,6 +116,10 @@ Status values: not started, in progress, review, merged.
 
 ## Assumptions to check
 
+- 2026-12-04, step 6: weekday radar peak exclusions 07:00–09:30 and
+  16:30–19:00 are provisional (`TODO(confirm)`). The existing untagged urban
+  trunk and trunk-link defaults differ from section 8.1; inspect radar-limit
+  distributions before aligning configuration or specification.
 - 2026-12-04, step 6 AVATAR: speed availability is a one-hour corrected-data
   snapshot, not an exhaustive capability or history inventory. Operator
   licences and raw-data access require confirmation; predicted values are
@@ -334,13 +339,13 @@ Status values: not started, in progress, review, merged.
 
 Each item stays open until a value is decided; the value goes into `config/`.
 
-- [ ] Step 6: choose a measured-speed source, confirm AVATAR licensing and
-  obtain operator-specific raw-data access if needed. Establish full
+- [ ] Step 6: run `python -m mobgrid.osm.radar_speeds --state 2021`, review
+  the radar report and fit free-flow speeds; confirm peak periods and the
+  untagged urban trunk defaults. Confirm AVATAR licensing and obtain
+  operator-specific raw-data access if needed. Establish full
   station-by-station speed-history starts before fitting.
 - [ ] Step 6: run the DVVRCE France-boundary checks in `docs/data/dvvrce.md`;
   record exact outside shares and confirm the position CRS.
-  Section 8.1 still calls for OSRM calibration, while OSRM is treated as a
-  network check here; reconcile the spec before implementing a new fit.
 - [ ] Step 4: rerun both FZ construction comparisons, review their restricted
   reports, rebuild the FZ-only two-year choice and allocate both market years.
   The 2021 score refresh exceeded the 118-second cap; 2023 was not run.
