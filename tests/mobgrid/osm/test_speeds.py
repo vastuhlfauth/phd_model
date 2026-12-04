@@ -35,6 +35,10 @@ def _write_edges(path, records):
                     record.get("way_id", index + 1)
                     for index, record in enumerate(records)
                 ],
+                "to_node_id": [
+                    record.get("to_node_id", index + 1)
+                    for index, record in enumerate(records)
+                ],
                 "is_forward": [record.get("is_forward", True) for record in records],
                 "mode": ["car"] * len(records),
                 "length_m": [record["length_m"] for record in records],
@@ -350,7 +354,12 @@ def test_density_threshold_maximises_label_agreement_and_reports_urban_share(
     )
     connection = duckdb.connect()
     try:
-        summary = build_car_costs(connection, edges, costs, config=_config())
+        config = _config()
+        car_speed = config.car_speed.model_copy(
+            update={"context_rule": "road_density"}
+        )
+        config = config.model_copy(update={"car_speed": car_speed})
+        summary = build_car_costs(connection, edges, costs, config=config)
         inferred_urban = connection.execute(
             f"""
             SELECT is_urban
@@ -489,6 +498,49 @@ def test_density_checkpoint_reuses_and_invalidates(tmp_path, monkeypatch):
     assert len(calls) == 3
 
 
+def test_intersection_density_checkpoint_reuses_and_invalidates(
+    tmp_path, monkeypatch
+):
+    import mobgrid.osm.speeds as speeds
+
+    edges = tmp_path / "edges.parquet"
+    _write_edges(
+        edges,
+        [_record("edge", "LINESTRING (0 0, 100 0)", to_degree=3)],
+    )
+    output = tmp_path / "costs.parquet"
+    cache = tmp_path / "cache"
+    calls = []
+    original = speeds.build_intersection_density
+
+    def tracked(*args, **kwargs):
+        calls.append(1)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(speeds, "build_intersection_density", tracked)
+    config = _config()
+    connection = duckdb.connect()
+    try:
+        build_car_costs(connection, edges, output, config=config,
+                        cache_directory=cache)
+        build_car_costs(connection, edges, output, config=config,
+                        cache_directory=cache)
+        fit = config.radar_speeds.fit.model_copy(
+            update={"spatial_index_cell_m": 100}
+        )
+        radar = config.radar_speeds.model_copy(update={"fit": fit})
+        changed = config.model_copy(update={"radar_speeds": radar})
+        build_car_costs(connection, edges, output, config=changed,
+                        cache_directory=cache)
+        _write_edges(edges, [_record("edge", "LINESTRING (0 0, 150 0)")])
+        build_car_costs(connection, edges, output, config=changed,
+                        cache_directory=cache)
+    finally:
+        connection.close()
+
+    assert len(calls) == 3
+
+
 def test_monaco_car_density_runs_without_rural_labels(tmp_path):
     edges = ROOT / "tests" / "fixtures" / "osm_monaco_baseline.parquet"
     connection = duckdb.connect()
@@ -503,3 +555,97 @@ def test_monaco_car_density_runs_without_rural_labels(tmp_path):
     assert summary.density_threshold_km == (
         _config().car_speed.urban_density.fallback_threshold_km
     )
+
+
+def test_context_rule_default_is_intersection_density():
+    config = _config()
+
+    assert config.car_speed.context_rule == "intersection_density"
+    assert config.car_speed.intersection_density_threshold_per_km2 == pytest.approx(
+        45.757046
+    )
+
+
+def test_context_rules_classify_the_same_edges_differently(tmp_path):
+    edges = tmp_path / "edges.parquet"
+    records = [
+        _record(
+            "target",
+            "LINESTRING (-50 0, 50 0)",
+            speed_context=None,
+            to_node_id=10_000,
+        )
+    ]
+    for index in range(24):
+        angle = 2 * np.pi * index / 24
+        x, y = 100 * np.cos(angle), 100 * np.sin(angle)
+        records.append(
+            _record(
+                f"junction-{index}",
+                f"LINESTRING ({x - 5} {y}, {x} {y})",
+                length_m=5,
+                speed_context=None,
+                to_node_id=index,
+                to_degree=3,
+            )
+        )
+    _write_edges(edges, records)
+
+    results = {}
+    for rule in ("road_density", "intersection_density"):
+        config = _config()
+        car_speed = config.car_speed.model_copy(update={"context_rule": rule})
+        config = config.model_copy(update={"car_speed": car_speed})
+        connection = duckdb.connect()
+        try:
+            costs = tmp_path / f"{rule}.parquet"
+            build_car_costs(connection, edges, costs, config=config)
+            results[rule] = connection.execute(
+                "SELECT is_urban FROM read_parquet(?) "
+                "WHERE split_part(edge_key, ':', 1) = 'target'",
+                [str(costs)],
+            ).fetchone()[0]
+        finally:
+            connection.close()
+
+    assert results == {"road_density": False, "intersection_density": True}
+
+
+def test_tagged_context_precedes_selected_inference_rule(tmp_path):
+    edges = tmp_path / "edges.parquet"
+    _write_edges(
+        edges,
+        [
+            _record(
+                "tagged-urban",
+                "LINESTRING (0 0, 100 0)",
+                speed_context="urban",
+                to_node_id=1,
+                to_degree=3,
+            ),
+            _record(
+                "tagged-rural",
+                "LINESTRING (0 0, 100 0)",
+                speed_context="rural",
+                to_node_id=2,
+                to_degree=3,
+            ),
+        ],
+    )
+    config = _config()
+    connection = duckdb.connect()
+    try:
+        costs = tmp_path / "costs.parquet"
+        build_car_costs(connection, edges, costs, config=config)
+        rows = connection.execute(
+            "SELECT split_part(edge_key, ':', 1), is_urban "
+            "FROM read_parquet(?) ORDER BY 1",
+            [str(costs)],
+        ).fetchall()
+    finally:
+        connection.close()
+
+    assert rows == [
+        ("tagged-rural", False),
+        ("tagged-urban", True),
+    ]

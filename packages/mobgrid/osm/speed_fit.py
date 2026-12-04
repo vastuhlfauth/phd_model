@@ -21,6 +21,7 @@ from mobgrid.osm.costs import (
     _file_signature,
     _save_checkpoint,
 )
+from mobgrid.osm.speed_context import build_intersection_density
 from mobgrid.osm.speeds import _sql_path, _sql_text
 
 logger = logging.getLogger(__name__)
@@ -468,7 +469,6 @@ def _build_fit_features(
             for label, (lower, upper) in fit.speed_limit_classes_kmh.items()
         )
 
-    junction_cells = math.ceil(intersection_radius_m / spatial_cell_m)
     activity_cells = math.ceil(wide_radius_m / spatial_cell_m)
     parallel_cells = math.ceil(fit.dual_carriageway_match_distance_m / spatial_cell_m)
     fit_segments = segments.append_column("geom", segments["geometry_wkb"])
@@ -549,22 +549,14 @@ def _build_fit_features(
         JOIN _fit_node_degrees d USING (node_id)
         WHERE d.degree >= 3"""
     )
-    con.execute(
-        f"""CREATE OR REPLACE TEMP TABLE _fit_intersection_density AS
-        SELECT e.segment,
-               count(j.node_id) / (
-                   pi() * ({intersection_radius_m} / 1000.0)
-                   * ({intersection_radius_m} / 1000.0)
-               )
-                   AS intersection_density_400m
-        FROM _fit_base e
-        LEFT JOIN _fit_junctions j
-          ON j.gx BETWEEN e.gx - {junction_cells} AND e.gx + {junction_cells}
-         AND j.gy BETWEEN e.gy - {junction_cells} AND e.gy + {junction_cells}
-         AND (j.x - e.x) * (j.x - e.x)
-             + (j.y - e.y) * (j.y - e.y)
-               <= {intersection_radius_m} * {intersection_radius_m}
-        GROUP BY e.segment"""
+    build_intersection_density(
+        con,
+        targets_table="_fit_base",
+        junctions_table="_fit_junctions",
+        output_table="_fit_intersection_density",
+        target_id="segment",
+        radius_m=intersection_radius_m,
+        grid_cell_m=spatial_cell_m,
     )
     con.execute(
         f"""CREATE OR REPLACE TEMP TABLE _fit_activity_cells AS

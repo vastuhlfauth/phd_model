@@ -6,12 +6,13 @@
   defaults, including 90 km/h on untagged urban trunk roads and 80 km/h on
   their links: only 0.02 km of untagged urban trunk was covered in the pilot.
   Both are exceptions to section 8.1 pending a spec update; the context-rule
-  implementation is pending.
+  implementation is complete, with pilot cost and fit outputs to be rebuilt.
 - 2026-12-04, step 6: compare the road-density, intersection-density and
   contiguous inhabited-cell rules on directed edge lengths. Tagged agreement
   is 88.3%, 87.7% and 81.0%; untagged radar-limit agreement is 75.2%, 82.5%
-  and 64.8%. Keep the existing road-density rule in use; the comparison is
-  diagnostic and the aggregate report suppresses counts below 50.
+  and 64.8%. The comparison was diagnostic; its aggregate report suppresses
+  counts below 50. The following context-rule decision supersedes the
+  comparison-stage choice of road density.
 - 2026-12-04, step 6: the existing radar-fit definitions supersede the F2
   prompt: unclassified is Group B; dual carriageway uses nearby opposite
   one-way segments; grade is absolute; spatial radii use line centroids.

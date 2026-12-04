@@ -92,7 +92,7 @@ decisions in `decisions.md`, and the step row, assumptions and open points below
 | 3 | `landgrid/origins` | merged | `step/landgrid-origins` | Proportional wins within tolerance of the best regression; otherwise the lower-error regression wins. Configured section 6.6 1 km aliases, FF stocks and derived ratios are implemented; run the 2021/2023 commands. Eurostat mapping is an approved exception pending a spec update. |
 | 4 | `landgrid/jobs` | merged | `step/landgrid-jobs` | Gironde jobs 2021 and 2023 at 200 m and 1 km; keys chosen per group (section 7.2) |
 | 5 | `landgrid/services`, `nature`, `social`, `destinations` | not started | | |
-| 6 | `mobgrid/osm` | in progress | `step/mobgrid-speed-fit` | Intersection-density context selected but not implemented; checkpoint updates and A/B refit pending. Group C retains configured speeds; OSRM remains a network check. |
+| 6 | `mobgrid/osm` | in progress | `step/mobgrid-speed-fit` | Intersection-density context is implemented and default; pilot costs, dependent fit features and A/B refit remain to run. Group C retains configured speeds; OSRM remains a network check. |
 | 7 | `mobgrid/energy` | review | `step/mobgrid-energy` | Notes moved to `docs/progress/log_networks.md` (Step 7: notes from the steps table) |
 | 8 | `mobgrid/graph` | merged | `step/mobgrid-osm` | Compact CSR, bounded heap/Dial searches and three products tested synthetically; pilot benchmark favours Dial for all modes |
 | 9 | `mobgrid/layers/gridgraph.py` | not started | | |
@@ -132,8 +132,8 @@ Status values: not started, in progress, review, merged.
   dual-carriageway detector's 50 m radius also remains provisional.
 - 2026-12-04, step 6: compare all three context rules against tagged edges and
   untagged radar limits in `docs/data/step06_radar_speeds.md`. Intersection
-  density is selected as an exception to section 8.1, but the code still uses
-  road density until the implementation and checkpoint updates are complete.
+  density is selected and implemented as an exception to section 8.1; the
+  pilot car costs and dependent fit outputs have not yet been rebuilt.
 - 2026-12-04, step 6 AVATAR: speed availability is a one-hour corrected-data
   snapshot, not an exhaustive capability or history inventory. Operator
   licences and raw-data access require confirmation; predicted values are
@@ -353,8 +353,11 @@ Status values: not started, in progress, review, merged.
 
 Each item stays open until a value is decided; the value goes into `config/`.
 
-- [ ] Step 6: implement the chosen intersection-density rule, update context
-  and dependent model limits in the checkpoints, and refit A/B.
+- [x] Step 6: implement the selected intersection-density context rule,
+  preserve tagged contexts and road-density selection, and update dependent
+  car-cost checkpoint signatures.
+- [ ] Step 6: rebuild 2021 pilot car costs and dependent fit features, then
+  refit A/B; inspect the refreshed report before interpreting the results.
 - [x] Step 6: run `python -m mobgrid.osm.speed_features --state 2021` and
   inspect its summary and matched-edge comparison.
 - [ ] Step 6: review the refreshed matching report and free-flow fit; confirm

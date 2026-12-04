@@ -17,6 +17,7 @@ from pydantic import (
 
 Mode = Literal["car", "bike", "foot"]
 SpeedContext = Literal["urban", "rural", "zone30", "motorway"]
+SpeedContextRule = Literal["road_density", "intersection_density"]
 PositiveSpeed = Annotated[float, Field(gt=0, allow_inf_nan=False)]
 Probability = Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)]
 FacilitySideCount = Annotated[int, Field(ge=1, le=2)]
@@ -84,6 +85,8 @@ class CarSpeedConfig(BaseModel):
     class_overrides_kmh_by_context: dict[SpeedContext, dict[str, PositiveSpeed]]
     default_caps_kmh_by_highway: dict[str, PositiveSpeed]
     rural_oneway_speed_kmh_by_highway: dict[str, PositiveSpeed]
+    context_rule: SpeedContextRule
+    intersection_density_threshold_per_km2: PositiveSpeed
     realism_factor_by_highway: dict[str, PositiveSpeed]
     speed_limit_bucket_upper_bounds_kmh: tuple[PositiveSpeed, ...]
     urban_density: UrbanDensityConfig

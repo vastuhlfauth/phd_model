@@ -3,12 +3,25 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Step 6: intersection-density context implementation (2026-12-04)
+
+- Added the configurable `road_density` / `intersection_density` rule; the
+  default is intersection density at 45.757046 intersections/km² within 400 m.
+- The fit feature and car-cost context now share the same degree-3+ junction
+  count and centroid-disc calculation. Explicit OSM contexts remain authoritative.
+- The intersection-density cache fingerprints its edges, radius, grid and logic.
+  The car-cost checkpoint version is bumped; dependent cost and fit signatures
+  include the context configuration and input fingerprints.
+- All speed defaults are unchanged, including 90 km/h on untagged urban trunk.
+- Synthetic speed and feature tests: 30 passed; Ruff clean. No pilot data run;
+  rebuild and A/B refit remain for the user.
+
 ### Step 6: context-rule decision recorded (2026-12-04)
 
 - Recorded the decision to use intersection density for untagged context.
   The fitted threshold is 45.757046 intersections/km² within 400 m.
-- Implementation, checkpoint updates and refitting remain pending; the
-  existing car-speed configuration still uses road density.
+- Implementation is complete. Rebuild car costs, dependent fit features and
+  the A/B fit on the pilot before interpreting refreshed outputs.
 
 ### Step 6: urban/rural context-rule comparison (2026-12-04)
 

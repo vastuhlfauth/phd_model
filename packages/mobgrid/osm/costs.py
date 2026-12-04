@@ -21,7 +21,7 @@ from mobgrid.osm.config import load_network_config
 
 logger = logging.getLogger(__name__)
 _BUILD_VERSION = 4
-_CAR_BUILD_VERSION = 2
+_CAR_BUILD_VERSION = 3
 _REPORT_HEADING = "## Edge costs"
 
 

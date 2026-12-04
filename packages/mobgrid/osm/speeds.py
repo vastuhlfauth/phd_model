@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import logging
 import sys
@@ -20,7 +21,9 @@ from common.config import load_pilot_config
 from common.duckdb_io import open_connection, write_parquet
 from numba import njit
 
+from mobgrid.osm import speed_context
 from mobgrid.osm.config import CarSpeedConfig, NetworkConfig, load_network_config
+from mobgrid.osm.speed_context import build_intersection_density
 
 logger = logging.getLogger(__name__)
 
@@ -226,9 +229,114 @@ def _grid_density(
     logger.info("focal convolution completed in %.2f s", time.perf_counter() - started)
 
 
+def _intersection_densities(
+    connection: duckdb.DuckDBPyConnection,
+    edges: Path,
+    *,
+    radius_m: int,
+    grid_cell_m: int,
+    cache_directory: Path | None,
+) -> None:
+    """Build or reuse centroid-based intersection densities for car edges (8.1)."""
+    connection.execute(f"""
+        CREATE OR REPLACE TEMP TABLE _car_intersection_targets AS
+        SELECT edge_key, ST_X(edge_center) AS x, ST_Y(edge_center) AS y,
+               floor(ST_X(edge_center) / {grid_cell_m})::BIGINT AS gx,
+               floor(ST_Y(edge_center) / {grid_cell_m})::BIGINT AS gy
+        FROM _car_edges
+    """)
+    signature = {
+        "version": 1,
+        "edges": _file_signature(edges),
+        "radius_m": radius_m,
+        "grid_cell_m": grid_cell_m,
+        "logic_sha256": hashlib.sha256(
+            Path(__file__).read_bytes() + Path(speed_context.__file__).read_bytes()
+        ).hexdigest(),
+    }
+    checkpoint: Path | None = None
+    metadata_path: Path | None = None
+    cached = False
+    if cache_directory is not None:
+        cache_directory.mkdir(parents=True, exist_ok=True)
+        checkpoint = cache_directory / "intersection_density.parquet"
+        metadata_path = cache_directory / "intersection_density.json"
+        if checkpoint.is_file() and metadata_path.is_file():
+            metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+            cached = (
+                metadata["signature"] == signature
+                and metadata["output"] == _file_signature(checkpoint)
+            )
+        if cached:
+            logger.info("reusing intersection density checkpoint %s", checkpoint)
+            connection.execute(f"""
+                CREATE OR REPLACE TEMP TABLE _car_intersection_densities AS
+                SELECT * FROM read_parquet('{_sql_path(checkpoint)}')
+            """)
+    if cached:
+        return
+
+    connection.execute(f"""
+        CREATE OR REPLACE TEMP TABLE _car_junctions AS
+        WITH degrees AS (
+            SELECT to_node_id AS node_id, max(to_degree)::BIGINT AS degree
+            FROM _car_edges
+            WHERE to_node_id IS NOT NULL
+            GROUP BY to_node_id
+        ), locations AS (
+            SELECT to_node_id AS node_id,
+                   first(ST_X(ST_EndPoint(geom)) ORDER BY edge_key) AS x,
+                   first(ST_Y(ST_EndPoint(geom)) ORDER BY edge_key) AS y
+            FROM _car_edges
+            WHERE to_node_id IS NOT NULL
+            GROUP BY to_node_id
+        )
+        SELECT d.node_id, l.x, l.y,
+               floor(l.x / {grid_cell_m})::BIGINT AS gx,
+               floor(l.y / {grid_cell_m})::BIGINT AS gy
+        FROM degrees d JOIN locations l USING (node_id)
+        WHERE d.degree >= 3
+    """)
+    build_intersection_density(
+        connection,
+        targets_table="_car_intersection_targets",
+        junctions_table="_car_junctions",
+        output_table="_car_intersection_densities",
+        target_id="edge_key",
+        radius_m=radius_m,
+        grid_cell_m=grid_cell_m,
+    )
+    if checkpoint is None or metadata_path is None:
+        return
+    temporary_checkpoint = checkpoint.with_name("intersection_density.tmp.parquet")
+    temporary_metadata = metadata_path.with_suffix(".tmp.json")
+    try:
+        write_parquet(
+            connection,
+            "SELECT * FROM _car_intersection_densities",
+            temporary_checkpoint,
+        )
+        temporary_checkpoint.replace(checkpoint)
+        temporary_metadata.write_text(
+            json.dumps(
+                {
+                    "signature": signature,
+                    "output": _file_signature(checkpoint),
+                },
+                indent=2,
+                sort_keys=True,
+            ),
+            encoding="utf-8",
+        )
+        temporary_metadata.replace(metadata_path)
+    finally:
+        temporary_checkpoint.unlink(missing_ok=True)
+        temporary_metadata.unlink(missing_ok=True)
+
+
 @dataclass(frozen=True)
 class CarCostSummary:
-    """Fitted density threshold and length-weighted urban shares."""
+    """Context-rule diagnostics and length-weighted urban shares."""
 
     edge_count: int
     density_radius_m: float
@@ -237,6 +345,10 @@ class CarCostSummary:
     urban_length_share_by_class: tuple[tuple[str, float], ...]
     output_path: str
     density_grid_cell_m: float
+    context_rule: str | None = None
+    context_threshold: float | None = None
+    context_radius_m: int | None = None
+    context_agreement: float | None = None
 
 
 def _sql_path(path: str | Path) -> str:
@@ -464,6 +576,7 @@ def build_car_costs(
             SELECT edge_key, way_id, is_forward,
                    try_cast(split_part(edge_key, ':', 2) AS BIGINT) AS segment_index,
                    highway, maxspeed_kmh, speed_context, length_m, oneway,
+                   to_node_id,
                    signal_count, stop_count, give_way_count, crossing_count,
                    mini_roundabout_count, to_degree,
                    ST_GeomFromWKB(geometry_wkb) AS geom
@@ -476,6 +589,7 @@ def build_car_costs(
     invalid = connection.execute("""
         SELECT count(*) FROM _car_edges
         WHERE way_id IS NULL OR segment_index IS NULL OR is_forward IS NULL
+           OR to_node_id IS NULL OR to_degree IS NULL
            OR geom IS NULL OR edge_center IS NULL OR ST_NPoints(geom) < 2
     """).fetchone()[0]
     if invalid:
@@ -485,6 +599,19 @@ def build_car_costs(
         SELECT way_id, segment_index, first(geom ORDER BY is_forward DESC) AS geom
         FROM _car_edges GROUP BY way_id, segment_index
     """)
+    intersection_radius = config.radar_speeds.fit.intersection_density_radius_m
+    intersection_grid_cell = config.radar_speeds.fit.spatial_index_cell_m
+    _intersection_densities(
+        connection,
+        edges,
+        radius_m=intersection_radius,
+        grid_cell_m=intersection_grid_cell,
+        cache_directory=(
+            cache_directory / "intersections"
+            if cache_directory is not None
+            else None
+        ),
+    )
     logger.info("car edge loading completed in %.2f s", time.perf_counter() - started)
     started = time.perf_counter()
     logger.info("calculating car road density")
@@ -549,11 +676,16 @@ def build_car_costs(
     )
     started = time.perf_counter()
     logger.info("calculating car costs")
-    density_flag = f"d.road_density_km >= {threshold!r}"
+    density_flag = (
+        f"d.road_density_km >= {threshold!r}"
+        if config.car_speed.context_rule == "road_density"
+        else "i.intersection_density_400m >= "
+        f"{config.car_speed.intersection_density_threshold_per_km2!r}"
+    )
     connection.execute(f"""
         CREATE OR REPLACE TEMP TABLE _car_edge_costs AS
         WITH classified AS (
-            SELECT e.*, d.road_density_km,
+            SELECT e.*, d.road_density_km, i.intersection_density_400m,
                    CASE
                      WHEN e.speed_context = 'urban' THEN TRUE
                      WHEN e.speed_context = 'rural' THEN FALSE
@@ -568,6 +700,7 @@ def build_car_costs(
                    END AS resolved_context
             FROM _car_edges e
             JOIN _car_edge_densities d USING (edge_key)
+            JOIN _car_intersection_densities i USING (edge_key)
         ),
         limits AS (
             SELECT *,
@@ -649,6 +782,22 @@ def build_car_costs(
         ),
         output_path=str(output),
         density_grid_cell_m=config.car_speed.urban_density.grid_cell_m,
+        context_rule=config.car_speed.context_rule,
+        context_threshold=(
+            threshold
+            if config.car_speed.context_rule == "road_density"
+            else config.car_speed.intersection_density_threshold_per_km2
+        ),
+        context_radius_m=(
+            int(radius)
+            if config.car_speed.context_rule == "road_density"
+            else intersection_radius
+        ),
+        context_agreement=(
+            agreement
+            if config.car_speed.context_rule == "road_density"
+            else None
+        ),
     )
 
 
@@ -659,25 +808,73 @@ def write_car_speed_report(
     state: int,
     area: str,
 ) -> None:
-    """Report the fitted urban-density rule and urban length by class (8.4)."""
+    """Report the urban-context rule and urban length by class (8.4)."""
     destination = Path(path)
     destination.parent.mkdir(parents=True, exist_ok=True)
-    agreement = (
-        "not estimable"
-        if summary.density_agreement is None
-        else f"{summary.density_agreement:.1%}"
-    )
+    if summary.context_rule == "intersection_density":
+        radius = (
+            summary.context_radius_m
+            if summary.context_radius_m is not None
+            else summary.density_radius_m
+        )
+        threshold = (
+            "not configured"
+            if summary.context_threshold is None
+            else f"{summary.context_threshold:.6g} intersections/km² "
+                 f"within {radius:g} m"
+        )
+        agreement_text = (
+            "not calculated in this cost build"
+            if summary.context_agreement is None
+            else f"{summary.context_agreement:.1%}"
+        )
+        context_lines = [
+            "- Context rule: intersection density for untagged contexts.",
+            f"- Urban threshold: {threshold}",
+            f"- Length-weighted urban/rural label agreement: {agreement_text}",
+        ]
+    elif summary.context_rule == "road_density":
+        radius = (
+            summary.context_radius_m
+            if summary.context_radius_m is not None
+            else summary.density_radius_m
+        )
+        threshold_value = (
+            summary.density_threshold_km
+            if summary.context_threshold is None
+            else summary.context_threshold
+        )
+        agreement_text = (
+            "not estimable"
+            if summary.context_agreement is None
+            else f"{summary.context_agreement:.1%}"
+        )
+        context_lines = [
+            "- Context rule: road density for untagged contexts.",
+            f"- Fitted urban threshold: {threshold_value:.6g} km "
+            f"of car roads within {radius:g} m",
+            f"- Length-weighted urban/rural label agreement: {agreement_text}",
+        ]
+    else:
+        agreement_text = (
+            "not estimable"
+            if summary.density_agreement is None
+            else f"{summary.density_agreement:.1%}"
+        )
+        context_lines = [
+            "- Density metric: undirected car-road length per grid cell, summed "
+            "over a cell-centred disc and sampled at each edge centroid.",
+            f"- Density grid cell: {summary.density_grid_cell_m:g} m",
+            f"- Density radius: {summary.density_radius_m:g} m",
+            f"- {'Fitted' if summary.density_agreement is not None else 'Fallback'} "
+            f"urban threshold: {summary.density_threshold_km:.6g} km of car roads",
+            f"- Length-weighted urban/rural label agreement: {agreement_text}",
+        ]
     lines = [
         f"# Car free-flow costs ({state}, {area})",
         "",
         f"- Directed car edges: {summary.edge_count:,}",
-        "- Density metric: undirected car-road length per grid cell, summed "
-        "over a cell-centred disc and sampled at each edge centroid.",
-        f"- Density grid cell: {summary.density_grid_cell_m:g} m",
-        f"- Density radius: {summary.density_radius_m:g} m",
-        f"- {'Fitted' if summary.density_agreement is not None else 'Fallback'} "
-        f"urban threshold: {summary.density_threshold_km:.6g} km of car roads",
-        f"- Length-weighted urban/rural label agreement: {agreement}",
+        *context_lines,
         "- Speed-limit bucket is based on the configured limit before realism "
         "factors.",
         "",
@@ -766,10 +963,10 @@ def main(argv: list[str] | None = None) -> int:
             encoding="utf-8",
         )
         logger.info(
-            "wrote %s directed car costs to %s; density threshold %.6g km in %.1f s",
+            "wrote %s directed car costs to %s using %s context in %.1f s",
             summary.edge_count,
             output_path,
-            summary.density_threshold_km,
+            summary.context_rule,
             elapsed,
         )
         return 0

@@ -240,6 +240,8 @@ car_speed:
   rural_oneway_speed_kmh_by_highway:
     trunk: 110
     primary: 110
+  context_rule: intersection_density
+  intersection_density_threshold_per_km2: 45.757046
   # TODO(confirm): calibrate realism factors by class at R4.
   realism_factor_by_highway:
     motorway: 1.0
