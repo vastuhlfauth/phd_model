@@ -13,6 +13,7 @@ from statistics import mean, median
 from typing import TYPE_CHECKING, TypedDict
 
 import duckdb
+import numpy as np
 import pyarrow.parquet as pq
 from common.config import load_pilot_config
 from common.duckdb_io import open_connection, write_parquet
@@ -280,7 +281,13 @@ def _sampled_car_routes(
     cutoff = settings.cutoff_s_by_mode["car"]
     if cutoff is None:
         raise ValueError("OSRM check requires a configured car search cutoff")
-    return route_pairs(graph, pairs, cutoff, settings.dial_resolution_s)
+    started = time.perf_counter()
+    logger.info("routing %s sampled car pairs", len(pairs))
+    result = route_pairs(graph, pairs, cutoff, settings.dial_resolution_s)
+    logger.info(
+        "sampled car routing completed in %.2f s", time.perf_counter() - started
+    )
+    return result
 
 
 def _capture_speed_fit_baseline(
@@ -323,6 +330,7 @@ def _capture_speed_fit_baseline(
         edges=edges,
         costs=routing_costs,
         nodes=nodes,
+        pairs=pairs,
         reference_mass_kg=reference_mass_kg,
         bike_mass_kg=bike_mass_kg,
         car_energy_kj_per_s=car_energy_kj_per_s,
@@ -437,6 +445,7 @@ def _build_car_routing_graph(
     edges: Path,
     costs: Path,
     nodes: Path,
+    pairs: list[dict],
     reference_mass_kg: float,
     bike_mass_kg: float,
     car_energy_kj_per_s: float,
@@ -446,6 +455,8 @@ def _build_car_routing_graph(
     from mobgrid.graph.csr import build_csr_graph
     from mobgrid.graph.simplify import contract_degree_two, largest_strong_component
 
+    started = time.perf_counter()
+    logger.info("building comparison car graph from %s", costs)
     graph = build_csr_graph(
         connection,
         edges,
@@ -456,8 +467,35 @@ def _build_car_routing_graph(
         car_energy_kj_per_s=car_energy_kj_per_s,
     )
     component = largest_strong_component(graph)
+    logger.info(
+        "comparison car component completed in %.2f s",
+        time.perf_counter() - started,
+    )
+    sample_nodes = np.unique(
+        np.asarray(
+            [
+                pair[key]
+                for pair in pairs
+                for key in ("origin_node_id", "destination_node_id")
+            ],
+            dtype=np.int64,
+        )
+    )
+    missing = np.setdiff1d(sample_nodes, component.node_ids, assume_unique=True)
+    if len(missing):
+        raise ValueError(
+            f"{len(missing)} sampled car nodes are absent from the current "
+            f"network's largest component; examples: {missing[:5].tolist()}"
+        )
     kept = _kept_node_mask(connection, edges, nodes, "car", component)
-    return contract_degree_two(component, kept)
+    kept |= np.isin(component.node_ids, sample_nodes)
+    result = contract_degree_two(component, kept)
+    logger.info(
+        "comparison car graph completed in %.2f s; preserved %s sampled nodes",
+        time.perf_counter() - started,
+        len(sample_nodes),
+    )
+    return result
 
 
 def _write_speed_fit_report(
@@ -503,6 +541,7 @@ def _write_speed_fit_report(
         edges=edges,
         costs=edge_costs,
         nodes=nodes,
+        pairs=pairs,
         reference_mass_kg=reference_mass_kg,
         bike_mass_kg=bike_mass_kg,
         car_energy_kj_per_s=car_energy_kj_per_s,

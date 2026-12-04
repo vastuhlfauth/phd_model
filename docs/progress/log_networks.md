@@ -3,6 +3,26 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Step 6: preserving sampled endpoints during contraction (2026-12-04)
+
+- Reproduced the reported routing failure: degree-2 contraction removed
+  sampled nodes lying inside a homogeneous road chain.
+- Both comparison graphs now preserve every sampled origin/destination
+  before contraction. Genuinely absent nodes fail at component validation;
+  pairs are never silently dropped or snapped elsewhere.
+- Added graph/routing stage timings. Existing no-fit car-cost checkpoints
+  remain reusable; no production costs were changed by validation.
+- Cost-module tests: 11 passed, including the complete fitted CLI, checkpoint
+  resume, and a before/after report with interior-chain endpoints. Ruff and
+  Pylance clean.
+- Verified all 2,987 actual sample endpoints exist in the raw car network.
+  The full baseline diagnostic was stopped at 110 seconds, without a snapshot.
+- A small real primary-road extract (<50 pairs) passed no-fit costs, actual
+  fitted costs, both graph searches and aggregate reporting in 1.71 seconds.
+  Details: `logs/2026-12-04_speed_fit_sample_validation_summary.md`.
+- The full fitted pilot remains unverified. Resume the existing command;
+  no cache deletion is needed.
+
 ### Step 6: rebuilding a consistent no-fit baseline (2026-12-04)
 
 - The user-run fitted cost build failed before speed calculation: elevation

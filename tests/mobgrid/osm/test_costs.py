@@ -45,7 +45,7 @@ def test_cost_stage_recomputes_after_speed_change_without_rebuilding_edges(
     connection.execute(
         """
         COPY (SELECT 1::BIGINT AS way_id,
-                     map {'highway': 'residential', 'zone:traffic': 'FR:urban'}
+                     map {'highway': 'primary', 'zone:traffic': 'FR:urban'}
                          AS tags, [1, 2]::BIGINT[] AS refs)
         TO ? (FORMAT PARQUET)
     """,
@@ -195,6 +195,78 @@ def test_cost_stage_recomputes_after_speed_change_without_rebuilding_edges(
     )
     assert edges.stat().st_mtime_ns == edge_mtime
     assert report.read_text(encoding="utf-8").count("## Edge costs") == 1
+    fit_path = tmp_path / "fit.json"
+    fit_path.write_text(
+        json.dumps(
+            {
+                "groups": {
+                    "B": {
+                        "status": "fitted",
+                        "intercept": float(np.log(0.5)),
+                        "coefficients": [],
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    features_path = tmp_path / "features.parquet"
+    car_keys = pq.read_table(base / "car_costs.parquet")["edge_key"]
+    pq.write_table(
+        pa.table({"edge_key": car_keys, "group_name": ["B"] * len(car_keys)}),
+        features_path,
+    )
+    fit_report = tmp_path / "speed_fit.md"
+    network_data["car_speed"].update(
+        fit_file=str(fit_path),
+        edge_features_file=str(features_path),
+        fit_report_path=str(fit_report),
+    )
+    network_path.write_text(yaml.safe_dump(network_data), encoding="utf-8")
+    sample_path = tmp_path / "pairs.parquet"
+    pq.write_table(
+        pa.table(
+            {
+                "mode": ["car"],
+                "pair_id": ["car-1"],
+                "origin_node_id": [1],
+                "destination_node_id": [2],
+            }
+        ),
+        sample_path,
+    )
+    graph_directory = tmp_path / "old_graph"
+    graph_directory.mkdir()
+    (graph_directory / "car.npz").write_bytes(b"old graph provenance")
+    osrm_data = yaml.safe_load(
+        (ROOT / "config" / "osrm.yaml").read_text(encoding="utf-8")
+    )
+    osrm_data["sample_path"] = str(sample_path)
+    osrm_data["sampling"]["graph_directory"] = str(graph_directory)
+    osrm_data["sampling"]["search_config"] = str(ROOT / "config" / "search.yaml")
+    osrm_path = config_dir / "osrm.yaml"
+    osrm_path.write_text(yaml.safe_dump(osrm_data), encoding="utf-8")
+    fit_args = [*args, "--osrm-config", str(osrm_path)]
+    assert costs.main(fit_args) == 0
+    fitted_car = next(
+        row for row in pq.read_table(output).to_pylist() if row["car_time_s"]
+    )
+    assert fitted_car["car_time_s"] == pytest.approx(
+        after_car["car_time_s"] * 2, rel=1e-6
+    )
+    assert "OSRM sampled-pair car times" in fit_report.read_text(encoding="utf-8")
+    baseline_path = (
+        tmp_path / "data" / "interim" / "speeds" / "speed_fit_baseline_2021_pilot.json"
+    )
+    original_baseline = baseline_path.read_bytes()
+    with monkeypatch.context() as patch:
+        def unexpected_fit_rebuild(*args, **kwargs):
+            raise AssertionError("completed fitted costs or baseline was recomputed")
+
+        patch.setattr(costs, "_capture_speed_fit_baseline", unexpected_fit_rebuild)
+        patch.setattr(costs.speeds, "build_car_costs", unexpected_fit_rebuild)
+        assert costs.main(fit_args) == 0
+    assert baseline_path.read_bytes() == original_baseline
     build_directed_edges(
         connection,
         interim / "ways.parquet",
@@ -543,3 +615,124 @@ def test_baseline_routes_use_current_unfitted_costs_not_stale_graph(tmp_path):
     assert baseline["routes"][0]["model_time_s"] == pytest.approx(20.0)
     assert baseline["routes"][0]["model_distance_m"] == pytest.approx(100.0)
     assert baseline["speed_rows"] == [("primary", False, 2, 14.4)]
+
+
+def test_speed_fit_comparison_keeps_sampled_nodes_inside_contractible_chains(tmp_path):
+    """Sections 8.1/13: both comparison graphs must retain OSRM sample endpoints."""
+    import mobgrid.osm.costs as costs
+
+    edges = tmp_path / "edges.parquet"
+    nodes = tmp_path / "nodes.parquet"
+    car_costs = tmp_path / "car_costs.parquet"
+    fitted_car = tmp_path / "fitted_car.parquet"
+    fitted_costs = tmp_path / "fitted_costs.parquet"
+    sample = tmp_path / "pairs.parquet"
+    graph = tmp_path / "car.npz"
+    report = tmp_path / "speed_fit.md"
+    graph.write_bytes(b"sample graph provenance")
+    pq.write_table(
+        pa.table(
+            {
+                "edge_key": ["a", "b", "c", "d", "e", "f"],
+                "from_node_id": [1, 2, 2, 3, 3, 4],
+                "to_node_id": [2, 1, 3, 2, 4, 3],
+                "way_id": [1] * 6,
+                "mode": ["car"] * 6,
+                "highway": ["primary"] * 6,
+                "length_m": [100.0] * 6,
+                "climb_m": [0.0] * 6,
+            }
+        ),
+        edges,
+    )
+    pq.write_table(
+        pa.table(
+            {
+                "edge_key": ["a", "b", "c", "d", "e", "f"],
+                "time_s": [10.0, 10.0, 20.0, 20.0, 30.0, 30.0],
+                "is_urban": [False] * 6,
+                "speed_limit_bucket": ["80"] * 6,
+            }
+        ),
+        car_costs,
+    )
+    pq.write_table(
+        pa.table(
+            {
+                "mode": ["car"],
+                "pair_id": ["car-chain"],
+                "origin_node_id": [2],
+                "destination_node_id": [3],
+            }
+        ),
+        sample,
+    )
+    with duckdb.connect() as connection:
+        connection.execute(
+            """
+            COPY (SELECT node_id, map()::MAP(VARCHAR, VARCHAR) AS tags
+                  FROM range(1, 5) t(node_id))
+            TO ? (FORMAT PARQUET)
+            """,
+            [str(nodes)],
+        )
+        inputs = {
+            "edges": edges,
+            "nodes": nodes,
+            "graph_path": graph,
+            "sample_path": sample,
+            "search_config": ROOT / "config" / "search.yaml",
+            "reference_mass_kg": 74.0,
+            "bike_mass_kg": 15.0,
+            "car_energy_kj_per_s": 0.1,
+        }
+        baseline = costs._capture_speed_fit_baseline(
+            connection,
+            **inputs,
+            car_costs=car_costs,
+            car_speed_config={"context_rule": "intersection_density"},
+        )
+        assert baseline["routes"][0]["model_time_s"] == pytest.approx(20.0)
+        connection.execute(
+            """
+            COPY (SELECT edge_key, time_s / 2 AS time_s, is_urban,
+                         speed_limit_bucket FROM read_parquet($source))
+            TO $target (FORMAT PARQUET)
+            """,
+            {"source": str(car_costs), "target": str(fitted_car)},
+        )
+        connection.execute(
+            """
+            COPY (SELECT e.edge_key, e.length_m, c.time_s AS car_time_s,
+                         c.speed_limit_bucket FROM read_parquet($edges) e
+                  JOIN read_parquet($costs) c USING (edge_key))
+            TO $target (FORMAT PARQUET)
+            """,
+            {
+                "edges": str(edges),
+                "costs": str(fitted_car),
+                "target": str(fitted_costs),
+            },
+        )
+        costs._write_speed_fit_report(
+            connection,
+            **inputs,
+            car_costs=fitted_car,
+            edge_costs=fitted_costs,
+            baseline=baseline,
+            report=report,
+        )
+        with pytest.raises(ValueError, match="absent from the current network"):
+            costs._build_car_routing_graph(
+                connection,
+                edges=edges,
+                costs=fitted_costs,
+                nodes=nodes,
+                pairs=[{"origin_node_id": 2, "destination_node_id": 999}],
+                reference_mass_kg=74.0,
+                bike_mass_kg=15.0,
+                car_energy_kj_per_s=0.1,
+            )
+    text = report.read_text(encoding="utf-8")
+    assert "| primary | rural | <50 | 18.00 | 36.00 | +100.0% |" in text
+    assert "| <50 | <50 | <50 | <50 | -10.0 | -10.0 |" in text

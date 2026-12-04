@@ -7,6 +7,7 @@ Read this file at the start of every task and update it at the end.
 This file holds the current state only. Search the history for your step; don't read it whole.
 
 - `docs/progress/log_networks.md`: steps 6, 8, 9 and 10. Latest entries:
+  - Step 6: preserving sampled endpoints during contraction (2026-12-04)
   - Step 6: rebuilding a consistent no-fit baseline (2026-12-04)
   - Step 6: applying the free-flow speed fit (2026-12-04)
   - Step 6: repeatable fit-only checkpoint validation (2026-12-04)
@@ -95,7 +96,7 @@ decisions in `decisions.md`, and the step row, assumptions and open points below
 | 3 | `landgrid/origins` | merged | `step/landgrid-origins` | Proportional wins within tolerance of the best regression; otherwise the lower-error regression wins. Configured section 6.6 1 km aliases, FF stocks and derived ratios are implemented; run the 2021/2023 commands. Eurostat mapping is an approved exception pending a spec update. |
 | 4 | `landgrid/jobs` | merged | `step/landgrid-jobs` | Gironde jobs 2021 and 2023 at 200 m and 1 km; keys chosen per group (section 7.2) |
 | 5 | `landgrid/services`, `nature`, `social`, `destinations` | not started | | |
-| 6 | `mobgrid/osm` | in progress | `step/mobgrid-speed-fit` | 2021 pilot fit application and cost/report wiring are implemented; synthetic tests pass. Baseline capture now rebuilds separate no-fit costs on the current network instead of requiring stale legacy checkpoints. The real rebuild and before/after report remain for the user to run. Group C retains configured speeds; OSRM remains a network check. |
+| 6 | `mobgrid/osm` | in progress | `step/mobgrid-speed-fit` | Fit application, separate no-fit baseline and sampled-endpoint preservation are implemented. The fitted CLI/resume passes synthetically; the complete comparison passes on a small real extract. The full pilot rebuild and report remain unverified. Group C retains configured speeds; OSRM remains a network check. |
 | 7 | `mobgrid/energy` | review | `step/mobgrid-energy` | Notes moved to `docs/progress/log_networks.md` (Step 7: notes from the steps table) |
 | 8 | `mobgrid/graph` | merged | `step/mobgrid-osm` | Compact CSR, bounded heap/Dial searches and three products tested synthetically; pilot benchmark favours Dial for all modes |
 | 9 | `mobgrid/layers/gridgraph.py` | not started | | |
@@ -141,6 +142,8 @@ Status values: not started, in progress, review, merged.
   `docs/data/step06_speed_fit.md` aggregate comparison remain to be run.
   The before-fit comparison uses separately checkpointed no-fit costs and
   routes on the current network/context, not the older joined costs/graph.
+  Both graph contractions retain every sample endpoint. Synthetic CLI/resume
+  and a small real fitted comparison pass; the full pilot is still unverified.
 - 2026-12-04, step 6 AVATAR: speed availability is a one-hour corrected-data
   snapshot, not an exhaustive capability or history inventory. Operator
   licences and raw-data access require confirmation; predicted values are

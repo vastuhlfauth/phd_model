@@ -1,5 +1,10 @@
 ## Decisions taken while coding
 
+- 2026-12-04, step 6 comparison graphs: preserve all OSRM-sample endpoints
+  when contracting both no-fit and fitted car graphs. Contraction boundaries
+  may change with cost metadata, but the sampled OSM node IDs must remain
+  queryable. Reject nodes absent from the largest component rather than
+  discarding pairs or changing their endpoints.
 - 2026-12-04, step 6 baseline repair: construct the before-fit comparison
   from separately checkpointed no-fit costs on the current network and
   context rule. Do not accept stale joined costs or route the old OSRM graph
