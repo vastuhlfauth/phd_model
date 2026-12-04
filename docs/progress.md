@@ -7,6 +7,7 @@ Read this file at the start of every task and update it at the end.
 This file holds the current state only. Search the history for your step; don't read it whole.
 
 - `docs/progress/log_networks.md`: steps 6, 8, 9 and 10. Latest entries:
+  - Step 6: measured speeds V1a–V1c (2026-12-04)
   - Step 6: measured-speed sources (2026-12-03)
   - Step 6b: standalone Géovélo comparison (2026-11-24)
   - Step 6b: elevation climb sensitivity (2026-11-24)
@@ -103,6 +104,7 @@ Status values: not started, in progress, review, merged.
 - [BD ALTI 25 m elevation grids](data/bdalti.md) (step 6)
 - [OSM directed edges, elevation and active costs](data/osm_edges.md) (step 6)
 - [Radar-car measured speeds](data/dvvrce.md) (step 6)
+- [AVATAR traffic counting points](data/avatar.md) (step 6)
 - [Fichiers fonciers](data/fichiers_fonciers.md) (step 3)
 - [Filosofi grids](data/filosofi.md) (step 3)
 - [Eurostat census grid](data/eurostat_grid.md) (step 3)
@@ -113,6 +115,10 @@ Status values: not started, in progress, review, merged.
 
 ## Assumptions to check
 
+- 2026-12-04, step 6 AVATAR: speed availability is a one-hour corrected-data
+  snapshot, not an exhaustive capability or history inventory. Operator
+  licences and raw-data access require confirmation; predicted values are
+  not direct observations. See `docs/data/avatar.md`.
 - 2026-12-03, step 6 DVVRCE: positions are assumed WGS84; confirm the source
   CRS. Exact outside-France shares await the user-run boundary checks in the
   data page. Nearest-edge matches are descriptive, not verified road joins.
@@ -328,7 +334,9 @@ Status values: not started, in progress, review, merged.
 
 Each item stays open until a value is decided; the value goes into `config/`.
 
-- [ ] Step 6: choose a measured-speed source and confirm AVATAR licensing.
+- [ ] Step 6: choose a measured-speed source, confirm AVATAR licensing and
+  obtain operator-specific raw-data access if needed. Establish full
+  station-by-station speed-history starts before fitting.
 - [ ] Step 6: run the DVVRCE France-boundary checks in `docs/data/dvvrce.md`;
   record exact outside shares and confirm the position CRS.
   Section 8.1 still calls for OSRM calibration, while OSRM is treated as a

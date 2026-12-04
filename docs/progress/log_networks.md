@@ -3,6 +3,21 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Step 6: measured speeds V1a–V1c (2026-12-04)
+
+- V1a source inventory remains open for selection; V1b DVVRCE checks are
+  documented in `docs/data/dvvrce.md`.
+- V1c AVATAR: documented the public catalogue, Gironde operator/road
+  inventory, a seven-point corrected six-minute weekday sample, RRN keys,
+  and nearest pilot motorway/trunk distances.
+- 154 DIR Atlantique points had corrected speed in the sampled hour; the
+  seven sample points have speed from 2023-10-25 in the tested 2020–2023
+  window. The full station-by-station start is not established.
+- Raw measurements require an Orion account and operator-specific AVATAR
+  rights; per-operator AVATAR licence remains unconfirmed. Corrected
+  predictions are flagged and raw missingness is unknown.
+- No source choice, speed fit, package code or specification change.
+
 ### Step 6: DVVRCE dataset checks (2026-12-03)
 
 - Documented radar-car files, provider caveats, samples and speed/time

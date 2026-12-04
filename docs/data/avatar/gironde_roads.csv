@@ -1,0 +1,221 @@
+operator_id,op_road_name,points,points_speed,points_flow,points_occupancy
+6,A630,175,90,175,0
+6,N230,52,26,52,0
+6,A63,27,17,27,0
+6,A62,14,14,14,0
+6,A660,13,1,12,0
+6,N89,6,3,6,0
+6,A631,4,3,4,0
+13,,182,0,102,0
+13,Gal de Gaulle,6,0,6,0
+13,Av. Leclerc,5,0,5,0
+13,Av. Thiers,5,0,5,0
+13,Blvd Albert 1er,5,0,5,0
+13,Cours Gambetta,5,0,5,0
+13,Cours de Verdun,5,0,5,0
+13,Magudas,5,0,5,0
+13,Allée de Boutaut,4,0,4,0
+13,Av. Mendès-France,4,0,4,0
+13,Blvd Wilson,4,0,4,0
+13,Cours de la Libération,4,0,4,0
+13,Quai Chartrons,4,0,4,0
+13,Av. Jean Jaurès,3,0,3,0
+13,Av. Libération,3,0,3,0
+13,Av. Pasteur,3,0,3,0
+13,Av. du Médoc,3,0,3,0
+13,Blvd Roosevelt,3,0,3,0
+13,Dupin,3,0,3,0
+13,Haut Lévèque,3,0,3,0
+13,Rue Judaïque,3,0,3,0
+13,All. Boutaut,2,0,2,0
+13,Av. E. Counord,2,0,2,0
+13,Av. Maréchal Leclerc,2,0,2,0
+13,Av. Somme,2,0,2,0
+13,Av. de Paris,2,0,2,0
+13,Av. de St Médard,2,0,2,0
+13,Av. du Bourghail,2,0,2,0
+13,Av. du Maréchal de Lattre de Tassigny,2,0,2,0
+13,Avenue d'Arès,2,0,2,0
+13,Blvd George V,2,0,2,0
+13,Blvd Godard,2,0,2,0
+13,Boulevard Alfred Daney,2,0,2,0
+13,Brazza,2,0,2,0
+13,Béchade,2,0,2,0
+13,Cours Bricaud,2,0,2,0
+13,Cours Galliéni,2,0,2,0
+13,Cours Portal,2,0,2,0
+13,Crs de la Somme,2,0,2,0
+13,Dubedout,2,0,2,0
+13,Leclerc,2,0,2,0
+13,Libération,2,0,2,0
+13,Martinique,2,0,2,0
+13,Pasteur,2,0,2,0
+13,Pl République,2,0,2,0
+13,Pont Chaban Delmas,2,0,2,0
+13,Quai de Bacalan,2,0,2,0
+13,Rte Toulouse,2,0,2,0
+13,Rte de Toulouse,2,0,2,0
+13,Rue Carnot,2,0,2,0
+13,Rue L. Faure,2,0,2,0
+13,Rue Pénard,2,0,2,0
+13,Rue Saignat,2,0,2,0
+13,Rue de Bègles,2,0,2,0
+13,Rue de Pessac,2,0,2,0
+13,Tassigny,2,0,2,0
+13,Tauzin,2,0,2,0
+13,av. Larminat,2,0,2,0
+13,rue Sem,2,0,2,0
+13,Achard niveau Pourmann,1,0,1,0
+13,Allées de Bristol,1,0,1,0
+13,Allées de Tourny,1,0,1,0
+13,Alsace-Lorraine,1,0,1,0
+13,Argonne,1,0,1,0
+13,Av .Mitterrand,1,0,1,0
+13,Av des Pyrénées,1,0,1,0
+13,Av du bourgailh,1,0,1,0
+13,Av. 40 Journaux,1,0,1,0
+13,Av. Bougnard,1,0,1,0
+13,Av. Charles de Gaulle,1,0,1,0
+13,Av. Clémenceau,1,0,1,0
+13,Av. François Mitterrand,1,0,1,0
+13,Av. Georges Clémenceau,1,0,1,0
+13,Av. J. Jaurès,1,0,1,0
+13,Av. Jaurès,1,0,1,0
+13,Av. Jean Zay,1,0,1,0
+13,"Av. Libération après le carrefour,",1,0,1,0
+13,Av. Mitterrand,1,0,1,0
+13,Av. Montaigne,1,0,1,0
+13,Av. République,1,0,1,0
+13,Av. d'Arès,1,0,1,0
+13,Av. d'Eysines,1,0,1,0
+13,Av. de Canéjan,1,0,1,0
+13,Av. de Peychotte,1,0,1,0
+13,Av. de Verdun,1,0,1,0
+13,Av. de l'Hippodrome,1,0,1,0
+13,Av. de la Libération,1,0,1,0
+13,Av. de la Marne,1,0,1,0
+13,Av. de la Somme,1,0,1,0
+13,Av. du Haut Lévêque,1,0,1,0
+13,Avenue Jaurès,1,0,1,0
+13,Avenue Tassigny,1,0,1,0
+13,Blvd Antoine Gautier,1,0,1,0
+13,Blvd Daney,1,0,1,0
+13,Blvd G Pompidou,1,0,1,0
+13,Blvd G. Pompidou,1,0,1,0
+13,Blvd Gautier,1,0,1,0
+13,Blvd Gautieraprès Arès,1,0,1,0
+13,Blvd Geoges Pompidou / Doumerc,1,0,1,0
+13,Blvd Leclerc,1,0,1,0
+13,Blvd Pierre 1er,1,0,1,0
+13,Blvd Pierre 1eraprès Tivoli,1,0,1,0
+13,Bonnac entrant,1,0,1,0
+13,Boulevard George V,1,0,1,0
+13,Bourdieu,1,0,1,0
+13,Bretelle Curie,1,0,1,0
+13,Bricaud S>N,1,0,1,0
+13,Brunet,1,0,1,0
+13,Brunet  apres Brandenbourg,1,0,1,0
+13,Carle Vernet,1,0,1,0
+13,Cordier,1,0,1,0
+13,Cours Clémenceau,1,0,1,0
+13,Cours Pasteur Hugo/Dubergier,1,0,1,0
+13,Cours V. Hugo,1,0,1,0
+13,Cours d'Albret,1,0,1,0
+13,Cours de Quebec,1,0,1,0
+13,Cours de Tournon,1,0,1,0
+13,Cours de l' Argonne,1,0,1,0
+13,Cours de la Marne,1,0,1,0
+13,Cours mal Joffre,1,0,1,0
+13,Croizat,1,0,1,0
+13,Crs  Libération,1,0,1,0
+13,Crs Argonne,1,0,1,0
+13,Crs Clémenceau,1,0,1,0
+13,Crs E. de Fayolle,1,0,1,0
+13,Crs Gambetta,1,0,1,0
+13,Crs Martinique,1,0,1,0
+13,Crs V Hugo Bir Hakeim/Rousselle,1,0,1,0
+13,Crs V. Hugo,1,0,1,0
+13,Crs V. Hugo Ste Catherine,1,0,1,0
+13,Crs de Gaulle,1,0,1,0
+13,Crs de la Libération,1,0,1,0
+13,Cursol,1,0,1,0
+13,Côte de la Garonne,1,0,1,0
+13,Daudet,1,0,1,0
+13,Descente => Allamandier,1,0,1,0
+13,Descente => porte Cailhau,1,0,1,0
+13,Domergue S>N,1,0,1,0
+13,Entrée Ech. 2,1,0,1,0
+13,Eyquems,1,0,1,0
+13,F. de Monjous,1,0,1,0
+13,G. Eiffel,1,0,1,0
+13,Griffons,1,0,1,0
+13,Juin,1,0,1,0
+13,Juin A.France,1,0,1,0
+13,Labro,1,0,1,0
+13,Mendès-France,1,0,1,0
+13,Mermoz,1,0,1,0
+13,Moga,1,0,1,0
+13,Monrepos,1,0,1,0
+13,Montée place Bir Hakeim,1,0,1,0
+13,Ouley,1,0,1,0
+13,Pallière,1,0,1,0
+13,Quai Chartrons ap Martinique,1,0,1,0
+13,Quai Chartrons apres Hangar 14,1,0,1,0
+13,Quai Louis XVIII Ferrère,1,0,1,0
+13,Quai Richelieu  Cailhau/Bourse,1,0,1,0
+13,Quai Richelieu Aides/Cailhau,1,0,1,0
+13,Quai Souys Mattéoti/Sembat,1,0,1,0
+13,Quai Ste Croix,1,0,1,0
+13,Quai de Paludate,1,0,1,0
+13,Quai des Chartrons,1,0,1,0
+13,Quebec,1,0,1,0
+13,Rd p Ricard > côte de la Garonne,1,0,1,0
+13,Route de Bassens,1,0,1,0
+13,Route du Médoc,1,0,1,0
+13,Rte  Pessac,1,0,1,0
+13,Rte de Pauillac,1,0,1,0
+13,Rte du Médoc,1,0,1,0
+13,Rte du Médocavant Croix du Vigean,1,0,1,0
+13,Rue Bernard Adour,1,0,1,0
+13,Rue Brun,1,0,1,0
+13,Rue Chateaubriand,1,0,1,0
+13,Rue Cohé Centre,1,0,1,0
+13,Rue Domercq,1,0,1,0
+13,Rue Faure,1,0,1,0
+13,Rue Fondaudège,1,0,1,0
+13,Rue G. Bonnac,1,0,1,0
+13,Rue Galin,1,0,1,0
+13,Rue Godard,1,0,1,0
+13,Rue Jean Pages,1,0,1,0
+13,Rue Johnston,1,0,1,0
+13,Rue Labro,1,0,1,0
+13,Rue Lachassaigne,1,0,1,0
+13,Rue Lamartine,1,0,1,0
+13,Rue Lamourous,1,0,1,0
+13,Rue Larminat,1,0,1,0
+13,Rue Malbec,1,0,1,0
+13,Rue Mandel,1,0,1,0
+13,Rue Michelet,1,0,1,0
+13,Rue Mouneyra,1,0,1,0
+13,Rue N.-Pénard,1,0,1,0
+13,Rue Nauville,1,0,1,0
+13,Rue Peyronnet,1,0,1,0
+13,Rue Saget,1,0,1,0
+13,Rue St Genès,1,0,1,0
+13,"Rue St. Nicolas,",1,0,1,0
+13,Rue Vieille Tour,1,0,1,0
+13,Rue d'Ornano,1,0,1,0
+13,Rue de Belfort,1,0,1,0
+13,Rue de Cursol,1,0,1,0
+13,Rue de Tivoli,1,0,1,0
+13,Rue des Anciens de l'AFN,1,0,1,0
+13,Rue peyronnet,1,0,1,0
+13,Sortie autoroute Ech. 2,1,0,1,0
+13,St Medard Av. Descartes,1,0,1,0
+13,Toulouse Chatry/Labro,1,0,1,0
+13,Ulysse Gayon,1,0,1,0
+13,Vélodrome N>S,1,0,1,0
+13,bretelle Pont St Emilion,1,0,1,0
+13,bretelle sortie int.,1,0,1,0
+13,rte de Toulouse,1,0,1,0
+13,rue du Tondu,1,0,1,0
