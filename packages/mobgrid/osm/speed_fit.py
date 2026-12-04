@@ -688,7 +688,7 @@ def _build_fit_features(
         """SELECT b.segment, b.group_name,
                   coalesce(b.highway, '(unknown)') AS road_class,
                   b.speed_limit_class, b.model_speed_limit_class,
-                  b.link_indicator, b.context,
+                  b.link_indicator, b.context, b.is_urban AS urban,
                   b.lanes_value, b.lanes_missing, b.one_way,
                   coalesce(d.dual_carriageway, false) AS dual_carriageway,
                   s.intersection_spacing_m,

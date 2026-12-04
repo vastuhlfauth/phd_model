@@ -3,6 +3,19 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Step 6: intersection-density fit refresh (2026-12-04)
+
+- Refreshed `urban` and `context` in the radar-fit and all-edge feature caches
+  from rebuilt car costs through `edge_key` joins; no predictors were recomputed.
+- Updated the cost, feature and dependent fit signatures. Fit-only reused matched
+  measurements only after validating their unchanged matching inputs.
+- Group B now selects intersection density and 4 km activity density. Held-out
+  error is 9.17%; model-limit error is 9.59% (previous: 8.49%, 9.94%).
+- Group B model-limit errors by context: urban 30.66%, rural 7.99% (previous
+  road-density rule: 32.90%, 7.04%). Coefficients and full comparison are in
+  `docs/data/step06_radar_speeds.md`; counts below 50 remain suppressed.
+- Pilot refresh: 10.6 s; fit-only: 93.6 s. Synthetic tests: 4 passed; Ruff clean.
+
 ### Step 6: intersection-density context implementation (2026-12-04)
 
 - Added the configurable `road_density` / `intersection_density` rule; the

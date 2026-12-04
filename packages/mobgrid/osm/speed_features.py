@@ -8,6 +8,7 @@ import logging
 import time
 from datetime import date
 from pathlib import Path
+from typing import Any
 
 import duckdb
 import numpy as np
@@ -19,7 +20,12 @@ from common.duckdb_io import open_connection
 
 from mobgrid.osm import radar_speeds, speed_fit, speeds
 from mobgrid.osm.config import NetworkConfig, load_network_config
-from mobgrid.osm.costs import _checkpoint_matches, _file_signature, _save_checkpoint
+from mobgrid.osm.costs import (
+    _CAR_BUILD_VERSION,
+    _checkpoint_matches,
+    _file_signature,
+    _save_checkpoint,
+)
 
 logger = logging.getLogger(__name__)
 _HEADING = "## All car-edge features"
@@ -29,6 +35,7 @@ _FEATURES = (
     "model_speed_limit_class",
     "link_indicator",
     "context",
+    "urban",
     "lanes_value",
     "lanes_missing",
     "one_way",
@@ -138,9 +145,8 @@ def _report(
         "urban",
     )
     con.execute(
-        "CREATE OR REPLACE TEMP VIEW _report_features AS SELECT *, "
-        "(context = 'urban')::INTEGER AS urban "
-        f"FROM read_parquet('{speeds._sql_path(output)}')"
+        "CREATE OR REPLACE TEMP VIEW _report_features AS "
+        f"SELECT * FROM read_parquet('{speeds._sql_path(output)}')"
     )
     parts = []
     for column in columns:
@@ -194,10 +200,186 @@ def _report(
     )
 
 
+def _fit_feature_signature(
+    edges: Path,
+    nodes: Path,
+    costs: Path,
+    origins: Path,
+    jobs: Path,
+    matched: list[Path],
+    network: NetworkConfig,
+) -> dict[str, Any]:
+    """Fingerprint the inputs used to build radar fit features (8.1)."""
+    return {
+        "edges": _file_signature(edges),
+        "nodes": _file_signature(nodes),
+        "costs": _file_signature(costs),
+        "origins": _file_signature(origins),
+        "jobs": _file_signature(jobs),
+        "matched": [_file_signature(path) for path in matched],
+        "logic_sha256": hashlib.sha256(
+            Path(speed_fit.__file__).read_bytes()
+        ).hexdigest(),
+        "fit_config": network.radar_speeds.fit.model_dump(mode="json"),
+        "car_config": network.car_speed.model_dump(mode="json"),
+        "oneway_yes": list(network.oneway_yes),
+        "oneway_reverse": list(network.oneway_reverse),
+    }
+
+
+def _edge_feature_signature(
+    fit_path: Path, fit_signature: dict[str, Any], network: NetworkConfig
+) -> dict[str, Any]:
+    """Fingerprint all-edge features and their fit-feature inputs (8.1)."""
+    return {
+        "fit": _file_signature(fit_path),
+        "inputs": fit_signature,
+        "load_segments_sha256": hashlib.sha256(
+            Path(radar_speeds.__file__).read_bytes()
+        ).hexdigest(),
+        "speeds_sha256": hashlib.sha256(Path(speeds.__file__).read_bytes()).hexdigest(),
+        "logic_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+        "settings": network.speed_features.model_dump(mode="json"),
+    }
+
+
+def _refresh_feature_context(
+    con: duckdb.DuckDBPyConnection,
+    features_path: Path,
+    costs_path: Path,
+    *,
+    segment_edges: pa.Table | None = None,
+) -> int:
+    """Refresh urban/context using cost rows joined by directed edge key (8.1)."""
+    schema = pq.read_schema(features_path)
+    if "context" not in schema.names:
+        raise ValueError(f"{features_path} has no context column")
+    if "edge_key" in schema.names:
+        identity = "edge_key"
+        context_sql = f"""
+            SELECT edge_key, is_urban
+            FROM read_parquet('{speeds._sql_path(costs_path)}')
+        """
+    elif "segment" in schema.names and segment_edges is not None:
+        identity = "segment"
+        con.register("_urban_segment_edges", segment_edges)
+        context_sql = f"""
+            SELECT segment, bool_or(c.is_urban) AS is_urban
+            FROM (
+                SELECT segment, unnest(edge_keys) AS edge_key
+                FROM _urban_segment_edges
+            ) s
+            JOIN read_parquet('{speeds._sql_path(costs_path)}') c USING (edge_key)
+            GROUP BY segment
+            HAVING count(DISTINCT c.is_urban) = 1
+        """
+    else:
+        raise ValueError(
+            f"{features_path} must be keyed by edge_key or mapped segment"
+        )
+
+    cost_duplicates = con.execute(
+        "SELECT count(*) - count(DISTINCT edge_key) "
+        "FROM read_parquet(?)",
+        [str(costs_path)],
+    ).fetchone()[0]
+    if cost_duplicates:
+        raise ValueError(f"car costs contain {cost_duplicates} duplicate edge keys")
+    feature_rows, feature_keys = con.execute(
+        f"SELECT count(*), count(DISTINCT {identity}) "
+        f"FROM read_parquet(?)",
+        [str(features_path)],
+    ).fetchone()
+    if feature_rows != feature_keys:
+        raise ValueError(f"{features_path} contains duplicate {identity} values")
+
+    con.execute(
+        f"CREATE OR REPLACE TEMP VIEW _urban_feature_context AS {context_sql}"
+    )
+    missing, conflicting = con.execute(
+        f"""SELECT count(*) FILTER (WHERE c.is_urban IS NULL),
+                   count(*) FILTER (WHERE c.is_urban IS NOT NULL
+                       AND f.context IS DISTINCT FROM
+                           CASE WHEN c.is_urban THEN 'urban' ELSE 'rural' END)
+            FROM read_parquet(?) f
+            LEFT JOIN _urban_feature_context c USING ({identity})""",
+        [str(features_path)],
+    ).fetchone()
+    if missing:
+        raise ValueError(
+            f"{missing} {identity} values in {features_path} have no cost context"
+        )
+
+    exclude = "context, urban" if "urban" in schema.names else "context"
+    temporary = features_path.with_name(features_path.stem + ".tmp.parquet")
+    try:
+        con.execute(
+            f"""COPY (
+                SELECT f.* EXCLUDE ({exclude}),
+                       c.is_urban AS urban,
+                       CASE WHEN c.is_urban THEN 'urban' ELSE 'rural' END AS context
+                FROM read_parquet(?) f
+                JOIN _urban_feature_context c USING ({identity})
+            ) TO '{speeds._sql_path(temporary)}'
+            (FORMAT PARQUET, COMPRESSION ZSTD)""",
+            [str(features_path)],
+        )
+        output_rows, output_keys = con.execute(
+            f"SELECT count(*), count(DISTINCT {identity}) "
+            f"FROM read_parquet(?)",
+            [str(temporary)],
+        ).fetchone()
+        if output_rows != feature_rows or output_keys != feature_keys:
+            raise ValueError(f"urban refresh changed rows in {features_path}")
+        temporary.replace(features_path)
+    finally:
+        temporary.unlink(missing_ok=True)
+    logger.info(
+        "refreshed %s urban flags; %s context labels differed from costs",
+        feature_rows,
+        conflicting,
+    )
+    return feature_rows
+
+
+def refresh_urban_columns(
+    con: duckdb.DuckDBPyConnection,
+    *,
+    costs_path: Path,
+    fit_features_path: Path,
+    fit_checkpoint: Path,
+    edge_features_path: Path,
+    edge_checkpoint: Path,
+    segment_edges: pa.Table,
+    fit_signature: dict[str, Any],
+    edge_signature_base: dict[str, Any],
+) -> tuple[int, int, dict[str, Any], dict[str, Any]]:
+    """Update feature caches and checkpoint signatures without recomputation."""
+    fit_count = _refresh_feature_context(
+        con, fit_features_path, costs_path, segment_edges=segment_edges
+    )
+    _save_checkpoint(fit_checkpoint, fit_signature, fit_features_path)
+    edge_count = _refresh_feature_context(con, edge_features_path, costs_path)
+    edge_signature = {
+        **edge_signature_base,
+        "fit": _file_signature(fit_features_path),
+    }
+    _save_checkpoint(edge_checkpoint, edge_signature, edge_features_path)
+    return fit_count, edge_count, fit_signature, edge_signature
+
+
 def main(argv: list[str] | None = None) -> int:
     """Run resumable pilot edge-feature batches without refitting (sections 8.1, 12)."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--state", type=int, required=True)
+    parser.add_argument(
+        "--refresh-urban-only",
+        action="store_true",
+        help=(
+            "refresh urban/context columns from car costs without recomputing "
+            "features"
+        ),
+    )
     parser.add_argument(
         "--network-config", type=Path, default=Path("config/network.yaml")
     )
@@ -230,7 +412,11 @@ def main(argv: list[str] | None = None) -> int:
     matched = [out / f"{item.source_id}_matched.parquet" for item in cfg.files]
     log_dir = root / cfg.log_directory
     log_dir.mkdir(parents=True, exist_ok=True)
-    task = f"speed_features_{args.state}"
+    task = (
+        f"speed_features_urban_refresh_{args.state}"
+        if args.refresh_urban_only
+        else f"speed_features_{args.state}"
+    )
     log = log_dir / f"{date.today()}_{task}.log"
     summary = log_dir / f"{date.today()}_{task}_summary.md"
     handler = logging.FileHandler(log, encoding="utf-8")
@@ -240,21 +426,64 @@ def main(argv: list[str] | None = None) -> int:
     started = time.monotonic()
     con = open_connection()
     try:
-        fit_signature = {
-            "edges": _file_signature(edges),
-            "nodes": _file_signature(nodes),
-            "costs": _file_signature(costs),
-            "origins": _file_signature(origins),
-            "jobs": _file_signature(jobs),
-            "matched": [_file_signature(p) for p in matched],
-            "logic_sha256": hashlib.sha256(
-                Path(speed_fit.__file__).read_bytes()
-            ).hexdigest(),
-            "fit_config": cfg.fit.model_dump(mode="json"),
-            "car_config": network.car_speed.model_dump(mode="json"),
-            "oneway_yes": list(network.oneway_yes),
-            "oneway_reverse": list(network.oneway_reverse),
-        }
+        fit_signature = _fit_feature_signature(
+            edges, nodes, costs, origins, jobs, matched, network
+        )
+        if args.refresh_urban_only:
+            con.execute("LOAD spatial")
+            segments, _ = radar_speeds.load_segments(con, edges, costs, network)
+            car_signature = {
+                "version": _CAR_BUILD_VERSION,
+                "edges": _file_signature(edges),
+                "config": network.car_speed.model_dump(mode="json"),
+            }
+            car_checkpoint = (
+                root
+                / pilot.paths["interim"]
+                / "osm"
+                / str(args.state)
+                / "pilot"
+                / "costs"
+                / "car.json"
+            )
+            edge_signature_base = _edge_feature_signature(
+                fit_path, fit_signature, network
+            )
+            edge_signature_base.pop("fit")
+            fit_count, edge_count, _, _ = refresh_urban_columns(
+                con,
+                costs_path=costs,
+                fit_features_path=fit_path,
+                fit_checkpoint=out / f"radar_fit_features_{args.state}.json",
+                edge_features_path=out / f"edge_features_{args.state}.parquet",
+                edge_checkpoint=out / f"edge_features_{args.state}.json",
+                segment_edges=segments.select(["segment", "edge_keys"]),
+                fit_signature=fit_signature,
+                edge_signature_base=edge_signature_base,
+            )
+            _save_checkpoint(car_checkpoint, car_signature, costs)
+            _report(
+                con,
+                out / f"edge_features_{args.state}.parquet",
+                root / cfg.report_path,
+                network.radar_speeds.report_suppression_count,
+            )
+            summary.write_text(
+                "# Urban-context refresh summary\n\n"
+                f"Inputs: {costs}, {edges}\n\n"
+                f"- Radar fit features refreshed: {fit_count:,}\n"
+                f"- All-edge features refreshed: {edge_count:,}\n"
+                f"- Signatures: {fit_path.with_suffix('.json')}, "
+                f"{(out / f'edge_features_{args.state}.parquet').with_suffix('.json')}"
+                "\n"
+                f"- Elapsed: {time.monotonic() - started:.1f} s\n"
+                "- Warnings: no predictors were recomputed; restricted grid "
+                "values were not read or written.\n"
+                f"- Car-cost signature: {car_checkpoint}\n",
+                encoding="utf-8",
+            )
+            logger.info("urban/context refresh completed")
+            return 0
         if not _checkpoint_matches(
             out / f"radar_fit_features_{args.state}.json", fit_signature, fit_path
         ):
@@ -266,18 +495,7 @@ def main(argv: list[str] | None = None) -> int:
         fit = pq.read_table(fit_path)
         if len(set(fit["segment"].to_pylist())) != len(fit):
             raise ValueError("duplicate segments in radar fit features")
-        signature = {
-            "fit": _file_signature(fit_path),
-            "inputs": fit_signature,
-            "load_segments_sha256": hashlib.sha256(
-                Path(radar_speeds.__file__).read_bytes()
-            ).hexdigest(),
-            "speeds_sha256": hashlib.sha256(
-                Path(speeds.__file__).read_bytes()
-            ).hexdigest(),
-            "logic_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
-            "settings": network.speed_features.model_dump(mode="json"),
-        }
+        signature = _edge_feature_signature(fit_path, fit_signature, network)
         parts_dir = out / f"edge_features_{args.state}_parts"
         parts_dir.mkdir(parents=True, exist_ok=True)
         paths = []

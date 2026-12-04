@@ -11,8 +11,67 @@ import pytest
 import shapely
 from mobgrid.osm import speed_features, speed_fit
 from mobgrid.osm.config import load_network_config
-from mobgrid.osm.costs import _file_signature, _save_checkpoint
+from mobgrid.osm.costs import _checkpoint_matches, _file_signature, _save_checkpoint
 from shapely import LineString
+
+
+def test_refresh_urban_columns_joins_costs_and_refreshes_signatures(tmp_path):
+    con = duckdb.connect()
+    costs = tmp_path / "car_costs.parquet"
+    fit_features = tmp_path / "radar_fit_features.parquet"
+    edge_features = tmp_path / "edge_features.parquet"
+    pq.write_table(
+        pa.table(
+            {
+                "edge_key": ["e1", "e2", "e3"],
+                "is_urban": [True, False, True],
+            }
+        ),
+        costs,
+    )
+    pq.write_table(
+        pa.table({"segment": [0, 1], "context": ["rural", "urban"]}),
+        fit_features,
+    )
+    pq.write_table(
+        pa.table({"edge_key": ["e1", "e2"], "context": ["rural", "urban"]}),
+        edge_features,
+    )
+    fit_checkpoint = fit_features.with_suffix(".json")
+    edge_checkpoint = edge_features.with_suffix(".json")
+    fit_signature = {"costs": _file_signature(costs)}
+    edge_signature_base = {"inputs": fit_signature, "logic": "synthetic"}
+
+    fit_count, edge_count, saved_fit_signature, saved_edge_signature = (
+        speed_features.refresh_urban_columns(
+            con,
+            costs_path=costs,
+            fit_features_path=fit_features,
+            fit_checkpoint=fit_checkpoint,
+            edge_features_path=edge_features,
+            edge_checkpoint=edge_checkpoint,
+            segment_edges=pa.table(
+                {
+                    "segment": [0, 1],
+                    "edge_keys": [["e1", "e3"], ["e2"]],
+                }
+            ),
+            fit_signature=fit_signature,
+            edge_signature_base=edge_signature_base,
+        )
+    )
+
+    assert fit_count == 2
+    assert edge_count == 2
+    fit = pq.read_table(fit_features)
+    assert fit["urban"].to_pylist() == [True, False]
+    assert fit["context"].to_pylist() == ["urban", "rural"]
+    edges = pq.read_table(edge_features)
+    assert edges["urban"].to_pylist() == [True, False]
+    assert edges["context"].to_pylist() == ["urban", "rural"]
+    assert _checkpoint_matches(fit_checkpoint, saved_fit_signature, fit_features)
+    assert _checkpoint_matches(edge_checkpoint, saved_edge_signature, edge_features)
+    con.close()
 
 
 def test_all_edge_features_match_fit_and_spatial_reference_values(

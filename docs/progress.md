@@ -356,8 +356,8 @@ Each item stays open until a value is decided; the value goes into `config/`.
 - [x] Step 6: implement the selected intersection-density context rule,
   preserve tagged contexts and road-density selection, and update dependent
   car-cost checkpoint signatures.
-- [ ] Step 6: rebuild 2021 pilot car costs and dependent fit features, then
-  refit A/B; inspect the refreshed report before interpreting the results.
+- [x] Step 6: refresh 2021 urban/context feature columns from rebuilt car costs,
+  update dependent signatures, refit A/B and inspect the side-by-side report.
 - [x] Step 6: run `python -m mobgrid.osm.speed_features --state 2021` and
   inspect its summary and matched-edge comparison.
 - [ ] Step 6: review the refreshed matching report and free-flow fit; confirm

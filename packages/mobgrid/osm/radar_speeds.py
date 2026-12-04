@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import logging
 import time as clock
 from datetime import date, time
@@ -338,6 +339,42 @@ def match_file(
     return len(points), int(found.sum())
 
 
+def _matching_checkpoint_matches_fit_only(
+    checkpoint: Path,
+    output: Path,
+    signature: dict[str, object],
+) -> bool:
+    """Validate a match cache using only inputs that affect point assignment."""
+    metadata = json.loads(checkpoint.read_text(encoding="utf-8"))
+    actual = metadata.get("signature", {})
+    if metadata.get("output") != _file_signature(output):
+        return False
+    if actual.get("logic_sha256") != _PREVIOUS_MATCHING_SHA256:
+        return False
+    if any(
+        actual.get(key) != signature.get(key)
+        for key in ("edges", "boundary", "csv")
+    ):
+        return False
+    match_settings = (
+        "peak_periods",
+        "match_distance_m",
+        "match_preference_classes",
+        "match_preferred_classes",
+    )
+    old_config = actual.get("radar_config", {})
+    current_config = signature.get("radar_config", {})
+    if any(old_config.get(key) != current_config.get(key) for key in match_settings):
+        return False
+    return {
+        "year",
+        "mesure",
+        "limite",
+        "segment",
+        "moved_from_highway",
+    }.issubset(pq.read_schema(output).names)
+
+
 def write_report(
     con: duckdb.DuckDBPyConnection,
     matched: list[Path],
@@ -347,6 +384,7 @@ def write_report(
     periods: tuple[tuple[time, time], ...],
     match_distance_m: float,
     fit_result: dict[str, object] | None = None,
+    previous_fit_result: dict[str, object] | None = None,
 ) -> None:
     """Write aggregate matching, recorded-limit and speed-fit diagnostics (8.1)."""
     con.register("radar_edges", segments)
@@ -507,6 +545,90 @@ def write_report(
                 + " |"
             )
     if fit_result is not None:
+        if previous_fit_result is not None:
+            lines.extend(
+                [
+                    "",
+                    "### Fit comparison with the previous road-density context",
+                    "",
+                    "The previous fit is retained here for comparison; only the "
+                    "cost-derived urban/context values were refreshed; other "
+                    "predictors were retained. Coefficients remain report-only.",
+                    "",
+                    "| Context rule | Group | Selected variables | Coefficients | "
+                    "Held-out error (%) | Model-limit error (%) |",
+                    "|---|---|---|---|---:|---:|",
+                ]
+            )
+            for label, result in (
+                ("Previous road-density", previous_fit_result),
+                ("Refreshed intersection-density", fit_result),
+            ):
+                previous_groups = result.get("groups", {})
+                for group in ("A", "B", "C"):
+                    model = previous_groups.get(group)
+                    if model is None:
+                        continue
+                    selected = model.get("selected_features")
+                    selected_text = (
+                        ", ".join(selected) or "intercept only"
+                        if selected is not None
+                        else "diagnostic only"
+                    )
+                    coefficients = []
+                    intercept = model.get("intercept")
+                    if intercept is not None:
+                        coefficients.append(f"intercept={intercept:.6g}")
+                    for term in model.get("coefficients", []):
+                        name = term["term"]
+                        if term.get("level") is not None:
+                            name += f"[{term['level']}"
+                            if term.get("baseline") is not None:
+                                name += f"; baseline {term['baseline']}"
+                            name += "]"
+                        coefficients.append(
+                            f"{name}={term['coefficient']:.6g}"
+                        )
+                    heldout = model.get("final_cv_error_percent")
+                    model_limit = model.get("model_limit_cv_error_percent")
+                    lines.append(
+                        f"| {label} | {group} | {selected_text} | "
+                        f"{'; '.join(coefficients) or '—'} | "
+                        f"{'n/a' if heldout is None else f'{heldout:.2f}'} | "
+                        f"{'n/a' if model_limit is None else f'{model_limit:.2f}'} |"
+                    )
+            lines.extend(
+                [
+                    "",
+                    "#### Group B model-limit error by context",
+                    "",
+                    "| Context | Previous road-density (%) | "
+                    "Refreshed intersection-density (%) |",
+                    "|---|---:|---:|",
+                ]
+            )
+            context_errors: dict[str, dict[str, float]] = {}
+            for label, result in (
+                ("Previous road-density", previous_fit_result),
+                ("Refreshed intersection-density", fit_result),
+            ):
+                model = result.get("groups", {}).get("B", {})
+                for row in model.get("heldout_breakdowns", {}).get("context", []):
+                    context_errors.setdefault(row["value"], {})[label] = row[
+                        "model_error_percent"
+                    ]
+            for context in sorted(context_errors):
+                previous_error = context_errors[context].get("Previous road-density")
+                refreshed_error = context_errors[context].get(
+                    "Refreshed intersection-density"
+                )
+                lines.append(
+                    f"| {context} | "
+                    f"{'n/a' if previous_error is None else f'{previous_error:.2f}'} | "
+                    f"{'n/a' if refreshed_error is None else f'{refreshed_error:.2f}'} "
+                    "|"
+                )
+            lines.append("")
         lines.extend(
             [
                 "",
@@ -823,11 +945,27 @@ def main(argv: list[str] | None = None) -> int:
                     "logic_sha256": _PREVIOUS_MATCHING_SHA256,
                     "radar_config": legacy_config,
                 }
-                if not _checkpoint_matches(checkpoint, legacy_signature, part):
+                if _checkpoint_matches(checkpoint, legacy_signature, part):
+                    matched_count = pq.read_metadata(part).num_rows
+                    counts.append(
+                        f"{file.source_id}: {matched_count:,} matched (reused)"
+                    )
+                    logger.info("reused verified db79217 checkpoint %s", part)
+                elif _matching_checkpoint_matches_fit_only(
+                    checkpoint, part, signature
+                ):
+                    _save_checkpoint(checkpoint, signature, part)
+                    matched_count = pq.read_metadata(part).num_rows
+                    counts.append(
+                        f"{file.source_id}: {matched_count:,} matched (reused)"
+                    )
+                    logger.info(
+                        "reused %s; refreshed checkpoint for unchanged matching "
+                        "inputs",
+                        part,
+                    )
+                else:
                     raise ValueError(f"matching checkpoint is missing or stale: {part}")
-                matched_count = pq.read_metadata(part).num_rows
-                counts.append(f"{file.source_id}: {matched_count:,} matched (reused)")
-                logger.info("reused verified db79217 checkpoint %s", part)
             else:
                 total, matched_count = match_file(
                     con,
@@ -851,6 +989,12 @@ def main(argv: list[str] | None = None) -> int:
             matched.append(part)
         if not sum(pq.read_metadata(path).num_rows for path in matched):
             raise ValueError("no off-peak radar observations matched a car segment")
+        previous_fit_path = output_dir / f"free_flow_fit_{args.state}.json"
+        previous_fit_result = (
+            json.loads(previous_fit_path.read_text(encoding="utf-8"))
+            if previous_fit_path.is_file()
+            else None
+        )
         fit_result = speed_fit.run_fit(
             con,
             edges_path=edges,
@@ -890,6 +1034,7 @@ def main(argv: list[str] | None = None) -> int:
             cfg.peak_periods,
             cfg.match_distance_m,
             fit_result,
+            previous_fit_result,
         )
         summary.write_text(
             "# Radar speeds run summary\n\n"

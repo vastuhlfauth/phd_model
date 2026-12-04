@@ -1,5 +1,10 @@
 ## Decisions taken while coding
 
+- 2026-12-04, step 6: refresh only the cost-derived `urban`/`context` fields in
+  existing radar-fit and all-edge feature caches using edge-key joins. Reuse
+  radar matches in fit-only mode only when their assignment inputs and stored
+  output still validate; retain the old fit in the aggregate report for A/B
+  comparison. Do not write restricted-grid values to committed files.
 - 2026-12-04, step 6: adopt intersection density for untagged urban/rural
   context, with the fitted 400 m threshold (45.757046 intersections/km²),
   retaining OSM tag precedence and the road-density option. Keep the existing
