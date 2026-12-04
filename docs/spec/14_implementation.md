@@ -92,11 +92,11 @@ In this order, on one pilot département with its halo and for the 2021 baseline
 | 3 | `landgrid/origins` | Fichiers fonciers 2022 located from the cadastral plan, with the départements sharing natural-level cells; main residences, households, the two variants for individuals, Filosofi 2021 totals | Natural-level totals preserved exactly; comparison with INSEE 200 m and the Eurostat grid reported |
 | 4 | `landgrid/jobs` | Census controls by EPCI × 12 groups; Fichiers fonciers premises (sector, `typeact`, OSM footprints), OSM public sites and farm land; fitted keys; choice of key per group by commune D | EPCI totals exact; commune validation by group and by NA5; Overture comparison deferred |
 | 5 | `landgrid/services`, `nature`, `social`, `destinations` | BPE groups in both nomenclatures; nature access points; social cells; flags | Counts match BPE; access points on polygon boundaries; flags consistent with counts |
-| 6 | `mobgrid/osm` | Nodes and ways from PBF; directed edges with access per mode; bike infrastructure classes; gradients; free-flow times | Connectivity checks; car times on sample paths within tolerance of OSRM; bike infrastructure compared with the national dataset |
+| 6 | `mobgrid/osm` | Nodes and ways from PBF; directed edges with access per mode; bike infrastructure classes; gradients; free-flow times | Connectivity checks; route distances and reachability against OSRM on sampled car, bike and foot pairs; bike infrastructure compared with the national dataset; free-flow car speeds against radar-car speeds once fitted (sections 8.1 and 12) |
 | 7 | `mobgrid/energy` | Leg formulas of section 9 per mode and direction | Reproduces the reference rates of section 9.2 and the checks of sections 9.3 and 9.7 |
 | 8 | `mobgrid/graph` | CSR graph; bounded multi-source Dijkstra with secondary weights, predecessors and the three products | Same distances as scipy's Dijkstra on random graphs; products equal brute-force sums and minima |
-| 9 | `mobgrid/layers/gridgraph.py` | Representative points (section 4.2); 1 km grid edges to 8, 16 or 24 neighbours (the three variants built for the pilot comparison), stray check, time per road class, capacity | Edge times equal OSRM between neighbouring cells within tolerance; points on the network |
-| 10 | `mobgrid/od` | Car and bike O-D and products for the pilot, Parquet output | Validation metrics of section 13 against OSRM |
+| 9 | `mobgrid/layers/gridgraph.py` | Representative points (section 4.2); 1 km grid edges to 8, 16 or 24 neighbours (the three variants built for the pilot comparison), stray check, time per road class, capacity | Edge times equal the full-network times of step 8 between neighbouring cells within tolerance; points on the network |
+| 10 | `mobgrid/od` | Car and bike O-D and products for the pilot, Parquet output | Validation metrics of section 13 against the full-network searches of step 8; car times against survey durations by departure hour (section 12) |
 | 11 | `mobgrid/budget` | EMP 2019 and ENTD 2008 survey days rebuilt as legs with declared walks and waits; daily travel time per mode and in total, per day with trips and per person, by mode and population group; f_m and the inputs of the mobility model; energy in parallel | Stability tests of time per mode and of daily time (section 9.9) for 2019 and 2008, and their change |
 
 Then: walk layer, trunk layer, PT engine and fast variant, mobility model (section 10.4), scenario engine (timeline, triage, bounds), national tiling.
@@ -143,14 +143,14 @@ Then: walk layer, trunk layer, PT engine and fast variant, mobility model (secti
 | RAPTOR and range RAPTOR (Delling et al. 2015) | PT over the departure window | Range RAPTOR reuses labels across departures |
 | ULTRA transfer shortcuts (Baum et al. 2023) | Unrestricted walking between stops | Later, if transfer limits matter |
 | Content hashing per tile | Rebuilding only changed tiles | Hash of inputs, parameters and code version |
-| BPR functions and static user-equilibrium assignment | Congestion on the reduced network (section 12) | Bi-conjugate Frank-Wolfe; AequilibraE or own implementation; calibration on Google times |
+| BPR functions and static user-equilibrium assignment | Congestion on the reduced network (section 12) | Bi-conjugate Frank-Wolfe; AequilibraE or own implementation; calibration on station speeds and flows (AVATAR) and survey times |
 
 ## 14.8 Roadmap
 
 | Phase | Content | Deliverable |
 |---|---|---|
 | 0. Data and origins | GTFS rebuilding (done); acquisition package and manifest with 2021 and 2023 vintages (done, national); origins at 200 m on the pilot; BPE list review | Thresholds; versioned base tables; origins validation |
-| 1. Pilot | Opportunities and destination flags; representative points; all network layers with leg formulas; comparison of 8, 16 and 24 neighbours; products; validation; r5py vs RAPTOR benchmark and fast variant; AequilibraE benchmark; speed calibration against OSRM; storage decisions; re-estimation of time per mode and of the mode-use model on EMP 2019 and ENTD 2008 | Validation report; neighbourhood, engine, storage, allocation and energy choices |
+| 1. Pilot | Opportunities and destination flags; representative points; all network layers with leg formulas; comparison of 8, 16 and 24 neighbours; products; validation; r5py vs RAPTOR benchmark and fast variant; AequilibraE benchmark; free-flow speeds fitted on radar-car speeds, peak factors from station speeds and survey times; storage decisions; re-estimation of time per mode and of the mode-use model on EMP 2019 and ENTD 2008 | Validation report; neighbourhood, engine, storage, allocation and energy choices |
 | 2. National baseline | Origins and opportunities nationally; tiled national run, all modes, for 2021 | Baseline 2021 tables and products |
 | 3. Second state and scenarios | 2023 build; scenario engine (timeline, triage, bounds, caching); back-test 2021 to 2023 | 2023 tables; back-test report; scenario runs with logs |
-| 4. Congestion and crowding | Capacities of the reduced network; BPR functions calibrated on Google Maps data; equilibrium assignment; PT loads and crowding | Congested car costs; crowding-dependent PT energy |
+| 4. Congestion and crowding | Capacities of the reduced network; BPR functions calibrated on station speeds and flows (AVATAR) and survey times; equilibrium assignment; PT loads and crowding | Congested car costs; crowding-dependent PT energy |
