@@ -7,6 +7,7 @@ Read this file at the start of every task and update it at the end.
 This file holds the current state only. Search the history for your step; don't read it whole.
 
 - `docs/progress/log_networks.md`: steps 6, 8, 9 and 10. Latest entries:
+  - Step 6: context-rule decision recorded (2026-12-04)
   - Step 6: all-edge radar fit features (2026-12-04)
   - Step 6: recorded-limit fit correction (2026-12-04)
   - Step 6: radar preference and free-flow speed fit (2026-12-04)
@@ -91,7 +92,7 @@ decisions in `decisions.md`, and the step row, assumptions and open points below
 | 3 | `landgrid/origins` | merged | `step/landgrid-origins` | Proportional wins within tolerance of the best regression; otherwise the lower-error regression wins. Configured section 6.6 1 km aliases, FF stocks and derived ratios are implemented; run the 2021/2023 commands. Eurostat mapping is an approved exception pending a spec update. |
 | 4 | `landgrid/jobs` | merged | `step/landgrid-jobs` | Gironde jobs 2021 and 2023 at 200 m and 1 km; keys chosen per group (section 7.2) |
 | 5 | `landgrid/services`, `nature`, `social`, `destinations` | not started | | |
-| 6 | `mobgrid/osm` | in progress | `step/mobgrid-speed-fit` | Recorded-limit A/B fit, all-edge features and 2021 context-rule comparison implemented; retain road-density rule. Group C retains configured speeds; OSRM remains a network check. |
+| 6 | `mobgrid/osm` | in progress | `step/mobgrid-speed-fit` | Intersection-density context selected but not implemented; checkpoint updates and A/B refit pending. Group C retains configured speeds; OSRM remains a network check. |
 | 7 | `mobgrid/energy` | review | `step/mobgrid-energy` | Notes moved to `docs/progress/log_networks.md` (Step 7: notes from the steps table) |
 | 8 | `mobgrid/graph` | merged | `step/mobgrid-osm` | Compact CSR, bounded heap/Dial searches and three products tested synthetically; pilot benchmark favours Dial for all modes |
 | 9 | `mobgrid/layers/gridgraph.py` | not started | | |
@@ -130,8 +131,9 @@ Status values: not started, in progress, review, merged.
   07:00–09:30 and 16:30–19:00 remain provisional (`TODO(confirm)`). The
   dual-carriageway detector's 50 m radius also remains provisional.
 - 2026-12-04, step 6: compare all three context rules against tagged edges and
-  untagged radar limits in `docs/data/step06_radar_speeds.md`; retain the
-  road-density rule. The comparison is diagnostic and does not change speeds.
+  untagged radar limits in `docs/data/step06_radar_speeds.md`. Intersection
+  density is selected as an exception to section 8.1, but the code still uses
+  road density until the implementation and checkpoint updates are complete.
 - 2026-12-04, step 6 AVATAR: speed availability is a one-hour corrected-data
   snapshot, not an exhaustive capability or history inventory. Operator
   licences and raw-data access require confirmation; predicted values are
@@ -351,6 +353,8 @@ Status values: not started, in progress, review, merged.
 
 Each item stays open until a value is decided; the value goes into `config/`.
 
+- [ ] Step 6: implement the chosen intersection-density rule, update context
+  and dependent model limits in the checkpoints, and refit A/B.
 - [x] Step 6: run `python -m mobgrid.osm.speed_features --state 2021` and
   inspect its summary and matched-edge comparison.
 - [ ] Step 6: review the refreshed matching report and free-flow fit; confirm

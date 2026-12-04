@@ -1,5 +1,12 @@
 ## Decisions taken while coding
 
+- 2026-12-04, step 6: adopt intersection density for untagged urban/rural
+  context, with the fitted 400 m threshold (45.757046 intersections/km²),
+  retaining OSM tag precedence and the road-density option. Keep the existing
+  defaults, including 90 km/h on untagged urban trunk roads and 80 km/h on
+  their links: only 0.02 km of untagged urban trunk was covered in the pilot.
+  Both are exceptions to section 8.1 pending a spec update; the context-rule
+  implementation is pending.
 - 2026-12-04, step 6: compare the road-density, intersection-density and
   contiguous inhabited-cell rules on directed edge lengths. Tagged agreement
   is 88.3%, 87.7% and 81.0%; untagged radar-limit agreement is 75.2%, 82.5%

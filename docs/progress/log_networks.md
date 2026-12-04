@@ -3,6 +3,13 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Step 6: context-rule decision recorded (2026-12-04)
+
+- Recorded the decision to use intersection density for untagged context.
+  The fitted threshold is 45.757046 intersections/km² within 400 m.
+- Implementation, checkpoint updates and refitting remain pending; the
+  existing car-speed configuration still uses road density.
+
 ### Step 6: urban/rural context-rule comparison (2026-12-04)
 
 - Compared road-length density, intersection density and contiguous inhabited
