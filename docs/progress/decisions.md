@@ -1,5 +1,10 @@
 ## Decisions taken while coding
 
+- 2026-12-07, step 12 AVATAR P2: use reference (b), the median usable
+  school-term weekday 10:00–16:00 speed, as the default free-flow station
+  reference. Retain (a) night median and (c) matched-edge cruising median
+  alternatives for sensitivity and model checks.
+
 - 2026-12-07, step 6 AVATAR: Cerema confirmed that the data served on AVATAR
   are public and can be reused for publication (formal licences being
   clarified). Use the public corrected series and leave out values flagged as

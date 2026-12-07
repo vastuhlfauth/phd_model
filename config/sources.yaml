@@ -506,6 +506,26 @@ sources:
     with_quality=true, limit=1000000; at most 5 requests per minute without an
     Orion account. Quality codes: https://avatar.cerema.fr/documentation/module-ia#qualite.'
   checked_date: '2026-12-07'
+- id: france-public-holidays
+  source: calendrier-api-gouv
+  provider: "La Documentation française"
+  vintage: current
+  url: https://calendrier.api.gouv.fr/jours-feries/
+  local_path: data/raw/calendar/metropole.json
+  access: public
+  license: "Licence Ouverte 2.0"
+  notes: "Metropolitan public holidays; cached for AVATAR calendar P2."
+  checked_date: '2026-12-07'
+- id: france-school-holidays
+  source: fr-en-calendrier-scolaire
+  provider: "Ministère de l'Éducation nationale"
+  vintage: current
+  url: https://data.education.gouv.fr/explore/dataset/fr-en-calendrier-scolaire/
+  local_path: data/raw/calendar/fr-en-calendrier-scolaire.csv
+  access: public
+  license: "Licence Ouverte 2.0"
+  notes: "Zone A / académie de Bordeaux school holidays and listed bridge days."
+  checked_date: '2026-12-07'
 - id: overture-places
   source: overture
   provider: Overture Maps

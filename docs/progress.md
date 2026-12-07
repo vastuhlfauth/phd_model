@@ -7,6 +7,7 @@ Read this file at the start of every task and update it at the end.
 This file holds the current state only. Search the history for your step; don't read it whole.
 
 - `docs/progress/log_networks.md`: steps 6, 8, 9 and 10. Latest entries:
+  - Step 12: AVATAR station peak factors, P2 (2026-12-07)
   - Step 6: Group B speed regimes (2026-12-04)
   - Step 6: preserving sampled endpoints during contraction (2026-12-04)
   - Step 6: rebuilding a consistent no-fit baseline (2026-12-04)
@@ -155,6 +156,10 @@ Status values: not started, in progress, review, merged.
   snapshot, not an exhaustive capability or history inventory. Operator
   licences and raw-data access require confirmation; predicted values are
   not direct observations. See `docs/data/avatar.md`.
+- 2026-12-07, step 12 AVATAR P2: default reference (b) is the median usable
+  school-term weekday speed from 10:00–16:00; (a) and (c) remain available for
+  sensitivity and comparison. The real calendar and P1 Parquet run remains for
+  the project terminal.
 - 2026-12-03, step 6 DVVRCE: positions are assumed WGS84; confirm the source
   CRS. Exact outside-France shares await the user-run boundary checks in the
   data page. Nearest-edge matches are descriptive, not verified road joins.

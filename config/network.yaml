@@ -564,3 +564,17 @@ avatar:
   output_directory: data/interim/avatar
   report_path: docs/data/step06_avatar_stations.md
   log_directory: logs
+  peak_factors:
+    min_station_usable_share: 0.5
+    default_reference: b
+    min_distinct_days: 20
+    min_intervals_per_hour: 5
+    night_start_hour: 22
+    night_end_hour: 5
+    offpeak_start_hour: 10
+    offpeak_end_hour: 16
+    public_holidays_url: https://calendrier.api.gouv.fr/jours-feries/metropole.json
+    school_holidays_url: https://data.education.gouv.fr/api/explore/v2.1/catalog/datasets/fr-en-calendrier-scolaire/exports/csv
+    calendar_cache_directory: data/raw/calendar
+    report_path: docs/data/step12_avatar_peak_factors.md
+    figure_path: docs/data/step12_avatar_peak_factors.png

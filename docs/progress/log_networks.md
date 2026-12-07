@@ -3,6 +3,19 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Step 12: AVATAR station peak factors, P2 (2026-12-07)
+
+- Added `mobgrid.osm.avatar_factors`, Pydantic settings under
+  `avatar.peak_factors`, public-holiday and zone-A school-holiday caches,
+  per-station references, 72-cell station/day-type/hour factors, and 08:00
+  /17:00 sensitivity tables.
+- Kept only directional or positional matches without position or sibling
+  conflicts, subject to the configurable usable-speed coverage threshold.
+  Mean factors use reference × mean(1/speed); D-coded values remain in the
+  base calculation and are isolated in sensitivity.
+- Added the P2 report/figure CLI surface and synthetic acceptance tests.
+  Real calendar download and P1 Parquet report assembly were not run.
+
 ### Step 6: AVATAR station speeds, P1 (2026-12-07)
 
 - New `mobgrid.osm.avatar` (stations, download, clean, match, report, all),

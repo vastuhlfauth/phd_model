@@ -224,6 +224,7 @@ class RadarSpeedConfig(BaseModel):
     output_directory: str
     report_path: str
     log_directory: str
+    peak_factors: PeakFactorsConfig | None = None
 
     @model_validator(mode="after")
     def validate_periods(self) -> "RadarSpeedConfig":
@@ -243,6 +244,29 @@ class SpeedFeaturesConfig(BaseModel):
 
     batch_segments: int = Field(gt=0)
     comparison_tolerance: float = Field(ge=0, allow_inf_nan=False)
+
+
+class PeakFactorsConfig(BaseModel):
+    """AVATAR peak-factor and calendar settings (section 12)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    min_station_usable_share: float = Field(default=0.5, ge=0, le=1)
+    default_reference: Literal["a", "b", "c"] = "b"
+    min_distinct_days: int = Field(default=20, gt=0)
+    min_intervals_per_hour: int = Field(default=5, gt=0)
+    night_start_hour: int = Field(default=22, ge=0, le=23)
+    night_end_hour: int = Field(default=5, ge=0, le=23)
+    offpeak_start_hour: int = Field(default=10, ge=0, le=23)
+    offpeak_end_hour: int = Field(default=16, ge=0, le=23)
+    public_holidays_url: str = "https://calendrier.api.gouv.fr/jours-feries/metropole.json"
+    school_holidays_url: str = (
+        "https://data.education.gouv.fr/api/explore/v2.1/catalog/datasets/"
+        "fr-en-calendrier-scolaire/exports/csv"
+    )
+    calendar_cache_directory: str = "data/raw/calendar"
+    report_path: str = "docs/data/step12_avatar_peak_factors.md"
+    figure_path: str = "docs/data/step12_avatar_peak_factors.png"
 
 
 class AvatarConfig(BaseModel):
