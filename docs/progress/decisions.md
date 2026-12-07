@@ -1,5 +1,10 @@
 ## Decisions taken while coding
 
+- 2026-12-07, step 11 budget test repair: update tests to the already
+  deliberate EMP 2019 clock columns, plain figure labels, merged train
+  scope/table, and full-roster household result key. Do not change
+  `mobgrid/budget` code for these failures. Synthetic frame aggregation
+  remains non-pilot; only the real EMP 2019 data test is pilot.
 - 2026-12-04, step 6: as an approved exception pending a section 8.1 update,
   split Group B at 70 km/h: B50 means below 70, including 60; B70+ means
   70 or above. Use recorded limits for fitting and model limits for prediction.

@@ -182,9 +182,10 @@ def test_trip_motive_is_null_for_the_refusal_code(tmp_path: Path) -> None:
                     "IDENT_DEP,IDENT_MEN,IDENT_IND,num_dep,POND_JOUR,TYPEJOUR,"
                     "mobloc,MORIDOM,DUREE,MDISTTOT_fin,MACCOMPM,MACCOMPHM,mtp,"
                     "DENSITECOM_ORI,DENSITECOM_DES,MMOTIFDES,MOT_SEQ_COMPL,"
-                    "MOTPREC,STATUTCOM_UU_ORI,STATUTCOM_UU_DES,MTEMPSMAP,MTPSATTENT",
-                    "D1,M1,1,1,100.0,1,1,1,20,1.5,0,0,1.1,1,1,9999,9999,9999,C,C,5,2",
-                    "D2,M2,2,1,100.0,1,1,1,20,1.5,0,0,1.1,1,1,9.1,9.1,9.1,C,C,5,2",
+                    "MOTPREC,STATUTCOM_UU_ORI,STATUTCOM_UU_DES,MTEMPSMAP,MTPSATTENT,"
+                    "MORIHDEP,MDESHARR",
+                    "D1,M1,1,1,100.0,1,1,1,20,1.5,0,0,1.1,1,1,9999,9999,9999,C,C,5,2,08:00,08:30",
+                    "D2,M2,2,1,100.0,1,1,1,20,1.5,0,0,1.1,1,1,9.1,9.1,9.1,C,C,5,2,08:00,08:30",
                 ]
             ),
         )
@@ -253,13 +254,14 @@ def test_implausibly_fast_cycle_trip_has_its_distance_corrected(
                     "IDENT_DEP,IDENT_MEN,IDENT_IND,num_dep,POND_JOUR,TYPEJOUR,"
                     "mobloc,MORIDOM,DUREE,MDISTTOT_fin,MACCOMPM,MACCOMPHM,mtp,"
                     "DENSITECOM_ORI,DENSITECOM_DES,MMOTIFDES,MOT_SEQ_COMPL,"
-                    "MOTPREC,STATUTCOM_UU_ORI,STATUTCOM_UU_DES,MTEMPSMAP,MTPSATTENT",
+                    "MOTPREC,STATUTCOM_UU_ORI,STATUTCOM_UU_DES,MTEMPSMAP,MTPSATTENT,"
+                    "MORIHDEP,MDESHARR",
                     # 4 km in 20 min = 12 km/h, not flagged (two respondents,
                     # for a clean median).
-                    "D1,M1,1,1,100.0,1,1,1,20,4.0,0,0,2.1,1,1,9.1,9.1,9.1,C,C,5,2",
-                    "D2,M2,2,1,100.0,1,1,1,20,4.0,0,0,2.1,1,1,9.1,9.1,9.1,C,C,5,2",
+                    "D1,M1,1,1,100.0,1,1,1,20,4.0,0,0,2.1,1,1,9.1,9.1,9.1,C,C,5,2,08:00,08:30",
+                    "D2,M2,2,1,100.0,1,1,1,20,4.0,0,0,2.1,1,1,9.1,9.1,9.1,C,C,5,2,08:00,08:30",
                     # 50 km in 10 min = 300 km/h, flagged (> 35 km/h).
-                    "D3,M3,3,1,100.0,1,1,1,10,50.0,0,0,2.1,1,1,9.1,9.1,9.1,C,C,5,2",
+                    "D3,M3,3,1,100.0,1,1,1,10,50.0,0,0,2.1,1,1,9.1,9.1,9.1,C,C,5,2,08:00,08:30",
                 ]
             ),
         )
@@ -357,11 +359,12 @@ def test_stop_energy_per_stop_is_the_same_regardless_of_declared_speed(
                     "IDENT_DEP,IDENT_MEN,IDENT_IND,num_dep,POND_JOUR,TYPEJOUR,"
                     "mobloc,MORIDOM,DUREE,MDISTTOT_fin,MACCOMPM,MACCOMPHM,mtp,"
                     "DENSITECOM_ORI,DENSITECOM_DES,MMOTIFDES,MOT_SEQ_COMPL,"
-                    "MOTPREC,STATUTCOM_UU_ORI,STATUTCOM_UU_DES,MTEMPSMAP,MTPSATTENT",
+                    "MOTPREC,STATUTCOM_UU_ORI,STATUTCOM_UU_DES,MTEMPSMAP,MTPSATTENT,"
+                    "MORIHDEP,MDESHARR",
                     # 4 km in 20 min = 12 km/h, not flagged.
-                    "D1,M1,1,1,100.0,1,1,1,20,4.0,0,0,2.1,1,1,9.1,9.1,9.1,C,C,5,2",
+                    "D1,M1,1,1,100.0,1,1,1,20,4.0,0,0,2.1,1,1,9.1,9.1,9.1,C,C,5,2,08:00,08:30",
                     # 50 km in 10 min = 300 km/h, flagged (> 35 km/h).
-                    "D2,M2,2,1,100.0,1,1,1,10,50.0,0,0,2.1,1,1,9.1,9.1,9.1,C,C,5,2",
+                    "D2,M2,2,1,100.0,1,1,1,10,50.0,0,0,2.1,1,1,9.1,9.1,9.1,C,C,5,2,08:00,08:30",
                 ]
             ),
         )

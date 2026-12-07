@@ -3,6 +3,26 @@
 Survey reconstruction, time budget and time per mode, 2008-2019 variation, Zahavi reports, handoffs.
 Newest entry first. Add yours at the top.
 
+### Budget test repair (2026-12-07)
+
+- Repaired stale EMP 2019 synthetic `k_deploc` fixtures by adding
+  `MORIHDEP` and `MDESHARR` with plausible 08:00/08:30 clocks in
+  `test_emp2019.py`; the shared fixtures in `conftest.py` and
+  `test_scope_cube.py` already contain both columns.
+- Updated the F4 export assertions to the deliberate plain labels from
+  commit `3b044da` (for example "Children 6–17").
+- Refreshed the EMP 2019 base-case table after `e052f05` merged train
+  split groups and needs-only scope: cycle is n=1 and train is n=1.
+  The resulting assertions are now 8 days (was 10), mean KH 188.5655 kJ
+  (was 189.7677), and mean CP 166.4732 kJ (was 170.0681). Updated the
+  stale `_weekday_person_rows` synthetic result key after commit `5812fbe`.
+- Marked the real EMP 2019 mean-energy check as `pilot`; the missing
+  distance frame aggregation test uses synthetic data and passed as
+  both BIGINT and VARCHAR.
+- Validation: focused fixture and CLI tests passed; Ruff passed. The
+  isolated base-case test confirmed the table and 8-day count, but its
+  rerun exceeded the 2-minute job limit before reaching the energy assertions.
+
 ### Spec: time per mode and the mobility model (2026-11-20)
 
 - Decision of 20 November 2026 (spec 9.9, new 10.4): the reference constant is
