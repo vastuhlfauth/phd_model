@@ -1,5 +1,4 @@
 # AVATAR station peak factors (Gironde pilot)
 
-Not generated yet. Run `python -m mobgrid.osm.avatar_factors all` in the
-project environment after the P1 station, measure and match Parquet inputs
-are complete.
+Not generated. The P2 CLI is blocked pending completion and validation of
+full-data processing, calendar parsing, sensitivity and reporting.

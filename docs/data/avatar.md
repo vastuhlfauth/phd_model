@@ -47,13 +47,9 @@ series of DIR Atlantique's count points in the pilot, for 1 November 2023 to
 31 October 2024; its report is
 [step06_avatar_stations.md](step06_avatar_stations.md).
 
-P2 computes weekday peak factors with
-`python -m mobgrid.osm.avatar_factors all` (settings in
-`config/network.yaml`, subsection `avatar.peak_factors`). It caches metropolitan
-public-holiday data and zone-A/Bordeaux school-holiday data under
-`data/raw/calendar/`, and writes aggregate station results to
-`docs/data/step12_avatar_peak_factors.md`. Per-station reference and factor
-tables remain under `data/interim/avatar/`.
+P2 is incomplete: its CLI explicitly refuses to run until full-data processing,
+calendar parsing, sensitivity and reporting are validated. Intended settings
+are in `config/network.yaml`, subsection `avatar.peak_factors`.
 
 - **Stations.** `GET /operator/6?include_count_points=true`, cached in
   `data/raw/avatar/countpoints/operator_6.json`; points covered by the Gironde

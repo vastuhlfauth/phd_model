@@ -224,7 +224,6 @@ class RadarSpeedConfig(BaseModel):
     output_directory: str
     report_path: str
     log_directory: str
-    peak_factors: PeakFactorsConfig | None = None
 
     @model_validator(mode="after")
     def validate_periods(self) -> "RadarSpeedConfig":
@@ -299,6 +298,7 @@ class AvatarConfig(BaseModel):
     output_directory: str
     report_path: str
     log_directory: str
+    peak_factors: PeakFactorsConfig | None = None
 
     @model_validator(mode="after")
     def validate_period(self) -> "AvatarConfig":

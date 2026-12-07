@@ -15,14 +15,16 @@ import httpx
 import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
-from common.config import load_pilot_config
 
 from mobgrid.osm.avatar import (
     MATCHES_FILE,
     MEASURES_FILE,
     STATIONS_FILE,
 )
-from mobgrid.osm.config import AvatarConfig, NetworkConfig, PeakFactorsConfig, load_network_config
+from mobgrid.osm.config import (
+    PeakFactorsConfig,
+    load_network_config,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -102,8 +104,7 @@ def parse_school_holiday_csv(path: Path) -> set[date]:
     result: set[date] = set()
     for row in reader:
         zone = " ".join(
-            str(row.get(key) or "")
-            for key in ("zones", "zone", "Zones", "Zone")
+            str(row.get(key) or "") for key in ("zones", "zone", "Zones", "Zone")
         ).lower()
         academy = " ".join(
             str(row.get(key) or "")
@@ -187,9 +188,7 @@ def compute_station_references(
         "SELECT min(day), max(day) FROM avatar_calendar"
     ).fetchone()
     first, last = period_rows
-    expected = int(
-        (last.toordinal() - first.toordinal() + 1) * 24 * 60 / 6
-    )
+    expected = int((last.toordinal() - first.toordinal() + 1) * 24 * 60 / 6)
     con.execute(
         """CREATE OR REPLACE TEMP TABLE avatar_kept AS
         SELECT m.count_point_id
@@ -239,8 +238,10 @@ def compute_station_references(
                 m.cruising_kmh AS reference_c,
                 1 AS reference_c_count,
                 CASE
-                  WHEN ? = 'a' THEN coalesce(n.reference_a, o.reference_b, m.cruising_kmh)
-                  WHEN ? = 'c' THEN coalesce(m.cruising_kmh, o.reference_b, n.reference_a)
+                  WHEN ? = 'a' THEN
+                    coalesce(n.reference_a, o.reference_b, m.cruising_kmh)
+                  WHEN ? = 'c' THEN
+                    coalesce(m.cruising_kmh, o.reference_b, n.reference_a)
                   ELSE coalesce(o.reference_b, n.reference_a, m.cruising_kmh)
                 END AS reference_kmh
          FROM avatar_kept k
@@ -288,7 +289,7 @@ def compute_peak_factors(
     minimum_intervals_per_hour: int = 5,
     output: Path | None = None,
 ) -> pa.Table:
-    """Compute mean and daily-distribution factors for 72 station/day-type/hour cells."""
+    """Compute factors for 72 station/day-type/hour cells (section 12)."""
     con.register("avatar_measures", measures)
     con.register("avatar_calendar", calendar)
     ref_rows = [
@@ -300,9 +301,17 @@ def compute_peak_factors(
         "avatar_references",
         pa.Table.from_pylist(ref_rows)
         if ref_rows
-        else pa.table({"count_point_id": pa.array([], type=pa.int64()), "reference_kmh": pa.array([], type=pa.float64())}),
+        else pa.table(
+            {
+                "count_point_id": pa.array([], type=pa.int64()),
+                "reference_kmh": pa.array([], type=pa.float64()),
+            }
+        ),
     )
-    con.execute("CREATE OR REPLACE TEMP VIEW avatar_station_ids AS SELECT * FROM unnest(?::BIGINT[]) AS t(count_point_id)", [list(station_ids)])
+    con.register(
+        "avatar_station_ids",
+        pa.table({"count_point_id": pa.array(station_ids, type=pa.int64())}),
+    )
     table = con.execute(
         """WITH usable AS (
            SELECT m.count_point_id,
@@ -325,27 +334,20 @@ def compute_peak_factors(
            JOIN avatar_references r USING (count_point_id)
            GROUP BY u.count_point_id, c.day_type, u.local_hour, u.day, r.reference_kmh
          ),
-         eligible_daily AS (
-           SELECT * FROM daily WHERE interval_count >= ?
-         ),
          kept AS (
-           SELECT e.count_point_id, e.day_type, e.local_hour,
-                  r.reference_kmh * avg(1.0 / u.speed_kmh) AS mean_factor,
-                  median(e.daily_factor) AS daily_median_factor,
-                  quantile_cont(e.daily_factor, 0.15) AS p15_factor,
-                  quantile_cont(e.daily_factor, 0.85) AS p85_factor,
-                  count(DISTINCT e.day) AS distinct_days,
-                  sum(e.interval_count) AS interval_count,
-                  sum(e.interval_count * e.d_interval_share) / sum(e.interval_count) AS d_interval_share
-           FROM eligible_daily e
-           JOIN usable u
-             ON u.count_point_id = e.count_point_id
-            AND u.day = e.day
-            AND u.local_hour = e.local_hour
-           JOIN avatar_calendar c ON u.day = c.day AND c.day_type = e.day_type
-           JOIN avatar_references r USING (count_point_id)
-           GROUP BY e.count_point_id, e.day_type, e.local_hour, r.reference_kmh
-           HAVING count(DISTINCT e.day) >= ?
+           SELECT count_point_id, day_type, local_hour,
+                  sum(daily_factor * interval_count) / sum(interval_count)
+                    AS mean_factor,
+                  median(daily_factor) AS daily_median_factor,
+                  quantile_cont(daily_factor, 0.15) AS p15_factor,
+                  quantile_cont(daily_factor, 0.85) AS p85_factor,
+                  count(*) FILTER (WHERE interval_count >= ?) AS distinct_days,
+                  sum(interval_count) AS interval_count,
+                  sum(interval_count * d_interval_share) / sum(interval_count)
+                    AS d_interval_share
+           FROM daily
+           GROUP BY count_point_id, day_type, local_hour
+           HAVING count(*) FILTER (WHERE interval_count >= ?) >= ?
          ),
          grid AS (
            SELECT s.count_point_id, d.day_type, h.local_hour
@@ -364,7 +366,12 @@ def compute_peak_factors(
          FROM grid g
          LEFT JOIN kept k USING (count_point_id, day_type, local_hour)
          ORDER BY g.count_point_id, g.day_type, g.local_hour""",
-        [minimum_intervals_per_hour, minimum_distinct_days, list(DAY_TYPES)],
+        [
+            minimum_intervals_per_hour,
+            minimum_intervals_per_hour,
+            minimum_distinct_days,
+            list(DAY_TYPES),
+        ],
     ).fetch_arrow_table()
     table = table.rename_columns(
         [
@@ -403,7 +410,9 @@ def excluded_stations(
     con.register("avatar_matches", matches)
     con.register("avatar_measures", measures)
     con.register("avatar_calendar", calendar)
-    first, last = con.execute("SELECT min(day), max(day) FROM avatar_calendar").fetchone()
+    first, last = con.execute(
+        "SELECT min(day), max(day) FROM avatar_calendar"
+    ).fetchone()
     expected = int((last.toordinal() - first.toordinal() + 1) * 240)
     return con.execute(
         """WITH stats AS (
@@ -423,7 +432,8 @@ def excluded_stations(
         )
         SELECT *,
                CASE
-                 WHEN match_status NOT IN ('directional','positional') THEN 'match_status'
+                 WHEN match_status NOT IN ('directional','positional')
+                   THEN 'match_status'
                  WHEN position_conflict THEN 'position_conflict'
                  WHEN sibling_conflict THEN 'sibling_conflict'
                  WHEN usable_count < ? * ? THEN 'usable_speed_coverage'
@@ -435,7 +445,13 @@ def excluded_stations(
            OR position_conflict OR sibling_conflict
            OR usable_count < ? * ?
         ORDER BY count_point_id""",
-        [min_station_usable_share, expected, expected, min_station_usable_share, expected],
+        [
+            min_station_usable_share,
+            expected,
+            expected,
+            min_station_usable_share,
+            expected,
+        ],
     ).fetch_arrow_table()
 
 
@@ -590,7 +606,8 @@ def write_peak_factor_report(
         "## References",
         "",
         "Reference (a) is the median usable night speed, (b) the median usable "
-        "school-term weekday 10:00–16:00 speed, and (c) the matched edge cruising speed.",
+        "school-term weekday 10:00–16:00 speed, and (c) the matched edge "
+        "cruising speed.",
         "",
         "| Road / edge class | a/b median | b/c median |",
         "| --- | ---: | ---: |",
@@ -627,14 +644,16 @@ def write_peak_factor_report(
         "",
         "## Weekday factors",
         "",
-        "Station-hour factors use inverse-speed interval means and daily median/P15/P85 "
-        "distributions; cells with fewer than the configured day and interval minima are empty.",
+        "Station-hour factors use inverse-speed interval means and daily "
+        "median/P15/P85 distributions; cells with fewer than the configured "
+        "day and interval minima are empty.",
         "",
         "| Road group | Day type | Hour | Median across stations | P25 | P75 |",
         "| --- | --- | ---: | ---: | ---: | ---: |",
     ]
     station_rows = {row["count_point_id"]: row for row in stations.to_pylist()}
     match_rows = {row["count_point_id"]: row for row in matches.to_pylist()}
+
     def road_group(station_id: int) -> str:
         road = str(station_rows.get(station_id, {}).get("op_road_name") or "")
         highway = str(match_rows.get(station_id, {}).get("highway") or "")
@@ -647,6 +666,7 @@ def write_peak_factor_report(
         if highway == "trunk":
             return "other trunk roads"
         return "other roads"
+
     for day_type in ("school-term-weekday", "school-holiday-weekday"):
         for group in ("A630 ring road", "other motorways", "N230", "other trunk roads"):
             for hour in range(24):
@@ -674,7 +694,8 @@ def write_peak_factor_report(
     ]
     top_rows = sorted(
         (
-            row for row in factors.to_pylist()
+            row
+            for row in factors.to_pylist()
             if row["day_type"] == "school-term-weekday"
             and row["mean_factor"] is not None
         ),
@@ -683,13 +704,11 @@ def write_peak_factor_report(
     )[:10]
     if top_rows:
         lines += [
-            "| Station | Hour | Mean factor | Daily median | P15 | P85 | Days | Intervals |",
+            "| Station | Hour | Mean factor | Daily median | P15 | P85 "
+            "| Days | Intervals |",
             "| ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
         ]
-        station_names = {
-            row["count_point_id"]: row
-            for row in stations.to_pylist()
-        }
+        station_names = {row["count_point_id"]: row for row in stations.to_pylist()}
         for row in top_rows:
             station = station_names.get(row["count_point_id"], {})
             lines.append(
@@ -713,36 +732,37 @@ def write_peak_factor_report(
     sensitivity_rows = sensitivity.to_pylist()
     if sensitivity_rows:
         lines += [
-            "| Station | Hour | Base | Without D | D difference | Reference a | A difference |",
+            "| Station | Hour | Base | Without D | D difference "
+            "| Reference a | A difference |",
             "| ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
         ]
         for row in sensitivity_rows:
+
             def fmt(value: object) -> str:
                 return "-" if value is None else f"{float(value):.3f}"
+
             lines.append(
                 f"| {row['count_point_id']} | {row['local_hour']:02d}:00 "
                 f"| {fmt(row['base_factor'])} | {fmt(row['without_d_factor'])} "
-                f"| {fmt(row['without_d_difference'])} | {fmt(row['reference_a_factor'])} "
+                f"| {fmt(row['without_d_difference'])} "
+                f"| {fmt(row['reference_a_factor'])} "
                 f"| {fmt(row['reference_a_difference'])} |"
             )
     try:
         import matplotlib
+
         matplotlib.use("Agg")
         import matplotlib.pyplot as plt
 
         factor_rows = [
-            row for row in factors.to_pylist()
-            if row["day_type"] == "school-term-weekday" and row["mean_factor"] is not None
+            row
+            for row in factors.to_pylist()
+            if row["day_type"] == "school-term-weekday"
+            and row["mean_factor"] is not None
         ]
         road = matches
-        road_by_id = {
-            row["count_point_id"]: row
-            for row in road.to_pylist()
-        }
-        station_by_id = {
-            row["count_point_id"]: row
-            for row in stations.to_pylist()
-        }
+        road_by_id = {row["count_point_id"]: row for row in road.to_pylist()}
+        station_by_id = {row["count_point_id"]: row for row in stations.to_pylist()}
         groups = (
             ("A630", "A630"),
             ("other motorways", "other_motorways"),
@@ -758,9 +778,12 @@ def write_peak_factor_report(
                 road_name = str(station_by_id.get(sid, {}).get("op_road_name") or "")
                 highway = str(road_by_id.get(sid, {}).get("highway") or "")
                 belongs = (
-                    road_name == "A630" if group == "A630"
-                    else highway == "motorway" and road_name != "A630" if group == "other_motorways"
-                    else road_name == "N230" if group == "N230"
+                    road_name == "A630"
+                    if group == "A630"
+                    else highway == "motorway" and road_name != "A630"
+                    if group == "other_motorways"
+                    else road_name == "N230"
+                    if group == "N230"
                     else highway == "trunk" and road_name != "N230"
                 )
                 if belongs:
@@ -795,9 +818,15 @@ def main(argv: list[str] | None = None) -> int:
         "step",
         choices=("calendar", "references", "factors", "sensitivity", "report", "all"),
     )
-    parser.add_argument("--network-config", type=Path, default=Path("config/network.yaml"))
+    parser.add_argument(
+        "--network-config", type=Path, default=Path("config/network.yaml")
+    )
     parser.add_argument("--pilot-config", type=Path, default=Path("config/pilot.yaml"))
     args = parser.parse_args(argv)
+    raise NotImplementedError(
+        "P2 pipeline is not ready for execution: full-data calendar, "
+        "sensitivity and reporting remain unvalidated."
+    )
     network = load_network_config(args.network_config)
     cfg = network.avatar
     if cfg is None or cfg.peak_factors is None:
@@ -808,7 +837,8 @@ def main(argv: list[str] | None = None) -> int:
     matches_path = output_dir / MATCHES_FILE
     stations_path = output_dir / STATIONS_FILE
     missing = [
-        str(path) for path in (measures_path, matches_path, stations_path)
+        str(path)
+        for path in (measures_path, matches_path, stations_path)
         if not path.is_file()
     ]
     if missing:
@@ -903,3 +933,7 @@ def main(argv: list[str] | None = None) -> int:
     logger.info("P2 report -> %s", report)
     con.close()
     return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

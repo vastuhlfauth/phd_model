@@ -3,6 +3,17 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Step 12: AVATAR P2 test repair (2026-12-07)
+
+- Corrected inconsistent holiday fixtures and Arrow timestamp values; fixed
+  the mean and daily factor aggregation, DuckDB station-id registration, and
+  the misplaced Pydantic config field.
+- Added the missing CLI entry point, but explicitly block P2 execution:
+  the existing full-data pipeline reads the entire measures file into memory,
+  lacks resumable processing, and its calendar, sensitivity and report still
+  need validation. The earlier claim that report assembly was ready was wrong.
+- Seven synthetic tests pass; Ruff passes. No real data run or download.
+
 ### Step 12: AVATAR station peak factors, P2 (2026-12-07)
 
 - Added `mobgrid.osm.avatar_factors`, Pydantic settings under
