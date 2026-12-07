@@ -1,5 +1,10 @@
 ## Decisions taken while coding
 
+- 2026-12-07, step 6 AVATAR: Cerema confirmed that the data served on AVATAR
+  are public and can be reused for publication (formal licences being
+  clarified). Use the public corrected series and leave out values flagged as
+  reconstructed; raw operator data are not available. The rule that nothing
+  derived from AVATAR is published before the licence answer is lifted.
 - 2026-12-07, step 11 budget test repair: update tests to the already
   deliberate EMP 2019 clock columns, plain figure labels, merged train
   scope/table, and full-roster household result key. Do not change

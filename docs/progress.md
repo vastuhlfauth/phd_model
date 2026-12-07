@@ -382,8 +382,8 @@ Each item stays open until a value is decided; the value goes into `config/`.
 - [x] Step 6: run `python -m mobgrid.osm.speed_features --state 2021` and
   inspect its summary and matched-edge comparison.
 - [ ] Step 6: review the refreshed matching report and free-flow fit; confirm
-  peak periods and the dual-carriageway radius. Confirm AVATAR licensing and obtain
-  operator-specific raw-data access if needed. Establish full
+  peak periods and the dual-carriageway radius. AVATAR reuse is confirmed
+  (Cerema, 7 December 2026); raw operator data are not public. Establish full
   station-by-station speed-history starts if AVATAR data are considered.
 - [ ] Step 6: run the DVVRCE France-boundary checks in `docs/data/dvvrce.md`;
   record exact outside shares and confirm the position CRS.

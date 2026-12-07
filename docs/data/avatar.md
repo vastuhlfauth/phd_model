@@ -28,8 +28,16 @@ nor Bordeaux Métropole has a `terms_of_use_url` in the operator API.
 [Bordeaux Métropole's separate traffic-counter dataset](https://www.data.gouv.fr/datasets/compteur-de-trafic-1)
 states Licence Ouverte / Open Licence, but this does not establish a licence
 for its AVATAR feed. DIR Atlantique's AVATAR-feed licence was not stated in
-the checked operator metadata. Ask [AVATAR](mailto:contact.avatar@cerema.fr)
-to confirm each operator's licence and conditions before reuse.
+the checked operator metadata.
+
+On 7 December 2026, the AVATAR team (Cerema) answered by email that the data
+collected on AVATAR are public and can be reused for publication; the
+licences are being clarified. Raw operator data are not public and cannot be
+provided. AVATAR holds no history earlier than what it serves. Reconstructed
+values are identified by the `*_predicted` flags (and `perc_*_predicted` in
+aggregates) and qualified by the `*_confidence` codes. Cerema suggested a
+contact who runs a traffic observatory covering the territory, for
+complementary series.
 
 ## Operators and Gironde inventory
 

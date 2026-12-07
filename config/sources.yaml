@@ -496,7 +496,8 @@ sources:
   url: https://avatar.cerema.fr/
   local_path: data/raw/avatar/
   access: manual
-  license: Not specified in data.gouv.fr catalogue; confirm before use
+  license: 'Public data, reusable for publication (AVATAR team, Cerema, email of
+    2026-12-07); formal licence being clarified; data.gouv.fr catalogue: not specified'
   notes: 'Platform metadata accessed 2026-12-03; API documentation: https://avatar.cerema.fr/api/doc.
     Source and query remain to be selected.'
   checked_date: '2026-12-03'
