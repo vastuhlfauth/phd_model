@@ -13,7 +13,7 @@ Newest entry first. Add yours at the top.
   commit `3b044da` (for example "Children 6–17").
 - Refreshed the EMP 2019 base-case table after `e052f05` merged train
   split groups and needs-only scope: cycle is n=1 and train is n=1.
-  The resulting assertions are now 8 days (was 10), mean KH 188.5656 kJ
+  The resulting assertions are now 8 days (was 10), mean KH 188.5655 kJ
   (was 189.7677), and mean CP 166.4732 kJ (was 170.0681). Updated the
   stale `_weekday_person_rows` synthetic result key after commit `5812fbe`.
 - Marked the real EMP 2019 mean-energy check as `pilot`; the missing

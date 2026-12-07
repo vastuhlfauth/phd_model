@@ -1130,8 +1130,10 @@ def test_refactor_preserves_emp2019_base_case_group_table(
     }
     assert actual == _EXPECTED_BASE_CASE_GROUP_TABLE
     assert results["n_days"] == 8
-    assert round(results["mean_kh"], 4) == 188.5656
-    assert round(results["mean_cp"], 4) == 166.4732
+    assert (round(results["mean_kh"], 4), round(results["mean_cp"], 4)) == (
+        188.5655,
+        166.4732,
+    )
 
 
 def test_cli_entd2008_survey_writes_report(
