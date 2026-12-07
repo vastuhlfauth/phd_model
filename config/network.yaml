@@ -205,6 +205,9 @@ speed_context_values:
   FR:zone30: zone30
   FR:motorway: motorway
 car_speed:
+  fit_file: data/interim/speeds/free_flow_fit_2021.json
+  edge_features_file: data/interim/speeds/edge_features_2021.parquet
+  fit_report_path: docs/data/step06_speed_fit.md
   # TODO(confirm): validate these class/context defaults against the pilot.
   defaults_kmh_by_context:
     urban: 50
@@ -240,6 +243,8 @@ car_speed:
   rural_oneway_speed_kmh_by_highway:
     trunk: 110
     primary: 110
+  context_rule: intersection_density
+  intersection_density_threshold_per_km2: 45.757046
   # TODO(confirm): calibrate realism factors by class at R4.
   realism_factor_by_highway:
     motorway: 1.0
@@ -447,4 +452,80 @@ geovelo_report:
     - oneway=-1+oneway:bicycle=no
   match_tolerance_m: 15
   match_sample_spacing_m: 5
+radar_speeds:
+  state: 2021
+  department: "33"
+  files:
+    - source_id: dvvrce-2021
+      delimiter: ";"
+    - source_id: dvvrce-2023
+      delimiter: ";"
+    - source_id: dvvrce-2024
+      delimiter: ","
+  # TODO(confirm): weekday peak periods; endpoints are start-inclusive, end-exclusive.
+  peak_periods:
+    - ["07:00", "09:30"]
+    - ["16:30", "19:00"]
+  match_distance_m: 20
+  match_preference_classes:
+    - service
+    - track
+    - path
+    - footway
+    - cycleway
+    - living_street
+    - residential
+  match_preferred_classes:
+    - unclassified
+    - tertiary
+    - tertiary_link
+    - secondary
+    - secondary_link
+    - primary
+    - primary_link
+    - trunk
+    - trunk_link
+    - motorway
+    - motorway_link
+  report_suppression_count: 50
+  fit:
+    class_groups:
+      A: [motorway, motorway_link, trunk, trunk_link]
+      B:
+        - primary
+        - primary_link
+        - secondary
+        - secondary_link
+        - tertiary
+        - tertiary_link
+        - unclassified
+      C: [residential, living_street, service, track, road, busway, pedestrian, path, footway, cycleway]
+    min_training_segments: 200
+    group_b_regime_boundary_kmh: 70
+    cv_folds: 5
+    cv_tile_size_m: 10000
+    measurement_weight_cap: 50
+    min_recorded_limit_share: 0.8
+    min_error_reduction_percentage_points: 0.5
+    spatial_index_cell_m: 200
+    activity_grid_cell_m: 200
+    activity_density_radii_m: [400, 4000]
+    intersection_density_radius_m: 400
+    # TODO(confirm): validate the parallel-carriageway matching radius.
+    dual_carriageway_match_distance_m: 50
+    dual_carriageway_parallel_cosine_threshold: -0.8
+    speed_limit_classes_kmh:
+      "<=30": [null, 30]
+      "50": [50, 50]
+      "70": [70, 70]
+      "80-90": [80, 90]
+      "110": [110, 110]
+      "130": [130, 130]
+  boundary_path: data/interim/landgrid/osm_jobs_gironde_2026_boundary.parquet
+  output_directory: data/interim/speeds
+  report_path: docs/data/step06_radar_speeds.md
+  log_directory: logs
 tile_size_m: 50000
+speed_features:
+  batch_segments: 10000
+  comparison_tolerance: 1.0e-9

@@ -1,5 +1,77 @@
 ## Decisions taken while coding
 
+- 2026-12-04, step 6: as an approved exception pending a section 8.1 update,
+  split Group B at 70 km/h: B50 means below 70, including 60; B70+ means
+  70 or above. Use recorded limits for fitting and model limits for prediction.
+  Any A or B regime with fewer than 200 consistent training segments uses
+  factor 1; Group A no longer borrows Group B. Compare both B regimes with
+  the single B model on the same held-out tile folds.
+- 2026-12-04, step 6 comparison graphs: preserve all OSRM-sample endpoints
+  when contracting both no-fit and fitted car graphs. Contraction boundaries
+  may change with cost metadata, but the sampled OSM node IDs must remain
+  queryable. Reject nodes absent from the largest component rather than
+  discarding pairs or changing their endpoints.
+- 2026-12-04, step 6 baseline repair: construct the before-fit comparison
+  from separately checkpointed no-fit costs on the current network and
+  context rule. Do not accept stale joined costs or route the old OSRM graph
+  as though they shared the refreshed context. Keep the original production
+  costs untouched while preparing this baseline; fingerprint its edges,
+  nodes, sample and search settings for resumed runs.
+- 2026-12-04, step 6: apply the configured 2021 radar fit to A/B car cruising
+  speeds as `speed_limit × exp(beta · x)`, clipping each numeric predictor to
+  its stored training range. Preserve control delays, Group C configured
+  speeds, and all prior behavior when no fit is configured. Fingerprint both
+  the fit and edge-feature file in cost checkpoints, and reject use outside
+  the 2021 pilot. The aggregate before/after report pairs model times on the
+  OSRM check sample; OSRM remains a network check, not a speed reference. Counts below
+  50 stay suppressed and restricted cell values are never committed.
+- 2026-12-04, step 6 checkpoint repair: fingerprint radar matching functions
+  rather than the whole report/fit module. Permit verified legacy checkpoint
+  migration and repeated reuse only with unchanged assignment inputs and output;
+  a report-only edit must not force radar rematching.
+- 2026-12-04, step 6: refresh only the cost-derived `urban`/`context` fields in
+  existing radar-fit and all-edge feature caches using edge-key joins. Reuse
+  radar matches in fit-only mode only when their assignment inputs and stored
+  output still validate; retain the old fit in the aggregate report for A/B
+  comparison. Do not write restricted-grid values to committed files.
+- 2026-12-04, step 6: adopt intersection density for untagged urban/rural
+  context, with the fitted 400 m threshold (45.757046 intersections/km²),
+  retaining OSM tag precedence and the road-density option. Keep the existing
+  defaults, including 90 km/h on untagged urban trunk roads and 80 km/h on
+  their links: only 0.02 km of untagged urban trunk was covered in the pilot.
+  Both are exceptions to section 8.1 pending a spec update; the context-rule
+  implementation is complete, with pilot cost and fit outputs to be rebuilt.
+- 2026-12-04, step 6: compare the road-density, intersection-density and
+  contiguous inhabited-cell rules on directed edge lengths. Tagged agreement
+  is 88.3%, 87.7% and 81.0%; untagged radar-limit agreement is 75.2%, 82.5%
+  and 64.8%. The comparison was diagnostic; its aggregate report suppresses
+  counts below 50. The following context-rule decision supersedes the
+  comparison-stage choice of road density.
+- 2026-12-04, step 6: the existing radar-fit definitions supersede the F2
+  prompt: unclassified is Group B; dual carriageway uses nearby opposite
+  one-way segments; grade is absolute; spatial radii use line centroids.
+  Reuse these definitions for every directed edge without rerunning the fit.
+- 2026-12-04, step 6: report radar-limit distributions on untagged edges by
+  class and urban/rural model context to evaluate the context rule. Retain the
+  configured speed defaults, including the urban trunk value, and suppress
+  report counts below 50; do not publish restricted-grid cell values.
+- 2026-12-04, step 6: fit log(segment median / modal recorded radar limit)
+  only where that limit covers at least 80% of measurements. Use its class
+  for training and the model limit/class for network predictions. Report
+  both held-out errors and consistency exclusions. Group C is diagnostic
+  only; retain configured speeds until survey calibration, without borrowing.
+- 2026-12-04, step 6: implement the free-flow fit with Groups A (motorway and
+  trunk), B (primary through tertiary and unclassified) and C (remaining
+  classes). Group A below 200 segments uses Group B coefficients with predictors
+  computed on its own edges. Select predictors by five-fold 10 km tile CV,
+  measurement-weighted median absolute relative error, weights capped at 50,
+  stopping below a 0.5 percentage-point reduction. Prefer a higher-class
+  segment within 20 m after a nearest low-class match. Keep configured car
+  defaults unchanged; untagged urban trunk coverage is only 0.02 km.
+- 2026-12-04, step 6: compare radar spot speeds to the existing model
+  configuration, including its 90 km/h untagged urban trunk default. Do not
+  change configuration or specification; flag the section 8.1 mismatch and
+  report matched urban trunk and trunk-link limit distributions for review.
 - 2026-12-03, step 6: for DVVRCE assessment, use the existing 2026 Gironde
   commune union and the 2021 physical car network; nearest-edge matches do not
   establish direction or road identity. Source choice is still open.

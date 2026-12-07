@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 import duckdb
@@ -33,6 +34,10 @@ def _write_edges(path, records):
                 ],
                 "way_id": [
                     record.get("way_id", index + 1)
+                    for index, record in enumerate(records)
+                ],
+                "to_node_id": [
+                    record.get("to_node_id", index + 1)
                     for index, record in enumerate(records)
                 ],
                 "is_forward": [record.get("is_forward", True) for record in records],
@@ -90,7 +95,11 @@ def _record(
 
 
 def _config():
-    return load_network_config(ROOT / "config" / "network.yaml")
+    config = load_network_config(ROOT / "config" / "network.yaml")
+    car_speed = config.car_speed.model_copy(
+        update={"fit_file": None, "edge_features_file": None}
+    )
+    return config.model_copy(update={"car_speed": car_speed})
 
 
 def test_speed_command_logs_to_terminal_and_file(tmp_path, monkeypatch, capsys):
@@ -320,6 +329,246 @@ def test_class_realism_factor_scales_explicit_speed_limit(tmp_path):
     assert bucket == "le_30"
 
 
+def _fitted_config(tmp_path, records):
+    fit_path = tmp_path / "free_flow_fit.json"
+    fit_path.write_text(
+        json.dumps(
+            {
+                "group_b_regime_boundary_kmh": 70.0,
+                "groups": {
+                    "A": {"status": "factor_one"},
+                    "B50": {"status": "factor_one"},
+                    "B70+": {
+                        "status": "fitted",
+                        "intercept": 0.0,
+                        "coefficients": [
+                            {
+                                "term": "intersection_density_400m",
+                                "coefficient": 0.1,
+                                "impute": 0.0,
+                                "mean": 0.0,
+                                "scale": 1.0,
+                                "training_min": 0.0,
+                                "training_max": 10.0,
+                            },
+                            {
+                                "term": "activity_density_4km_log",
+                                "coefficient": 0.2,
+                                "impute": 0.0,
+                                "mean": 0.0,
+                                "scale": 1.0,
+                                "training_min": 0.0,
+                                "training_max": 5.0,
+                            },
+                        ],
+                    }
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    features_path = tmp_path / "edge_features.parquet"
+    pq.write_table(
+        pa.table(
+            {
+                "edge_key": [f"{record['edge_key']}:0:car:f" for record in records],
+                "group_name": ["B"] * len(records),
+                "intersection_density_400m": [
+                    record["intersection_density_400m"] for record in records
+                ],
+                "activity_density_4km_log": [
+                    record["activity_density_4km_log"] for record in records
+                ],
+            }
+        ),
+        features_path,
+    )
+    config = _config()
+    car_speed = config.car_speed.model_copy(
+        update={
+            "fit_file": fit_path,
+            "edge_features_file": features_path,
+        }
+    )
+    return config.model_copy(update={"car_speed": car_speed})
+
+
+def test_fitted_speed_uses_group_coefficients_and_keeps_control_delays(tmp_path):
+    records = [
+        {
+            **_record(
+                "inside",
+                "LINESTRING (0 0, 100 0)",
+                highway="primary",
+                maxspeed_kmh=80.0,
+                speed_context="rural",
+                signal_count=1,
+            ),
+            "intersection_density_400m": 5.0,
+            "activity_density_4km_log": 2.0,
+        }
+    ]
+    edges = tmp_path / "edges.parquet"
+    costs = tmp_path / "costs.parquet"
+    _write_edges(edges, records)
+    connection = duckdb.connect()
+    try:
+        build_car_costs(
+            connection,
+            edges,
+            costs,
+            config=_fitted_config(tmp_path, records),
+        )
+        time_s = connection.execute(
+            "SELECT time_s FROM read_parquet(?)", [str(costs)]
+        ).fetchone()[0]
+    finally:
+        connection.close()
+
+    expected_speed = 80.0 * np.exp(0.1 * 5.0 + 0.2 * 2.0)
+    assert time_s == pytest.approx(100 * 3.6 / expected_speed + 15.0)
+
+
+def test_fitted_speed_clips_predictors_to_training_range(tmp_path):
+    records = [
+        {
+            **_record(
+                "outside",
+                "LINESTRING (0 0, 100 0)",
+                highway="primary",
+                maxspeed_kmh=80.0,
+                speed_context="rural",
+            ),
+            "intersection_density_400m": 100.0,
+            "activity_density_4km_log": -1.0,
+        }
+    ]
+    edges = tmp_path / "edges.parquet"
+    costs = tmp_path / "costs.parquet"
+    _write_edges(edges, records)
+    connection = duckdb.connect()
+    try:
+        build_car_costs(
+            connection,
+            edges,
+            costs,
+            config=_fitted_config(tmp_path, records),
+        )
+        time_s = connection.execute(
+            "SELECT time_s FROM read_parquet(?)", [str(costs)]
+        ).fetchone()[0]
+    finally:
+        connection.close()
+
+    expected_speed = 80.0 * np.exp(0.1 * 10.0)
+    assert time_s == pytest.approx(100 * 3.6 / expected_speed)
+
+
+def test_regime_prediction_routes_on_actual_model_limit_and_small_group():
+    from mobgrid.osm.speeds import _fit_log_speed_expression
+
+    models = {
+        "A": {"status": "factor_one", "segments": 199},
+        "B50": {"status": "fitted", "intercept": np.log(0.9), "coefficients": []},
+        "B70+": {"status": "fitted", "intercept": np.log(0.8), "coefficients": []},
+        "C": {"status": "diagnostic_only"},
+    }
+    expression, _ = _fit_log_speed_expression(models, 70.0)
+    con = duckdb.connect()
+    try:
+        rows = con.execute(
+            f"""SELECT {expression} FROM (VALUES
+            ('B', 50.0), ('B', 60.0), ('B', 70.0), ('A', 80.0), ('C', 30.0)
+            ) AS f(group_name, speed_limit_kmh)"""
+        ).fetchall()
+    finally:
+        con.close()
+    assert [row[0] for row in rows] == pytest.approx([0.9, 0.9, 0.8, 1.0, None])
+    models["B50"] = {"status": "factor_one", "segments": 199}
+    expression, _ = _fit_log_speed_expression(models, 70.0)
+    con = duckdb.connect()
+    try:
+        factor = con.execute(
+            f"SELECT {expression} FROM (SELECT 'B' AS group_name, "
+            "50.0 AS speed_limit_kmh) f"
+        ).fetchone()[0]
+    finally:
+        con.close()
+    assert factor == 1.0
+
+
+def test_car_costs_use_resolved_limit_for_regime(tmp_path):
+    records = [
+        {
+            **_record(
+                str(limit), f"LINESTRING ({index * 10000} 0, {index * 10000 + 100} 0)",
+                highway="primary", maxspeed_kmh=limit, speed_context="rural",
+            ),
+            "intersection_density_400m": 0.0,
+            "activity_density_4km_log": 0.0,
+        }
+        for index, limit in enumerate((50.0, 60.0, 70.0))
+    ]
+    edges = tmp_path / "edges.parquet"
+    output = tmp_path / "costs.parquet"
+    _write_edges(edges, records)
+    config = _fitted_config(tmp_path, records)
+    config.car_speed.fit_file.write_text(
+        json.dumps({
+            "group_b_regime_boundary_kmh": 70.0,
+            "groups": {
+                "A": {"status": "factor_one"},
+                "B50": {"status": "factor_one"},
+                "B70+": {
+                    "status": "fitted", "intercept": np.log(0.8), "coefficients": []
+                },
+                "C": {"status": "diagnostic_only"},
+            },
+        }),
+        encoding="utf-8",
+    )
+    con = duckdb.connect()
+    try:
+        build_car_costs(con, edges, output, config=config)
+        times = dict(con.execute(
+            "SELECT split_part(edge_key, ':', 1), time_s FROM read_parquet(?)",
+            [str(output)],
+        ).fetchall())
+    finally:
+        con.close()
+    assert times["50.0"] == pytest.approx(360 / 50)
+    assert times["60.0"] == pytest.approx(360 / 60)
+    assert times["70.0"] == pytest.approx(360 / (70 * 0.8))
+
+
+def test_speed_without_fit_file_keeps_configured_speed_and_delays(tmp_path):
+    edges = tmp_path / "edges.parquet"
+    costs = tmp_path / "costs.parquet"
+    _write_edges(
+        edges,
+        [
+            _record(
+                "baseline",
+                "LINESTRING (0 0, 100 0)",
+                highway="primary",
+                maxspeed_kmh=80.0,
+                speed_context="rural",
+                signal_count=1,
+            )
+        ],
+    )
+    connection = duckdb.connect()
+    try:
+        build_car_costs(connection, edges, costs, config=_config())
+        time_s = connection.execute(
+            "SELECT time_s FROM read_parquet(?)", [str(costs)]
+        ).fetchone()[0]
+    finally:
+        connection.close()
+
+    assert time_s == pytest.approx(100 * 3.6 / 80.0 + 15.0)
+
+
 def test_density_threshold_maximises_label_agreement_and_reports_urban_share(
     tmp_path, caplog,
 ):
@@ -350,7 +599,12 @@ def test_density_threshold_maximises_label_agreement_and_reports_urban_share(
     )
     connection = duckdb.connect()
     try:
-        summary = build_car_costs(connection, edges, costs, config=_config())
+        config = _config()
+        car_speed = config.car_speed.model_copy(
+            update={"context_rule": "road_density"}
+        )
+        config = config.model_copy(update={"car_speed": car_speed})
+        summary = build_car_costs(connection, edges, costs, config=config)
         inferred_urban = connection.execute(
             f"""
             SELECT is_urban
@@ -489,6 +743,49 @@ def test_density_checkpoint_reuses_and_invalidates(tmp_path, monkeypatch):
     assert len(calls) == 3
 
 
+def test_intersection_density_checkpoint_reuses_and_invalidates(
+    tmp_path, monkeypatch
+):
+    import mobgrid.osm.speeds as speeds
+
+    edges = tmp_path / "edges.parquet"
+    _write_edges(
+        edges,
+        [_record("edge", "LINESTRING (0 0, 100 0)", to_degree=3)],
+    )
+    output = tmp_path / "costs.parquet"
+    cache = tmp_path / "cache"
+    calls = []
+    original = speeds.build_intersection_density
+
+    def tracked(*args, **kwargs):
+        calls.append(1)
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(speeds, "build_intersection_density", tracked)
+    config = _config()
+    connection = duckdb.connect()
+    try:
+        build_car_costs(connection, edges, output, config=config,
+                        cache_directory=cache)
+        build_car_costs(connection, edges, output, config=config,
+                        cache_directory=cache)
+        fit = config.radar_speeds.fit.model_copy(
+            update={"spatial_index_cell_m": 100}
+        )
+        radar = config.radar_speeds.model_copy(update={"fit": fit})
+        changed = config.model_copy(update={"radar_speeds": radar})
+        build_car_costs(connection, edges, output, config=changed,
+                        cache_directory=cache)
+        _write_edges(edges, [_record("edge", "LINESTRING (0 0, 150 0)")])
+        build_car_costs(connection, edges, output, config=changed,
+                        cache_directory=cache)
+    finally:
+        connection.close()
+
+    assert len(calls) == 3
+
+
 def test_monaco_car_density_runs_without_rural_labels(tmp_path):
     edges = ROOT / "tests" / "fixtures" / "osm_monaco_baseline.parquet"
     connection = duckdb.connect()
@@ -503,3 +800,97 @@ def test_monaco_car_density_runs_without_rural_labels(tmp_path):
     assert summary.density_threshold_km == (
         _config().car_speed.urban_density.fallback_threshold_km
     )
+
+
+def test_context_rule_default_is_intersection_density():
+    config = _config()
+
+    assert config.car_speed.context_rule == "intersection_density"
+    assert config.car_speed.intersection_density_threshold_per_km2 == pytest.approx(
+        45.757046
+    )
+
+
+def test_context_rules_classify_the_same_edges_differently(tmp_path):
+    edges = tmp_path / "edges.parquet"
+    records = [
+        _record(
+            "target",
+            "LINESTRING (-50 0, 50 0)",
+            speed_context=None,
+            to_node_id=10_000,
+        )
+    ]
+    for index in range(24):
+        angle = 2 * np.pi * index / 24
+        x, y = 100 * np.cos(angle), 100 * np.sin(angle)
+        records.append(
+            _record(
+                f"junction-{index}",
+                f"LINESTRING ({x - 5} {y}, {x} {y})",
+                length_m=5,
+                speed_context=None,
+                to_node_id=index,
+                to_degree=3,
+            )
+        )
+    _write_edges(edges, records)
+
+    results = {}
+    for rule in ("road_density", "intersection_density"):
+        config = _config()
+        car_speed = config.car_speed.model_copy(update={"context_rule": rule})
+        config = config.model_copy(update={"car_speed": car_speed})
+        connection = duckdb.connect()
+        try:
+            costs = tmp_path / f"{rule}.parquet"
+            build_car_costs(connection, edges, costs, config=config)
+            results[rule] = connection.execute(
+                "SELECT is_urban FROM read_parquet(?) "
+                "WHERE split_part(edge_key, ':', 1) = 'target'",
+                [str(costs)],
+            ).fetchone()[0]
+        finally:
+            connection.close()
+
+    assert results == {"road_density": False, "intersection_density": True}
+
+
+def test_tagged_context_precedes_selected_inference_rule(tmp_path):
+    edges = tmp_path / "edges.parquet"
+    _write_edges(
+        edges,
+        [
+            _record(
+                "tagged-urban",
+                "LINESTRING (0 0, 100 0)",
+                speed_context="urban",
+                to_node_id=1,
+                to_degree=3,
+            ),
+            _record(
+                "tagged-rural",
+                "LINESTRING (0 0, 100 0)",
+                speed_context="rural",
+                to_node_id=2,
+                to_degree=3,
+            ),
+        ],
+    )
+    config = _config()
+    connection = duckdb.connect()
+    try:
+        costs = tmp_path / "costs.parquet"
+        build_car_costs(connection, edges, costs, config=config)
+        rows = connection.execute(
+            "SELECT split_part(edge_key, ':', 1), is_urban "
+            "FROM read_parquet(?) ORDER BY 1",
+            [str(costs)],
+        ).fetchall()
+    finally:
+        connection.close()
+
+    assert rows == [
+        ("tagged-rural", False),
+        ("tagged-urban", True),
+    ]

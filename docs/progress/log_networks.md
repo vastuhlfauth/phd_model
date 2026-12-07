@@ -3,6 +3,207 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Step 6: Group B speed regimes (2026-12-04)
+
+- Split B at 70 km/h, using recorded limits to train and model limits to
+  predict; limits from 50 to below 70 go to B50. Below 200 consistent
+  segments, A and either B regime use factor 1 without borrowing.
+- Compare single and split B models on shared tile folds, by regime, class
+  and context, with recorded-limit and model-limit predictions.
+- Reject old single-B fits and stale all-edge features at cost build. Reuse
+  fit-feature checkpoints reliably; validate fitted car-cost checkpoints.
+- Elevation changed the edge fingerprint after matching; the prior matches
+  and all-edge features are stale. Rematch and rebuild edge features before
+  costs. Cached counts are A 620, B50 358, B70+ 10,517, before rebuilding.
+- Synthetic tests: 61 passed; Ruff and Pylance clean. The refit, coefficients
+  and cost/route comparisons have not been run.
+
+### Step 6: preserving sampled endpoints during contraction (2026-12-04)
+
+- Reproduced the reported routing failure: degree-2 contraction removed
+  sampled nodes lying inside a homogeneous road chain.
+- Both comparison graphs now preserve every sampled origin/destination
+  before contraction. Genuinely absent nodes fail at component validation;
+  pairs are never silently dropped or snapped elsewhere.
+- Added graph/routing stage timings. Existing no-fit car-cost checkpoints
+  remain reusable; no production costs were changed by validation.
+- Cost-module tests: 11 passed, including the complete fitted CLI, checkpoint
+  resume, and a before/after report with interior-chain endpoints. Ruff and
+  Pylance clean.
+- Verified all 2,987 actual sample endpoints exist in the raw car network.
+  The full baseline diagnostic was stopped at 110 seconds, without a snapshot.
+- A small real primary-road extract (<50 pairs) passed no-fit costs, actual
+  fitted costs, both graph searches and aggregate reporting in 1.71 seconds.
+  Details: `logs/2026-12-04_speed_fit_sample_validation_summary.md`.
+- The full fitted pilot remains unverified. Resume the existing command;
+  no cache deletion is needed.
+
+### Step 6: rebuilding a consistent no-fit baseline (2026-12-04)
+
+- The user-run fitted cost build failed before speed calculation: elevation
+  rewrote edge/node fingerprints, while the joined-cost checkpoint still
+  described the old context rule. Those costs cannot be certified as the
+  current intersection-density baseline.
+- Build separate unfitted car costs under `data/interim/speeds/`, using the
+  current edges, context settings and unchanged delays. Checkpoint this
+  substage independently; do not require or modify legacy cost checkpoints.
+- Build the baseline routing graph from those unfitted costs, not the old
+  OSRM graph. Both comparison graphs now use the same network and context.
+- Baseline snapshots also fingerprint edges and nodes; stale snapshots fail
+  before replacing production costs. Keep the regenerated elevation report
+  so its completion fingerprint remains valid.
+- Synthetic regressions: 10 cost-module tests pass; Ruff and Pylance clean.
+  No real rebuild was run. Resume with
+  `python -m mobgrid.osm.costs --state 2021 --area pilot`.
+
+### Step 6: applying the free-flow speed fit (2026-12-04)
+
+- Configured the existing 2021 fit for pilot car costs. Fitted A/B cruising
+  speeds use the model limit multiplied by `exp(beta · x)`; numeric predictors
+  are clipped to their training ranges, control delays stay unchanged, and
+  Group C keeps configured speeds. A missing fit retains the previous behavior.
+- The fit and all-edge feature files enter the car-cost and completed-cost
+  signatures. Applying this configured fit outside the 2021 pilot now fails
+  clearly.
+- The cost command snapshots validated pre-fit aggregates/routes once, then
+  writes `docs/data/step06_speed_fit.md` with length-weighted speeds including
+  delays and paired OSRM-sample time changes. Counts below 50 are suppressed;
+  no restricted grid-cell values are written.
+- Restored the previous road-density comparison rows from commit `302b911`.
+  The pre-existing car-speed pilot report is included unchanged.
+- Synthetic tests: 41 passed; Ruff clean. The pilot rebuild exceeded the
+  two-minute real-data limit and was not run to completion. Run
+  `python -m mobgrid.osm.costs --state 2021 --area pilot` to rebuild and emit
+  the final aggregate report.
+
+### Step 6: repeatable fit-only checkpoint validation (2026-12-04)
+
+- Fixed the rejected DVVRCE checkpoint after the context refresh: migration had
+  saved a whole-module hash before the final report-only edit, while reuse
+  accepted only the earlier pre-migration hash.
+- Matching now fingerprints its assignment/reading/segment-building functions
+  and SQL helpers, independently of fitting and reporting. Recognize the verified
+  context-refresh digest and allow repeat validation of migrated checkpoints.
+- Retain output fingerprints, edge/boundary/CSV fingerprints, matching settings
+  and schema checks; missing caches produce the standard stale-checkpoint error.
+- Synthetic regressions failed before the fix; 4 tests pass after it. Ruff and
+  Pylance are clean. All three actual match checkpoints validated read-only.
+- No real fit or feature refresh was run; existing reports were left untouched.
+  Resume with `python -m mobgrid.osm.radar_speeds --state 2021 --fit-only`.
+
+### Step 6: intersection-density fit refresh (2026-12-04)
+
+- Refreshed `urban` and `context` in the radar-fit and all-edge feature caches
+  from rebuilt car costs through `edge_key` joins; no predictors were recomputed.
+- Updated the cost, feature and dependent fit signatures. Fit-only reused matched
+  measurements only after validating their unchanged matching inputs.
+- Group B now selects intersection density and 4 km activity density. Held-out
+  error is 9.17%; model-limit error is 9.59% (previous: 8.49%, 9.94%).
+- Group B model-limit errors by context: urban 30.66%, rural 7.99% (previous
+  road-density rule: 32.90%, 7.04%). Coefficients and full comparison are in
+  `docs/data/step06_radar_speeds.md`; counts below 50 remain suppressed.
+- Pilot refresh: 10.6 s; fit-only: 93.6 s. Synthetic tests: 4 passed; Ruff clean.
+
+### Step 6: intersection-density context implementation (2026-12-04)
+
+- Added the configurable `road_density` / `intersection_density` rule; the
+  default is intersection density at 45.757046 intersections/km² within 400 m.
+- The fit feature and car-cost context now share the same degree-3+ junction
+  count and centroid-disc calculation. Explicit OSM contexts remain authoritative.
+- The intersection-density cache fingerprints its edges, radius, grid and logic.
+  The car-cost checkpoint version is bumped; dependent cost and fit signatures
+  include the context configuration and input fingerprints.
+- All speed defaults are unchanged, including 90 km/h on untagged urban trunk.
+- Synthetic speed and feature tests: 30 passed; Ruff clean. No pilot data run;
+  rebuild and A/B refit remain for the user.
+
+### Step 6: context-rule decision recorded (2026-12-04)
+
+- Recorded the decision to use intersection density for untagged context.
+  The fitted threshold is 45.757046 intersections/km² within 400 m.
+- Implementation is complete. Rebuild car costs, dependent fit features and
+  the A/B fit on the pilot before interpreting refreshed outputs.
+
+### Step 6: urban/rural context-rule comparison (2026-12-04)
+
+- Compared road-length density, intersection density and contiguous inhabited
+  200 m cells. Thresholds were fitted on tagged directed edges; built-up cells
+  connect through edge or corner contact.
+- OSM-tag agreement: 88.3%, 87.7% and 81.0%; untagged radar-limit agreement:
+  75.2%, 82.5% and 64.8%, respectively. Class and 10 km tile summaries are in
+  `docs/data/step06_radar_speeds.md`.
+- Alternatives (b) and (c) change 10,380.39 km and 31,261.46 km of directed
+  fallback edge length versus (a). Keep the current road-density rule in use.
+- Report contains aggregates only; counts below 50 are suppressed. Pilot run:
+  8.1 s. Synthetic tests: 3 passed; Ruff clean.
+
+### Step 6: all-edge radar fit features (2026-12-04)
+
+- Added resumable directed car-edge features using the unchanged radar fit
+  builder, with a mandatory comparison to the validated matched-feature cache.
+- Group B includes unclassified; dual carriageway uses opposite nearby one-way
+  segments, grade is absolute, and radii use line centroids, as in the fit.
+- The output includes activity densities and their fit log transforms. Only
+  aggregate quantiles and missing shares enter the report; small counts are
+  suppressed. Edge and batch products stay under data/interim.
+- Synthetic spatial and resume tests: 2 passed; Ruff clean. The real build and its
+  matched-edge comparison remain for the user to run. The fit was not rerun.
+
+### Step 6: radar preference and context-limit report refresh (2026-12-04)
+
+- The report includes the preference-aware measurement moves by source and
+  destination class, plus untagged recorded-limit shares by class and urban/
+  rural model context.
+- It retains the configured car-speed defaults; 0.02 km of untagged urban
+  trunk remains too little to justify a config change. The context-limit table
+  reports observed disagreement without changing the context rule.
+- The refreshed fit output is aggregate-only; counts below 50 are suppressed,
+  and restricted-grid cell values are not written to committed files.
+- Matching preference is covered by synthetic cases for service-to-primary
+  reassignment and retaining an isolated residential match.
+- Synthetic radar tests: 15 passed; Ruff clean. No pilot computation was
+  started during this task.
+
+### Step 6: recorded-limit fit correction (2026-12-04)
+
+- Fit A/B against the segment's modal recorded limit when its share is at
+  least 80%; use the recorded limit class in training and the model class
+  for network predictions. Report both held-out errors and exclusions.
+- Group C is diagnostic only; keep configured speeds pending survey calibration.
+- `--fit-only` requires validated matching checkpoints, including the previous
+  preference-aware run, and never starts matching. Feature caches are rebuilt.
+- The prior report is retained as historical; rerun before interpreting results.
+- Peak periods and the dual-carriageway radius remain provisional.
+- Synthetic radar tests: 15 passed; Ruff clean. No real fit was run.
+
+### Step 6: radar preference and free-flow speed fit (2026-12-04)
+
+- Prefer unclassified-or-higher roads within 20 m when the nearest match is
+  service, track, path, footway, cycleway, living street or residential;
+  report moved measurements by source and destination class.
+- Add untagged recorded-limit shares by class and urban/rural model context.
+  Keep the configured car-speed defaults: untagged urban trunk is only 0.02 km.
+- Fit groups A/B/C with measurement weights capped at 50, five-fold 10 km tile
+  validation and forward selection stopping below a 0.5 percentage-point gain.
+  Groups under 200 segments use Group B coefficients and their own predictors.
+- Origins and jobs activity, intersection density/spacing, curvature, grade,
+  limits, road class and context are used; coefficients remain report-only.
+- Dual-carriageway matching radius remains provisional. The full pilot was not
+  run; the existing report is marked as a pre-preference baseline.
+- Synthetic radar tests: 12 passed; Ruff clean.
+
+### Step 6: radar segment matching (2026-12-04)
+
+- Added the resumable pilot off-peak radar match, segment-year percentiles and
+  measurement-weighted class/context report; no model fit is performed yet.
+- Weekday peak windows are provisional; weekends remain. Tie matches use the
+  lowest edge key; both available directions are retained.
+- User chose the existing speed model baseline, including urban trunk 90 km/h;
+  the report flags its section 8.1 mismatch and tabulates radar limit shares.
+- Matching uses EPSG:3035; source coordinates assume WGS84. Radar speeds mix
+  directions and vehicle types and include an unspecified technical margin.
+- Synthetic tests: 6 passed; Ruff clean. The full pilot command remains to run.
+
 ### Step 6: measured speeds V1a–V1c (2026-12-04)
 
 - V1a source inventory remains open for selection; V1b DVVRCE checks are

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import time
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -11,10 +12,12 @@ from pydantic import (
     ConfigDict,
     Field,
     field_validator,
+    model_validator,
 )
 
 Mode = Literal["car", "bike", "foot"]
 SpeedContext = Literal["urban", "rural", "zone30", "motorway"]
+SpeedContextRule = Literal["road_density", "intersection_density"]
 PositiveSpeed = Annotated[float, Field(gt=0, allow_inf_nan=False)]
 Probability = Annotated[float, Field(ge=0, le=1, allow_inf_nan=False)]
 FacilitySideCount = Annotated[int, Field(ge=1, le=2)]
@@ -78,16 +81,27 @@ class CarSpeedConfig(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    fit_file: Path | None = None
+    edge_features_file: Path | None = None
+    fit_report_path: Path | None = None
     defaults_kmh_by_context: dict[SpeedContext, PositiveSpeed]
-    class_overrides_kmh_by_context: dict[
-        SpeedContext, dict[str, PositiveSpeed]
-    ]
+    class_overrides_kmh_by_context: dict[SpeedContext, dict[str, PositiveSpeed]]
     default_caps_kmh_by_highway: dict[str, PositiveSpeed]
     rural_oneway_speed_kmh_by_highway: dict[str, PositiveSpeed]
+    context_rule: SpeedContextRule
+    intersection_density_threshold_per_km2: PositiveSpeed
     realism_factor_by_highway: dict[str, PositiveSpeed]
     speed_limit_bucket_upper_bounds_kmh: tuple[PositiveSpeed, ...]
     urban_density: UrbanDensityConfig
     delays: CarDelayConfig
+
+    @model_validator(mode="after")
+    def validate_fit_inputs(self) -> CarSpeedConfig:
+        if (self.fit_file is None) != (self.edge_features_file is None):
+            raise ValueError(
+                "car speed fit_file and edge_features_file must be configured together"
+            )
+        return self
 
     @field_validator("speed_limit_bucket_upper_bounds_kmh")
     @classmethod
@@ -143,6 +157,94 @@ class GeoveloReportConfig(BaseModel):
     match_sample_spacing_m: float = Field(gt=0, allow_inf_nan=False)
 
 
+class RadarFileConfig(BaseModel):
+    """Source identifier and CSV delimiter for a radar file (8.1)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    source_id: str
+    delimiter: Literal[";", ","]
+
+
+class RadarFitConfig(BaseModel):
+    """Cross-validated free-flow car speed model settings (8.1)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    class_groups: dict[Literal["A", "B", "C"], tuple[str, ...]]
+    min_training_segments: int = Field(gt=0)
+    group_b_regime_boundary_kmh: PositiveSpeed
+    cv_folds: int = Field(ge=2)
+    cv_tile_size_m: int = Field(gt=0)
+    measurement_weight_cap: int = Field(gt=0)
+    min_recorded_limit_share: float = Field(gt=0, le=1, allow_inf_nan=False)
+    min_error_reduction_percentage_points: float = Field(ge=0, allow_inf_nan=False)
+    spatial_index_cell_m: int = Field(gt=0)
+    activity_grid_cell_m: int = Field(gt=0)
+    activity_density_radii_m: tuple[int, int]
+    intersection_density_radius_m: int = Field(gt=0)
+    dual_carriageway_match_distance_m: float = Field(gt=0, allow_inf_nan=False)
+    dual_carriageway_parallel_cosine_threshold: float = Field(
+        ge=-1, lt=0, allow_inf_nan=False
+    )
+    speed_limit_classes_kmh: dict[str, tuple[float | None, float | None]]
+
+    @model_validator(mode="after")
+    def validate_class_groups(self) -> "RadarFitConfig":
+        if set(self.class_groups) != {"A", "B", "C"}:
+            raise ValueError("radar fit class groups must be A, B and C")
+        classes = [highway for group in self.class_groups.values() for highway in group]
+        if len(classes) != len(set(classes)):
+            raise ValueError("radar fit class groups must not overlap")
+        near_radius, wide_radius = self.activity_density_radii_m
+        if near_radius <= 0 or wide_radius <= near_radius:
+            raise ValueError("activity density radii must be positive and increasing")
+        for label, bounds in self.speed_limit_classes_kmh.items():
+            lower, upper = bounds
+            if upper is None or upper <= 0 or (lower is not None and lower > upper):
+                raise ValueError(f"invalid speed-limit class bounds for {label}")
+        return self
+
+
+class RadarSpeedConfig(BaseModel):
+    """Pilot radar matching, peak periods and output locations (8.1)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    state: int = Field(gt=0)
+    department: str = Field(pattern=r"^\d{2}[AB]?$")
+    files: tuple[RadarFileConfig, ...]
+    peak_periods: tuple[tuple[time, time], ...]
+    match_distance_m: float = Field(gt=0, allow_inf_nan=False)
+    match_preference_classes: tuple[str, ...]
+    match_preferred_classes: tuple[str, ...]
+    report_suppression_count: int = Field(gt=0)
+    fit: RadarFitConfig
+    boundary_path: str
+    output_directory: str
+    report_path: str
+    log_directory: str
+
+    @model_validator(mode="after")
+    def validate_periods(self) -> "RadarSpeedConfig":
+        if not self.files or not self.peak_periods:
+            raise ValueError("radar files and peak periods must not be empty")
+        if any(start >= end for start, end in self.peak_periods):
+            raise ValueError("peak periods must start before they end")
+        if len({file.source_id for file in self.files}) != len(self.files):
+            raise ValueError("radar source identifiers must be unique")
+        return self
+
+
+class SpeedFeaturesConfig(BaseModel):
+    """Batching and comparison settings for edge features (8.1)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    batch_segments: int = Field(gt=0)
+    comparison_tolerance: float = Field(ge=0, allow_inf_nan=False)
+
+
 class NetworkConfig(BaseModel):
     """Validated OSM extraction and tiling parameters."""
 
@@ -162,9 +264,7 @@ class NetworkConfig(BaseModel):
     signal_highways: tuple[str, ...]
     maxspeed_tokens_kmh: dict[str, float | None]
     speed_context_tags: tuple[str, ...]
-    speed_context_values: dict[
-        str, Literal["urban", "rural", "zone30", "motorway"]
-    ]
+    speed_context_values: dict[str, Literal["urban", "rural", "zone30", "motorway"]]
     car_speed: CarSpeedConfig
     mph_to_kmh: float = Field(gt=0)
     busway_values: tuple[str, ...]
@@ -172,6 +272,8 @@ class NetworkConfig(BaseModel):
     bike_speed_table: BikeSpeedTableConfig
     bike_edge_costs: BikeEdgeCostConfig
     geovelo_report: GeoveloReportConfig
+    radar_speeds: RadarSpeedConfig
+    speed_features: SpeedFeaturesConfig
     tile_size_m: int = Field(gt=0)
 
 

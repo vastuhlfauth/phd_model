@@ -12,6 +12,7 @@ One page per dataset, written with `/schema` before any step uses the dataset. A
 | OSM directed edges and car costs | [osm_edges.md](osm_edges.md) | 2022 and 2024 extracts | 6 |
 | Géovélo cycle infrastructure | [geovelo.md](geovelo.md) | July 2022 | 6 |
 | Radar-car measured speeds | [dvvrce.md](dvvrce.md) | 2021, 2023, 2024 | 6 |
+| Radar speed matching and baseline comparison | [step06_radar_speeds.md](step06_radar_speeds.md) | 2021 pilot; radar measurements 2021, 2023, 2024 | 6 |
 | AVATAR traffic counting points | [avatar.md](avatar.md) | Catalogue 2026; sample 24–28 March 2025 | 6 |
 | EMP 2019 public tables | [emp2019.md](emp2019.md) | Fieldwork 2018-2019; public release December 2021, updated November 2024 | 11 |
 | Fichiers fonciers | [fichiers_fonciers.md](fichiers_fonciers.md) | 2022 and 2024 (pilot 33); schema comparison 2021 and 2025 | 3, 4 |

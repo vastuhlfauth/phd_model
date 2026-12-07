@@ -7,6 +7,16 @@ Read this file at the start of every task and update it at the end.
 This file holds the current state only. Search the history for your step; don't read it whole.
 
 - `docs/progress/log_networks.md`: steps 6, 8, 9 and 10. Latest entries:
+  - Step 6: Group B speed regimes (2026-12-04)
+  - Step 6: preserving sampled endpoints during contraction (2026-12-04)
+  - Step 6: rebuilding a consistent no-fit baseline (2026-12-04)
+  - Step 6: applying the free-flow speed fit (2026-12-04)
+  - Step 6: repeatable fit-only checkpoint validation (2026-12-04)
+  - Step 6: context-rule decision recorded (2026-12-04)
+  - Step 6: all-edge radar fit features (2026-12-04)
+  - Step 6: recorded-limit fit correction (2026-12-04)
+  - Step 6: radar preference and free-flow speed fit (2026-12-04)
+  - Step 6: radar segment matching (2026-12-04)
   - Step 6: measured speeds V1a–V1c (2026-12-04)
   - Step 6: measured-speed sources (2026-12-03)
   - Step 6b: standalone Géovélo comparison (2026-11-24)
@@ -87,7 +97,7 @@ decisions in `decisions.md`, and the step row, assumptions and open points below
 | 3 | `landgrid/origins` | merged | `step/landgrid-origins` | Proportional wins within tolerance of the best regression; otherwise the lower-error regression wins. Configured section 6.6 1 km aliases, FF stocks and derived ratios are implemented; run the 2021/2023 commands. Eurostat mapping is an approved exception pending a spec update. |
 | 4 | `landgrid/jobs` | merged | `step/landgrid-jobs` | Gironde jobs 2021 and 2023 at 200 m and 1 km; keys chosen per group (section 7.2) |
 | 5 | `landgrid/services`, `nature`, `social`, `destinations` | not started | | |
-| 6 | `mobgrid/osm` | merged | `step/mobgrid-osm` | Pilot network done; OSRM is a network check, not a speed reference; car speeds provisional until fitted on measured speeds (sources under review: radar cars, national-road feed, AVATAR) |
+| 6 | `mobgrid/osm` | in progress | `step/mobgrid-speed-fit` | Group B is split at 70 km/h; A and undersized regimes use factor 1. Synthetic fit and costs pass; pilot rematching, refitting, edge-feature and cost/report rebuilds remain to be run. Group C retains configured speeds; OSRM remains a network check. |
 | 7 | `mobgrid/energy` | review | `step/mobgrid-energy` | Notes moved to `docs/progress/log_networks.md` (Step 7: notes from the steps table) |
 | 8 | `mobgrid/graph` | merged | `step/mobgrid-osm` | Compact CSR, bounded heap/Dial searches and three products tested synthetically; pilot benchmark favours Dial for all modes |
 | 9 | `mobgrid/layers/gridgraph.py` | not started | | |
@@ -115,6 +125,32 @@ Status values: not started, in progress, review, merged.
 
 ## Assumptions to check
 
+- 2026-12-04, step 6: the two Group B regimes and no-borrowing fallback
+  are an approved exception pending a section 8.1 update. The new pilot
+  coefficients, held-out errors, speeds and OSRM-sample changes await the
+  user-run fit, edge-feature and cost commands; existing reports describe
+  the old fit. Elevation changed the edge fingerprint after radar matching,
+  so fit-only cannot reuse the previous matches.
+- 2026-12-04, step 6: edge predictors retain the fit's group, dual-carriageway,
+  absolute-grade and centroid definitions; the 2021 all-edge pilot build and
+  matched-edge comparison are complete.
+- 2026-12-04, step 6: Group C radar matches are diagnostic only; its configured
+  speeds remain until the section 12 survey calibration. The corrected A/B
+  fit and held-out model-limit errors are in the refreshed pilot report.
+- 2026-12-04, step 6: retain the configured car-speed defaults; the radar
+  report contains only 0.02 km of untagged urban trunk. Weekday peak exclusions
+  07:00–09:30 and 16:30–19:00 remain provisional (`TODO(confirm)`). The
+  dual-carriageway detector's 50 m radius also remains provisional.
+- 2026-12-04, step 6: compare all three context rules against tagged edges and
+  untagged radar limits in `docs/data/step06_radar_speeds.md`. Intersection
+  density is selected and implemented as an exception to section 8.1. The
+  2021 A/B fit is wired into the cost stage with training-range clipping and
+  unchanged control delays; the real pilot cost rebuild and
+  `docs/data/step06_speed_fit.md` aggregate comparison remain to be run.
+  The before-fit comparison uses separately checkpointed no-fit costs and
+  routes on the current network/context, not the older joined costs/graph.
+  Both graph contractions retain every sample endpoint. Synthetic CLI/resume
+  and a small real fitted comparison pass; the full pilot is still unverified.
 - 2026-12-04, step 6 AVATAR: speed availability is a one-hour corrected-data
   snapshot, not an exhaustive capability or history inventory. Operator
   licences and raw-data access require confirmation; predicted values are
@@ -334,13 +370,23 @@ Status values: not started, in progress, review, merged.
 
 Each item stays open until a value is decided; the value goes into `config/`.
 
-- [ ] Step 6: choose a measured-speed source, confirm AVATAR licensing and
-  obtain operator-specific raw-data access if needed. Establish full
-  station-by-station speed-history starts before fitting.
+- [x] Step 6: implement the selected intersection-density context rule,
+  preserve tagged contexts and road-density selection, and update dependent
+  car-cost checkpoint signatures.
+- [x] Step 6: refresh 2021 urban/context feature columns from rebuilt car costs,
+  update dependent signatures, refit A/B and inspect the side-by-side report.
+- [x] Step 6: repair fit-only reuse after the context-refresh checkpoint migration;
+  matching fingerprints now exclude report-only edits. All three existing
+  measurement checkpoints validate; resume the interrupted fit with
+  `python -m mobgrid.osm.radar_speeds --state 2021 --fit-only`.
+- [x] Step 6: run `python -m mobgrid.osm.speed_features --state 2021` and
+  inspect its summary and matched-edge comparison.
+- [ ] Step 6: review the refreshed matching report and free-flow fit; confirm
+  peak periods and the dual-carriageway radius. Confirm AVATAR licensing and obtain
+  operator-specific raw-data access if needed. Establish full
+  station-by-station speed-history starts if AVATAR data are considered.
 - [ ] Step 6: run the DVVRCE France-boundary checks in `docs/data/dvvrce.md`;
   record exact outside shares and confirm the position CRS.
-  Section 8.1 still calls for OSRM calibration, while OSRM is treated as a
-  network check here; reconcile the spec before implementing a new fit.
 - [ ] Step 4: rerun both FZ construction comparisons, review their restricted
   reports, rebuild the FZ-only two-year choice and allocate both market years.
   The 2021 score refresh exceeded the 118-second cap; 2023 was not run.

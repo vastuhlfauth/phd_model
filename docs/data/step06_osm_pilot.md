@@ -886,41 +886,6 @@ lengths are ellipsoidal metres computed from ordered OSM node latitude/longitude
 
 Unmapped non-empty values and values mapped to `null` in `config/network.yaml` are excluded from family totals and listed above. Blank values are shown in the distinct-value table but are not counted as facilities.
 
-## Edge costs
-
-- Directed edges with null elevation profiles: 0 of 4,461,184
-- Zero-speed bike segments (errors): 0; see `active_costs.grades.md` for highway, bike class, surface, grade and cap.
-- Mean speeds are total directed length divided by total time, including delays.
-- Urban length share uses directed car edges.
-
-| Highway class | Car (km/h) | Walk (km/h) | Bike (km/h) | Urban length share |
-|---|---:|---:|---:|---:|
-| (no highway) | n/a | 4.80 | n/a | n/a |
-| bridleway | 19.94 | 4.72 | 9.60 | n/a |
-| corridor | n/a | 4.51 | 11.18 | n/a |
-| cycleway | 19.83 | 4.79 | 12.29 | 23.4% |
-| footway | 18.50 | 4.73 | 9.22 | 68.2% |
-| living_street | 17.54 | 4.78 | 12.13 | 80.3% |
-| motorway | 121.49 | n/a | n/a | 30.7% |
-| motorway_link | 61.47 | n/a | n/a | 95.1% |
-| path | 19.47 | 4.64 | 10.90 | 21.1% |
-| pedestrian | 16.56 | 4.75 | 9.45 | 91.9% |
-| platform | n/a | 4.80 | 12.90 | n/a |
-| primary | 56.20 | 4.78 | 12.47 | 27.5% |
-| primary_link | 36.98 | 4.77 | 12.12 | 83.5% |
-| residential | 37.43 | 4.75 | 12.30 | 68.2% |
-| road | 65.63 | 4.71 | 12.15 | 11.9% |
-| secondary | 56.67 | 4.77 | 12.42 | 20.8% |
-| secondary_link | 25.15 | 4.77 | 11.24 | 83.4% |
-| service | 18.41 | 4.70 | 12.06 | 35.5% |
-| steps | n/a | 4.34 | 4.50 | n/a |
-| tertiary | 60.48 | 4.76 | 12.35 | 14.3% |
-| tertiary_link | 23.69 | 4.74 | 10.70 | 66.0% |
-| track | 19.58 | 4.72 | 9.69 | 12.1% |
-| trunk | 99.26 | 4.80 | 12.86 | 49.5% |
-| trunk_link | 55.91 | 4.76 | 12.06 | 95.3% |
-| unclassified | 66.83 | 4.71 | 12.20 | 7.9% |
-
 ## Graph build
 
 - State / area: 2021 / pilot
@@ -939,3 +904,38 @@ Unmapped non-empty values and values mapped to `null` in `config/network.yaml` a
 | car | 2.21 | 0.49 | 1.07 | 1.47 | 0.87 |
 | bike | 5.15 | 1.25 | 3.99 | 3.12 | 1.12 |
 | foot | 5.88 | 1.33 | 4.96 | 6.51 | 1.15 |
+
+## Edge costs
+
+- Directed edges with null elevation profiles: 0 of 4,461,184
+- Zero-speed bike segments (errors): 0; see `active_costs.grades.md` for highway, bike class, surface, grade and cap.
+- Mean speeds are total directed length divided by total time, including delays.
+- Urban length share uses directed car edges.
+
+| Highway class | Car (km/h) | Walk (km/h) | Bike (km/h) | Urban length share |
+|---|---:|---:|---:|---:|
+| (no highway) | n/a | 4.80 | n/a | n/a |
+| bridleway | 19.94 | 4.72 | 9.60 | n/a |
+| corridor | n/a | 4.51 | 11.18 | n/a |
+| cycleway | 19.83 | 4.79 | 12.29 | 4.8% |
+| footway | 18.50 | 4.73 | 9.22 | 68.2% |
+| living_street | 17.54 | 4.78 | 12.13 | 76.0% |
+| motorway | 122.07 | n/a | n/a | 10.8% |
+| motorway_link | 61.73 | n/a | n/a | 56.1% |
+| path | 19.47 | 4.64 | 10.90 | 9.0% |
+| pedestrian | 16.56 | 4.75 | 9.45 | 91.9% |
+| platform | n/a | 4.80 | 12.90 | n/a |
+| primary | 57.65 | 4.78 | 12.47 | 20.6% |
+| primary_link | 40.10 | 4.77 | 12.12 | 71.2% |
+| residential | 37.43 | 4.75 | 12.30 | 57.6% |
+| road | 67.42 | 4.71 | 12.15 | 6.5% |
+| secondary | 59.20 | 4.77 | 12.42 | 17.1% |
+| secondary_link | 26.87 | 4.77 | 11.24 | 76.5% |
+| service | 18.41 | 4.70 | 12.06 | 32.6% |
+| steps | n/a | 4.34 | 4.50 | n/a |
+| tertiary | 61.07 | 4.76 | 12.35 | 10.7% |
+| tertiary_link | 24.32 | 4.74 | 10.70 | 48.0% |
+| track | 19.58 | 4.72 | 9.69 | 10.1% |
+| trunk | 99.75 | 4.80 | 12.86 | 14.8% |
+| trunk_link | 56.12 | 4.76 | 12.06 | 49.2% |
+| unclassified | 67.97 | 4.71 | 12.20 | 4.2% |
