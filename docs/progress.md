@@ -161,11 +161,11 @@ Status values: not started, in progress, review, merged.
   are complete; real P1 Parquet outputs and calendar caches are absent, so the
   national/period execution and generated report remain for the local run.
   Reference (b) remains the provisional default (section 12).
-- 2026-12-07, step 12 AVATAR P3: period handling, weekday model filtering,
-  inbound vectorisation, coefficient reporting, OOF residuals, transfer selection,
-  and hourly truck-share handling are repaired. The P2 report was regenerated.
-  The real P3 pilot model remains to be run locally because it exceeds the
-  two-minute limit; 17 focused AVATAR factor tests and Ruff pass.
+- 2026-12-07, step 12 AVATAR P3c: period handling, weekday model filtering,
+  inbound edge bearings, Spearman ranks, sparse categorical levels,
+  coefficient reporting, OOF residuals, transfer selection and checkpoint
+  fingerprints are repaired. The real P3 pilot model completed in 82.903 s;
+  21 focused AVATAR factor tests and Ruff pass.
 - 2026-12-03, step 6 DVVRCE: positions are assumed WGS84; confirm the source
   CRS. Exact outside-France shares await the user-run boundary checks in the
   data page. Nearest-edge matches are descriptive, not verified road joins.

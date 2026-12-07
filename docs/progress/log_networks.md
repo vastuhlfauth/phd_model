@@ -3,6 +3,22 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Step 12: AVATAR P3c inbound and checkpoint repair (2026-12-07)
+
+- Fixed positional-station inbound by reading the local bearing of the matched
+  directed edge with `avatar.bearing_at` at the station point, instead of
+  counted/section bearing fallbacks.
+- Replaced the `_spearman` position-index ranks with average ranks of sorted
+  values; the night factor/truck-share correlation is -0.438 (n=138).
+- Merged sparse categorical levels below three station sites: `primary` road
+  class is merged into `trunk`; link indicator support is also categorical
+  and merge-aware. Coefficient rows now show level and baseline.
+- Added source-function SHA-256 fingerprints to every AVATAR P2/P3 checkpoint
+  signature and a `--force` flag for model/references/factors/report reruns.
+- Regenerated `docs/data/step12_avatar_peak_model.md` with the corrected
+  inbound distribution, 56-station radial sign check (12 failures), Spearman
+  correlation and coefficients. The 21 focused AVATAR tests pass and Ruff passes.
+
 ### Step 12: AVATAR P3 repair (2026-12-07)
 
 - Replaced repeated `to_pylist` inbound scans with NumPy arrays reused once per

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
+import inspect
 import json
 import logging
 import math
@@ -18,6 +20,7 @@ import httpx
 import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
+import shapely
 from common.config import load_pilot_config
 from common.duckdb_io import open_connection
 
@@ -25,6 +28,7 @@ from mobgrid.osm.avatar import (
     MATCHES_FILE,
     MEASURES_FILE,
     STATIONS_FILE,
+    bearing_at,
 )
 from mobgrid.osm.config import (
     PeakFactorsConfig,
@@ -42,6 +46,53 @@ DAY_TYPES = (
     "school-holiday-weekday",
     "weekend-or-public-holiday",
 )
+
+
+def _file_signature(path: Path) -> dict[str, object] | None:
+    if not path.is_file():
+        return None
+    stat = path.stat()
+    return {
+        "path": str(path.resolve()),
+        "size": stat.st_size,
+        "mtime_ns": stat.st_mtime_ns,
+    }
+
+
+def _checkpoint_signature_matches(
+    checkpoint: Path,
+    signature: dict[str, object],
+    output: Path,
+) -> bool:
+    if not checkpoint.is_file() or not output.is_file():
+        return False
+    return json.loads(checkpoint.read_text(encoding="utf-8")) == {
+        "signature": signature,
+        "output": _file_signature(output),
+    }
+
+
+def _avatar_factors_logic_sha256() -> str:
+    """Fingerprint the functions that compute every avatar_factors step."""
+    source = "\n".join(
+        inspect.getsource(function)
+        for function in (
+            build_calendar,
+            compute_station_references,
+            compute_peak_factors,
+            compute_sensitivity,
+            compute_period_factors,
+            build_peak_candidate_features,
+            fit_peak_factor_models,
+            transfer_peak_factor_tests,
+            compute_vehicle_mix,
+            write_peak_model_report,
+            write_peak_factor_report,
+            _spearman,
+            _inbound_feature_arrays,
+        )
+    )
+    return hashlib.sha256(source.encode("utf-8")).hexdigest()
 
 
 def _register_measures(
@@ -705,9 +756,11 @@ def build_peak_candidate_features(
     stations: pa.Table,
     matches: pa.Table,
     edge_features: pa.Table,
+    edges: pa.Table | None = None,
     activity_cells: pa.Table | None = None,
     grid_cell_m: int = 200,
     radius_m: int = 4000,
+    bearing_half_window_m: float = 100.0,
 ) -> pa.Table:
     """Join station-period targets to matched-edge network and density features."""
     stations_by_id = {row["count_point_id"]: row for row in stations.to_pylist()}
@@ -717,6 +770,16 @@ def build_peak_candidate_features(
         for row in edge_features.to_pylist()
         if row.get("edge_key") is not None
     }
+    edge_geometry_by_key = (
+        {
+            row["edge_key"]: row["geometry_wkb"]
+            for row in edges.to_pylist()
+            if row.get("edge_key") is not None
+            and row.get("geometry_wkb") is not None
+        }
+        if edges is not None
+        else {}
+    )
     activity_arrays = (
         _prepare_activity_arrays(activity_cells, grid_cell_m)
         if activity_cells is not None
@@ -743,11 +806,32 @@ def build_peak_candidate_features(
             road_group = "other roads"
         lane_value = edge.get("lanes_value")
         lane_missing = edge.get("lanes_missing")
+        local_bearing = None
+        geometry_wkb = edge_geometry_by_key.get(match.get("edge_key"))
+        if geometry_wkb is not None:
+            try:
+                line = shapely.from_wkb(
+                    bytes(geometry_wkb)
+                    if isinstance(geometry_wkb, (bytes, bytearray, memoryview))
+                    else geometry_wkb
+                )
+                point = shapely.Point(
+                    float(station.get("x_3035") or 0.0),
+                    float(station.get("y_3035") or 0.0),
+                )
+                local_bearing = bearing_at(
+                    line,
+                    point,
+                    bearing_half_window_m,
+                )
+            except (TypeError, ValueError):
+                local_bearing = None
         rows.append(
             {
                 "count_point_id": station_id,
                 "station_name": str(station.get("station_name") or station_id),
                 "op_destination": str(station.get("op_destination") or ""),
+                "op_road_name": road,
                 "road_group": road_group,
                 "period": row["period"],
                 "day_type": row["day_type"],
@@ -772,11 +856,9 @@ def build_peak_candidate_features(
                     _inbound_feature_arrays(
                         station_x_m=float(station.get("x_3035") or 0.0),
                         station_y_m=float(station.get("y_3035") or 0.0),
-                        bearing_deg=float(
-                            station.get("direction_bearing_deg")
-                            or station.get("section_bearing_deg")
-                            or 0.0
-                        ),
+                        bearing_deg=float(local_bearing)
+                        if local_bearing is not None
+                        else 0.0,
                         xs=activity_arrays[0],
                         ys=activity_arrays[1],
                         activities=activity_arrays[2],
@@ -851,16 +933,86 @@ def _spearman(values_a: np.ndarray, values_b: np.ndarray) -> float | None:
         return None
 
     def ranks(values: np.ndarray) -> np.ndarray:
-        unique, inverse = np.unique(values, return_inverse=True)
         result = np.empty(len(values), dtype=np.float64)
-        for index in range(len(unique)):
-            positions = np.flatnonzero(inverse == index)
-            result[positions] = float(np.mean(positions)) + 1.0
+        order = np.argsort(values, kind="stable")
+        start = 0
+        while start < len(values):
+            end = start + 1
+            while end < len(values) and values[order[end]] == values[order[start]]:
+                end += 1
+            average_rank = (float(start + 1) + float(end)) / 2.0
+            result[order[start:end]] = average_rank
+            start = end
         return result
 
     ranks_a = ranks(values_a)
     ranks_b = ranks(values_b)
     return float(np.corrcoef(ranks_a, ranks_b)[0, 1])
+
+
+def _categorical_values(values: Sequence[object], feature: str) -> np.ndarray:
+    if feature == "link_indicator":
+        return np.asarray([f"{float(value):.1f}" for value in values], dtype=object)
+    return np.asarray([str(value) for value in values], dtype=object)
+
+
+def _merge_sparse_categorical_levels(
+    rows: list[dict[str, object]],
+) -> dict[str, dict[str, str]]:
+    """Merge categorical levels used by fewer than three station sites."""
+    merges: dict[str, dict[str, str]] = {}
+    for feature in ("road_class_group", "link_indicator"):
+        support: dict[str, set[str]] = {}
+        for row in rows:
+            if feature == "link_indicator":
+                level = f"{float(row[feature]):.1f}"
+            else:
+                level = str(row[feature])
+            support.setdefault(level, set()).add(str(row["station_name"]))
+        level_merges: dict[str, str] = {}
+        for level in sorted(support):
+            if len(support[level]) >= 3:
+                continue
+            if feature == "road_class_group" and level == "primary":
+                target = "trunk"
+            elif feature == "link_indicator":
+                numeric = float(level)
+                targets = [
+                    candidate
+                    for candidate in support
+                    if candidate != level
+                ]
+                target = min(
+                    targets,
+                    key=lambda candidate: abs(float(candidate) - numeric),
+                ) if targets else level
+            else:
+                targets = [candidate for candidate in support if candidate != level]
+                target = min(
+                    targets,
+                    key=lambda candidate: (
+                        0
+                        if candidate == "trunk"
+                        else 1
+                        if candidate == "(other)"
+                        else 2
+                        if candidate == "primary"
+                        else 3
+                    ),
+                ) if targets else level
+            level_merges[level] = target
+        for row in rows:
+            if feature == "link_indicator":
+                level = f"{float(row[feature]):.1f}"
+                if level in level_merges:
+                    row[feature] = float(level_merges[level])
+            else:
+                level = str(row[feature])
+                if level in level_merges:
+                    row[feature] = level_merges[level]
+        if level_merges:
+            merges[feature] = level_merges
+    return merges
 
 
 def fit_peak_factor_models(
@@ -871,6 +1023,7 @@ def fit_peak_factor_models(
 ) -> dict[str, object]:
     """Fit log-factor forward-selection models with station-grouped CV."""
     rows = table.to_pylist()
+    level_merges = _merge_sparse_categorical_levels(rows)
     baselines: dict[str, list[dict[str, object]]] = {
         "intercept_only": [],
         "road_group_mean": [],
@@ -959,16 +1112,16 @@ def fit_peak_factor_models(
                         ]
                         estimable = True
                         for feature in features:
-                            if feature == "road_class_group":
-                                train_values = np.asarray(
+                            if feature in ("road_class_group", "link_indicator"):
+                                train_values = _categorical_values(
                                     [subset[int(i)][feature] for i in train],
-                                    dtype=object,
+                                    feature,
                                 )
-                                test_values = np.asarray(
+                                test_values = _categorical_values(
                                     [subset[int(i)][feature] for i in test],
-                                    dtype=object,
+                                    feature,
                                 )
-                                levels = sorted(set(str(v) for v in train_values))
+                                levels = sorted(set(train_values.tolist()))
                                 if len(levels) < 2:
                                     estimable = False
                                     break
@@ -1049,11 +1202,12 @@ def fit_peak_factor_models(
             train_columns: list[np.ndarray] = [np.ones(len(subset))]
             terms: list[dict[str, object]] = []
             for feature in selected:
-                if feature == "road_class_group":
-                    values = np.asarray(
-                        [row[feature] for row in subset], dtype=object
+                if feature in ("road_class_group", "link_indicator"):
+                    values = _categorical_values(
+                        [row[feature] for row in subset],
+                        feature,
                     )
-                    levels = sorted(set(str(v) for v in values))
+                    levels = sorted(set(values.tolist()))
                     for level in levels[1:]:
                         train_columns.append((values == level).astype(float))
                         indicator = (values == level).astype(float)
@@ -1091,14 +1245,15 @@ def fit_peak_factor_models(
             ]
             coefficient_index = 1
             for term in terms:
-                if "scale" in term:
+                if "level" in term:
                     standardised = float(coefficients[coefficient_index])
                     coefficient_table.append(
                         {
                             "term": str(term["term"]),
-                            "level": None,
+                            "level": str(term["level"]),
+                            "baseline": str(term["baseline"]),
                             "standardised_coefficient": standardised,
-                            "own_unit_coefficient": standardised / float(term["scale"]),
+                            "own_unit_coefficient": standardised,
                             "training_mean": float(term["mean"]),
                             "training_std": float(term["scale"]),
                         }
@@ -1108,10 +1263,9 @@ def fit_peak_factor_models(
                     coefficient_table.append(
                         {
                             "term": str(term["term"]),
-                            "level": str(term["level"]),
-                            "baseline": str(term["baseline"]),
+                            "level": None,
                             "standardised_coefficient": standardised,
-                            "own_unit_coefficient": standardised,
+                            "own_unit_coefficient": standardised / float(term["scale"]),
                             "training_mean": float(term["mean"]),
                             "training_std": float(term["scale"]),
                         }
@@ -1126,16 +1280,16 @@ def fit_peak_factor_models(
                 fold_train_columns: list[np.ndarray] = [np.ones(len(train))]
                 fold_test_columns: list[np.ndarray] = [np.ones(len(test))]
                 for feature in selected:
-                    if feature == "road_class_group":
-                        train_values = np.asarray(
+                    if feature in ("road_class_group", "link_indicator"):
+                        train_values = _categorical_values(
                             [subset[int(i)][feature] for i in train],
-                            dtype=object,
+                            feature,
                         )
-                        test_values = np.asarray(
+                        test_values = _categorical_values(
                             [subset[int(i)][feature] for i in test],
-                            dtype=object,
+                            feature,
                         )
-                        levels = sorted(set(str(v) for v in train_values))
+                        levels = sorted(set(train_values.tolist()))
                         if len(levels) < 2:
                             fold_train_columns = []
                             break
@@ -1193,6 +1347,7 @@ def fit_peak_factor_models(
         "baselines": baselines,
         "models": models,
         "candidate_features": list(_PEAK_CANDIDATES),
+        "level_merges": level_merges,
     }
 
 
@@ -1476,6 +1631,7 @@ def transfer_peak_factor_tests(
 ) -> dict[str, object]:
     """Select on one road set, fit it fully, and predict the held-out road set."""
     rows = table.to_pylist()
+    _merge_sparse_categorical_levels(rows)
     result: dict[str, object] = {}
     for period in sorted(set(str(row["period"]) for row in rows)):
         for day_type in sorted(set(str(row["day_type"]) for row in rows)):
@@ -1561,16 +1717,16 @@ def transfer_peak_factor_tests(
                             ]
                             estimable = True
                             for feature in features:
-                                if feature == "road_class_group":
-                                    train_values = np.asarray(
+                                if feature in ("road_class_group", "link_indicator"):
+                                    train_values = _categorical_values(
                                         [train[int(i)][feature] for i in train_idx],
-                                        dtype=object,
+                                        feature,
                                     )
-                                    test_values = np.asarray(
+                                    test_values = _categorical_values(
                                         [train[int(i)][feature] for i in test_idx],
-                                        dtype=object,
+                                        feature,
                                     )
-                                    levels = sorted(set(str(v) for v in train_values))
+                                    levels = sorted(set(train_values.tolist()))
                                     if len(levels) < 2:
                                         estimable = False
                                         break
@@ -1623,16 +1779,16 @@ def transfer_peak_factor_tests(
                 train_columns = [np.ones(len(train))]
                 test_columns = [np.ones(len(test))]
                 for feature in selected:
-                    if feature == "road_class_group":
-                        train_values = np.asarray(
+                    if feature in ("road_class_group", "link_indicator"):
+                        train_values = _categorical_values(
                             [row[feature] for row in train],
-                            dtype=object,
+                            feature,
                         )
-                        test_values = np.asarray(
+                        test_values = _categorical_values(
                             [row[feature] for row in test],
-                            dtype=object,
+                            feature,
                         )
-                        levels = sorted(set(str(v) for v in train_values))
+                        levels = sorted(set(train_values.tolist()))
                         for level in levels[1:]:
                             train_columns.append(
                                 (train_values == level).astype(float)
@@ -2113,6 +2269,42 @@ def write_peak_model_report(
             f"| {road} | {destination} | {median:.6f} "
             f"| {float(np.mean(ordered)):.6f} |"
         )
+    radial_failures: set[int] = set()
+    radial_checked: set[int] = set()
+    for row in rows:
+        road = str(row.get("op_road_name") or "")
+        destination = str(row.get("op_destination") or "")
+        if road not in {"A62", "A63", "N230", "A631"} or not destination:
+            continue
+        station_id = int(row["count_point_id"])
+        inbound = float(row["inbound"])
+        radial_checked.add(station_id)
+        toward_bordeaux = "bordeaux" in destination.lower()
+        failed = inbound <= 0.0 if toward_bordeaux else inbound >= 0.0
+        if failed:
+            radial_failures.add(station_id)
+    lines += [
+        "",
+        "## Radial-road inbound destination check",
+        "",
+        f"- Checked stations: {len(radial_checked)}",
+        f"- Stations failing the Bordeaux/opposite-direction sign check: "
+        f"{len(radial_failures)}",
+    ]
+    lines += [
+        "",
+        "## Level merges",
+        "",
+    ]
+    merges = fit.get("level_merges", {})
+    if merges:
+        lines.append("| Feature | Sparse level | Merged into |")
+        lines.append("| --- | --- | --- |")
+        for feature, feature_merges in sorted(merges.items()):
+            for sparse, target in sorted(feature_merges.items()):
+                lines.append(f"| {feature} | {sparse} | {target} |")
+    else:
+        lines.append("- No categorical levels needed merging.")
     lines += [
         "",
         "## Forward selection",
@@ -2131,9 +2323,9 @@ def write_peak_model_report(
         "",
         "## Coefficients",
         "",
-        "| Model | Term | Level | Standardised coefficient | Own-unit coefficient | "
-        "Training mean | Training SD | exp(intercept) |",
-        "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: |",
+        "| Model | Term | Level | Baseline | Standardised coefficient | "
+        "Own-unit coefficient | Training mean | Training SD | exp(intercept) |",
+        "| --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: |",
     ]
     for key, model in sorted(fit["models"].items()):
         for term in model["coefficient_table"]:
@@ -2141,7 +2333,9 @@ def write_peak_model_report(
             std = term["training_std"]
             own = term["own_unit_coefficient"]
             lines.append(
-                f"| {key} | {term['term']} | {term.get('level') or 'baseline'} "
+                f"| {key} | {term['term']} "
+                f"| {term['level'] if term.get('level') is not None else 'n/a'} "
+                f"| {term['baseline'] if term.get('baseline') is not None else 'n/a'} "
                 f"| {term['standardised_coefficient']:.6f} "
                 f"| {('n/a' if own is None else f'{float(own):.6f}')} "
                 f"| {('n/a' if mean is None else f'{float(mean):.6f}')} "
@@ -2330,6 +2524,11 @@ def main(argv: list[str] | None = None) -> int:
         "--network-config", type=Path, default=Path("config/network.yaml")
     )
     parser.add_argument("--pilot-config", type=Path, default=Path("config/pilot.yaml"))
+    parser.add_argument(
+        "--force",
+        action="store_true",
+        help="rerun the selected avatar_factors step regardless of checkpoints",
+    )
     args = parser.parse_args(argv)
     network = load_network_config(args.network_config)
     cfg = network.avatar
@@ -2364,25 +2563,18 @@ def main(argv: list[str] | None = None) -> int:
     logger.setLevel(logging.INFO)
 
     def file_signature(path: Path) -> dict[str, object] | None:
-        if not path.is_file():
-            return None
-        stat = path.stat()
-        return {
-            "path": str(path.resolve()),
-            "size": stat.st_size,
-            "mtime_ns": stat.st_mtime_ns,
-        }
+        return _file_signature(path)
 
     def checkpoint_matches(
         name: str, signature: dict[str, object], output: Path
     ) -> bool:
-        checkpoint = output_dir / f".{name}.checkpoint.json"
-        if not checkpoint.is_file() or not output.is_file():
+        if args.force:
             return False
-        return json.loads(checkpoint.read_text(encoding="utf-8")) == {
-            "signature": signature,
-            "output": file_signature(output),
-        }
+        return _checkpoint_signature_matches(
+            output_dir / f".{name}.checkpoint.json",
+            signature,
+            output,
+        )
 
     def save_checkpoint(name: str, signature: dict[str, object], output: Path) -> None:
         checkpoint = output_dir / f".{name}.checkpoint.json"
@@ -2422,6 +2614,7 @@ def main(argv: list[str] | None = None) -> int:
                         cfg.period_end.isoformat(),
                     ],
                     "settings": pfcfg.model_dump(mode="json"),
+                    "logic_sha256": _avatar_factors_logic_sha256(),
                 }
                 if checkpoint_matches("calendar", signature, calendar_path):
                     logger.info("calendar: checkpoint valid -> %s", calendar_path)
@@ -2447,6 +2640,7 @@ def main(argv: list[str] | None = None) -> int:
                 )
                 signature = {
                     "settings": pfcfg.model_dump(mode="json"),
+                    "logic_sha256": _avatar_factors_logic_sha256(),
                     "stations": file_signature(stations_path),
                     "matches": file_signature(matches_path),
                     "measures": file_signature(measures_path),
@@ -2472,6 +2666,7 @@ def main(argv: list[str] | None = None) -> int:
                 require_outputs([measures_path, calendar_path, references_path])
                 signature = {
                     "settings": pfcfg.model_dump(mode="json"),
+                    "logic_sha256": _avatar_factors_logic_sha256(),
                     "measures": file_signature(measures_path),
                     "calendar": file_signature(calendar_path),
                     "references": file_signature(references_path),
@@ -2502,6 +2697,7 @@ def main(argv: list[str] | None = None) -> int:
                 require_outputs([measures_path, calendar_path, references_path])
                 signature = {
                     "settings": pfcfg.model_dump(mode="json"),
+                    "logic_sha256": _avatar_factors_logic_sha256(),
                     "measures": file_signature(measures_path),
                     "calendar": file_signature(calendar_path),
                     "references": file_signature(references_path),
@@ -2545,6 +2741,7 @@ def main(argv: list[str] | None = None) -> int:
                 )
                 signature = {
                     "settings": pfcfg.model_dump(mode="json"),
+                    "logic_sha256": _avatar_factors_logic_sha256(),
                     "stations": file_signature(stations_path),
                     "matches": file_signature(matches_path),
                     "references": file_signature(references_path),
@@ -2598,6 +2795,14 @@ def main(argv: list[str] | None = None) -> int:
                     ]
                 )
                 state = network.radar_speeds.state
+                base_network_dir = (
+                    root
+                    / pilot.paths["base"]
+                    / "network"
+                    / str(state)
+                    / "pilot"
+                )
+                edges_path = base_network_dir / "edges.parquet"
                 edge_features_path = (
                     root
                     / pilot.paths["interim"]
@@ -2617,10 +2822,11 @@ def main(argv: list[str] | None = None) -> int:
                     / f"jobs_{state}_200m.parquet"
                 )
                 require_outputs(
-                    [edge_features_path, origins_path, jobs_path]
+                    [edges_path, edge_features_path, origins_path, jobs_path]
                 )
                 signature = {
                     "settings": pfcfg.model_dump(mode="json"),
+                    "logic_sha256": _avatar_factors_logic_sha256(),
                     "network_fit": network.radar_speeds.fit.model_dump(mode="json"),
                     "measures": file_signature(measures_path),
                     "calendar": file_signature(calendar_path),
@@ -2628,12 +2834,15 @@ def main(argv: list[str] | None = None) -> int:
                     "matches": file_signature(matches_path),
                     "stations": file_signature(stations_path),
                     "hourly_factors": file_signature(factors_path),
+                    "edges": file_signature(edges_path),
                     "edge_features": file_signature(edge_features_path),
                     "origins": file_signature(origins_path),
                     "jobs": file_signature(jobs_path),
                 }
                 model_checkpoint = output_dir / ".model.checkpoint.json"
                 if (
+                    not args.force
+                    and
                     model_checkpoint.is_file()
                     and peak_model_path.is_file()
                     and json.loads(model_checkpoint.read_text(encoding="utf-8"))
@@ -2680,6 +2889,7 @@ def main(argv: list[str] | None = None) -> int:
                         time.perf_counter() - substep_start,
                     )
                     substep_start = time.perf_counter()
+                    edges = pq.read_table(edges_path)
                     edge_features = pq.read_table(edge_features_path)
                     activity_cells = build_activity_cells(
                         con,
@@ -2698,9 +2908,11 @@ def main(argv: list[str] | None = None) -> int:
                         stations=stations,
                         matches=matches,
                         edge_features=edge_features,
+                        edges=edges,
                         activity_cells=activity_cells,
                         grid_cell_m=network.radar_speeds.fit.activity_grid_cell_m,
                         radius_m=network.radar_speeds.fit.activity_density_radii_m[1],
+                        bearing_half_window_m=cfg.bearing_half_window_m,
                     )
                     logger.info(
                         "model: build candidate features %.3fs",

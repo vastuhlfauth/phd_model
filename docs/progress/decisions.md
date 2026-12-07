@@ -1,5 +1,15 @@
 ## Decisions taken while coding
 
+- 2026-12-07, step 12 AVATAR P3c: compute inbound from the matched directed
+  edge's local bearing at every station point, including positional stations;
+  never substitute counted or section bearings or due north. For radial roads,
+  report the unique-station sign check for Bordeaux/opposite directions.
+- 2026-12-07, step 12 AVATAR P3c: use average sorted-value ranks for Spearman
+  correlation. Merge categorical road/link levels below three unique station
+  sites into the nearest supported level; report level baselines and merges.
+  Fingerprint the AVATAR factor computation functions in every step checkpoint
+  and provide `--force` to bypass checkpoint reuse.
+
 - 2026-12-07, step 12 AVATAR P3: fit models only on school-term and
   school-holiday weekdays. Report weekend and public-holiday factors as
   descriptions. Use out-of-fold predictions for residuals, whole-road-set

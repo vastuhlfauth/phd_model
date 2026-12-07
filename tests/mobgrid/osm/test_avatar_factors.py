@@ -6,9 +6,11 @@ from datetime import date, datetime, time
 from pathlib import Path
 
 import duckdb
+import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
+import shapely
 from mobgrid.osm import avatar_factors
 from mobgrid.osm.config import load_network_config
 
@@ -518,6 +520,129 @@ def test_inbound_activity_feature_is_forward_minus_backward():
         radius_m=4000,
     )
     assert fast == pytest.approx(slow)
+
+
+def test_positional_station_inbound_uses_matched_edge_bearing():
+    stations = pa.table(
+        {
+            "count_point_id": [1],
+            "station_name": ["positional-site"],
+            "op_road_name": ["A62"],
+            "op_destination": ["Vers Toulouse"],
+            "x_3035": [0.0],
+            "y_3035": [0.0],
+        }
+    )
+    matches = pa.table(
+        {"count_point_id": [1], "match_status": ["positional"], "edge_key": ["edge-1"]}
+    )
+    edge_features = pa.table(
+        {
+            "edge_key": ["edge-1"],
+            "road_class": ["primary"],
+            "link_indicator": [0.0],
+            "lanes_value": [2.0],
+        }
+    )
+    edges = pa.table(
+        {
+            "edge_key": ["edge-1"],
+            "geometry_wkb": [
+                shapely.to_wkb(
+                    shapely.LineString([(-200.0, -2000.0), (200.0, 2000.0)])
+                )
+            ],
+        }
+    )
+    activity = pa.table(
+        {"gx": [10], "gy": [10], "activity": [100.0]}
+    )
+    period_factors = pa.table(
+        {
+            "count_point_id": [1],
+            "station_name": ["positional-site"],
+            "period": ["AM peak"],
+            "day_type": ["school-term-weekday"],
+            "factor": [1.0],
+        }
+    )
+    candidates = avatar_factors.build_peak_candidate_features(
+        period_factors=period_factors,
+        stations=stations,
+        matches=matches,
+        edge_features=edge_features,
+        edges=edges,
+        activity_cells=activity,
+        grid_cell_m=200,
+        radius_m=4000,
+        bearing_half_window_m=100.0,
+    )
+    assert candidates["inbound"][0].as_py() > 0.0
+
+
+def test_spearman_average_ranks_and_negative_correlation():
+    tied = avatar_factors._spearman(
+        np.asarray([1.0, 2.0, 2.0, 3.0]),
+        np.asarray([1.0, 2.0, 2.0, 4.0]),
+    )
+    negative = avatar_factors._spearman(
+        np.asarray([1.0, 2.0, 3.0, 4.0]),
+        np.asarray([4.0, 3.0, 2.0, 1.0]),
+    )
+    assert tied == pytest.approx(1.0)
+    assert negative == pytest.approx(-1.0)
+
+
+def test_sparse_categorical_primary_merges_to_trunk():
+    rows = []
+    for site in range(10):
+        rows.append(
+            {
+                "station_name": f"site-{site}",
+                "road_group": "A630" if site < 5 else "A62",
+                "period": "AM peak",
+                "day_type": "school-term-weekday",
+                "factor": 1.2,
+                "road_class_group": "primary" if site < 2 else "trunk",
+                "link_indicator": 1.0 if site == 0 else 0.0,
+                "lanes_value": 2.0,
+                "lanes_missing": 0.0,
+                "intersection_spacing_m": 500.0,
+                "intersection_density_400m": 1.0,
+                "activity_density_400m_log": 2.0,
+                "activity_density_4km_log": 3.0,
+                "inbound": 0.0,
+            }
+        )
+    result = avatar_factors.fit_peak_factor_models(
+        pa.Table.from_pylist(rows),
+        cv_folds=5,
+        stopping_percentage_points=0.5,
+    )
+    merges = result["level_merges"]
+    assert merges["road_class_group"]["primary"] == "trunk"
+    assert merges["link_indicator"]["1.0"] == "0.0"
+
+
+def test_changed_logic_fingerprint_invalidates_checkpoint(tmp_path):
+    output = tmp_path / "model.json"
+    output.write_text("{}", encoding="utf-8")
+    checkpoint = tmp_path / "model.checkpoint.json"
+    old_signature = {"logic_sha256": "old"}
+    checkpoint.write_text(
+        json.dumps(
+            {
+                "signature": old_signature,
+                "output": avatar_factors._file_signature(output),
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert not avatar_factors._checkpoint_signature_matches(
+        checkpoint,
+        {"logic_sha256": "new"},
+        output,
+    )
 
 
 def test_fit_period_models_has_grouped_cv_and_transfer_tests():
