@@ -268,6 +268,16 @@ class PeakFactorsConfig(BaseModel):
     figure_path: str = "docs/data/step12_avatar_peak_factors.png"
     peak_model_path: str = "data/interim/avatar/peak_model.json"
     peak_model_report_path: str = "docs/data/step12_avatar_peak_model.md"
+    density_taper_feature: Literal["activity_density_4km_log"] = (
+        "activity_density_4km_log"
+    )
+    density_taper_min_log: float = Field(gt=0, allow_inf_nan=False)
+    density_taper_p05_log: float = Field(gt=0, allow_inf_nan=False)
+    route_distance_bands_km: tuple[PositiveSpeed, ...] = (
+        10.0,
+        20.0,
+        50.0,
+    )
 
 
 class AvatarConfig(BaseModel):

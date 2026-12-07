@@ -24,6 +24,7 @@ import shapely
 from common.config import load_pilot_config
 from common.duckdb_io import open_connection
 
+from mobgrid.energy.rates import load_energy_config
 from mobgrid.osm.avatar import (
     MATCHES_FILE,
     MEASURES_FILE,
@@ -90,6 +91,11 @@ def _avatar_factors_logic_sha256() -> str:
             write_peak_factor_report,
             _spearman,
             _inbound_feature_arrays,
+            density_taper_weight,
+            evaluate_peak_model,
+            edge_peak_factor,
+            build_applied_peak_factors,
+            write_period_car_costs,
         )
     )
     return hashlib.sha256(source.encode("utf-8")).hexdigest()
@@ -748,6 +754,92 @@ def _road_class_group(value: object) -> str:
     if road.startswith("primary"):
         return "primary"
     return "(other)"
+
+
+def density_taper_weight(
+    *,
+    density_log: float,
+    density_min_log: float,
+    density_p05_log: float,
+) -> float:
+    """Return the configured linear taper weight for 4 km log activity."""
+    if density_p05_log <= density_min_log:
+        raise ValueError("density_taper_p05_log must exceed density_taper_min_log")
+    if not math.isfinite(density_log):
+        return 0.0
+    if density_log <= density_min_log:
+        return 0.0
+    if density_log >= density_p05_log:
+        return 1.0
+    return (density_log - density_min_log) / (
+        density_p05_log - density_min_log
+    )
+
+
+def evaluate_peak_model(
+    model: dict[str, object] | None,
+    features: dict[str, object],
+) -> float:
+    """Evaluate one fitted AVATAR log-factor model on edge features."""
+    if model is None:
+        return 1.0
+    intercept = float(model["intercept"])
+    coefficients = model["coefficients"]
+    coefficient_values = model["coefficient_values"]
+    if not isinstance(coefficients, list) or not isinstance(
+        coefficient_values, list
+    ):
+        raise ValueError("invalid peak-factor model coefficients")
+    log_factor = intercept
+    for index, term in enumerate(coefficients, start=1):
+        if not isinstance(term, dict):
+            raise ValueError("invalid peak-factor model term")
+        name = str(term["term"])
+        mean = float(term["mean"])
+        scale = float(term["scale"])
+        if "level" in term:
+            level = str(term["level"])
+            baseline = str(term["baseline"])
+            value = str(features.get(name) or baseline)
+            raw = 1.0 if value == level else 0.0
+            standardized = (raw - mean) / scale
+        else:
+            raw = features.get(name)
+            if raw is None:
+                raw = float(term["impute"])
+            else:
+                raw = float(raw)
+            if "training_min" in term and "training_max" in term:
+                raw = float(np.clip(raw, term["training_min"], term["training_max"]))
+            standardized = (raw - mean) / scale
+        log_factor += float(coefficient_values[index]) * standardized
+    return math.exp(log_factor)
+
+
+def edge_peak_factor(
+    *,
+    highway: str,
+    model: dict[str, object] | None,
+    features: dict[str, object],
+    density_log: float,
+    density_min_log: float,
+    density_p05_log: float,
+) -> dict[str, float]:
+    """Apply the tapered AVATAR factor to one national-network edge."""
+    if highway not in {"motorway", "motorway_link", "trunk", "trunk_link"}:
+        return {"F_model": 1.0, "w": 0.0, "F": 1.0}
+    model_factor = evaluate_peak_model(model, features)
+    weight = density_taper_weight(
+        density_log=density_log,
+        density_min_log=density_min_log,
+        density_p05_log=density_p05_log,
+    )
+    factor = max(1.0, 1.0 + weight * (model_factor - 1.0))
+    return {
+        "F_model": float(model_factor),
+        "w": float(weight),
+        "F": float(factor),
+    }
 
 
 def build_peak_candidate_features(
@@ -2505,6 +2597,196 @@ def write_peak_model_report(
     return output
 
 
+def _read_pilot_boundary(connection: duckdb.DuckDBPyConnection, path: Path):
+    """Read the single Gironde 50 km-halo boundary polygon."""
+    rows = connection.execute(
+        "SELECT geometry_wkb FROM read_parquet(?)",
+        [str(path)],
+    ).fetchall()
+    if len(rows) != 1:
+        raise ValueError("pilot boundary must contain exactly one polygon")
+    return shapely.from_wkb(bytes(rows[0][0]))
+
+
+def build_applied_peak_factors(
+    *,
+    edges: pa.Table,
+    edge_features: pa.Table,
+    activity_cells: pa.Table,
+    peak_model: dict[str, object],
+    network,
+    cfg: PeakFactorsConfig,
+    boundary,
+) -> tuple[pa.Table, dict[str, int | float]]:
+    """Build edge-period factors for all directed car edges."""
+    feature_by_key = {
+        str(row["edge_key"]): row
+        for row in edge_features.to_pylist()
+        if row.get("edge_key") is not None
+    }
+    activity_arrays = _prepare_activity_arrays(
+        activity_cells,
+        network.radar_speeds.fit.activity_grid_cell_m,
+    )
+    models = peak_model["models"]
+    if not isinstance(models, dict):
+        raise ValueError("peak model has no fitted models")
+    period_names = ("AM peak", "PM peak", "interpeak")
+    day_types = ("school-term-weekday", "school-holiday-weekday")
+    rows: list[dict[str, object]] = []
+    halo_edges = 0
+    halo_length_m = 0.0
+    for edge in edges.to_pylist():
+        if edge.get("mode") != "car":
+            continue
+        edge_key = str(edge["edge_key"])
+        highway = str(edge.get("highway") or "")
+        feature = feature_by_key.get(edge_key)
+        if feature is None:
+            continue
+        density_log = float(feature.get("activity_density_4km_log") or 0.0)
+        model_features = {
+            "road_class_group": _road_class_group(feature.get("road_class")),
+            "link_indicator": float(feature.get("link_indicator") or 0.0),
+            "lanes_value": feature.get("lanes_value"),
+            "lanes_missing": (
+                float(feature.get("lanes_missing"))
+                if feature.get("lanes_missing") is not None
+                else None
+            ),
+            "intersection_spacing_m": feature.get("intersection_spacing_m"),
+            "intersection_density_400m": feature.get(
+                "intersection_density_400m"
+            ),
+            "activity_density_400m_log": feature.get(
+                "activity_density_400m_log"
+            ),
+            "activity_density_4km_log": density_log,
+        }
+        geometry_wkb = edge.get("geometry_wkb")
+        inbound = 0.0
+        if geometry_wkb is not None:
+            try:
+                line = shapely.from_wkb(
+                    bytes(geometry_wkb)
+                    if isinstance(geometry_wkb, (bytes, bytearray, memoryview))
+                    else geometry_wkb
+                )
+                midpoint = shapely.line_interpolate_point(line, 0.5, normalized=True)
+                if boundary is not None and not shapely.intersects(
+                    boundary, midpoint
+                ):
+                    halo_edges += 1
+                    halo_length_m += float(edge.get("length_m") or 0.0)
+                local_bearing = bearing_at(
+                    line,
+                    midpoint,
+                    network.avatar.bearing_half_window_m,
+                )
+                inbound = _inbound_feature_arrays(
+                    station_x_m=float(shapely.get_x(midpoint)),
+                    station_y_m=float(shapely.get_y(midpoint)),
+                    bearing_deg=float(local_bearing),
+                    xs=activity_arrays[0],
+                    ys=activity_arrays[1],
+                    activities=activity_arrays[2],
+                    radius_m=network.radar_speeds.fit.activity_density_radii_m[1],
+                )
+            except (TypeError, ValueError):
+                inbound = 0.0
+        model_features["inbound"] = inbound
+        for day_type in day_types:
+            for period in period_names:
+                model = models.get(f"{period}|{day_type}")
+                values = edge_peak_factor(
+                    highway=highway,
+                    model=model if isinstance(model, dict) else None,
+                    features=model_features,
+                    density_log=density_log,
+                    density_min_log=cfg.density_taper_min_log,
+                    density_p05_log=cfg.density_taper_p05_log,
+                )
+                rows.append(
+                    {
+                        "edge_key": edge_key,
+                        "day_type": day_type,
+                        "period": period,
+                        "F_model": values["F_model"],
+                        "w": values["w"],
+                        "F": values["F"],
+                    }
+                )
+    table = pa.Table.from_pylist(
+        rows,
+        schema=pa.schema(
+            [
+                ("edge_key", pa.string()),
+                ("day_type", pa.string()),
+                ("period", pa.string()),
+                ("F_model", pa.float64()),
+                ("w", pa.float64()),
+                ("F", pa.float64()),
+            ]
+        ),
+    )
+    summary: dict[str, int | float] = {
+        "halo_edge_count": halo_edges,
+        "halo_length_m": halo_length_m,
+    }
+    return table, summary
+
+
+def write_period_car_costs(
+    *,
+    con: duckdb.DuckDBPyConnection,
+    car_costs: Path,
+    factors: pa.Table,
+    output_directory: Path,
+) -> list[Path]:
+    """Write one period-factor copy of the free-flow car-cost schema."""
+    factor_directory = output_directory
+    factor_directory.mkdir(parents=True, exist_ok=True)
+    con.register("_avatar_peak_factors", factors)
+    outputs: list[Path] = []
+    source = str(car_costs.resolve()).replace("\\", "/").replace("'", "''")
+    for period in ("AM peak", "PM peak", "interpeak"):
+        period_slug = {
+            "AM peak": "am",
+            "PM peak": "pm",
+            "interpeak": "interpeak",
+        }[period]
+        for day_type in (
+            "school-term-weekday",
+            "school-holiday-weekday",
+        ):
+            output = factor_directory / (
+                f"car_costs_{period_slug}_{day_type}.parquet"
+            )
+            temporary = output.with_name(output.stem + ".tmp.parquet")
+            temporary_sql = str(temporary.resolve()).replace("\\", "/").replace(
+                "'", "''"
+            )
+            con.execute(
+                f"""
+                COPY (
+                    SELECT c.edge_key,
+                           CAST(c.time_s * f.F AS DOUBLE) AS time_s,
+                           c.is_urban,
+                           c.road_class,
+                           c.speed_limit_bucket
+                    FROM read_parquet('{source}') c
+                    JOIN _avatar_peak_factors f USING (edge_key)
+                    WHERE f.period = '{period}'
+                      AND f.day_type = '{day_type}'
+                ) TO '{temporary_sql}' (FORMAT PARQUET)
+                """,
+            )
+            temporary.replace(output)
+            outputs.append(output)
+    con.unregister("_avatar_peak_factors")
+    return outputs
+
+
 def main(argv: list[str] | None = None) -> int:
     """Run AVATAR P2 calendar, references, factors and report."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
@@ -2517,11 +2799,15 @@ def main(argv: list[str] | None = None) -> int:
             "sensitivity",
             "report",
             "model",
+            "apply",
             "all",
         ),
     )
     parser.add_argument(
         "--network-config", type=Path, default=Path("config/network.yaml")
+    )
+    parser.add_argument(
+        "--energy-config", type=Path, default=Path("config/energy.yaml")
     )
     parser.add_argument("--pilot-config", type=Path, default=Path("config/pilot.yaml"))
     parser.add_argument(
@@ -2803,6 +3089,7 @@ def main(argv: list[str] | None = None) -> int:
                     / "pilot"
                 )
                 edges_path = base_network_dir / "edges.parquet"
+                nodes_path = base_network_dir / "nodes.parquet"
                 edge_features_path = (
                     root
                     / pilot.paths["interim"]
@@ -3006,6 +3293,538 @@ def main(argv: list[str] | None = None) -> int:
                         encoding="utf-8",
                     )
                     logger.info("model: wrote %s", peak_model_path)
+            elif step == "apply":
+                pilot = load_pilot_config(args.pilot_config)
+                state = network.avatar.state
+                base_network_dir = (
+                    root
+                    / pilot.paths["base"]
+                    / "network"
+                    / str(state)
+                    / "pilot"
+                )
+                edges_path = base_network_dir / "edges.parquet"
+                nodes_path = base_network_dir / "nodes.parquet"
+                edge_features_path = (
+                    root
+                    / pilot.paths["interim"]
+                    / "speeds"
+                    / f"edge_features_{state}.parquet"
+                )
+                car_costs_path = base_network_dir / "car_costs.parquet"
+                origins_path = (
+                    root
+                    / pilot.paths["interim"]
+                    / "landgrid"
+                    / f"origins_{state}_200m_composition.parquet"
+                )
+                jobs_path = (
+                    root
+                    / pilot.paths["interim"]
+                    / "landgrid"
+                    / f"jobs_{state}_200m.parquet"
+                )
+                require_outputs(
+                    [
+                        peak_model_path,
+                        edges_path,
+                        nodes_path,
+                        edge_features_path,
+                        car_costs_path,
+                        origins_path,
+                        jobs_path,
+                    ]
+                )
+                factors_output = base_network_dir / "car_peak_factors.parquet"
+                report_output = (
+                    root / "docs" / "data" / "step12_peak_costs_pilot.md"
+                )
+                signature = {
+                    "settings": pfcfg.model_dump(mode="json"),
+                    "logic_sha256": _avatar_factors_logic_sha256(),
+                    "model": file_signature(peak_model_path),
+                    "edges": file_signature(edges_path),
+                    "edge_features": file_signature(edge_features_path),
+                    "car_costs": file_signature(car_costs_path),
+                    "origins": file_signature(origins_path),
+                    "jobs": file_signature(jobs_path),
+                }
+                apply_checkpoint = base_network_dir / ".car_peak_apply.checkpoint.json"
+                period_outputs = [
+                    base_network_dir
+                    / f"car_costs_{slug}_{day_type}.parquet"
+                    for slug in ("am", "pm", "interpeak")
+                    for day_type in (
+                        "school-term-weekday",
+                        "school-holiday-weekday",
+                    )
+                ]
+                valid = (
+                    apply_checkpoint.is_file()
+                    and factors_output.is_file()
+                    and report_output.is_file()
+                    and all(path.is_file() for path in period_outputs)
+                    and json.loads(apply_checkpoint.read_text(encoding="utf-8"))
+                    == {
+                        "signature": signature,
+                        "output": file_signature(factors_output),
+                        "period_outputs": [
+                            file_signature(path) for path in period_outputs
+                        ],
+                        "report": file_signature(report_output),
+                    }
+                )
+                if not args.force and valid:
+                    logger.info(
+                        "apply: checkpoint valid -> %s",
+                        factors_output,
+                    )
+                else:
+                    edges = pq.read_table(edges_path)
+                    edge_features = pq.read_table(edge_features_path)
+                    activity_cells = build_activity_cells(
+                        con,
+                        origins_path=origins_path,
+                        jobs_path=jobs_path,
+                        network=network,
+                        table_name="_avatar_peak_activity_cells",
+                    )
+                    peak_model = json.loads(
+                        peak_model_path.read_text(encoding="utf-8")
+                    )
+                    boundary = _read_pilot_boundary(
+                        con,
+                        root / network.radar_speeds.boundary_path,
+                    )
+                    factors, halo = build_applied_peak_factors(
+                        edges=edges,
+                        edge_features=edge_features,
+                        activity_cells=activity_cells,
+                        peak_model=peak_model,
+                        network=network,
+                        cfg=pfcfg,
+                        boundary=boundary,
+                    )
+                    factors_output.parent.mkdir(parents=True, exist_ok=True)
+                    pq.write_table(factors, factors_output)
+                    period_outputs = write_period_car_costs(
+                        con=con,
+                        car_costs=car_costs_path,
+                        factors=factors,
+                        output_directory=base_network_dir,
+                    )
+
+                    con.register("_peak_edges", edges)
+                    con.register("_peak_features", edge_features)
+                    con.register("_peak_factors", factors)
+                    con.register(
+                        "_peak_car",
+                        pq.read_table(
+                            car_costs_path,
+                            columns=["edge_key", "is_urban"],
+                        ),
+                    )
+                    lines = [
+                        "# Pilot peak car costs (AVATAR section 12)",
+                        "",
+                        "Generated by `python -m mobgrid.osm.avatar_factors apply`.",
+                        "",
+                        "Control delays are unchanged on these classes; control "
+                        "delay contribution is at most the configured 2 s "
+                        "junction delay.",
+                        "",
+                        "## Factors by class and context",
+                        "",
+                        "| Road class | Context | Day type | Period | Edge share "
+                        "F>1.05 | Length share F>1.05 | Length-weighted mean F |",
+                        "| --- | --- | --- | --- | ---: | ---: | ---: |",
+                    ]
+                    summary_rows = con.execute("""
+                        SELECT e.highway,
+                               CASE WHEN c.is_urban THEN 'urban' ELSE 'rural' END,
+                               f.day_type, f.period,
+                               avg((f.F > 1.05)::INT)::DOUBLE AS edge_share,
+                               sum(CASE WHEN f.F > 1.05 THEN e.length_m ELSE 0 END)
+                                   / nullif(sum(e.length_m), 0) AS length_share,
+                               sum(e.length_m * f.F) / nullif(sum(e.length_m), 0)
+                                   AS mean_f
+                        FROM _peak_edges e
+                        JOIN _peak_factors f USING (edge_key)
+                        JOIN _peak_car c USING (edge_key)
+                        WHERE e.mode = 'car'
+                          AND e.highway IN (
+                              'motorway', 'motorway_link', 'trunk', 'trunk_link'
+                          )
+                        GROUP BY 1, 2, 3, 4
+                        ORDER BY 1, 2, 3, 4
+                    """).fetchall()
+                    for row in summary_rows:
+                        lines.append(
+                            f"| {row[0]} | {row[1]} | {row[2]} | {row[3]} "
+                            f"| {float(row[4]):.3f} | {float(row[5]):.3f} "
+                            f"| {float(row[6]):.3f} |"
+                        )
+                    w_rows = con.execute("""
+                        SELECT
+                            sum(w = 0)::BIGINT,
+                            sum(w > 0 AND w < 1)::BIGINT,
+                            sum(w = 1)::BIGINT
+                        FROM (
+                            SELECT edge_key, max(w) AS w
+                            FROM _peak_factors
+                            GROUP BY edge_key
+                        )
+                    """).fetchone()
+                    lines += [
+                        "",
+                        "## Distribution",
+                        "",
+                        f"- w=0 edges: {int(w_rows[0])}",
+                        f"- 0<w<1 edges: {int(w_rows[1])}",
+                        f"- w=1 edges: {int(w_rows[2])}",
+                        f"- Halo edge count: {int(halo['halo_edge_count'])}",
+                        f"- Halo length: {float(halo['halo_length_m']) / 1000:.3f} km",
+                        f"- Density taper switch: {pfcfg.density_taper_feature}",
+                        f"- Density taper minimum: "
+                        f"{pfcfg.density_taper_min_log:.6f}",
+                        f"- Density taper 5th percentile: "
+                        f"{pfcfg.density_taper_p05_log:.6f}",
+                        "",
+                        "## Station check",
+                        "",
+                        "These are in-sample predictions at the 145 station edges.",
+                        "",
+                        "| Period | Day type | Station-period pairs | "
+                        "Median applied factor | Median observed factor | "
+                        "Median absolute relative error |",
+                        "| --- | --- | ---: | ---: | ---: | ---: |",
+                    ]
+                    if (output_dir / "peak_period_factors.parquet").is_file():
+                        station_periods = pq.read_table(
+                            output_dir / "peak_period_factors.parquet"
+                        )
+                        station_matches = pq.read_table(matches_path)
+                        matches_by_id = {
+                            int(row["count_point_id"]): str(row["edge_key"])
+                            for row in station_matches.to_pylist()
+                            if row.get("edge_key") is not None
+                        }
+                        factor_by_key = {
+                            (
+                                str(row["edge_key"]),
+                                str(row["day_type"]),
+                                str(row["period"]),
+                            ): float(row["F"])
+                            for row in factors.to_pylist()
+                        }
+                        station_groups: dict[
+                            tuple[str, str], list[tuple[float, float]]
+                        ] = {}
+                        for row in station_periods.to_pylist():
+                            station_id = int(row["count_point_id"])
+                            edge_key = matches_by_id.get(station_id)
+                            if edge_key is None:
+                                continue
+                            key = (
+                                str(row["period"]),
+                                str(row["day_type"]),
+                            )
+                            observed = row.get("factor")
+                            applied = factor_by_key.get(
+                                (
+                                    edge_key,
+                                    str(row["day_type"]),
+                                    str(row["period"]),
+                                )
+                            )
+                            if observed is not None and applied is not None:
+                                station_groups.setdefault(key, []).append(
+                                    (float(applied), float(observed))
+                                )
+                        for (period, day_type), values in sorted(
+                            station_groups.items()
+                        ):
+                            applied_values = np.asarray(
+                                [value[0] for value in values], dtype=float
+                            )
+                            observed_values = np.asarray(
+                                [value[1] for value in values], dtype=float
+                            )
+                            relative = (
+                                np.abs(applied_values - observed_values)
+                                / observed_values
+                            )
+                            lines.append(
+                                f"| {period} | {day_type} | {len(values)} "
+                                f"| {float(np.median(applied_values)):.3f} "
+                                f"| {float(np.median(observed_values)):.3f} "
+                                f"| {float(np.median(relative)):.3f} |"
+                            )
+
+                    lines += [
+                        "",
+                        "## Radial-road inbound destination check",
+                        "",
+                    ]
+                    period_factors_path = output_dir / "peak_period_factors.parquet"
+                    if period_factors_path.is_file():
+                        period_factors = pq.read_table(period_factors_path)
+                        candidate_features = build_peak_candidate_features(
+                            period_factors=period_factors,
+                            stations=pq.read_table(stations_path),
+                            matches=pq.read_table(matches_path),
+                            edge_features=edge_features,
+                            edges=edges,
+                            activity_cells=activity_cells,
+                            grid_cell_m=network.radar_speeds.fit.activity_grid_cell_m,
+                            radius_m=network.radar_speeds.fit.activity_density_radii_m[1],
+                            bearing_half_window_m=(
+                                network.avatar.bearing_half_window_m
+                            ),
+                        )
+                        failures: list[tuple[int, str, str]] = []
+                        for row in candidate_features.to_pylist():
+                            road = str(row.get("op_road_name") or "")
+                            destination = str(row.get("op_destination") or "")
+                            if (
+                                road not in {"A62", "A63", "N230", "A631"}
+                                or not destination
+                            ):
+                                continue
+                            inbound = float(row["inbound"])
+                            toward_bordeaux = "bordeaux" in destination.lower()
+                            failed = (
+                                inbound <= 0.0
+                                if toward_bordeaux
+                                else inbound >= 0.0
+                            )
+                            if failed:
+                                failures.append(
+                                    (
+                                        int(row["count_point_id"]),
+                                        road,
+                                        destination,
+                                    )
+                                )
+                        for station_id, road, destination in sorted(set(failures)):
+                            lines.append(
+                                f"- {station_id}: {road}; {destination}"
+                            )
+
+                    lines += [
+                        "",
+                        "## Routes",
+                        "",
+                        "Free-flow, AM, PM and interpeak school-term routes "
+                        "on the 1,500 OSRM sample pairs.",
+                        "",
+                        "| Case | Pair count | Mean change (s) | "
+                        "Median change (s) | Mean change (%) |",
+                        "| --- | ---: | ---: | ---: | ---: |",
+                    ]
+                    baseline_path = (
+                        root
+                        / network.radar_speeds.output_directory
+                        / f"speed_fit_baseline_{state}_pilot.json"
+                    )
+                    if baseline_path.is_file():
+                        baseline = json.loads(
+                            baseline_path.read_text(encoding="utf-8")
+                        )
+                        sample_path = Path(baseline["sample"]["path"])
+                        search_config = Path(baseline["search_config"]["path"])
+                        pairs = pq.read_table(
+                            sample_path,
+                            filters=[("mode", "=", "car")],
+                        ).to_pylist()
+                        from mobgrid.osm.costs import (
+                            _build_car_routing_graph,
+                            _sampled_car_routes,
+                        )
+                        energy = load_energy_config(
+                            args.energy_config
+                            if args.energy_config.is_absolute()
+                            else root / args.energy_config
+                        )
+                        free_routing = car_costs_path.with_name(
+                            "routing_costs_peak_free.tmp.parquet"
+                        )
+                        edges_sql = str(edges_path).replace("\\", "/").replace(
+                            "'", "''"
+                        )
+                        car_sql = str(car_costs_path).replace("\\", "/").replace(
+                            "'", "''"
+                        )
+                        con.execute(
+                            f"""
+                            COPY (
+                                SELECT e.edge_key, e.length_m,
+                                       c.time_s AS car_time_s,
+                                       c.speed_limit_bucket
+                                FROM read_parquet('{edges_sql}') e
+                                JOIN read_parquet('{car_sql}') c
+                                  USING (edge_key)
+                                WHERE e.mode = 'car'
+                            ) TO '{str(free_routing).replace("'", "''")}'
+                            (FORMAT PARQUET)
+                            """
+                        )
+                        free_graph = _build_car_routing_graph(
+                            con,
+                            edges=edges_path,
+                            costs=free_routing,
+                            nodes=nodes_path,
+                            pairs=pairs,
+                            reference_mass_kg=energy.reference_mass_kg,
+                            bike_mass_kg=energy.bike.bike_mass_kg,
+                            car_energy_kj_per_s=0.0,
+                        )
+                        free_routes = _sampled_car_routes(
+                            free_graph,
+                            pairs,
+                            search_config,
+                        )
+                        free_routing.unlink(missing_ok=True)
+                        free_by_id = {
+                            row["pair_id"]: row["model_time_s"]
+                            for row in free_routes
+                        }
+                        for period, slug in (
+                            ("AM peak", "am"),
+                            ("PM peak", "pm"),
+                            ("interpeak", "interpeak"),
+                        ):
+                            period_cost = base_network_dir / (
+                                f"car_costs_{slug}_school-term-weekday.parquet"
+                            )
+                            routing_cost = period_cost.with_name(
+                                f"routing_costs_{slug}.tmp.parquet"
+                            )
+                            period_sql = str(period_cost).replace(
+                                "\\", "/"
+                            ).replace("'", "''")
+                            con.execute(
+                                f"""
+                                COPY (
+                                    SELECT e.edge_key, e.length_m,
+                                           c.time_s AS car_time_s,
+                                           c.speed_limit_bucket
+                                    FROM read_parquet('{edges_sql}') e
+                                    JOIN read_parquet('{period_sql}') c
+                                      USING (edge_key)
+                                    WHERE e.mode = 'car'
+                                ) TO '{str(routing_cost).replace("'", "''")}'
+                                (FORMAT PARQUET)
+                                """
+                            )
+                            graph = _build_car_routing_graph(
+                                con,
+                                edges=edges_path,
+                                costs=routing_cost,
+                                nodes=nodes_path,
+                                pairs=pairs,
+                                reference_mass_kg=energy.reference_mass_kg,
+                                bike_mass_kg=energy.bike.bike_mass_kg,
+                                car_energy_kj_per_s=0.0,
+                            )
+                            period_routes = _sampled_car_routes(
+                                graph,
+                                pairs,
+                                search_config,
+                            )
+                            routing_cost.unlink(missing_ok=True)
+                            changes = []
+                            percent = []
+                            band_changes: dict[str, list[tuple[float, float]]] = {}
+                            bounds = pfcfg.route_distance_bands_km
+                            for pair, row in zip(pairs, period_routes):
+                                before = free_by_id.get(row["pair_id"])
+                                after = row["model_time_s"]
+                                if before is None or after is None:
+                                    continue
+                                change = after - before
+                                changes.append(change)
+                                percent.append(change / before * 100.0)
+                                if row["model_distance_m"] is not None:
+                                    km = row["model_distance_m"] / 1000.0
+                                    lower = 0.0
+                                    label = ""
+                                    for upper in (*bounds, math.inf):
+                                        if lower <= km < upper:
+                                            label = (
+                                                f"{lower:g}-{upper:g} km"
+                                                if math.isfinite(upper)
+                                                else f">={lower:g} km"
+                                            )
+                                            break
+                                        lower = float(upper)
+                                    band_changes.setdefault(label, []).append(
+                                        (change, change / before * 100.0)
+                                    )
+                            changes_np = np.asarray(changes, dtype=float)
+                            percent_np = np.asarray(percent, dtype=float)
+                            lines.append(
+                                f"| {period} | {len(changes_np)} "
+                                f"| {float(np.mean(changes_np)):.1f} "
+                                f"| {float(np.median(changes_np)):.1f} "
+                                f"| {float(np.mean(percent_np)):.1f}% |"
+                            )
+                            for band_label in sorted(
+                                band_changes,
+                                key=lambda label: (
+                                    float(label.split("-", 1)[0])
+                                    if "-" in label
+                                    else float(label[2:].split(" ", 1)[0])
+                                ),
+                            ):
+                                band_values = band_changes[band_label]
+                                seconds = np.asarray(
+                                    [value[0] for value in band_values],
+                                    dtype=float,
+                                )
+                                percent_values = np.asarray(
+                                    [value[1] for value in band_values],
+                                    dtype=float,
+                                )
+                                lines.append(
+                                    f"| {period} {band_label} | "
+                                    f"{len(seconds)} "
+                                    f"| {float(np.mean(seconds)):.1f} "
+                                    f"| {float(np.median(seconds)):.1f} "
+                                    f"| {float(np.mean(percent_values)):.1f}% |"
+                                )
+                    else:
+                        lines.append(
+                            "- Route comparison unavailable: saved step 6 "
+                            "speed-fit baseline not found."
+                        )
+
+                    con.unregister("_peak_edges")
+                    con.unregister("_peak_features")
+                    con.unregister("_peak_factors")
+                    con.unregister("_peak_car")
+                    report_output.parent.mkdir(parents=True, exist_ok=True)
+                    report_output.write_text(
+                        "\n".join(lines),
+                        encoding="utf-8",
+                    )
+                    apply_checkpoint.write_text(
+                        json.dumps(
+                            {
+                                "signature": signature,
+                                "output": file_signature(factors_output),
+                                "period_outputs": [
+                                    file_signature(path)
+                                    for path in period_outputs
+                                ],
+                                "report": file_signature(report_output),
+                            },
+                            indent=2,
+                            sort_keys=True,
+                        ),
+                        encoding="utf-8",
+                    )
+                    logger.info("apply: wrote %s", factors_output)
             elapsed = time.perf_counter() - started
             logger.info("%s: completed in %.3f s", step, elapsed)
     finally:

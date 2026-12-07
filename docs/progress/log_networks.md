@@ -3,6 +3,21 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Step 12: AVATAR P4 peak factors on the pilot network (2026-12-07)
+
+- Added the resumable `apply` CLI, national-network edge features and
+  midpoint/local-bearing `inbound` reuse for AM, PM and interpeak factors.
+- Added the configured 4 km activity-density taper at 2.9 to 5.14 log
+  activity; motorway, motorway-link, trunk and trunk-link edges taper,
+  while every other road class remains at factor 1.
+- Writes `car_peak_factors.parquet`, six period-cost Parquet outputs and the
+  P4 report scaffold with class/context, station, radial and route checks.
+- Added synthetic taper and non-target-class tests; 23 AVATAR factor tests
+  pass and Ruff passes.
+- The pilot real-data apply crossed the two-minute guard and was stopped;
+  no P4 Parquet or report output was left behind. Run
+  `python -m mobgrid.osm.avatar_factors apply` in the project `.venv`.
+
 ### Step 12: AVATAR P3c inbound and checkpoint repair (2026-12-07)
 
 - Fixed positional-station inbound by reading the local bearing of the matched

@@ -124,6 +124,40 @@ def test_module_cli_exposes_help():
     assert "usage:" in result.stdout
 
 
+def test_density_taper_below_minimum_and_above_p05():
+    assert avatar_factors.density_taper_weight(
+        density_log=2.0,
+        density_min_log=2.9,
+        density_p05_log=5.14,
+    ) == 0.0
+    assert avatar_factors.density_taper_weight(
+        density_log=5.14,
+        density_min_log=2.9,
+        density_p05_log=5.14,
+    ) == 1.0
+    assert avatar_factors.density_taper_weight(
+        density_log=4.02,
+        density_min_log=2.9,
+        density_p05_log=5.14,
+    ) == pytest.approx(0.5)
+
+
+def test_period_factor_leaves_other_road_classes_at_one():
+    factor = avatar_factors.edge_peak_factor(
+        highway="residential",
+        model=None,
+        features={},
+        density_log=10.0,
+        density_min_log=2.9,
+        density_p05_log=5.14,
+    )
+    assert factor == {
+        "F_model": 1.0,
+        "w": 0.0,
+        "F": 1.0,
+    }
+
+
 def test_daily_percentiles_are_not_weighted_by_interval_count():
     con = duckdb.connect()
     moments = [

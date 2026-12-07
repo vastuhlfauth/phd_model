@@ -1,5 +1,10 @@
 ## Decisions taken while coding
 
+- 2026-12-07, step 12 AVATAR P4: taper model factors to 1 by
+  `activity_density_4km_log`, using configured station-training bounds
+  2.9 and 5.14. Apply only motorway, motorway-link, trunk and trunk-link
+  directed edges; keep every other road class at factor 1.
+
 - 2026-12-07, step 12 AVATAR P3c: compute inbound from the matched directed
   edge's local bearing at every station point, including positional stations;
   never substitute counted or section bearings or due north. For radial roads,
