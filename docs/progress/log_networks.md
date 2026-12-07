@@ -18,7 +18,14 @@ Newest entry first. Add yours at the top.
   directed edges at 2-3 m, within 2 degrees.
 - Quality codes A-D are original values, E-I reconstructed (AVATAR
   documentation); usable speeds need A-D and `speed_predicted` = 0.
-- Synthetic tests: 11 passed. The full download has not been run.
+- Full run (user, 7 December 2026): 291 points, 96 requests in 22 min,
+  14,731,344 six-minute rows; 153 points have usable speeds, 145 of them on
+  at least half the intervals without a matching conflict. Quality codes and
+  reconstruction flags agree exactly (A-D not predicted, E-I predicted).
+- Matching refined after the run: primary classes added (A631), points
+  without a counted direction matched by position (31), conflicts flagged
+  (3 points, 2 with speeds). All 291 points are matched: 260 directional,
+  31 positional. Synthetic tests: 13 passed.
 
 ### Step 6: Group B speed regimes (2026-12-04)
 

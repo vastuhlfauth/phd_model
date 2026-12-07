@@ -37,6 +37,8 @@ def _config(**overrides) -> AvatarConfig:
         "match_distance_m": 30,
         "max_bearing_difference_deg": 45,
         "bearing_half_window_m": 10,
+        "positional_max_distance_m": 5,
+        "positional_min_distance_ratio": 2,
         "boundary_path": "boundary.parquet",
         "raw_directory": "raw",
         "output_directory": "out",
@@ -258,15 +260,17 @@ def _edges_table():
         "east": shapely.LineString([(0, 0), (100, 0)]),
         "west": shapely.LineString([(100, 12), (0, 12)]),
         "link_east": shapely.LineString([(0, -5), (100, -5)]),
+        "two_f": shapely.LineString([(0, 200), (100, 200)]),
+        "two_r": shapely.LineString([(100, 200), (0, 200)]),
     }
     table = pa.table(
         {
             "edge_key": list(lines),
-            "highway": ["motorway", "motorway", "motorway_link"],
-            "lanes": ["3", "3", "1"],
-            "model_limit_kmh": [130.0, 130.0, 80.0],
-            "cruising_kmh": [130.5, 130.5, 80.0],
-            "is_urban": [False, False, False],
+            "highway": ["motorway", "motorway", "motorway_link", "primary", "primary"],
+            "lanes": ["3", "3", "1", "2", "2"],
+            "model_limit_kmh": [130.0, 130.0, 80.0, 80.0, 80.0],
+            "cruising_kmh": [130.5, 130.5, 80.0, 70.0, 70.0],
+            "is_urban": [False, False, False, False, False],
         }
     )
     return table, shapely.from_wkb([shapely.to_wkb(line) for line in lines.values()])
@@ -279,22 +283,15 @@ def _stations(rows):
         "y_3035",
         "direction_bearing_deg",
         "roadlink_nature",
+        "station_name",
+        "op_destination",
     )
+    rows = [tuple(row) + (None,) * (len(names) - len(row)) for row in rows]
     return pa.table({name: [row[i] for row in rows] for i, name in enumerate(names)})
 
 
-def test_match_picks_the_counted_carriageway():
+def _match(stations):
     edges, geometries = _edges_table()
-    stations = _stations(
-        [
-            (1, 50.0, 9.0, 90.0, "Type autoroutier"),  # nearer the westbound edge
-            (2, 50.0, 9.0, None, None),
-            (3, 50.0, 9.0, 0.0, "Type autoroutier"),
-            (4, 500.0, 500.0, 90.0, None),
-            (5, 50.0, -4.0, 90.0, "Type autoroutier"),
-            (6, 50.0, -4.0, 90.0, "Bretelle"),
-        ]
-    )
     table = avatar.match_stations(
         stations,
         edges,
@@ -302,19 +299,74 @@ def test_match_picks_the_counted_carriageway():
         max_distance_m=30,
         max_bearing_difference_deg=45,
         half_window_m=10,
+        positional_max_distance_m=5,
+        positional_min_distance_ratio=2,
     )
-    result = {row["count_point_id"]: row for row in table.to_pylist()}
+    return {row["count_point_id"]: row for row in table.to_pylist()}
+
+
+def test_match_picks_the_counted_carriageway():
+    result = _match(
+        _stations(
+            [
+                (1, 50.0, 9.0, 90.0, "Type autoroutier"),  # nearer the westbound edge
+                (3, 50.0, 9.0, 0.0, "Type autoroutier"),
+                (4, 500.0, 500.0, 90.0, None),
+                (5, 50.0, -4.0, 90.0, "Type autoroutier"),
+                (6, 50.0, -4.0, 90.0, "Bretelle"),
+            ]
+        )
+    )
     assert (result[1]["match_status"], result[1]["edge_key"]) == ("directional", "east")
     assert result[1]["distance_m"] == pytest.approx(9.0)
     assert result[1]["bearing_difference_deg"] == pytest.approx(0.0)
-    assert (result[2]["match_status"], result[2]["edge_key"]) == ("road_only", "west")
+    assert result[1]["position_conflict"] is True
+    assert result[1]["nearest_agrees"] is False
     assert (
         result[3]["match_status"] == "opposite_only" and result[3]["edge_key"] is None
     )
     assert result[4]["match_status"] == "unmatched" and result[4]["candidates"] == 0
+    assert result[4]["position_conflict"] is None
     assert result[5]["edge_key"] == "east" and result[5]["link_mismatch"] is False
+    assert result[5]["nearest_agrees"] is True  # nearer slip road, same direction
     assert result[6]["edge_key"] == "link_east" and result[6]["link_mismatch"] is False
+    assert result[6]["position_conflict"] is False
     assert result[1]["model_limit_kmh"] == 130.0
+
+
+def test_match_without_direction_uses_the_carriageway_under_the_point():
+    result = _match(
+        _stations(
+            [
+                (2, 50.0, 9.0, None, None),  # west at 3 m, east at 9 m
+                (7, 50.0, 6.0, None, None),  # west at 6 m: beyond 5 m
+                (8, 50.0, 10.0, None, None),  # west at 2 m, east at 10 m
+                (9, 50.0, 201.0, None, None),  # both directions on one way
+            ]
+        )
+    )
+    assert (result[2]["match_status"], result[2]["edge_key"]) == ("positional", "west")
+    assert result[2]["bearing_difference_deg"] == pytest.approx(0.0)
+    assert result[2]["position_conflict"] is None
+    assert result[7]["match_status"] == "road_only"
+    assert (result[8]["match_status"], result[8]["edge_key"]) == ("positional", "west")
+    assert result[9]["match_status"] == "road_only"
+    assert result[9]["edge_key"] in {"two_f", "two_r"}
+
+
+def test_match_flags_points_of_one_station_sharing_an_edge():
+    result = _match(
+        _stations(
+            [
+                (10, 50.0, 1.0, 90.0, None, "S1", "Vers Nord"),
+                (11, 50.0, 2.0, 90.0, None, "S1", "Vers Sud"),
+                (12, 50.0, 11.0, 270.0, None, "S2", "Vers Sud"),
+                (13, 50.0, 1.0, 90.0, None, "S2", "Vers Nord"),
+            ]
+        )
+    )
+    assert result[10]["sibling_conflict"] and result[11]["sibling_conflict"]
+    assert not result[12]["sibling_conflict"] and not result[13]["sibling_conflict"]
 
 
 def test_load_edges_recovers_limits_and_cruising_speeds(tmp_path):
@@ -409,6 +461,9 @@ def test_report_writes_aggregates_only(tmp_path):
                 "cruising_kmh": [90.0, 90.0, None],
                 "is_urban": [True, True, None],
                 "link_mismatch": [False, False, None],
+                "nearest_agrees": [True, False, None],
+                "position_conflict": [False, True, None],
+                "sibling_conflict": [False, False, None],
                 "candidates": [2, 2, 0],
             }
         ),
@@ -428,4 +483,6 @@ def test_report_writes_aggregates_only(tmp_path):
     assert "inside the pilot boundary: 3; with at least one usable speed: 2" in text
     assert "| 3696 | MB333.G2 | A630 | Vers Pont D’Aquitaine | directional |" in text
     assert "## Points without speed values" in text
+    assert "nearest edge runs in that direction for 1 of 2" in text
+    assert "| 3697 | MB333.G1 | 33-A630-1+130 | A630 | Vers A10 | directional |" in text
     assert "01:54" not in text and "2024-03-31T" not in text

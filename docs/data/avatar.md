@@ -77,10 +77,17 @@ series of DIR Atlantique's count points in the pilot, for 1 November 2023 to
   flags, and `speed_usable`/`flow_usable`. Speeds above 200 km/h or at or
   below 0 are unusable. Duplicates across files are kept once.
 - **Matching.** `data/interim/avatar/station_edges.parquet`: the nearest
-  directed pilot car edge of class motorway, trunk or their links within
-  30 m whose local bearing is within 45 degrees of the counted direction;
-  slip-road points prefer link classes. The edge's limit and cruising speed
-  come from the current car costs (edge time minus control delays).
+  directed pilot car edge of class motorway, trunk, primary or their links
+  within 30 m whose local bearing is within 45 degrees of the counted
+  direction; slip-road points prefer link classes. Primary is needed because
+  OSM maps the A631 in Bordeaux as primary. Points without a counted
+  direction take the carriageway they lie on (nearest edge within 5 m, the
+  other direction at least twice as far): AVATAR places each point on its
+  carriageway, as the points with a direction confirm (253 of 260). Points
+  whose counted carriageway is far while the other is near, or two points of
+  one station with different destinations on the same edge, are flagged. The
+  edge's limit and cruising speed come from the current car costs (edge time
+  minus control delays).
 
 ## Operators and Gironde inventory
 

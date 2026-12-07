@@ -702,16 +702,33 @@ def match_stations(
     max_distance_m: float,
     max_bearing_difference_deg: float,
     half_window_m: float,
+    positional_max_distance_m: float,
+    positional_min_distance_ratio: float,
 ) -> pa.Table:
     """One directed edge per station.
 
-    Statuses: ``directional`` (nearest edge whose direction agrees with the
-    counted direction), ``road_only`` (no counted direction: nearest edge,
-    carriageway unknown), ``opposite_only`` (edges nearby, none in the counted
-    direction) and ``unmatched`` (no edge within ``max_distance_m``). Among
-    edges in the right direction, a link (``*_link``) is preferred for a
-    station on a slip road (BD TOPO nature "Bretelle") and a main carriageway
+    Statuses:
+
+    - ``directional``: nearest edge whose local bearing agrees with the counted
+      direction;
+    - ``positional``: no counted direction, but the point lies on one
+      carriageway: the nearest edge is within ``positional_max_distance_m`` and
+      the nearest edge running the other way is at least
+      ``positional_min_distance_ratio`` times farther (or absent). AVATAR places
+      each point on its counted carriageway: the report checks this on points
+      whose direction is known (``nearest_agrees``);
+    - ``road_only``: no counted direction and no clear carriageway (e.g. both
+      directions on one OSM way): nearest edge, direction unknown;
+    - ``opposite_only``: edges nearby, none in the counted direction;
+    - ``unmatched``: no edge within ``max_distance_m``.
+
+    Among edges in the chosen direction, a link (``*_link``) is preferred for a
+    point on a slip road (BD TOPO nature "Bretelle") and a main carriageway
     otherwise; ``link_mismatch`` records when that preference could not hold.
+    ``position_conflict`` marks a point whose counted carriageway is missing or
+    more than ``positional_max_distance_m`` away while an edge running the
+    other way is nearer; ``sibling_conflict`` marks points of one station with
+    different destinations matched to the same edge.
     """
     tree = STRtree(geometries)
     highway = np.asarray(edges["highway"].to_pylist(), dtype=object)
@@ -726,33 +743,69 @@ def match_stations(
         bearings = [
             bearing_at(geometries[index], point, half_window_m) for index in candidates
         ]
-        differences = [angle_difference(direction, value) for value in bearings]
         chosen = None
         status = "unmatched"
-        link_mismatch = None
+        link_mismatch = nearest_agrees = position_conflict = None
+        reference = direction
         if len(candidates):
-            if direction is None:
+            nearest = min(
+                range(len(candidates)), key=lambda i: (distances[i], candidates[i])
+            )
+            nearest_bearing = bearings[nearest]
+            if direction is not None:
+                nearest_agrees = (
+                    angle_difference(direction, nearest_bearing)
+                    <= max_bearing_difference_deg
+                )
+            else:
+                opposite = [
+                    distances[i]
+                    for i in range(len(candidates))
+                    if (angle_difference(nearest_bearing, bearings[i]) or 0) > 135
+                ]
+                closest_opposite = min(opposite) if opposite else None
+                if (
+                    nearest_bearing is not None
+                    and distances[nearest] <= positional_max_distance_m
+                    and (
+                        closest_opposite is None
+                        or closest_opposite
+                        >= positional_min_distance_ratio * max(distances[nearest], 0.5)
+                    )
+                ):
+                    reference = nearest_bearing
+            if reference is None:
                 status = "road_only"
                 pool = list(range(len(candidates)))
             else:
+                gaps = [angle_difference(reference, value) for value in bearings]
                 pool = [
                     i
-                    for i, difference in enumerate(differences)
-                    if difference is not None
-                    and difference <= max_bearing_difference_deg
+                    for i, gap in enumerate(gaps)
+                    if gap is not None and gap <= max_bearing_difference_deg
                 ]
-                status = "directional" if pool else "opposite_only"
+                if direction is not None:
+                    status = "directional" if pool else "opposite_only"
+                else:
+                    status = "positional"
             if pool:
-                wants_link = row["roadlink_nature"] == "Bretelle"
+                nature = row.get("roadlink_nature")
+                wants_link = nature == "Bretelle"
                 same_kind = [i for i in pool if is_link[candidates[i]] == wants_link]
-                if row["roadlink_nature"] is not None:
+                if nature is not None:
                     link_mismatch = not same_kind
                 ranked = same_kind or pool
                 chosen = min(ranked, key=lambda i: (distances[i], candidates[i]))
+        if nearest_agrees is not None:
+            position_conflict = not nearest_agrees and (
+                chosen is None or distances[chosen] > positional_max_distance_m
+            )
         columns["count_point_id"].append(row["count_point_id"])
         columns["match_status"].append(status)
         columns["candidates"].append(int(len(candidates)))
         columns["link_mismatch"].append(link_mismatch)
+        columns["nearest_agrees"].append(nearest_agrees)
+        columns["position_conflict"].append(position_conflict)
         if chosen is None:
             for name in _EDGE_FIELDS:
                 columns[name].append(None)
@@ -767,13 +820,32 @@ def match_stations(
         columns["cruising_kmh"].append(edges["cruising_kmh"][index].as_py())
         columns["is_urban"].append(edges["is_urban"][index].as_py())
         columns["distance_m"].append(float(distances[chosen]))
-        columns["bearing_difference_deg"].append(differences[chosen])
+        columns["bearing_difference_deg"].append(
+            angle_difference(reference, bearings[chosen])
+        )
+    columns["sibling_conflict"] = _sibling_conflicts(station_rows, columns["edge_key"])
     return pa.table(
         {
             name: pa.array(columns[name], type=kind)
             for name, kind in _MATCH_COLUMNS.items()
         }
     )
+
+
+def _sibling_conflicts(rows: list[dict], edge_keys: list[str | None]) -> list[bool]:
+    """Points of one station with different destinations on the same edge."""
+    destinations: dict[tuple[str, str], set[str]] = {}
+    for row, key in zip(rows, edge_keys, strict=True):
+        station = row.get("station_name")
+        target = row.get("op_destination")
+        if key is None or station is None or target is None:
+            continue
+        destinations.setdefault((station, key), set()).add(target)
+    return [
+        key is not None
+        and len(destinations.get((row.get("station_name"), key), ())) > 1
+        for row, key in zip(rows, edge_keys, strict=True)
+    ]
 
 
 _EDGE_FIELDS = (
@@ -796,6 +868,9 @@ _MATCH_COLUMNS: dict[str, pa.DataType] = {
     "cruising_kmh": pa.float64(),
     "is_urban": pa.bool_(),
     "link_mismatch": pa.bool_(),
+    "nearest_agrees": pa.bool_(),
+    "position_conflict": pa.bool_(),
+    "sibling_conflict": pa.bool_(),
     "candidates": pa.int64(),
 }
 
@@ -874,7 +949,8 @@ def write_report(
         f"""CREATE OR REPLACE TEMP TABLE avatar_all AS
         SELECT s.*, t.match_status, t.edge_key, t.highway, t.distance_m,
                t.bearing_difference_deg, t.edge_lanes, t.model_limit_kmh,
-               t.cruising_kmh, t.link_mismatch,
+               t.cruising_kmh, t.link_mismatch, t.nearest_agrees,
+               t.position_conflict, t.sibling_conflict,
                coalesce(a.rows, 0) AS rows,
                coalesce(a.speed_values, 0) AS speed_values,
                coalesce(a.speed_usable, 0) AS speed_usable,
@@ -956,8 +1032,26 @@ def write_report(
         "",
         f"Nearest directed car edge of class {', '.join(cfg.match_highways)} within "
         f"{cfg.match_distance_m:g} m whose local bearing is within "
-        f"{cfg.max_bearing_difference_deg:g} degrees of the counted direction; "
-        "slip-road points prefer link classes, others main carriageways.",
+        f"{cfg.max_bearing_difference_deg:g} degrees of the counted direction "
+        "(`directional`); slip-road points prefer link classes, others main "
+        "carriageways. Without a counted direction, a point lying on one "
+        f"carriageway (nearest edge within {cfg.positional_max_distance_m:g} m, "
+        "the nearest edge running the other way at least "
+        f"{cfg.positional_min_distance_ratio:g} times farther or absent) takes "
+        "that carriageway (`positional`); otherwise the road is known but not "
+        "the direction (`road_only`).",
+        "",
+    ]
+    check = con.execute(
+        """SELECT count(nearest_agrees), count(*) FILTER (WHERE nearest_agrees),
+                  count(nearest_agrees) FILTER (WHERE speed_usable > 0),
+                  count(*) FILTER (WHERE nearest_agrees AND speed_usable > 0)
+           FROM avatar_all"""
+    ).fetchone()
+    lines += [
+        "Check of the positional rule: on points with a counted direction, the "
+        f"nearest edge runs in that direction for {check[1]:,} of {check[0]:,} "
+        f"({check[3]:,} of {check[2]:,} among points with usable speeds).",
         "",
     ]
     status_rows = con.execute(
@@ -984,6 +1078,48 @@ def write_report(
             {2, 3, 4, 5, 6, 7},
         )
     )
+    conflicts = con.execute(
+        """SELECT CAST(count_point_id AS VARCHAR), count_point_name, station_name,
+                  coalesce(op_road_name, ''), coalesce(op_destination, ''),
+                  match_status, edge_key, distance_m,
+                  CASE WHEN position_conflict THEN 'position' ELSE '' END
+                  || CASE WHEN position_conflict AND sibling_conflict
+                          THEN ', ' ELSE '' END
+                  || CASE WHEN sibling_conflict THEN 'sibling' ELSE '' END,
+                  speed_usable
+           FROM avatar_all WHERE position_conflict OR sibling_conflict
+           ORDER BY station_name, count_point_name"""
+    ).fetchall()
+    lines += [
+        "",
+        "### Conflicts",
+        "",
+        "`position`: the counted carriageway is missing or more than "
+        f"{cfg.positional_max_distance_m:g} m away while an edge running the other "
+        "way is nearer, so the point lies on the other carriageway or its "
+        "direction attribute is wrong. "
+        "`sibling`: points of one station with different destinations matched to "
+        "the same edge. P2 leaves these points out unless resolved.",
+        "",
+        _md_table(
+            [
+                "Id",
+                "Name",
+                "Station",
+                "Road",
+                "Destination",
+                "Match",
+                "Edge",
+                "Distance (m)",
+                "Conflict",
+                "Usable speeds",
+            ],
+            conflicts,
+            {7, 9},
+        )
+        if conflicts
+        else "None.",
+    ]
     lines += ["", "## Coverage by month (all points with speeds)", ""]
     month_rows = con.execute(
         f"""SELECT strftime(measure_start_local, '%Y-%m') AS month,
@@ -1230,6 +1366,8 @@ def run_match(con, cfg: AvatarConfig, network: NetworkConfig, paths: _Paths) -> 
         max_distance_m=cfg.match_distance_m,
         max_bearing_difference_deg=cfg.max_bearing_difference_deg,
         half_window_m=cfg.bearing_half_window_m,
+        positional_max_distance_m=cfg.positional_max_distance_m,
+        positional_min_distance_ratio=cfg.positional_min_distance_ratio,
     )
     output = paths.output_dir / MATCHES_FILE
     pq.write_table(table, output)

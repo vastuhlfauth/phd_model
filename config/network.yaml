@@ -550,10 +550,15 @@ avatar:
   max_speed_kmh: 200
   # A-D: original values; E-I: missing or filtered, hence reconstructed.
   usable_confidence_codes: [A, B, C, D]
-  match_highways: [motorway, motorway_link, trunk, trunk_link]
+  # Primary: national roads mapped as primary in OSM (A631 in Bordeaux).
+  match_highways: [motorway, motorway_link, trunk, trunk_link, primary, primary_link]
   match_distance_m: 30
   max_bearing_difference_deg: 45
   bearing_half_window_m: 10
+  # Points without a counted direction: AVATAR places each point on its
+  # carriageway (checked on points with a direction, see the report).
+  positional_max_distance_m: 5
+  positional_min_distance_ratio: 2
   boundary_path: data/interim/landgrid/osm_jobs_gironde_2026_boundary.parquet
   raw_directory: data/raw/avatar
   output_directory: data/interim/avatar

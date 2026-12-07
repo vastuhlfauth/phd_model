@@ -268,6 +268,8 @@ class AvatarConfig(BaseModel):
     match_distance_m: float = Field(gt=0, allow_inf_nan=False)
     max_bearing_difference_deg: float = Field(gt=0, le=90, allow_inf_nan=False)
     bearing_half_window_m: float = Field(gt=0, allow_inf_nan=False)
+    positional_max_distance_m: float = Field(gt=0, allow_inf_nan=False)
+    positional_min_distance_ratio: float = Field(gt=1, allow_inf_nan=False)
     boundary_path: str
     raw_directory: str
     output_directory: str
