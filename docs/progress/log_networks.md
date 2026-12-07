@@ -3,6 +3,17 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Step 12: AVATAR P3 period type repair (2026-12-07)
+
+- Fixed the model CLI's validated `datetime.time` period boundaries and
+  their JSON serialization; unsupported sub-minute boundaries fail explicitly.
+- Regression tests use the configured AM/PM periods and check their boundary
+  classification; 15 AVATAR factor tests and Ruff pass.
+- The prior P3 implementation is not validated: transfer tests fit an
+  intercept only, and the reported residuals compare factors to 1 rather than
+  to model predictions. Vehicle-mix calculations also need correction.
+- Do not use P3 model results until these outstanding errors are repaired.
+
 ### Step 12: AVATAR P3 peak-factor model (2026-12-07)
 
 - Added exact AM/PM/interpeak period aggregation with usable-day and

@@ -1,7 +1,7 @@
 import json
 import subprocess
 import sys
-from datetime import date, datetime
+from datetime import date, datetime, time
 from pathlib import Path
 
 import duckdb
@@ -434,6 +434,56 @@ def test_compute_period_factors_uses_exact_peaks_and_floors():
     )
     assert row["factor"] == 1.0
     assert row["factor_before_floor"] == pytest.approx(1.0)
+
+
+def test_model_periods_use_validated_configuration_and_are_json_serializable():
+    config = load_network_config("config/network.yaml")
+    periods = avatar_factors.model_periods(config.radar_speeds.peak_periods)
+
+    assert periods == (("07:00", "09:30"), ("16:30", "19:00"))
+    assert json.loads(json.dumps({"periods": periods}))["periods"] == [
+        ["07:00", "09:30"],
+        ["16:30", "19:00"],
+    ]
+
+    con = duckdb.connect()
+    measures = pa.table(
+        {
+            "count_point_id": [1, 1, 1],
+            "measure_start_local": [
+                datetime(2024, 5, 6, 9, 24),
+                datetime(2024, 5, 6, 9, 30),
+                datetime(2024, 5, 6, 16, 30),
+            ],
+            "speed_kmh": [40.0, 80.0, 20.0],
+            "speed_usable": [True, True, True],
+        }
+    )
+    calendar = avatar_factors.build_calendar(
+        date(2024, 5, 6),
+        date(2024, 5, 6),
+        school_holidays=set(),
+        public_holidays=set(),
+    )
+    factors = avatar_factors.compute_period_factors(
+        con,
+        measures,
+        calendar,
+        station_ids=[1],
+        references={1: 80.0},
+        peak_periods=periods,
+        minimum_distinct_days=1,
+        minimum_intervals_per_period=1,
+    )
+    assert {
+        row["period"]: row["factor"]
+        for row in factors.to_pylist()
+    } == pytest.approx({"AM peak": 2.0, "interpeak": 1.0, "PM peak": 4.0})
+
+
+def test_model_periods_reject_subminute_boundaries():
+    with pytest.raises(ValueError, match="whole minutes"):
+        avatar_factors.model_periods(((time(7, 0, 1), time(9, 30)),))
 
 
 def test_inbound_activity_feature_is_forward_minus_backward():

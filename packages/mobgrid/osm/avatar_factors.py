@@ -10,6 +10,7 @@ import math
 import time
 from collections.abc import Iterable, Sequence
 from datetime import date, datetime, timedelta, timezone
+from datetime import time as clock_time
 from pathlib import Path
 
 import duckdb
@@ -439,6 +440,22 @@ def compute_peak_factors(
 
 
 peak_factors = compute_peak_factors
+
+
+def model_periods(
+    periods: Sequence[tuple[clock_time, clock_time]],
+) -> tuple[tuple[str, str], ...]:
+    """Convert configured peak periods to JSON-safe minute boundaries (section 12)."""
+    if any(
+        value.second or value.microsecond or value.tzinfo is not None
+        for period in periods
+        for value in period
+    ):
+        raise ValueError("peak period boundaries must be local whole minutes")
+    return tuple(
+        (start.isoformat(timespec="minutes"), end.isoformat(timespec="minutes"))
+        for start, end in periods
+    )
 
 
 def _period_bounds(start: str, end: str) -> tuple[int, int, int, int]:
@@ -2125,6 +2142,7 @@ def main(argv: list[str] | None = None) -> int:
                     save_checkpoint("report", signature, report)
             elif step == "model":
                 pilot = load_pilot_config(args.pilot_config)
+                peak_periods = model_periods(network.radar_speeds.peak_periods)
                 require_outputs(
                     [
                         measures_path,
@@ -2201,7 +2219,7 @@ def main(argv: list[str] | None = None) -> int:
                         calendar,
                         station_ids=kept_ids,
                         references=refs_b,
-                        peak_periods=network.radar_speeds.peak_periods,
+                        peak_periods=peak_periods,
                         minimum_distinct_days=pfcfg.min_distinct_days,
                         minimum_intervals_per_period=0,
                     )
@@ -2244,7 +2262,7 @@ def main(argv: list[str] | None = None) -> int:
                         stations=stations,
                         matches=matches,
                         period_factors=period_factors,
-                        peak_periods=network.radar_speeds.peak_periods,
+                        peak_periods=peak_periods,
                         hourly_factors=pq.read_table(factors_path),
                     )
                     peak_model_path.parent.mkdir(parents=True, exist_ok=True)
@@ -2252,10 +2270,10 @@ def main(argv: list[str] | None = None) -> int:
                         "status": "fitted",
                         "reference": "b",
                         "floor": 1.0,
-                        "periods": list(network.radar_speeds.peak_periods),
+                        "periods": list(peak_periods),
                         "interpeak": [
-                            network.radar_speeds.peak_periods[0][1],
-                            network.radar_speeds.peak_periods[1][0],
+                            peak_periods[0][1],
+                            peak_periods[1][0],
                         ],
                         "candidate_features": fit["candidate_features"],
                         "cv_folds": fit["cv_folds"],
