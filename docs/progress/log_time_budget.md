@@ -13,14 +13,15 @@ Newest entry first. Add yours at the top.
   commit `3b044da` (for example "Children 6–17").
 - Refreshed the EMP 2019 base-case table after `e052f05` merged train
   split groups and needs-only scope: cycle is n=1 and train is n=1.
-  Updated the stale `_weekday_person_rows` synthetic result key after
-  commit `5812fbe`.
+  The resulting assertions are now 8 days (was 10), mean KH 188.5656 kJ
+  (was 189.7677), and mean CP 166.4732 kJ (was 170.0681). Updated the
+  stale `_weekday_person_rows` synthetic result key after commit `5812fbe`.
 - Marked the real EMP 2019 mean-energy check as `pilot`; the missing
   distance frame aggregation test uses synthetic data and passed as
   both BIGINT and VARCHAR.
 - Validation: focused fixture and CLI tests passed; Ruff passed. The
-  synthetic base-case table test was observed before 2 minutes and needs
-  the user's directed rerun command for final confirmation.
+  isolated base-case test confirmed the table and 8-day count, but its
+  rerun exceeded the 2-minute job limit before reaching the energy assertions.
 
 ### Spec: time per mode and the mobility model (2026-11-20)
 
