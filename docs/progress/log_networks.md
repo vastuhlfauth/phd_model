@@ -3,6 +3,19 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Step 12: AVATAR P3 peak-factor model (2026-12-07)
+
+- Added exact AM/PM/interpeak period aggregation with usable-day and
+  interval minima, and floors period factors at 1.0.
+- Added matched-edge candidates, grouped station-site CV, intercept and
+  road-group baselines, forward selection, transfer tests and JSON export.
+- Reused the radar-fit 200 m origins-plus-jobs activity grid for the inbound
+  4 km density difference at 2 km ahead versus behind.
+- Added the resumable `model` CLI step and aggregate P3 report generation.
+- Fixed P2 station counts and replaced station-level sensitivity rows with
+  road/hour summaries; `other trunk roads` is restricted to N89.
+- Synthetic P3 and P2 tests pass; real model/report output was not run.
+
 ### Step 12: AVATAR P2 pipeline completion (2026-12-07)
 
 - Fixed night and off-peak windows as start-inclusive, end-exclusive:

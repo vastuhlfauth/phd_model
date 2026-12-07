@@ -1,5 +1,17 @@
 ## Decisions taken while coding
 
+- 2026-12-07, step 12 AVATAR P3: keep reference (b) as the default and floor
+  station-period factors at 1.0 only after computing log-target factors.
+  Retain D-coded original speeds because they measure congestion; reference
+  (a) remains 0.05 higher at the median in sensitivity only.
+
+- 2026-12-07, step 12 AVATAR P3: fit log(factor) models from matched-edge
+  network variables only, with five station-site folds. Standardize continuous
+  predictors inside each training fold, clip predictions to training ranges,
+  and stop forward selection below a 0.5 percentage-point CV improvement.
+  Keep the `inbound` candidate separate and reuse the same 200 m activity grid
+  as the radar fit.
+
 - 2026-12-07, step 12 AVATAR P2: night and off-peak reference windows are
   start-inclusive and end-exclusive (22:00-05:00 and 10:00-16:00). School
   calendar parsing keeps only Zone A, Bordeaux, Élèves or dash rows in the

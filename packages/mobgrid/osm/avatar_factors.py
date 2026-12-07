@@ -6,6 +6,7 @@ import argparse
 import csv
 import json
 import logging
+import math
 import time
 from collections.abc import Iterable, Sequence
 from datetime import date, datetime, timedelta, timezone
@@ -13,8 +14,10 @@ from pathlib import Path
 
 import duckdb
 import httpx
+import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
+from common.config import load_pilot_config
 from common.duckdb_io import open_connection
 
 from mobgrid.osm.avatar import (
@@ -26,6 +29,7 @@ from mobgrid.osm.config import (
     PeakFactorsConfig,
     load_network_config,
 )
+from mobgrid.osm.speed_fit import build_activity_cells
 
 logger = logging.getLogger(__name__)
 
@@ -437,6 +441,583 @@ def compute_peak_factors(
 peak_factors = compute_peak_factors
 
 
+def _period_bounds(start: str, end: str) -> tuple[int, int, int, int]:
+    start_h, start_m = (int(part) for part in start.split(":"))
+    end_h, end_m = (int(part) for part in end.split(":"))
+    return start_h, start_m, end_h, end_m
+
+
+def compute_period_factors(
+    con: duckdb.DuckDBPyConnection,
+    measures: pa.Table | Path,
+    calendar: pa.Table,
+    *,
+    station_ids: Sequence[int],
+    references: dict[int, float],
+    peak_periods: Sequence[Sequence[str]],
+    minimum_distinct_days: int = 20,
+    minimum_intervals_per_period: int = 0,
+) -> pa.Table:
+    """Aggregate exact AM/PM/interpeak factors and floor them at one (section 12)."""
+    _register_measures(con, measures)
+    con.register("avatar_calendar", calendar)
+    ref_rows = [
+        {"count_point_id": station_id, "reference_kmh": float(reference)}
+        for station_id, reference in references.items()
+        if station_id in set(station_ids)
+    ]
+    con.register(
+        "avatar_references",
+        pa.Table.from_pylist(ref_rows)
+        if ref_rows
+        else pa.table(
+            {
+                "count_point_id": pa.array([], type=pa.int64()),
+                "reference_kmh": pa.array([], type=pa.float64()),
+            }
+        ),
+    )
+    if len(peak_periods) != 2:
+        raise ValueError("peak_periods must contain AM and PM windows")
+    am_start_h, am_start_m, am_end_h, am_end_m = _period_bounds(*peak_periods[0])
+    pm_start_h, pm_start_m, pm_end_h, pm_end_m = _period_bounds(*peak_periods[1])
+    con.execute(
+        "CREATE OR REPLACE TEMP TABLE avatar_period_usable AS "
+        "SELECT m.count_point_id, CAST(m.measure_start_local AS DATE) AS day, "
+        "extract(hour FROM m.measure_start_local)::INTEGER AS hour, "
+        "extract(minute FROM m.measure_start_local)::INTEGER AS minute, "
+        "m.speed_kmh FROM avatar_measures m "
+        "JOIN avatar_calendar c ON CAST(m.measure_start_local AS DATE) = c.day "
+        "WHERE m.speed_usable AND m.speed_kmh > 0"
+    )
+    rows: list[dict[str, object]] = []
+    periods = (
+        ("AM peak", am_start_h * 60 + am_start_m, am_end_h * 60 + am_end_m),
+        ("PM peak", pm_start_h * 60 + pm_start_m, pm_end_h * 60 + pm_end_m),
+        (
+            "interpeak",
+            am_end_h * 60 + am_end_m,
+            pm_start_h * 60 + pm_start_m,
+        ),
+    )
+    for station_id in station_ids:
+        reference = references.get(station_id)
+        if reference is None:
+            continue
+        con.execute(
+            "CREATE OR REPLACE TEMP TABLE avatar_one_station AS "
+            "SELECT u.*, c.day_type FROM avatar_period_usable u "
+            "JOIN avatar_calendar c ON u.day = c.day "
+            "WHERE u.count_point_id = ?",
+            [station_id],
+        )
+        for period, start_minute, end_minute in periods:
+            threshold = minimum_intervals_per_period
+            if threshold <= 0:
+                threshold = max(
+                    1,
+                    math.ceil((end_minute - start_minute) / 6 / 2),
+                )
+            data = con.execute(
+                "SELECT day_type, day, avg(1.0 / speed_kmh) AS inverse_speed "
+                "FROM avatar_one_station "
+                "WHERE (hour * 60 + minute) >= ? "
+                "AND (hour * 60 + minute) < ? "
+                "GROUP BY day_type, day HAVING count(*) >= ?",
+                [start_minute, end_minute, threshold],
+            ).fetch_arrow_table()
+            for day_row in data.to_pylist():
+                # Aggregation below is by station-period-day type to avoid
+                # unqualified day weighting.
+                pass
+            data = con.execute(
+                "SELECT day_type, avg(inverse_speed) AS inverse_speed, "
+                "count(*) AS distinct_days "
+                "FROM (SELECT day_type, day, avg(1.0 / speed_kmh) AS inverse_speed "
+                "      FROM avatar_one_station "
+                "      WHERE (hour * 60 + minute) >= ? "
+                "      AND (hour * 60 + minute) < ? "
+                "      GROUP BY day_type, day "
+                "      HAVING count(*) >= ?) d "
+                "GROUP BY day_type",
+                [start_minute, end_minute, threshold],
+            ).fetch_arrow_table()
+            for row in data.to_pylist():
+                distinct_days = int(row["distinct_days"])
+                if distinct_days < minimum_distinct_days:
+                    continue
+                before = float(reference) * float(row["inverse_speed"])
+                rows.append(
+                    {
+                        "count_point_id": station_id,
+                        "day_type": str(row["day_type"]),
+                        "period": period,
+                        "factor_before_floor": before,
+                        "factor": max(before, 1.0),
+                        "distinct_days": distinct_days,
+                    }
+                )
+    if not rows:
+        table = pa.table(
+            {
+                "count_point_id": pa.array([], type=pa.int64()),
+                "day_type": pa.array([], type=pa.string()),
+                "period": pa.array([], type=pa.string()),
+                "factor_before_floor": pa.array([], type=pa.float64()),
+                "factor": pa.array([], type=pa.float64()),
+                "distinct_days": pa.array([], type=pa.int32()),
+            }
+        )
+    else:
+        table = pa.Table.from_pylist(rows)
+    below = sum(
+        1
+        for row in table.to_pylist()
+        if row["factor_before_floor"] is not None
+        and float(row["factor_before_floor"]) < 1.0
+    )
+    table = table.append_column(
+        "below_one_count",
+        pa.array([below] * table.num_rows, type=pa.int64()),
+    )
+    return table
+
+
+def compute_inbound_feature(
+    *,
+    station_x_m: float,
+    station_y_m: float,
+    bearing_deg: float,
+    activity_cells: pa.Table,
+    grid_cell_m: int,
+    radius_m: int,
+) -> float:
+    """Log 4 km activity ahead minus behind along the station edge direction."""
+    bearing = math.radians(float(bearing_deg))
+    dx = math.sin(bearing) * 2000.0
+    dy = math.cos(bearing) * 2000.0
+    rows = activity_cells.to_pylist()
+    xs: list[float] = []
+    ys: list[float] = []
+    activities: list[float] = []
+    for row in rows:
+        if "x" in row and "y" in row:
+            xs.append(float(row["x"]))
+            ys.append(float(row["y"]))
+        else:
+            xs.append(float(row["gx"]) * grid_cell_m)
+            ys.append(float(row["gy"]) * grid_cell_m)
+        activities.append(float(row["activity"]))
+
+    def density(point_x: float, point_y: float) -> float:
+        total = sum(
+            activity
+            for x, y, activity in zip(xs, ys, activities, strict=True)
+            if (x - point_x) ** 2 + (y - point_y) ** 2 <= radius_m**2
+        )
+        return total / (math.pi * (radius_m / 1000.0) ** 2)
+
+    ahead = density(station_x_m + dx, station_y_m + dy)
+    behind = density(station_x_m - dx, station_y_m - dy)
+    return math.log1p(max(ahead, 0.0)) - math.log1p(max(behind, 0.0))
+
+
+_PEAK_CANDIDATES = (
+    "road_class_group",
+    "link_indicator",
+    "lanes_value",
+    "lanes_missing",
+    "intersection_spacing_m",
+    "intersection_density_400m",
+    "activity_density_400m_log",
+    "activity_density_4km_log",
+    "inbound",
+)
+
+
+def _road_class_group(value: object) -> str:
+    road = str(value or "").lower()
+    if road.startswith("motorway"):
+        return "motorway"
+    if road.startswith("trunk"):
+        return "trunk"
+    if road.startswith("primary"):
+        return "primary"
+    return "(other)"
+
+
+def build_peak_candidate_features(
+    *,
+    period_factors: pa.Table,
+    stations: pa.Table,
+    matches: pa.Table,
+    edge_features: pa.Table,
+    activity_cells: pa.Table | None = None,
+    grid_cell_m: int = 200,
+    radius_m: int = 4000,
+) -> pa.Table:
+    """Join station-period targets to matched-edge network and density features."""
+    stations_by_id = {row["count_point_id"]: row for row in stations.to_pylist()}
+    matches_by_id = {row["count_point_id"]: row for row in matches.to_pylist()}
+    edge_by_key = {
+        row["edge_key"]: row
+        for row in edge_features.to_pylist()
+        if row.get("edge_key") is not None
+    }
+    rows: list[dict[str, object]] = []
+    for row in period_factors.to_pylist():
+        station_id = int(row["count_point_id"])
+        station = stations_by_id.get(station_id, {})
+        match = matches_by_id.get(station_id, {})
+        edge = edge_by_key.get(match.get("edge_key"))
+        if edge is None:
+            continue
+        road = str(station.get("op_road_name") or "")
+        if road == "A630":
+            road_group = "A630 ring road"
+        elif str(match.get("highway") or "") == "motorway":
+            road_group = "other motorways"
+        elif road == "N230":
+            road_group = "N230"
+        elif road == "N89":
+            road_group = "other trunk roads"
+        else:
+            road_group = "other roads"
+        lane_value = edge.get("lanes_value")
+        lane_missing = edge.get("lanes_missing")
+        rows.append(
+            {
+                "count_point_id": station_id,
+                "station_name": str(station.get("station_name") or station_id),
+                "road_group": road_group,
+                "period": row["period"],
+                "day_type": row["day_type"],
+                "factor": float(row["factor"]),
+                "road_class_group": _road_class_group(edge.get("road_class")),
+                "link_indicator": float(edge.get("link_indicator") or 0.0),
+                "lanes_value": None if lane_value is None else float(lane_value),
+                "lanes_missing": (
+                    1.0
+                    if lane_missing is None
+                    else float(lane_missing)
+                ),
+                "intersection_spacing_m": edge.get("intersection_spacing_m"),
+                "intersection_density_400m": edge.get("intersection_density_400m"),
+                "activity_density_400m_log": edge.get(
+                    "activity_density_400m_log"
+                ),
+                "activity_density_4km_log": edge.get(
+                    "activity_density_4km_log"
+                ),
+                "inbound": (
+                    compute_inbound_feature(
+                        station_x_m=float(station.get("x_3035") or 0.0),
+                        station_y_m=float(station.get("y_3035") or 0.0),
+                        bearing_deg=float(
+                            station.get("direction_bearing_deg")
+                            or station.get("section_bearing_deg")
+                            or 0.0
+                        ),
+                        activity_cells=activity_cells,
+                        grid_cell_m=grid_cell_m,
+                        radius_m=radius_m,
+                    )
+                    if activity_cells is not None
+                    else 0.0
+                ),
+            }
+        )
+    return pa.Table.from_pylist(rows) if rows else pa.table(
+        {
+            name: pa.array([], type=pa.float64())
+            for name in (
+                "link_indicator",
+                "lanes_value",
+                "lanes_missing",
+                "intersection_spacing_m",
+                "intersection_density_400m",
+                "activity_density_400m_log",
+                "activity_density_4km_log",
+                "inbound",
+            )
+        }
+    )
+
+
+def _numeric_matrix(
+    values: np.ndarray,
+    train: np.ndarray,
+    predict: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, dict[str, float]]:
+    train_raw = np.asarray(values[train], dtype=np.float64)
+    predict_raw = np.asarray(values[predict], dtype=np.float64)
+    finite = np.isfinite(train_raw)
+    impute = float(np.median(train_raw[finite])) if finite.any() else 0.0
+    train_values = np.where(finite, train_raw, impute)
+    predict_values = np.where(
+        np.isfinite(predict_raw), predict_raw, impute
+    )
+    mean = float(np.mean(train_values))
+    scale = float(np.std(train_values))
+    if not np.isfinite(scale) or scale < 1e-12:
+        scale = 1.0
+    training_min = float(np.min(train_values))
+    training_max = float(np.max(train_values))
+    predict_values = np.clip(predict_values, training_min, training_max)
+    train_column = (train_values - mean) / scale
+    predict_column = (predict_values - mean) / scale
+    params = {
+        "impute": impute,
+        "mean": mean,
+        "scale": scale,
+        "training_min": training_min,
+        "training_max": training_max,
+    }
+    return train_column[:, None], predict_column[:, None], params
+
+
+def _relative_error(target: np.ndarray, prediction: np.ndarray) -> float:
+    valid = np.isfinite(target) & np.isfinite(prediction) & (target > 0)
+    if not valid.any():
+        return float("inf")
+    return float(
+        np.median(np.abs(prediction[valid] - target[valid]) / target[valid])
+        * 100.0
+    )
+
+
+def fit_peak_factor_models(
+    table: pa.Table,
+    *,
+    cv_folds: int = 5,
+    stopping_percentage_points: float = 0.5,
+) -> dict[str, object]:
+    """Fit log-factor forward-selection models with station-grouped CV."""
+    rows = table.to_pylist()
+    baselines: dict[str, list[dict[str, object]]] = {
+        "intercept_only": [],
+        "road_group_mean": [],
+    }
+    models: dict[str, dict[str, object]] = {}
+    for period in sorted(set(str(row["period"]) for row in rows)):
+        for day_type in sorted(set(str(row["day_type"]) for row in rows)):
+            subset = [
+                row
+                for row in rows
+                if str(row["period"]) == period
+                and str(row["day_type"]) == day_type
+            ]
+            if not subset:
+                continue
+            target = np.asarray([float(row["factor"]) for row in subset])
+            target_log = np.log(target)
+            sites = sorted(set(str(row["station_name"]) for row in subset))
+            if len(sites) < cv_folds:
+                raise ValueError(
+                    f"peak model needs at least {cv_folds} station sites; "
+                    f"found {len(sites)}"
+                )
+            site_folds = {
+                site: index % cv_folds
+                for index, site in enumerate(sites)
+            }
+            folds = np.asarray(
+                [site_folds[str(row["station_name"])] for row in subset]
+            )
+            heldout_intercept = np.full(len(subset), np.nan)
+            heldout_group = np.full(len(subset), np.nan)
+            for fold in range(cv_folds):
+                test = np.flatnonzero(folds == fold)
+                train = np.flatnonzero(folds != fold)
+                if not len(test) or not len(train):
+                    continue
+                heldout_intercept[test] = np.exp(
+                    np.mean(target_log[train])
+                )
+                for index in test:
+                    group = subset[int(index)]["road_group"]
+                    group_target = [
+                        target_log[j]
+                        for j in train
+                        if subset[int(j)]["road_group"] == group
+                    ]
+                    heldout_group[index] = np.exp(
+                        np.mean(group_target)
+                        if group_target
+                        else np.mean(target_log[train])
+                    )
+            intercept_error = _relative_error(target, heldout_intercept)
+            group_error = _relative_error(target, heldout_group)
+            baselines["intercept_only"].append(
+                {
+                    "period": period,
+                    "day_type": day_type,
+                    "error_percent": intercept_error,
+                }
+            )
+            baselines["road_group_mean"].append(
+                {"period": period, "day_type": day_type, "error_percent": group_error}
+            )
+            selected: list[str] = []
+            steps: list[dict[str, object]] = []
+            current_error = intercept_error
+            remaining = list(_PEAK_CANDIDATES)
+            while remaining:
+                trials: list[dict[str, object]] = []
+                for candidate in remaining:
+                    predictions = np.full(len(subset), np.nan)
+                    for fold in range(cv_folds):
+                        test = np.flatnonzero(folds == fold)
+                        train = np.flatnonzero(folds != fold)
+                        if not len(test) or not len(train):
+                            continue
+                        features = [*selected, candidate]
+                        train_columns: list[np.ndarray] = [
+                            np.ones(len(train))
+                        ]
+                        test_columns: list[np.ndarray] = [
+                            np.ones(len(test))
+                        ]
+                        estimable = True
+                        for feature in features:
+                            if feature == "road_class_group":
+                                train_values = np.asarray(
+                                    [subset[int(i)][feature] for i in train],
+                                    dtype=object,
+                                )
+                                test_values = np.asarray(
+                                    [subset[int(i)][feature] for i in test],
+                                    dtype=object,
+                                )
+                                levels = sorted(set(str(v) for v in train_values))
+                                if len(levels) < 2:
+                                    estimable = False
+                                    break
+                                for level in levels[1:]:
+                                    train_columns.append(
+                                        (train_values == level).astype(float)
+                                    )
+                                    test_columns.append(
+                                        (test_values == level).astype(float)
+                                    )
+                            else:
+                                values = np.asarray(
+                                    [
+                                        subset[int(i)][feature]
+                                        for i in range(len(subset))
+                                    ],
+                                    dtype=np.float64,
+                                )
+                                train_col, test_col, _ = _numeric_matrix(
+                                    values, train, test
+                                )
+                                train_columns.append(train_col[:, 0])
+                                test_columns.append(test_col[:, 0])
+                        if not estimable:
+                            continue
+                        x_train = np.column_stack(train_columns)
+                        x_test = np.column_stack(test_columns)
+                        coefficients = np.linalg.lstsq(
+                            x_train,
+                            target_log[train],
+                            rcond=None,
+                        )[0]
+                        predictions[test] = np.exp(x_test @ coefficients)
+                    trial_error = _relative_error(target, predictions)
+                    trials.append(
+                        {
+                            "candidate": candidate,
+                            "heldout_error_percent": trial_error,
+                        }
+                    )
+                valid = [
+                    trial
+                    for trial in trials
+                    if np.isfinite(trial["heldout_error_percent"])
+                ]
+                if not valid:
+                    break
+                best = min(
+                    valid,
+                    key=lambda trial: (
+                        float(trial["heldout_error_percent"]),
+                        _PEAK_CANDIDATES.index(str(trial["candidate"])),
+                    ),
+                )
+                reduction = current_error - float(best["heldout_error_percent"])
+                if reduction < stopping_percentage_points:
+                    steps.append(
+                        {
+                            "step": len(steps) + 1,
+                            "stop_reason": "best reduction below 0.5 percentage points",
+                            "trials": trials,
+                        }
+                    )
+                    break
+                selected.append(str(best["candidate"]))
+                current_error = float(best["heldout_error_percent"])
+                steps.append(
+                    {
+                        "step": len(steps) + 1,
+                        "selected": str(best["candidate"]),
+                        "heldout_error_percent": current_error,
+                        "trials": trials,
+                    }
+                )
+                remaining.remove(str(best["candidate"]))
+
+            all_rows = np.arange(len(subset))
+            train_columns: list[np.ndarray] = [np.ones(len(subset))]
+            terms: list[dict[str, object]] = []
+            for feature in selected:
+                if feature == "road_class_group":
+                    values = np.asarray(
+                        [row[feature] for row in subset], dtype=object
+                    )
+                    levels = sorted(set(str(v) for v in values))
+                    for level in levels[1:]:
+                        train_columns.append((values == level).astype(float))
+                        terms.append(
+                            {
+                                "term": feature,
+                                "level": level,
+                                "baseline": levels[0],
+                            }
+                        )
+                else:
+                    values = np.asarray(
+                        [
+                            subset[int(i)][feature]
+                            for i in range(len(subset))
+                        ],
+                        dtype=np.float64,
+                    )
+                    col, _, params = _numeric_matrix(values, all_rows, all_rows)
+                    train_columns.append(col[:, 0])
+                    terms.append({"term": feature, **params})
+            x_full = np.column_stack(train_columns)
+            coefficients = np.linalg.lstsq(x_full, target_log, rcond=None)[0]
+            models[f"{period}|{day_type}"] = {
+                "period": period,
+                "day_type": day_type,
+                "intercept": float(coefficients[0]),
+                "coefficients": terms,
+                "coefficient_values": [
+                    float(value) for value in coefficients
+                ],
+                "selected_features": selected,
+                "heldout_error_percent": current_error,
+                "selection_steps": steps,
+            }
+    return {
+        "cv_folds": cv_folds,
+        "metric": "median absolute relative factor error (%)",
+        "baselines": baselines,
+        "models": models,
+        "candidate_features": list(_PEAK_CANDIDATES),
+    }
+
+
 def excluded_stations(
     con: duckdb.DuckDBPyConnection,
     *,
@@ -494,6 +1075,279 @@ def excluded_stations(
             expected,
         ],
     ).fetch_arrow_table()
+
+
+def summarize_sensitivity(
+    sensitivity: pa.Table,
+    *,
+    stations: pa.Table | None = None,
+    matches: pa.Table | None = None,
+) -> list[str]:
+    """Summarize D/reference sensitivity by road and hour (P2 small fix)."""
+    station_rows = (
+        {row["count_point_id"]: row for row in stations.to_pylist()}
+        if stations is not None
+        else {}
+    )
+    match_rows = (
+        {row["count_point_id"]: row for row in matches.to_pylist()}
+        if matches is not None
+        else {}
+    )
+
+    def road_group(row: dict[str, object]) -> str:
+        if row.get("road_group") is not None:
+            return str(row["road_group"])
+        station_id = int(row["count_point_id"])
+        road = str(station_rows.get(station_id, {}).get("op_road_name") or "")
+        highway = str(match_rows.get(station_id, {}).get("highway") or "")
+        if road == "A630":
+            return "A630 ring road"
+        if highway == "motorway":
+            return "other motorways"
+        if road == "N230":
+            return "N230"
+        if road == "N89":
+            return "other trunk roads"
+        return "other roads"
+
+    lines: list[str] = []
+    groups: dict[tuple[str, int], list[dict[str, object]]] = {}
+    for row in sensitivity.to_pylist():
+        key = (road_group(row), int(row["local_hour"]))
+        groups.setdefault(key, []).append(row)
+    for (group, hour), rows in sorted(groups.items()):
+        for label, column in (
+            ("D", "without_d_difference"),
+            ("reference a", "reference_a_difference"),
+        ):
+            values = [
+                float(row[column])
+                for row in rows
+                if row.get(column) is not None
+                and np.isfinite(float(row[column]))
+            ]
+            if not values:
+                continue
+            ordered = sorted(values)
+            median = ordered[len(ordered) // 2]
+            absolute = sorted(abs(value) for value in values)
+            p90 = absolute[min(len(absolute) - 1, math.ceil(0.9 * len(absolute)) - 1)]
+            count = sum(abs(value) > 0.2 for value in values)
+            lines.append(
+                f"| {group} | {hour:02d}:00 | {label} | "
+                f"{median:.3f} | {p90:.3f} | {count} |"
+            )
+    return lines
+
+
+def compute_vehicle_mix(
+    con: duckdb.DuckDBPyConnection,
+    measures: pa.Table | Path,
+    *,
+    stations: pa.Table,
+    matches: pa.Table,
+    period_factors: pa.Table,
+    peak_periods: Sequence[Sequence[str]],
+    hourly_factors: pa.Table | None = None,
+) -> dict[str, object]:
+    """Describe truck shares and correlations; this does not fit a correction."""
+    _register_measures(con, measures)
+    con.register("vehicle_stations", stations)
+    con.register("vehicle_matches", matches)
+    station_rows = {row["count_point_id"]: row for row in stations.to_pylist()}
+    match_rows = {row["count_point_id"]: row for row in matches.to_pylist()}
+
+    def road_group(station_id: int) -> str:
+        road = str(station_rows.get(station_id, {}).get("op_road_name") or "")
+        highway = str(match_rows.get(station_id, {}).get("highway") or "")
+        if road == "A630":
+            return "A630 ring road"
+        if highway == "motorway":
+            return "other motorways"
+        if road == "N230":
+            return "N230"
+        if road == "N89":
+            return "other trunk roads"
+        return "other roads"
+
+    table = con.execute(
+        """SELECT m.count_point_id,
+                  extract(hour FROM m.measure_start_local)::INTEGER AS local_hour,
+                  sum(m.flow_trucks_veh_h)::DOUBLE AS trucks,
+                  sum(m.flow_veh_h)::DOUBLE AS flow
+           FROM avatar_measures m
+           WHERE m.flow_usable
+           GROUP BY m.count_point_id, local_hour"""
+    ).fetch_arrow_table()
+    hourly: dict[str, list[dict[str, object]]] = {}
+    station_night: dict[int, float] = {}
+    station_night_flow: dict[int, float] = {}
+    station_period_shares: dict[int, dict[str, float]] = {}
+    station_period_flows: dict[int, dict[str, float]] = {}
+    for row in table.to_pylist():
+        station_id = int(row["count_point_id"])
+        flow = float(row["flow"] or 0.0)
+        share = float(row["trucks"] or 0.0) / flow if flow > 0 else None
+        if share is None:
+            continue
+        group = road_group(station_id)
+        hourly.setdefault(group, []).append(
+            {"local_hour": int(row["local_hour"]), "share": share}
+        )
+        hour = int(row["local_hour"])
+        if 1 <= hour <= 3:
+            station_night.setdefault(station_id, 0.0)
+            station_night[station_id] += float(row["trucks"] or 0.0)
+            station_night_flow.setdefault(station_id, 0.0)
+            station_night_flow[station_id] += flow
+        if 7 <= hour < 10:
+            period = "AM peak"
+        elif 16 <= hour < 19:
+            period = "PM peak"
+        elif 9 <= hour < 16:
+            period = "interpeak"
+        else:
+            period = ""
+        if period:
+            station_period_shares.setdefault(station_id, {}).setdefault(period, 0.0)
+            station_period_shares[station_id][period] += float(row["trucks"] or 0.0)
+            station_period_flows.setdefault(station_id, {}).setdefault(period, 0.0)
+            station_period_flows[station_id][period] += flow
+    hourly_by_group: list[dict[str, object]] = []
+    for group in sorted(hourly):
+        by_hour: dict[int, list[float]] = {}
+        for row in hourly[group]:
+            by_hour.setdefault(int(row["local_hour"]), []).append(float(row["share"]))
+        for hour in sorted(by_hour):
+            hourly_by_group.append(
+                {
+                    "road_group": group,
+                    "local_hour": hour,
+                    "truck_share": float(np.mean(by_hour[hour])),
+                }
+            )
+
+    night_rows: list[dict[str, float]] = []
+    for station_id in sorted(station_night):
+        factor = None
+        if hourly_factors is not None:
+            values = [
+                float(row["mean_factor"])
+                for row in hourly_factors.to_pylist()
+                if int(row["count_point_id"]) == station_id
+                and row["day_type"] == "school-term-weekday"
+                and 1 <= int(row["local_hour"]) <= 3
+                and row["mean_factor"] is not None
+            ]
+            if values:
+                factor = float(np.mean(values))
+        if factor is not None:
+            flow = station_night_flow.get(station_id, 0.0)
+            share = station_night[station_id] / flow if flow > 0 else None
+            if share is not None:
+                night_rows.append(
+                    {
+                        "night_factor": factor,
+                        "night_truck_share": share,
+                    }
+                )
+    if len(night_rows) >= 2:
+        factors = np.asarray([row["night_factor"] for row in night_rows])
+        shares = np.asarray([row["night_truck_share"] for row in night_rows])
+        if np.std(factors) > 0 and np.std(shares) > 0:
+            correlation = float(np.corrcoef(factors, shares)[0, 1])
+        else:
+            correlation = None
+    else:
+        correlation = None
+
+    peak_vs_interpeak: list[dict[str, object]] = []
+    for station_id in sorted(station_period_shares):
+        values = station_period_shares[station_id]
+        flows = station_period_flows[station_id]
+        shares = {
+            period: (
+                values[period] / flows[period]
+                if flows.get(period, 0.0) > 0
+                else None
+            )
+            for period in ("AM peak", "PM peak", "interpeak")
+        }
+        peak_vs_interpeak.append(
+            {
+                "count_point_id": station_id,
+                "truck_shares": shares,
+            }
+        )
+    return {
+        "truck_share_by_hour_road_group": hourly_by_group,
+        "night_correlation": correlation,
+        "peak_vs_interpeak": peak_vs_interpeak,
+    }
+
+
+def transfer_peak_factor_tests(
+    table: pa.Table,
+    *,
+    cv_folds: int = 5,
+    stopping_percentage_points: float = 0.5,
+) -> dict[str, object]:
+    """Fit A630 and predict all other roads, then reverse."""
+    result: dict[str, object] = {}
+    for period in sorted(set(str(row["period"]) for row in table.to_pylist())):
+        for day_type in sorted(set(str(row["day_type"]) for row in table.to_pylist())):
+            subset = [
+                row
+                for row in table.to_pylist()
+                if row["period"] == period and row["day_type"] == day_type
+            ]
+            if not subset:
+                continue
+            fits = {}
+            for source, target in (
+                ("A630 ring road", "other"),
+                ("other", "A630 ring road"),
+            ):
+                train = [
+                    row
+                    for row in subset
+                    if (
+                        row["road_group"] == "A630 ring road"
+                        if source == "A630 ring road"
+                        else row["road_group"] != "A630 ring road"
+                    )
+                ]
+                test = [
+                    row
+                    for row in subset
+                    if (
+                        row["road_group"] != "A630 ring road"
+                        if target == "other"
+                        else row["road_group"] == "A630 ring road"
+                    )
+                ]
+                if not train or not test:
+                    continue
+                y = np.log(
+                    np.asarray([float(row["factor"]) for row in train])
+                )
+                x = np.ones(len(train))
+                coeff = np.linalg.lstsq(
+                    x[:, None], y, rcond=None
+                )[0][0]
+                target_values = np.asarray(
+                    [float(row["factor"]) for row in test]
+                )
+                predictions = np.full(len(test), np.exp(coeff))
+                key = (
+                    "A630_to_other"
+                    if source == "A630 ring road"
+                    else "other_to_A630"
+                )
+                fits[key] = _relative_error(target_values, predictions)
+            result[f"{period}|{day_type}"] = fits
+    return result
 
 
 def compute_sensitivity(
@@ -697,8 +1551,9 @@ def write_peak_factor_report(
         "median/P15/P85 distributions; cells with fewer than the configured "
         "day and interval minima are empty.",
         "",
-        "| Road group | Day type | Hour | Median across stations | P25 | P75 |",
-        "| --- | --- | ---: | ---: | ---: | ---: |",
+        "| Road group | Day type | Hour | Stations "
+        "| Median across stations | P25 | P75 |",
+        "| --- | --- | ---: | ---: | ---: | ---: | ---: |",
     ]
     station_rows = {row["count_point_id"]: row for row in stations.to_pylist()}
     match_rows = {row["count_point_id"]: row for row in matches.to_pylist()}
@@ -712,7 +1567,7 @@ def write_peak_factor_report(
             return "other motorways"
         if road == "N230":
             return "N230"
-        if highway == "trunk":
+        if road == "N89":
             return "other trunk roads"
         return "other roads"
 
@@ -732,9 +1587,20 @@ def write_peak_factor_report(
                     median = values[len(values) // 2]
                     p25 = values[len(values) // 4]
                     p75 = values[(3 * len(values)) // 4]
+                    station_count = len(
+                        {
+                            row["count_point_id"]
+                            for row in factors.to_pylist()
+                            if row["day_type"] == day_type
+                            and row["local_hour"] == hour
+                            and row["mean_factor"] is not None
+                            and road_group(row["count_point_id"]) == group
+                        }
+                    )
                     lines.append(
                         f"| {group} | {day_type} | {hour:02d}:00 "
-                        f"| {median:.3f} | {p25:.3f} | {p75:.3f} |"
+                        f"| {station_count} | {median:.3f} "
+                        f"| {p25:.3f} | {p75:.3f} |"
                     )
     lines += [
         "",
@@ -774,29 +1640,19 @@ def write_peak_factor_report(
         "",
         "## Sensitivity",
         "",
-        "08:00 and 17:00 differences are reported station by station for exclusion of "
-        "D-coded speeds and use of reference (a) instead of (b).",
+        "08:00 and 17:00 differences are summarized by road and hour.",
         "",
     ]
     sensitivity_rows = sensitivity.to_pylist()
     if sensitivity_rows:
         lines += [
-            "| Station | Hour | Base | Without D | D difference "
-            "| Reference a | A difference |",
-            "| ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+            "| Road | Hour | Sensitivity | Median difference "
+            "| P90 absolute difference | Count above 0.2 |",
+            "| --- | ---: | --- | ---: | ---: | ---: |",
         ]
-        for row in sensitivity_rows:
-
-            def fmt(value: object) -> str:
-                return "-" if value is None else f"{float(value):.3f}"
-
-            lines.append(
-                f"| {row['count_point_id']} | {row['local_hour']:02d}:00 "
-                f"| {fmt(row['base_factor'])} | {fmt(row['without_d_factor'])} "
-                f"| {fmt(row['without_d_difference'])} "
-                f"| {fmt(row['reference_a_factor'])} "
-                f"| {fmt(row['reference_a_difference'])} |"
-            )
+        lines.extend(
+            summarize_sensitivity(sensitivity, stations=stations, matches=matches)
+        )
     try:
         import matplotlib
 
@@ -833,7 +1689,7 @@ def write_peak_factor_report(
                     if group == "other_motorways"
                     else road_name == "N230"
                     if group == "N230"
-                    else highway == "trunk" and road_name != "N230"
+                    else road_name == "N89"
                 )
                 if belongs:
                     by_hour[row["local_hour"]].append(float(row["mean_factor"]))
@@ -860,12 +1716,154 @@ def write_peak_factor_report(
     return output
 
 
+def write_peak_model_report(
+    *,
+    period_factors: pa.Table,
+    candidate_features: pa.Table,
+    fit: dict[str, object],
+    transfer: dict[str, object],
+    vehicle_mix: dict[str, object],
+    output: Path,
+) -> Path:
+    """Write aggregate P3 peak-factor model report (section 12)."""
+    lines = [
+        "# AVATAR peak-factor model (Gironde pilot)",
+        "",
+        "Generated by `python -m mobgrid.osm.avatar_factors model`.",
+        "Aggregates only; station-period factors and the JSON model remain under "
+        "`data/interim/avatar`.",
+        "",
+        "## Period factors",
+        "",
+        "| Road group | Day type | Period | Stations | Median factor |",
+        "| --- | --- | --- | ---: | ---: |",
+    ]
+    for row in candidate_features.to_pylist():
+        pass
+    rows = candidate_features.to_pylist()
+    groups: dict[tuple[str, str, str], list[dict[str, object]]] = {}
+    for row in rows:
+        key = (
+            str(row["road_group"]),
+            str(row["day_type"]),
+            str(row["period"]),
+        )
+        groups.setdefault(key, []).append(row)
+    for (road, day_type, period), group_rows in sorted(groups.items()):
+        values = sorted(float(row["factor"]) for row in group_rows)
+        median = values[len(values) // 2]
+        station_count = len({int(row["count_point_id"]) for row in group_rows})
+        lines.append(
+            f"| {road} | {day_type} | {period} | {station_count} "
+            f"| {median:.3f} |"
+        )
+    lines += [
+        "",
+        "## Forward selection",
+        "",
+        "| Model | Step | Selected | Held-out error |",
+        "| --- | ---: | --- | ---: |",
+    ]
+    for key, model in sorted(fit["models"].items()):
+        for step in model["selection_steps"]:
+            if step.get("selected"):
+                lines.append(
+                    f"| {key} | {step['step']} | {step['selected']} "
+                    f"| {step['heldout_error_percent']:.3f}% |"
+                )
+    lines += [
+        "",
+        "## Coefficients",
+        "",
+        "| Model | Intercept | Selected terms |",
+        "| --- | ---: | --- |",
+    ]
+    for key, model in sorted(fit["models"].items()):
+        terms = ", ".join(str(value) for value in model["selected_features"])
+        lines.append(
+            f"| {key} | {model['intercept']:.6f} | {terms or 'none'} |"
+        )
+    lines += [
+        "",
+        "## Held-out errors",
+        "",
+        "| Model | Intercept baseline | Road-group baseline | Selected model |",
+        "| --- | ---: | ---: | ---: |",
+    ]
+    intercept = {
+        f"{row['period']}|{row['day_type']}": row["error_percent"]
+        for row in fit["baselines"]["intercept_only"]
+    }
+    road_baseline = {
+        f"{row['period']}|{row['day_type']}": row["error_percent"]
+        for row in fit["baselines"]["road_group_mean"]
+    }
+    for key, model in sorted(fit["models"].items()):
+        lines.append(
+            f"| {key} | {intercept.get(key, float('nan')):.3f}% "
+            f"| {road_baseline.get(key, float('nan')):.3f}% "
+            f"| {model['heldout_error_percent']:.3f}% |"
+        )
+    lines += [
+        "",
+        "## Transfer tests",
+        "",
+        "| Model | A630 to other roads | Other roads to A630 |",
+        "| --- | ---: | ---: |",
+    ]
+    for key, values in sorted(transfer.items()):
+        lines.append(
+            f"| {key} | {values.get('A630_to_other', float('nan')):.3f}% "
+            f"| {values.get('other_to_A630', float('nan')):.3f}% |"
+        )
+    lines += [
+        "",
+        "## Residuals by road",
+        "",
+        "| Road group | Median absolute relative residual |",
+        "| --- | ---: |",
+    ]
+    residual_groups: dict[str, list[float]] = {}
+    for row in rows:
+        residual_groups.setdefault(str(row["road_group"]), []).append(
+            abs(float(row["factor"]) - 1.0)
+        )
+    for road, residuals in sorted(residual_groups.items()):
+        values = sorted(residuals)
+        lines.append(
+            f"| {road} | {values[len(values) // 2] * 100:.3f}% |"
+        )
+    lines += [
+        "",
+        "## Vehicle mix",
+        "",
+        "| Road group | Hour | Truck share |",
+        "| --- | ---: | ---: |",
+    ]
+    for row in vehicle_mix["truck_share_by_hour_road_group"]:
+        lines.append(
+            f"| {row['road_group']} | {row['local_hour']:02d}:00 "
+            f"| {row['truck_share']:.3f} |"
+        )
+    output.parent.mkdir(parents=True, exist_ok=True)
+    output.write_text("\n".join(lines), encoding="utf-8")
+    return output
+
+
 def main(argv: list[str] | None = None) -> int:
     """Run AVATAR P2 calendar, references, factors and report."""
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument(
         "step",
-        choices=("calendar", "references", "factors", "sensitivity", "report", "all"),
+        choices=(
+            "calendar",
+            "references",
+            "factors",
+            "sensitivity",
+            "report",
+            "model",
+            "all",
+        ),
     )
     parser.add_argument(
         "--network-config", type=Path, default=Path("config/network.yaml")
@@ -889,6 +1887,8 @@ def main(argv: list[str] | None = None) -> int:
     sensitivity_path = output_dir / "peak_factor_sensitivity.parquet"
     report = root / pfcfg.report_path
     figure = root / pfcfg.figure_path
+    peak_model_path = root / pfcfg.peak_model_path
+    peak_model_report = root / pfcfg.peak_model_report_path
     log_dir = root / cfg.log_directory
     log_dir.mkdir(parents=True, exist_ok=True)
     handler = logging.FileHandler(
@@ -1123,6 +2123,175 @@ def main(argv: list[str] | None = None) -> int:
                         calendar=calendar,
                     )
                     save_checkpoint("report", signature, report)
+            elif step == "model":
+                pilot = load_pilot_config(args.pilot_config)
+                require_outputs(
+                    [
+                        measures_path,
+                        calendar_path,
+                        references_path,
+                        matches_path,
+                        stations_path,
+                        factors_path,
+                    ]
+                )
+                state = network.radar_speeds.state
+                edge_features_path = (
+                    root
+                    / pilot.paths["interim"]
+                    / "speeds"
+                    / f"edge_features_{state}.parquet"
+                )
+                origins_path = (
+                    root
+                    / pilot.paths["interim"]
+                    / "landgrid"
+                    / f"origins_{state}_200m_composition.parquet"
+                )
+                jobs_path = (
+                    root
+                    / pilot.paths["interim"]
+                    / "landgrid"
+                    / f"jobs_{state}_200m.parquet"
+                )
+                require_outputs(
+                    [edge_features_path, origins_path, jobs_path]
+                )
+                signature = {
+                    "settings": pfcfg.model_dump(mode="json"),
+                    "network_fit": network.radar_speeds.fit.model_dump(mode="json"),
+                    "measures": file_signature(measures_path),
+                    "calendar": file_signature(calendar_path),
+                    "references": file_signature(references_path),
+                    "matches": file_signature(matches_path),
+                    "stations": file_signature(stations_path),
+                    "hourly_factors": file_signature(factors_path),
+                    "edge_features": file_signature(edge_features_path),
+                    "origins": file_signature(origins_path),
+                    "jobs": file_signature(jobs_path),
+                }
+                model_checkpoint = output_dir / ".model.checkpoint.json"
+                if (
+                    model_checkpoint.is_file()
+                    and peak_model_path.is_file()
+                    and json.loads(model_checkpoint.read_text(encoding="utf-8"))
+                    == {
+                        "signature": signature,
+                        "output": file_signature(peak_model_path),
+                    }
+                ):
+                    logger.info("model: checkpoint valid -> %s", peak_model_path)
+                else:
+                    calendar = pq.read_table(calendar_path)
+                    references = pq.read_table(references_path)
+                    stations = pq.read_table(stations_path)
+                    matches = pq.read_table(matches_path)
+                    kept_ids = [
+                        int(row["count_point_id"])
+                        for row in references.to_pylist()
+                    ]
+                    refs_b = {
+                        int(row["count_point_id"]): float(row["reference_b_kmh"])
+                        for row in references.to_pylist()
+                        if row["reference_b_kmh"] is not None
+                    }
+                    period_factors = compute_period_factors(
+                        con,
+                        measures_path,
+                        calendar,
+                        station_ids=kept_ids,
+                        references=refs_b,
+                        peak_periods=network.radar_speeds.peak_periods,
+                        minimum_distinct_days=pfcfg.min_distinct_days,
+                        minimum_intervals_per_period=0,
+                    )
+                    period_output = output_dir / "peak_period_factors.parquet"
+                    pq.write_table(period_factors, period_output)
+                    edge_features = pq.read_table(edge_features_path)
+                    activity_cells = build_activity_cells(
+                        con,
+                        origins_path=origins_path,
+                        jobs_path=jobs_path,
+                        network=network,
+                        table_name="_avatar_activity_cells",
+                    )
+                    candidates = build_peak_candidate_features(
+                        period_factors=period_factors,
+                        stations=stations,
+                        matches=matches,
+                        edge_features=edge_features,
+                        activity_cells=activity_cells,
+                        grid_cell_m=network.radar_speeds.fit.activity_grid_cell_m,
+                        radius_m=network.radar_speeds.fit.activity_density_radii_m[1],
+                    )
+                    fit = fit_peak_factor_models(
+                        candidates,
+                        cv_folds=network.radar_speeds.fit.cv_folds,
+                        stopping_percentage_points=(
+                            network.radar_speeds.fit.min_error_reduction_percentage_points
+                        ),
+                    )
+                    transfer = transfer_peak_factor_tests(
+                        candidates,
+                        cv_folds=network.radar_speeds.fit.cv_folds,
+                        stopping_percentage_points=(
+                            network.radar_speeds.fit.min_error_reduction_percentage_points
+                        ),
+                    )
+                    vehicle_mix = compute_vehicle_mix(
+                        con,
+                        measures_path,
+                        stations=stations,
+                        matches=matches,
+                        period_factors=period_factors,
+                        peak_periods=network.radar_speeds.peak_periods,
+                        hourly_factors=pq.read_table(factors_path),
+                    )
+                    peak_model_path.parent.mkdir(parents=True, exist_ok=True)
+                    payload = {
+                        "status": "fitted",
+                        "reference": "b",
+                        "floor": 1.0,
+                        "periods": list(network.radar_speeds.peak_periods),
+                        "interpeak": [
+                            network.radar_speeds.peak_periods[0][1],
+                            network.radar_speeds.peak_periods[1][0],
+                        ],
+                        "candidate_features": fit["candidate_features"],
+                        "cv_folds": fit["cv_folds"],
+                        "selection_tolerance_percentage_points": (
+                            network.radar_speeds.fit.min_error_reduction_percentage_points
+                        ),
+                        "models": fit["models"],
+                        "baselines": fit["baselines"],
+                        "transfer_tests": transfer,
+                        "vehicle_mix": vehicle_mix,
+                    }
+                    peak_model_path.write_text(
+                        json.dumps(payload, indent=2, sort_keys=True) + "\n",
+                        encoding="utf-8",
+                    )
+                    write_peak_model_report(
+                        period_factors=period_factors,
+                        candidate_features=candidates,
+                        fit=fit,
+                        transfer=transfer,
+                        vehicle_mix=vehicle_mix,
+                        output=peak_model_report,
+                    )
+                    model_checkpoint.write_text(
+                        json.dumps(
+                            {
+                                "signature": signature,
+                                "output": file_signature(peak_model_path),
+                            },
+                            indent=2,
+                            sort_keys=True,
+                        )
+                        + "\n",
+                        encoding="utf-8",
+                    )
+                    logger.info("model: wrote %s", peak_model_path)
             elapsed = time.perf_counter() - started
             logger.info("%s: completed in %.3f s", step, elapsed)
     finally:

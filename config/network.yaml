@@ -580,3 +580,5 @@ avatar:
     calendar_cache_directory: data/raw/calendar
     report_path: docs/data/step12_avatar_peak_factors.md
     figure_path: docs/data/step12_avatar_peak_factors.png
+    peak_model_path: data/interim/avatar/peak_model.json
+    peak_model_report_path: docs/data/step12_avatar_peak_model.md

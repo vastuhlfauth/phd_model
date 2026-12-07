@@ -266,6 +266,8 @@ class PeakFactorsConfig(BaseModel):
     calendar_cache_directory: str = "data/raw/calendar"
     report_path: str = "docs/data/step12_avatar_peak_factors.md"
     figure_path: str = "docs/data/step12_avatar_peak_factors.png"
+    peak_model_path: str = "data/interim/avatar/peak_model.json"
+    peak_model_report_path: str = "docs/data/step12_avatar_peak_model.md"
 
 
 class AvatarConfig(BaseModel):

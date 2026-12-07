@@ -370,3 +370,140 @@ def test_cli_all_runs_synthetic_cached_pipeline(tmp_path):
     )
     assert result.returncode == 0, result.stderr
     assert (tmp_path / "peak_report.md").is_file()
+
+
+def test_compute_period_factors_uses_exact_peaks_and_floors():
+    con = duckdb.connect()
+    moments = [
+        datetime(2024, 5, day, hour, minute)
+        for day in (6, 7)
+        for hour in (7, 8, 9, 16, 17, 18)
+        for minute in (0, 6)
+    ]
+    measures = pa.table(
+        {
+            "count_point_id": [1] * len(moments),
+            "measure_start_local": pa.array(moments, type=pa.timestamp("us")),
+            "speed_kmh": [40.0] * len(moments),
+            "speed_usable": [True] * len(moments),
+            "speed_confidence": ["A"] * len(moments),
+            "flow_veh_h": [100] * len(moments),
+            "flow_trucks_veh_h": [10] * len(moments),
+        }
+    )
+    calendar = avatar_factors.build_calendar(
+        date(2024, 5, 6),
+        date(2024, 5, 7),
+        school_holidays=set(),
+        public_holidays=set(),
+    )
+    table = avatar_factors.compute_period_factors(
+        con,
+        measures,
+        calendar,
+        station_ids=[1],
+        references={1: 80.0},
+        peak_periods=(("07:00", "09:30"), ("16:30", "19:00")),
+        minimum_distinct_days=2,
+        minimum_intervals_per_period=6,
+    )
+    row = next(
+        row
+        for row in table.to_pylist()
+        if row["period"] == "AM peak"
+        and row["day_type"] == "school-term-weekday"
+    )
+    assert row["factor"] == pytest.approx(2.0)
+    assert row["factor_before_floor"] == pytest.approx(2.0)
+
+    below = avatar_factors.compute_period_factors(
+        con,
+        measures,
+        calendar,
+        station_ids=[1],
+        references={1: 40.0},
+        peak_periods=(("07:00", "09:30"), ("16:30", "19:00")),
+        minimum_distinct_days=2,
+        minimum_intervals_per_period=6,
+    )
+    row = next(
+        row
+        for row in below.to_pylist()
+        if row["period"] == "AM peak"
+        and row["day_type"] == "school-term-weekday"
+    )
+    assert row["factor"] == 1.0
+    assert row["factor_before_floor"] == pytest.approx(1.0)
+
+
+def test_inbound_activity_feature_is_forward_minus_backward():
+    activity = pa.table(
+        {
+            "gx": [0, 20, -20],
+            "gy": [0, 0, 0],
+            "activity": [100.0, 100.0, 100.0],
+        }
+    )
+    value = avatar_factors.compute_inbound_feature(
+        station_x_m=0.0,
+        station_y_m=0.0,
+        bearing_deg=0.0,
+        activity_cells=activity,
+        grid_cell_m=200,
+        radius_m=4000,
+    )
+    assert value == pytest.approx(0.0)
+
+
+def test_fit_period_models_has_grouped_cv_and_transfer_tests():
+    rows = []
+    for site in range(10):
+        for period in ("AM peak", "PM peak"):
+            for day_type in ("school-term-weekday", "school-holiday-weekday"):
+                road = "A630" if site < 5 else "A62"
+                rows.append(
+                    {
+                        "station_name": f"site-{site}",
+                        "road_group": road,
+                        "period": period,
+                        "day_type": day_type,
+                        "factor": 1.0 + (0.2 if road == "A630" else 0.1),
+                        "road_class_group": "motorway",
+                        "link_indicator": 0.0,
+                        "lanes_value": 3.0,
+                        "lanes_missing": 0.0,
+                        "intersection_spacing_m": 500.0,
+                        "intersection_density_400m": 1.0,
+                        "activity_density_400m_log": 2.0,
+                        "activity_density_4km_log": 3.0,
+                        "inbound": 0.0,
+                    }
+                )
+    table = pa.Table.from_pylist(rows)
+    result = avatar_factors.fit_peak_factor_models(
+        table,
+        cv_folds=5,
+        stopping_percentage_points=0.5,
+    )
+    assert result["cv_folds"] == 5
+    assert "intercept_only" in result["baselines"]
+    assert "road_group_mean" in result["baselines"]
+    assert set(result["models"]) == {
+        "AM peak|school-term-weekday",
+        "AM peak|school-holiday-weekday",
+        "PM peak|school-term-weekday",
+        "PM peak|school-holiday-weekday",
+    }
+
+
+def test_peak_report_summarizes_sensitivity_by_road_and_hour():
+    sensitivity = pa.table(
+        {
+            "road_group": ["A630 ring road"] * 3,
+            "local_hour": [8, 8, 8],
+            "without_d_difference": [0.1, 0.3, 0.25],
+        }
+    )
+    lines = avatar_factors.summarize_sensitivity(sensitivity)
+    assert any(line.startswith("| A630 ring road | 08:00 |") for line in lines)
+    assert any("0.250" in line for line in lines)

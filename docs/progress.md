@@ -161,6 +161,9 @@ Status values: not started, in progress, review, merged.
   are complete; real P1 Parquet outputs and calendar caches are absent, so the
   national/period execution and generated report remain for the local run.
   Reference (b) remains the provisional default (section 12).
+- 2026-12-07, step 12 AVATAR P3: synthetic period, inbound, model and P2
+  report-fix tests pass. The real pilot model, JSON and aggregate report remain
+  to be run with `python -m mobgrid.osm.avatar_factors model`.
 - 2026-12-03, step 6 DVVRCE: positions are assumed WGS84; confirm the source
   CRS. Exact outside-France shares await the user-run boundary checks in the
   data page. Nearest-edge matches are descriptive, not verified road joins.

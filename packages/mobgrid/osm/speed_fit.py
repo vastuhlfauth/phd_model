@@ -392,6 +392,40 @@ def _forward_select(
     }
 
 
+def build_activity_cells(
+    con: duckdb.DuckDBPyConnection,
+    *,
+    origins_path: Path,
+    jobs_path: Path,
+    network: NetworkConfig,
+    table_name: str = "_fit_activity_cells",
+) -> pa.Table:
+    """Build the 200 m activity grid used by fitted network densities (section 12)."""
+    fit = network.radar_speeds.fit
+    grid_cell_m = fit.activity_grid_cell_m
+    spatial_cell_m = fit.spatial_index_cell_m
+    con.execute(
+        f"""CREATE OR REPLACE TEMP TABLE {table_name} AS
+        SELECT cell_id,
+               (cell_id % 100000)::BIGINT * {grid_cell_m}
+                   + {grid_cell_m / 2} AS x,
+               (cell_id // 100000)::BIGINT * {grid_cell_m}
+                   + {grid_cell_m / 2} AS y,
+               floor(((cell_id % 100000)::BIGINT * {grid_cell_m}
+                      + {grid_cell_m / 2}) / {spatial_cell_m})
+                   ::BIGINT AS gx,
+               floor(((cell_id // 100000)::BIGINT * {grid_cell_m}
+                      + {grid_cell_m / 2}) / {spatial_cell_m})
+                   ::BIGINT AS gy,
+               coalesce(ind, 0)::DOUBLE + coalesce(jobs, 0)::DOUBLE AS activity
+        FROM read_parquet('{_sql_path(origins_path)}') o
+        FULL OUTER JOIN read_parquet('{_sql_path(jobs_path)}') j USING (cell_id)"""
+    )
+    return con.execute(
+        f"SELECT x, y, gx, gy, activity FROM {table_name}"
+    ).fetch_arrow_table()
+
+
 def _build_fit_features(
     con: duckdb.DuckDBPyConnection,
     edges_path: Path,
@@ -409,7 +443,6 @@ def _build_fit_features(
         _sql_text(value.lower()) for value in network.oneway_reverse
     )
     spatial_cell_m = fit.spatial_index_cell_m
-    grid_cell_m = fit.activity_grid_cell_m
     near_radius_m, wide_radius_m = fit.activity_density_radii_m
     intersection_radius_m = fit.intersection_density_radius_m
 
@@ -514,22 +547,12 @@ def _build_fit_features(
         radius_m=intersection_radius_m,
         grid_cell_m=spatial_cell_m,
     )
-    con.execute(
-        f"""CREATE OR REPLACE TEMP TABLE _fit_activity_cells AS
-        SELECT cell_id,
-               (cell_id % 100000)::BIGINT * {grid_cell_m}
-                   + {grid_cell_m / 2} AS x,
-               (cell_id // 100000)::BIGINT * {grid_cell_m}
-                   + {grid_cell_m / 2} AS y,
-               floor(((cell_id % 100000)::BIGINT * {grid_cell_m}
-                      + {grid_cell_m / 2}) / {spatial_cell_m})
-                   ::BIGINT AS gx,
-               floor(((cell_id // 100000)::BIGINT * {grid_cell_m}
-                      + {grid_cell_m / 2}) / {spatial_cell_m})
-                   ::BIGINT AS gy,
-               coalesce(ind, 0)::DOUBLE + coalesce(jobs, 0)::DOUBLE AS activity
-        FROM read_parquet('{_sql_path(origins_path)}') o
-        FULL OUTER JOIN read_parquet('{_sql_path(jobs_path)}') j USING (cell_id)"""
+    build_activity_cells(
+        con,
+        origins_path=origins_path,
+        jobs_path=jobs_path,
+        network=network,
+        table_name="_fit_activity_cells",
     )
     con.execute(
         f"""CREATE OR REPLACE TEMP TABLE _fit_activity_density AS
