@@ -38,200 +38,200 @@ Reference (a) is the median usable night speed, (b) the median usable school-ter
 
 Station-hour factors use inverse-speed interval means and daily median/P15/P85 distributions; cells with fewer than the configured day and interval minima are empty.
 
-| Road group | Day type | Hour | Median across stations | P25 | P75 |
-| --- | --- | ---: | ---: | ---: | ---: |
-| A630 ring road | school-term-weekday | 00:00 | 0.998 | 0.969 | 1.013 |
-| A630 ring road | school-term-weekday | 01:00 | 1.080 | 0.992 | 1.139 |
-| A630 ring road | school-term-weekday | 02:00 | 1.157 | 1.003 | 1.256 |
-| A630 ring road | school-term-weekday | 03:00 | 1.076 | 0.985 | 1.153 |
-| A630 ring road | school-term-weekday | 04:00 | 0.991 | 0.967 | 1.013 |
-| A630 ring road | school-term-weekday | 05:00 | 0.971 | 0.958 | 0.986 |
-| A630 ring road | school-term-weekday | 06:00 | 0.989 | 0.972 | 1.007 |
-| A630 ring road | school-term-weekday | 07:00 | 1.050 | 1.014 | 1.229 |
-| A630 ring road | school-term-weekday | 08:00 | 1.143 | 1.048 | 2.123 |
-| A630 ring road | school-term-weekday | 09:00 | 1.182 | 1.038 | 1.535 |
-| A630 ring road | school-term-weekday | 10:00 | 1.096 | 1.051 | 1.165 |
-| A630 ring road | school-term-weekday | 11:00 | 1.069 | 1.040 | 1.137 |
-| A630 ring road | school-term-weekday | 12:00 | 1.047 | 1.023 | 1.097 |
-| A630 ring road | school-term-weekday | 13:00 | 1.025 | 1.005 | 1.053 |
-| A630 ring road | school-term-weekday | 14:00 | 1.031 | 1.008 | 1.103 |
-| A630 ring road | school-term-weekday | 15:00 | 1.055 | 1.010 | 1.205 |
-| A630 ring road | school-term-weekday | 16:00 | 1.151 | 1.043 | 1.499 |
-| A630 ring road | school-term-weekday | 17:00 | 1.341 | 1.087 | 2.120 |
-| A630 ring road | school-term-weekday | 18:00 | 1.295 | 1.062 | 1.767 |
-| A630 ring road | school-term-weekday | 19:00 | 1.052 | 0.996 | 1.159 |
-| A630 ring road | school-term-weekday | 20:00 | 0.983 | 0.970 | 0.999 |
-| A630 ring road | school-term-weekday | 21:00 | 0.982 | 0.967 | 1.006 |
-| A630 ring road | school-term-weekday | 22:00 | 0.978 | 0.959 | 0.992 |
-| A630 ring road | school-term-weekday | 23:00 | 0.979 | 0.962 | 0.994 |
-| other motorways | school-term-weekday | 00:00 | 1.038 | 0.989 | 1.090 |
-| other motorways | school-term-weekday | 01:00 | 1.149 | 1.045 | 1.204 |
-| other motorways | school-term-weekday | 02:00 | 1.191 | 1.069 | 1.256 |
-| other motorways | school-term-weekday | 03:00 | 1.119 | 1.063 | 1.212 |
-| other motorways | school-term-weekday | 04:00 | 1.030 | 0.993 | 1.095 |
-| other motorways | school-term-weekday | 05:00 | 1.022 | 0.966 | 1.038 |
-| other motorways | school-term-weekday | 06:00 | 1.009 | 0.981 | 1.037 |
-| other motorways | school-term-weekday | 07:00 | 1.095 | 1.039 | 1.465 |
-| other motorways | school-term-weekday | 08:00 | 1.233 | 1.048 | 1.794 |
-| other motorways | school-term-weekday | 09:00 | 1.242 | 1.050 | 1.518 |
-| other motorways | school-term-weekday | 10:00 | 1.161 | 1.041 | 1.205 |
-| other motorways | school-term-weekday | 11:00 | 1.091 | 1.019 | 1.195 |
-| other motorways | school-term-weekday | 12:00 | 1.085 | 1.005 | 1.149 |
-| other motorways | school-term-weekday | 13:00 | 1.042 | 0.997 | 1.102 |
-| other motorways | school-term-weekday | 14:00 | 1.041 | 1.012 | 1.116 |
-| other motorways | school-term-weekday | 15:00 | 1.071 | 1.020 | 1.136 |
-| other motorways | school-term-weekday | 16:00 | 1.186 | 1.058 | 1.290 |
-| other motorways | school-term-weekday | 17:00 | 1.284 | 1.050 | 1.478 |
-| other motorways | school-term-weekday | 18:00 | 1.291 | 1.061 | 1.433 |
-| other motorways | school-term-weekday | 19:00 | 1.062 | 1.016 | 1.123 |
-| other motorways | school-term-weekday | 20:00 | 0.981 | 0.957 | 1.006 |
-| other motorways | school-term-weekday | 21:00 | 0.997 | 0.964 | 1.027 |
-| other motorways | school-term-weekday | 22:00 | 0.965 | 0.939 | 1.005 |
-| other motorways | school-term-weekday | 23:00 | 0.982 | 0.951 | 1.022 |
-| N230 | school-term-weekday | 00:00 | 0.976 | 0.959 | 1.022 |
-| N230 | school-term-weekday | 01:00 | 1.000 | 0.977 | 1.044 |
-| N230 | school-term-weekday | 02:00 | 1.012 | 0.979 | 1.087 |
-| N230 | school-term-weekday | 03:00 | 1.001 | 0.975 | 1.058 |
-| N230 | school-term-weekday | 04:00 | 1.009 | 0.959 | 1.043 |
-| N230 | school-term-weekday | 05:00 | 0.993 | 0.982 | 1.010 |
-| N230 | school-term-weekday | 06:00 | 1.007 | 0.991 | 1.053 |
-| N230 | school-term-weekday | 07:00 | 1.086 | 1.043 | 1.477 |
-| N230 | school-term-weekday | 08:00 | 1.429 | 1.057 | 2.153 |
-| N230 | school-term-weekday | 09:00 | 1.413 | 1.128 | 1.636 |
-| N230 | school-term-weekday | 10:00 | 1.161 | 1.112 | 1.208 |
-| N230 | school-term-weekday | 11:00 | 1.087 | 1.049 | 1.180 |
-| N230 | school-term-weekday | 12:00 | 1.159 | 1.070 | 1.280 |
-| N230 | school-term-weekday | 13:00 | 1.142 | 1.076 | 1.223 |
-| N230 | school-term-weekday | 14:00 | 1.123 | 1.068 | 1.189 |
-| N230 | school-term-weekday | 15:00 | 1.268 | 1.135 | 1.347 |
-| N230 | school-term-weekday | 16:00 | 1.526 | 1.275 | 1.758 |
-| N230 | school-term-weekday | 17:00 | 1.967 | 1.447 | 2.302 |
-| N230 | school-term-weekday | 18:00 | 1.608 | 1.380 | 1.755 |
-| N230 | school-term-weekday | 19:00 | 1.121 | 1.077 | 1.253 |
-| N230 | school-term-weekday | 20:00 | 1.003 | 0.977 | 1.050 |
-| N230 | school-term-weekday | 21:00 | 1.011 | 0.982 | 1.032 |
-| N230 | school-term-weekday | 22:00 | 0.977 | 0.961 | 1.002 |
-| N230 | school-term-weekday | 23:00 | 0.975 | 0.956 | 0.998 |
-| other trunk roads | school-term-weekday | 00:00 | 0.962 | 0.856 | 1.074 |
-| other trunk roads | school-term-weekday | 01:00 | 1.062 | 0.930 | 1.194 |
-| other trunk roads | school-term-weekday | 02:00 | 1.067 | 0.938 | 1.213 |
-| other trunk roads | school-term-weekday | 03:00 | 0.950 | 0.869 | 1.083 |
-| other trunk roads | school-term-weekday | 04:00 | 0.874 | 0.797 | 0.979 |
-| other trunk roads | school-term-weekday | 05:00 | 0.869 | 0.792 | 0.961 |
-| other trunk roads | school-term-weekday | 06:00 | 1.169 | 1.156 | 1.273 |
-| other trunk roads | school-term-weekday | 07:00 | 2.986 | 2.390 | 3.915 |
-| other trunk roads | school-term-weekday | 08:00 | 3.073 | 2.441 | 4.929 |
-| other trunk roads | school-term-weekday | 09:00 | 2.072 | 1.768 | 2.643 |
-| other trunk roads | school-term-weekday | 10:00 | 1.346 | 1.300 | 1.375 |
-| other trunk roads | school-term-weekday | 11:00 | 1.149 | 1.149 | 1.185 |
-| other trunk roads | school-term-weekday | 12:00 | 1.167 | 1.095 | 1.177 |
-| other trunk roads | school-term-weekday | 13:00 | 1.124 | 1.025 | 1.128 |
-| other trunk roads | school-term-weekday | 14:00 | 1.151 | 1.130 | 1.193 |
-| other trunk roads | school-term-weekday | 15:00 | 1.203 | 1.154 | 1.274 |
-| other trunk roads | school-term-weekday | 16:00 | 1.383 | 1.332 | 1.451 |
-| other trunk roads | school-term-weekday | 17:00 | 1.634 | 1.561 | 1.836 |
-| other trunk roads | school-term-weekday | 18:00 | 1.484 | 1.331 | 1.695 |
-| other trunk roads | school-term-weekday | 19:00 | 1.036 | 1.010 | 1.057 |
-| other trunk roads | school-term-weekday | 20:00 | 0.889 | 0.835 | 0.995 |
-| other trunk roads | school-term-weekday | 21:00 | 0.869 | 0.830 | 0.951 |
-| other trunk roads | school-term-weekday | 22:00 | 0.882 | 0.822 | 0.963 |
-| other trunk roads | school-term-weekday | 23:00 | 0.885 | 0.806 | 0.973 |
-| A630 ring road | school-holiday-weekday | 00:00 | 0.978 | 0.952 | 0.991 |
-| A630 ring road | school-holiday-weekday | 01:00 | 1.027 | 0.962 | 1.063 |
-| A630 ring road | school-holiday-weekday | 02:00 | 1.094 | 0.976 | 1.153 |
-| A630 ring road | school-holiday-weekday | 03:00 | 1.047 | 0.965 | 1.127 |
-| A630 ring road | school-holiday-weekday | 04:00 | 0.984 | 0.956 | 1.003 |
-| A630 ring road | school-holiday-weekday | 05:00 | 0.967 | 0.952 | 0.980 |
-| A630 ring road | school-holiday-weekday | 06:00 | 0.976 | 0.963 | 0.993 |
-| A630 ring road | school-holiday-weekday | 07:00 | 1.003 | 0.978 | 1.049 |
-| A630 ring road | school-holiday-weekday | 08:00 | 1.023 | 0.993 | 1.172 |
-| A630 ring road | school-holiday-weekday | 09:00 | 1.013 | 0.998 | 1.083 |
-| A630 ring road | school-holiday-weekday | 10:00 | 1.013 | 1.002 | 1.062 |
-| A630 ring road | school-holiday-weekday | 11:00 | 1.010 | 1.002 | 1.077 |
-| A630 ring road | school-holiday-weekday | 12:00 | 1.006 | 0.992 | 1.093 |
-| A630 ring road | school-holiday-weekday | 13:00 | 1.012 | 0.992 | 1.097 |
-| A630 ring road | school-holiday-weekday | 14:00 | 1.037 | 1.006 | 1.184 |
-| A630 ring road | school-holiday-weekday | 15:00 | 1.077 | 1.020 | 1.269 |
-| A630 ring road | school-holiday-weekday | 16:00 | 1.143 | 1.029 | 1.428 |
-| A630 ring road | school-holiday-weekday | 17:00 | 1.228 | 1.022 | 1.610 |
-| A630 ring road | school-holiday-weekday | 18:00 | 1.175 | 1.014 | 1.503 |
-| A630 ring road | school-holiday-weekday | 19:00 | 1.024 | 0.986 | 1.212 |
-| A630 ring road | school-holiday-weekday | 20:00 | 0.969 | 0.960 | 0.983 |
-| A630 ring road | school-holiday-weekday | 21:00 | 0.969 | 0.954 | 0.980 |
-| A630 ring road | school-holiday-weekday | 22:00 | 0.973 | 0.959 | 0.983 |
-| A630 ring road | school-holiday-weekday | 23:00 | 0.971 | 0.954 | 0.982 |
-| other motorways | school-holiday-weekday | 00:00 | 0.980 | 0.933 | 1.030 |
-| other motorways | school-holiday-weekday | 01:00 | 1.054 | 0.973 | 1.092 |
-| other motorways | school-holiday-weekday | 02:00 | 1.115 | 1.006 | 1.160 |
-| other motorways | school-holiday-weekday | 03:00 | 1.076 | 1.014 | 1.147 |
-| other motorways | school-holiday-weekday | 04:00 | 1.010 | 0.970 | 1.069 |
-| other motorways | school-holiday-weekday | 05:00 | 1.001 | 0.949 | 1.031 |
-| other motorways | school-holiday-weekday | 06:00 | 0.989 | 0.960 | 1.005 |
-| other motorways | school-holiday-weekday | 07:00 | 0.998 | 0.986 | 1.060 |
-| other motorways | school-holiday-weekday | 08:00 | 1.071 | 0.985 | 1.245 |
-| other motorways | school-holiday-weekday | 09:00 | 1.084 | 1.002 | 1.192 |
-| other motorways | school-holiday-weekday | 10:00 | 1.177 | 1.005 | 1.277 |
-| other motorways | school-holiday-weekday | 11:00 | 1.193 | 1.019 | 1.540 |
-| other motorways | school-holiday-weekday | 12:00 | 1.203 | 1.022 | 1.592 |
-| other motorways | school-holiday-weekday | 13:00 | 1.173 | 1.014 | 1.477 |
-| other motorways | school-holiday-weekday | 14:00 | 1.245 | 1.015 | 1.468 |
-| other motorways | school-holiday-weekday | 15:00 | 1.200 | 1.054 | 1.457 |
-| other motorways | school-holiday-weekday | 16:00 | 1.247 | 1.116 | 1.548 |
-| other motorways | school-holiday-weekday | 17:00 | 1.372 | 1.109 | 1.636 |
-| other motorways | school-holiday-weekday | 18:00 | 1.260 | 1.088 | 1.685 |
-| other motorways | school-holiday-weekday | 19:00 | 1.166 | 0.984 | 1.270 |
-| other motorways | school-holiday-weekday | 20:00 | 0.991 | 0.938 | 1.060 |
-| other motorways | school-holiday-weekday | 21:00 | 0.950 | 0.926 | 0.988 |
-| other motorways | school-holiday-weekday | 22:00 | 0.955 | 0.920 | 0.992 |
-| other motorways | school-holiday-weekday | 23:00 | 0.955 | 0.920 | 0.982 |
-| N230 | school-holiday-weekday | 00:00 | 0.960 | 0.941 | 0.982 |
-| N230 | school-holiday-weekday | 01:00 | 0.970 | 0.947 | 0.989 |
-| N230 | school-holiday-weekday | 02:00 | 0.974 | 0.950 | 0.996 |
-| N230 | school-holiday-weekday | 03:00 | 0.973 | 0.946 | 1.002 |
-| N230 | school-holiday-weekday | 04:00 | 0.970 | 0.947 | 0.989 |
-| N230 | school-holiday-weekday | 05:00 | 0.977 | 0.952 | 0.992 |
-| N230 | school-holiday-weekday | 06:00 | 0.977 | 0.964 | 0.992 |
-| N230 | school-holiday-weekday | 07:00 | 1.000 | 0.984 | 1.018 |
-| N230 | school-holiday-weekday | 08:00 | 1.006 | 0.996 | 1.101 |
-| N230 | school-holiday-weekday | 09:00 | 1.014 | 1.005 | 1.050 |
-| N230 | school-holiday-weekday | 10:00 | 1.029 | 1.012 | 1.097 |
-| N230 | school-holiday-weekday | 11:00 | 1.126 | 1.029 | 1.239 |
-| N230 | school-holiday-weekday | 12:00 | 1.251 | 1.086 | 1.320 |
-| N230 | school-holiday-weekday | 13:00 | 1.241 | 1.128 | 1.295 |
-| N230 | school-holiday-weekday | 14:00 | 1.213 | 1.116 | 1.310 |
-| N230 | school-holiday-weekday | 15:00 | 1.434 | 1.211 | 1.535 |
-| N230 | school-holiday-weekday | 16:00 | 1.611 | 1.292 | 1.875 |
-| N230 | school-holiday-weekday | 17:00 | 1.922 | 1.535 | 2.182 |
-| N230 | school-holiday-weekday | 18:00 | 1.533 | 1.300 | 1.714 |
-| N230 | school-holiday-weekday | 19:00 | 1.117 | 1.064 | 1.261 |
-| N230 | school-holiday-weekday | 20:00 | 1.033 | 0.979 | 1.058 |
-| N230 | school-holiday-weekday | 21:00 | 0.964 | 0.951 | 0.980 |
-| N230 | school-holiday-weekday | 22:00 | 0.963 | 0.948 | 0.985 |
-| N230 | school-holiday-weekday | 23:00 | 0.969 | 0.943 | 0.988 |
-| other trunk roads | school-holiday-weekday | 00:00 | 0.887 | 0.785 | 1.001 |
-| other trunk roads | school-holiday-weekday | 01:00 | 0.950 | 0.835 | 1.094 |
-| other trunk roads | school-holiday-weekday | 02:00 | 0.979 | 0.863 | 1.137 |
-| other trunk roads | school-holiday-weekday | 03:00 | 0.904 | 0.809 | 1.047 |
-| other trunk roads | school-holiday-weekday | 04:00 | 0.846 | 0.762 | 0.974 |
-| other trunk roads | school-holiday-weekday | 05:00 | 0.849 | 0.770 | 0.957 |
-| other trunk roads | school-holiday-weekday | 06:00 | 0.993 | 0.929 | 1.002 |
-| other trunk roads | school-holiday-weekday | 07:00 | 1.300 | 1.223 | 1.315 |
-| other trunk roads | school-holiday-weekday | 08:00 | 1.309 | 1.239 | 1.340 |
-| other trunk roads | school-holiday-weekday | 09:00 | 1.077 | 1.060 | 1.110 |
-| other trunk roads | school-holiday-weekday | 10:00 | 1.197 | 1.150 | 1.299 |
-| other trunk roads | school-holiday-weekday | 11:00 | 1.288 | 1.227 | 1.407 |
-| other trunk roads | school-holiday-weekday | 12:00 | 1.162 | 1.071 | 1.204 |
-| other trunk roads | school-holiday-weekday | 13:00 | 1.144 | 1.035 | 1.149 |
-| other trunk roads | school-holiday-weekday | 14:00 | 1.215 | 1.115 | 1.265 |
-| other trunk roads | school-holiday-weekday | 15:00 | 1.376 | 1.263 | 1.402 |
-| other trunk roads | school-holiday-weekday | 16:00 | 1.380 | 1.237 | 1.506 |
-| other trunk roads | school-holiday-weekday | 17:00 | 1.571 | 1.406 | 1.868 |
-| other trunk roads | school-holiday-weekday | 18:00 | 1.325 | 1.129 | 1.490 |
-| other trunk roads | school-holiday-weekday | 19:00 | 0.963 | 0.955 | 0.968 |
-| other trunk roads | school-holiday-weekday | 20:00 | 0.874 | 0.828 | 0.946 |
-| other trunk roads | school-holiday-weekday | 21:00 | 0.864 | 0.810 | 0.947 |
-| other trunk roads | school-holiday-weekday | 22:00 | 0.864 | 0.799 | 0.952 |
-| other trunk roads | school-holiday-weekday | 23:00 | 0.859 | 0.778 | 0.952 |
+| Road group | Day type | Hour | Stations | Median across stations | P25 | P75 |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| A630 ring road | school-term-weekday | 00:00 | 85 | 0.998 | 0.969 | 1.013 |
+| A630 ring road | school-term-weekday | 01:00 | 85 | 1.080 | 0.992 | 1.139 |
+| A630 ring road | school-term-weekday | 02:00 | 85 | 1.157 | 1.003 | 1.256 |
+| A630 ring road | school-term-weekday | 03:00 | 85 | 1.076 | 0.985 | 1.153 |
+| A630 ring road | school-term-weekday | 04:00 | 85 | 0.991 | 0.967 | 1.013 |
+| A630 ring road | school-term-weekday | 05:00 | 85 | 0.971 | 0.958 | 0.986 |
+| A630 ring road | school-term-weekday | 06:00 | 85 | 0.989 | 0.972 | 1.007 |
+| A630 ring road | school-term-weekday | 07:00 | 85 | 1.050 | 1.014 | 1.229 |
+| A630 ring road | school-term-weekday | 08:00 | 85 | 1.143 | 1.048 | 2.123 |
+| A630 ring road | school-term-weekday | 09:00 | 85 | 1.182 | 1.038 | 1.535 |
+| A630 ring road | school-term-weekday | 10:00 | 85 | 1.096 | 1.051 | 1.165 |
+| A630 ring road | school-term-weekday | 11:00 | 85 | 1.069 | 1.040 | 1.137 |
+| A630 ring road | school-term-weekday | 12:00 | 85 | 1.047 | 1.023 | 1.097 |
+| A630 ring road | school-term-weekday | 13:00 | 85 | 1.025 | 1.005 | 1.053 |
+| A630 ring road | school-term-weekday | 14:00 | 85 | 1.031 | 1.008 | 1.103 |
+| A630 ring road | school-term-weekday | 15:00 | 85 | 1.055 | 1.010 | 1.205 |
+| A630 ring road | school-term-weekday | 16:00 | 85 | 1.151 | 1.043 | 1.499 |
+| A630 ring road | school-term-weekday | 17:00 | 85 | 1.341 | 1.087 | 2.120 |
+| A630 ring road | school-term-weekday | 18:00 | 85 | 1.295 | 1.062 | 1.767 |
+| A630 ring road | school-term-weekday | 19:00 | 85 | 1.052 | 0.996 | 1.159 |
+| A630 ring road | school-term-weekday | 20:00 | 85 | 0.983 | 0.970 | 0.999 |
+| A630 ring road | school-term-weekday | 21:00 | 85 | 0.982 | 0.967 | 1.006 |
+| A630 ring road | school-term-weekday | 22:00 | 85 | 0.978 | 0.959 | 0.992 |
+| A630 ring road | school-term-weekday | 23:00 | 85 | 0.979 | 0.962 | 0.994 |
+| other motorways | school-term-weekday | 00:00 | 30 | 1.038 | 0.989 | 1.090 |
+| other motorways | school-term-weekday | 01:00 | 30 | 1.149 | 1.045 | 1.204 |
+| other motorways | school-term-weekday | 02:00 | 30 | 1.191 | 1.069 | 1.256 |
+| other motorways | school-term-weekday | 03:00 | 30 | 1.119 | 1.063 | 1.212 |
+| other motorways | school-term-weekday | 04:00 | 30 | 1.030 | 0.993 | 1.095 |
+| other motorways | school-term-weekday | 05:00 | 30 | 1.022 | 0.966 | 1.038 |
+| other motorways | school-term-weekday | 06:00 | 30 | 1.009 | 0.981 | 1.037 |
+| other motorways | school-term-weekday | 07:00 | 30 | 1.095 | 1.039 | 1.465 |
+| other motorways | school-term-weekday | 08:00 | 30 | 1.233 | 1.048 | 1.794 |
+| other motorways | school-term-weekday | 09:00 | 30 | 1.242 | 1.050 | 1.518 |
+| other motorways | school-term-weekday | 10:00 | 30 | 1.161 | 1.041 | 1.205 |
+| other motorways | school-term-weekday | 11:00 | 30 | 1.091 | 1.019 | 1.195 |
+| other motorways | school-term-weekday | 12:00 | 30 | 1.085 | 1.005 | 1.149 |
+| other motorways | school-term-weekday | 13:00 | 30 | 1.042 | 0.997 | 1.102 |
+| other motorways | school-term-weekday | 14:00 | 30 | 1.041 | 1.012 | 1.116 |
+| other motorways | school-term-weekday | 15:00 | 30 | 1.071 | 1.020 | 1.136 |
+| other motorways | school-term-weekday | 16:00 | 30 | 1.186 | 1.058 | 1.290 |
+| other motorways | school-term-weekday | 17:00 | 30 | 1.284 | 1.050 | 1.478 |
+| other motorways | school-term-weekday | 18:00 | 30 | 1.291 | 1.061 | 1.433 |
+| other motorways | school-term-weekday | 19:00 | 30 | 1.062 | 1.016 | 1.123 |
+| other motorways | school-term-weekday | 20:00 | 30 | 0.981 | 0.957 | 1.006 |
+| other motorways | school-term-weekday | 21:00 | 30 | 0.997 | 0.964 | 1.027 |
+| other motorways | school-term-weekday | 22:00 | 30 | 0.965 | 0.939 | 1.005 |
+| other motorways | school-term-weekday | 23:00 | 30 | 0.982 | 0.951 | 1.022 |
+| N230 | school-term-weekday | 00:00 | 25 | 0.976 | 0.959 | 1.022 |
+| N230 | school-term-weekday | 01:00 | 25 | 1.000 | 0.977 | 1.044 |
+| N230 | school-term-weekday | 02:00 | 25 | 1.012 | 0.979 | 1.087 |
+| N230 | school-term-weekday | 03:00 | 25 | 1.001 | 0.975 | 1.058 |
+| N230 | school-term-weekday | 04:00 | 25 | 1.009 | 0.959 | 1.043 |
+| N230 | school-term-weekday | 05:00 | 25 | 0.993 | 0.982 | 1.010 |
+| N230 | school-term-weekday | 06:00 | 25 | 1.007 | 0.991 | 1.053 |
+| N230 | school-term-weekday | 07:00 | 25 | 1.086 | 1.043 | 1.477 |
+| N230 | school-term-weekday | 08:00 | 25 | 1.429 | 1.057 | 2.153 |
+| N230 | school-term-weekday | 09:00 | 25 | 1.413 | 1.128 | 1.636 |
+| N230 | school-term-weekday | 10:00 | 25 | 1.161 | 1.112 | 1.208 |
+| N230 | school-term-weekday | 11:00 | 25 | 1.087 | 1.049 | 1.180 |
+| N230 | school-term-weekday | 12:00 | 25 | 1.159 | 1.070 | 1.280 |
+| N230 | school-term-weekday | 13:00 | 25 | 1.142 | 1.076 | 1.223 |
+| N230 | school-term-weekday | 14:00 | 25 | 1.123 | 1.068 | 1.189 |
+| N230 | school-term-weekday | 15:00 | 25 | 1.268 | 1.135 | 1.347 |
+| N230 | school-term-weekday | 16:00 | 25 | 1.526 | 1.275 | 1.758 |
+| N230 | school-term-weekday | 17:00 | 25 | 1.967 | 1.447 | 2.302 |
+| N230 | school-term-weekday | 18:00 | 25 | 1.608 | 1.380 | 1.755 |
+| N230 | school-term-weekday | 19:00 | 25 | 1.121 | 1.077 | 1.253 |
+| N230 | school-term-weekday | 20:00 | 25 | 1.003 | 0.977 | 1.050 |
+| N230 | school-term-weekday | 21:00 | 25 | 1.011 | 0.982 | 1.032 |
+| N230 | school-term-weekday | 22:00 | 25 | 0.977 | 0.961 | 1.002 |
+| N230 | school-term-weekday | 23:00 | 25 | 0.975 | 0.956 | 0.998 |
+| other trunk roads | school-term-weekday | 00:00 | 3 | 0.962 | 0.856 | 1.074 |
+| other trunk roads | school-term-weekday | 01:00 | 3 | 1.062 | 0.930 | 1.194 |
+| other trunk roads | school-term-weekday | 02:00 | 3 | 1.067 | 0.938 | 1.213 |
+| other trunk roads | school-term-weekday | 03:00 | 3 | 0.950 | 0.869 | 1.083 |
+| other trunk roads | school-term-weekday | 04:00 | 3 | 0.874 | 0.797 | 0.979 |
+| other trunk roads | school-term-weekday | 05:00 | 3 | 0.869 | 0.792 | 0.961 |
+| other trunk roads | school-term-weekday | 06:00 | 3 | 1.169 | 1.156 | 1.273 |
+| other trunk roads | school-term-weekday | 07:00 | 3 | 2.986 | 2.390 | 3.915 |
+| other trunk roads | school-term-weekday | 08:00 | 3 | 3.073 | 2.441 | 4.929 |
+| other trunk roads | school-term-weekday | 09:00 | 3 | 2.072 | 1.768 | 2.643 |
+| other trunk roads | school-term-weekday | 10:00 | 3 | 1.346 | 1.300 | 1.375 |
+| other trunk roads | school-term-weekday | 11:00 | 3 | 1.149 | 1.149 | 1.185 |
+| other trunk roads | school-term-weekday | 12:00 | 3 | 1.167 | 1.095 | 1.177 |
+| other trunk roads | school-term-weekday | 13:00 | 3 | 1.124 | 1.025 | 1.128 |
+| other trunk roads | school-term-weekday | 14:00 | 3 | 1.151 | 1.130 | 1.193 |
+| other trunk roads | school-term-weekday | 15:00 | 3 | 1.203 | 1.154 | 1.274 |
+| other trunk roads | school-term-weekday | 16:00 | 3 | 1.383 | 1.332 | 1.451 |
+| other trunk roads | school-term-weekday | 17:00 | 3 | 1.634 | 1.561 | 1.836 |
+| other trunk roads | school-term-weekday | 18:00 | 3 | 1.484 | 1.331 | 1.695 |
+| other trunk roads | school-term-weekday | 19:00 | 3 | 1.036 | 1.010 | 1.057 |
+| other trunk roads | school-term-weekday | 20:00 | 3 | 0.889 | 0.835 | 0.995 |
+| other trunk roads | school-term-weekday | 21:00 | 3 | 0.869 | 0.830 | 0.951 |
+| other trunk roads | school-term-weekday | 22:00 | 3 | 0.882 | 0.822 | 0.963 |
+| other trunk roads | school-term-weekday | 23:00 | 3 | 0.885 | 0.806 | 0.973 |
+| A630 ring road | school-holiday-weekday | 00:00 | 85 | 0.978 | 0.952 | 0.991 |
+| A630 ring road | school-holiday-weekday | 01:00 | 85 | 1.027 | 0.962 | 1.063 |
+| A630 ring road | school-holiday-weekday | 02:00 | 85 | 1.094 | 0.976 | 1.153 |
+| A630 ring road | school-holiday-weekday | 03:00 | 85 | 1.047 | 0.965 | 1.127 |
+| A630 ring road | school-holiday-weekday | 04:00 | 85 | 0.984 | 0.956 | 1.003 |
+| A630 ring road | school-holiday-weekday | 05:00 | 85 | 0.967 | 0.952 | 0.980 |
+| A630 ring road | school-holiday-weekday | 06:00 | 85 | 0.976 | 0.963 | 0.993 |
+| A630 ring road | school-holiday-weekday | 07:00 | 85 | 1.003 | 0.978 | 1.049 |
+| A630 ring road | school-holiday-weekday | 08:00 | 85 | 1.023 | 0.993 | 1.172 |
+| A630 ring road | school-holiday-weekday | 09:00 | 85 | 1.013 | 0.998 | 1.083 |
+| A630 ring road | school-holiday-weekday | 10:00 | 85 | 1.013 | 1.002 | 1.062 |
+| A630 ring road | school-holiday-weekday | 11:00 | 85 | 1.010 | 1.002 | 1.077 |
+| A630 ring road | school-holiday-weekday | 12:00 | 85 | 1.006 | 0.992 | 1.093 |
+| A630 ring road | school-holiday-weekday | 13:00 | 85 | 1.012 | 0.992 | 1.097 |
+| A630 ring road | school-holiday-weekday | 14:00 | 85 | 1.037 | 1.006 | 1.184 |
+| A630 ring road | school-holiday-weekday | 15:00 | 85 | 1.077 | 1.020 | 1.269 |
+| A630 ring road | school-holiday-weekday | 16:00 | 85 | 1.143 | 1.029 | 1.428 |
+| A630 ring road | school-holiday-weekday | 17:00 | 85 | 1.228 | 1.022 | 1.610 |
+| A630 ring road | school-holiday-weekday | 18:00 | 85 | 1.175 | 1.014 | 1.503 |
+| A630 ring road | school-holiday-weekday | 19:00 | 85 | 1.024 | 0.986 | 1.212 |
+| A630 ring road | school-holiday-weekday | 20:00 | 85 | 0.969 | 0.960 | 0.983 |
+| A630 ring road | school-holiday-weekday | 21:00 | 85 | 0.969 | 0.954 | 0.980 |
+| A630 ring road | school-holiday-weekday | 22:00 | 85 | 0.973 | 0.959 | 0.983 |
+| A630 ring road | school-holiday-weekday | 23:00 | 85 | 0.971 | 0.954 | 0.982 |
+| other motorways | school-holiday-weekday | 00:00 | 30 | 0.980 | 0.933 | 1.030 |
+| other motorways | school-holiday-weekday | 01:00 | 30 | 1.054 | 0.973 | 1.092 |
+| other motorways | school-holiday-weekday | 02:00 | 30 | 1.115 | 1.006 | 1.160 |
+| other motorways | school-holiday-weekday | 03:00 | 30 | 1.076 | 1.014 | 1.147 |
+| other motorways | school-holiday-weekday | 04:00 | 30 | 1.010 | 0.970 | 1.069 |
+| other motorways | school-holiday-weekday | 05:00 | 30 | 1.001 | 0.949 | 1.031 |
+| other motorways | school-holiday-weekday | 06:00 | 30 | 0.989 | 0.960 | 1.005 |
+| other motorways | school-holiday-weekday | 07:00 | 30 | 0.998 | 0.986 | 1.060 |
+| other motorways | school-holiday-weekday | 08:00 | 30 | 1.071 | 0.985 | 1.245 |
+| other motorways | school-holiday-weekday | 09:00 | 30 | 1.084 | 1.002 | 1.192 |
+| other motorways | school-holiday-weekday | 10:00 | 30 | 1.177 | 1.005 | 1.277 |
+| other motorways | school-holiday-weekday | 11:00 | 30 | 1.193 | 1.019 | 1.540 |
+| other motorways | school-holiday-weekday | 12:00 | 30 | 1.203 | 1.022 | 1.592 |
+| other motorways | school-holiday-weekday | 13:00 | 30 | 1.173 | 1.014 | 1.477 |
+| other motorways | school-holiday-weekday | 14:00 | 30 | 1.245 | 1.015 | 1.468 |
+| other motorways | school-holiday-weekday | 15:00 | 30 | 1.200 | 1.054 | 1.457 |
+| other motorways | school-holiday-weekday | 16:00 | 30 | 1.247 | 1.116 | 1.548 |
+| other motorways | school-holiday-weekday | 17:00 | 30 | 1.372 | 1.109 | 1.636 |
+| other motorways | school-holiday-weekday | 18:00 | 30 | 1.260 | 1.088 | 1.685 |
+| other motorways | school-holiday-weekday | 19:00 | 30 | 1.166 | 0.984 | 1.270 |
+| other motorways | school-holiday-weekday | 20:00 | 30 | 0.991 | 0.938 | 1.060 |
+| other motorways | school-holiday-weekday | 21:00 | 30 | 0.950 | 0.926 | 0.988 |
+| other motorways | school-holiday-weekday | 22:00 | 30 | 0.955 | 0.920 | 0.992 |
+| other motorways | school-holiday-weekday | 23:00 | 30 | 0.955 | 0.920 | 0.982 |
+| N230 | school-holiday-weekday | 00:00 | 25 | 0.960 | 0.941 | 0.982 |
+| N230 | school-holiday-weekday | 01:00 | 25 | 0.970 | 0.947 | 0.989 |
+| N230 | school-holiday-weekday | 02:00 | 25 | 0.974 | 0.950 | 0.996 |
+| N230 | school-holiday-weekday | 03:00 | 25 | 0.973 | 0.946 | 1.002 |
+| N230 | school-holiday-weekday | 04:00 | 25 | 0.970 | 0.947 | 0.989 |
+| N230 | school-holiday-weekday | 05:00 | 25 | 0.977 | 0.952 | 0.992 |
+| N230 | school-holiday-weekday | 06:00 | 25 | 0.977 | 0.964 | 0.992 |
+| N230 | school-holiday-weekday | 07:00 | 25 | 1.000 | 0.984 | 1.018 |
+| N230 | school-holiday-weekday | 08:00 | 25 | 1.006 | 0.996 | 1.101 |
+| N230 | school-holiday-weekday | 09:00 | 25 | 1.014 | 1.005 | 1.050 |
+| N230 | school-holiday-weekday | 10:00 | 25 | 1.029 | 1.012 | 1.097 |
+| N230 | school-holiday-weekday | 11:00 | 25 | 1.126 | 1.029 | 1.239 |
+| N230 | school-holiday-weekday | 12:00 | 25 | 1.251 | 1.086 | 1.320 |
+| N230 | school-holiday-weekday | 13:00 | 25 | 1.241 | 1.128 | 1.295 |
+| N230 | school-holiday-weekday | 14:00 | 25 | 1.213 | 1.116 | 1.310 |
+| N230 | school-holiday-weekday | 15:00 | 25 | 1.434 | 1.211 | 1.535 |
+| N230 | school-holiday-weekday | 16:00 | 25 | 1.611 | 1.292 | 1.875 |
+| N230 | school-holiday-weekday | 17:00 | 25 | 1.922 | 1.535 | 2.182 |
+| N230 | school-holiday-weekday | 18:00 | 25 | 1.533 | 1.300 | 1.714 |
+| N230 | school-holiday-weekday | 19:00 | 25 | 1.117 | 1.064 | 1.261 |
+| N230 | school-holiday-weekday | 20:00 | 25 | 1.033 | 0.979 | 1.058 |
+| N230 | school-holiday-weekday | 21:00 | 25 | 0.964 | 0.951 | 0.980 |
+| N230 | school-holiday-weekday | 22:00 | 25 | 0.963 | 0.948 | 0.985 |
+| N230 | school-holiday-weekday | 23:00 | 25 | 0.969 | 0.943 | 0.988 |
+| other trunk roads | school-holiday-weekday | 00:00 | 3 | 0.887 | 0.785 | 1.001 |
+| other trunk roads | school-holiday-weekday | 01:00 | 3 | 0.950 | 0.835 | 1.094 |
+| other trunk roads | school-holiday-weekday | 02:00 | 3 | 0.979 | 0.863 | 1.137 |
+| other trunk roads | school-holiday-weekday | 03:00 | 3 | 0.904 | 0.809 | 1.047 |
+| other trunk roads | school-holiday-weekday | 04:00 | 3 | 0.846 | 0.762 | 0.974 |
+| other trunk roads | school-holiday-weekday | 05:00 | 3 | 0.849 | 0.770 | 0.957 |
+| other trunk roads | school-holiday-weekday | 06:00 | 3 | 0.993 | 0.929 | 1.002 |
+| other trunk roads | school-holiday-weekday | 07:00 | 3 | 1.300 | 1.223 | 1.315 |
+| other trunk roads | school-holiday-weekday | 08:00 | 3 | 1.309 | 1.239 | 1.340 |
+| other trunk roads | school-holiday-weekday | 09:00 | 3 | 1.077 | 1.060 | 1.110 |
+| other trunk roads | school-holiday-weekday | 10:00 | 3 | 1.197 | 1.150 | 1.299 |
+| other trunk roads | school-holiday-weekday | 11:00 | 3 | 1.288 | 1.227 | 1.407 |
+| other trunk roads | school-holiday-weekday | 12:00 | 3 | 1.162 | 1.071 | 1.204 |
+| other trunk roads | school-holiday-weekday | 13:00 | 3 | 1.144 | 1.035 | 1.149 |
+| other trunk roads | school-holiday-weekday | 14:00 | 3 | 1.215 | 1.115 | 1.265 |
+| other trunk roads | school-holiday-weekday | 15:00 | 3 | 1.376 | 1.263 | 1.402 |
+| other trunk roads | school-holiday-weekday | 16:00 | 3 | 1.380 | 1.237 | 1.506 |
+| other trunk roads | school-holiday-weekday | 17:00 | 3 | 1.571 | 1.406 | 1.868 |
+| other trunk roads | school-holiday-weekday | 18:00 | 3 | 1.325 | 1.129 | 1.490 |
+| other trunk roads | school-holiday-weekday | 19:00 | 3 | 0.963 | 0.955 | 0.968 |
+| other trunk roads | school-holiday-weekday | 20:00 | 3 | 0.874 | 0.828 | 0.946 |
+| other trunk roads | school-holiday-weekday | 21:00 | 3 | 0.864 | 0.810 | 0.947 |
+| other trunk roads | school-holiday-weekday | 22:00 | 3 | 0.864 | 0.799 | 0.952 |
+| other trunk roads | school-holiday-weekday | 23:00 | 3 | 0.859 | 0.778 | 0.952 |
 
 ## 10 station-hours with the highest school-term factor
 
@@ -250,298 +250,28 @@ Station-hour factors use inverse-speed interval means and daily median/P15/P85 d
 
 ## Sensitivity
 
-08:00 and 17:00 differences are reported station by station for exclusion of D-coded speeds and use of reference (a) instead of (b).
+08:00 and 17:00 differences are summarized by road and hour.
 
-| Station | Hour | Base | Without D | D difference | Reference a | A difference |
-| ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| 3520 | 08:00 | 1.048 | 1.007 | -0.041 | 0.980 | -0.068 |
-| 3520 | 17:00 | 1.465 | 1.413 | -0.052 | 1.369 | -0.096 |
-| 3521 | 08:00 | 3.730 | 3.922 | 0.192 | 3.208 | -0.522 |
-| 3521 | 17:00 | 1.101 | 1.059 | -0.042 | 0.947 | -0.154 |
-| 3522 | 08:00 | 1.037 | 1.001 | -0.036 | 0.986 | -0.051 |
-| 3522 | 17:00 | 1.272 | 1.180 | -0.091 | 1.209 | -0.062 |
-| 3523 | 08:00 | 1.047 | 1.039 | -0.008 | 0.952 | -0.095 |
-| 3523 | 17:00 | 1.169 | 1.014 | -0.156 | 1.063 | -0.107 |
-| 3524 | 08:00 | 1.783 | 0.975 | -0.807 | 1.632 | -0.150 |
-| 3524 | 17:00 | 1.451 | 1.456 | 0.005 | 1.329 | -0.122 |
-| 3525 | 08:00 | 2.787 | 3.509 | 0.722 | 2.826 | 0.039 |
-| 3525 | 17:00 | 1.087 | 1.031 | -0.056 | 1.102 | 0.015 |
-| 3526 | 08:00 | 2.653 | 2.782 | 0.128 | 2.685 | 0.032 |
-| 3526 | 17:00 | 1.050 | 1.029 | -0.021 | 1.063 | 0.013 |
-| 3527 | 08:00 | 1.016 | 0.988 | -0.028 | 1.010 | -0.006 |
-| 3527 | 17:00 | 1.429 | 1.372 | -0.058 | 1.420 | -0.009 |
-| 3528 | 08:00 | 3.775 | 3.721 | -0.054 | 3.723 | -0.052 |
-| 3528 | 17:00 | 1.067 | 1.025 | -0.042 | 1.052 | -0.015 |
-| 3529 | 08:00 | 3.149 | 3.446 | 0.297 | 3.199 | 0.050 |
-| 3529 | 17:00 | 1.033 | 1.023 | -0.010 | 1.050 | 0.016 |
-| 3530 | 08:00 | 0.999 | 0.984 | -0.015 | 1.005 | 0.006 |
-| 3530 | 17:00 | 1.363 | 1.433 | 0.069 | 1.372 | 0.008 |
-| 3531 | 08:00 | 1.008 | 0.983 | -0.025 | 1.002 | -0.006 |
-| 3531 | 17:00 | 1.490 | 1.505 | 0.014 | 1.481 | -0.009 |
-| 3532 | 08:00 | 0.990 | 0.978 | -0.012 | 1.017 | 0.027 |
-| 3532 | 17:00 | 1.264 | 1.265 | 0.000 | 1.299 | 0.035 |
-| 3533 | 08:00 | 1.000 | 0.985 | -0.015 | 1.006 | 0.006 |
-| 3533 | 17:00 | 1.321 | 1.385 | 0.064 | 1.329 | 0.008 |
-| 3535 | 08:00 | 2.921 | 3.319 | 0.398 | 3.043 | 0.122 |
-| 3535 | 17:00 | 1.038 | 1.051 | 0.013 | 1.082 | 0.044 |
-| 3536 | 08:00 | 1.087 | 1.019 | -0.068 | 0.974 | -0.114 |
-| 3536 | 17:00 | 1.001 | 0.991 | -0.010 | 0.896 | -0.105 |
-| 3539 | 08:00 | 0.979 | 0.979 | -0.000 | 0.909 | -0.071 |
-| 3539 | 17:00 | 1.011 | 1.003 | -0.007 | 0.938 | -0.073 |
-| 3540 | 08:00 | 1.188 | 1.047 | -0.141 | 1.221 | 0.033 |
-| 3540 | 17:00 | 2.513 | 2.475 | -0.038 | 2.584 | 0.071 |
-| 3541 | 08:00 | 1.017 | 1.016 | -0.002 | 1.113 | 0.096 |
-| 3541 | 17:00 | 1.791 | 1.773 | -0.017 | 1.959 | 0.168 |
-| 3542 | 08:00 | 1.051 | 1.005 | -0.046 | 1.142 | 0.091 |
-| 3542 | 17:00 | 5.155 | 4.624 | -0.531 | 5.600 | 0.446 |
-| 3543 | 08:00 | 1.311 | 1.327 | 0.016 | 1.509 | 0.198 |
-| 3543 | 17:00 | 1.424 | 1.349 | -0.074 | 1.639 | 0.215 |
-| 3544 | 08:00 | 1.102 | 1.055 | -0.047 | 1.164 | 0.063 |
-| 3544 | 17:00 | 1.478 | 1.388 | -0.091 | 1.562 | 0.084 |
-| 3545 | 08:00 | 1.048 | 0.981 | -0.067 | 1.073 | 0.025 |
-| 3545 | 17:00 | 1.413 | 1.194 | -0.219 | 1.446 | 0.033 |
-| 3546 | 08:00 | 1.819 | 1.799 | -0.020 | 2.059 | 0.240 |
-| 3546 | 17:00 | 1.567 | 1.484 | -0.083 | 1.774 | 0.207 |
-| 3547 | 08:00 | 1.069 | 0.986 | -0.082 | 1.101 | 0.033 |
-| 3547 | 17:00 | 1.496 | 1.260 | -0.236 | 1.542 | 0.046 |
-| 3548 | 08:00 | 2.143 | 2.024 | -0.120 | 2.332 | 0.189 |
-| 3548 | 17:00 | 1.574 | 1.302 | -0.273 | 1.713 | 0.138 |
-| 3550 | 08:00 | 1.462 | 1.322 | -0.141 | 1.545 | 0.083 |
-| 3550 | 17:00 | 1.251 | 1.106 | -0.145 | 1.322 | 0.071 |
-| 3551 | 08:00 | 1.054 | 0.979 | -0.075 | 1.100 | 0.045 |
-| 3551 | 17:00 | 1.284 | 1.133 | -0.150 | 1.339 | 0.055 |
-| 3552 | 08:00 | 1.621 | 1.266 | -0.355 | 1.669 | 0.048 |
-| 3552 | 17:00 | 1.186 | 1.015 | -0.170 | 1.221 | 0.035 |
-| 3553 | 08:00 | 1.090 | 0.964 | -0.127 | 1.149 | 0.058 |
-| 3553 | 17:00 | 1.176 | 1.125 | -0.051 | 1.238 | 0.063 |
-| 3557 | 08:00 | 1.232 | 1.106 | -0.127 | 1.176 | -0.056 |
-| 3557 | 17:00 | 1.025 | 0.970 | -0.056 | 0.979 | -0.047 |
-| 3560 | 08:00 | 1.794 | 1.365 | -0.429 | 1.847 | 0.053 |
-| 3560 | 17:00 | 1.206 | 1.035 | -0.171 | 1.242 | 0.036 |
-| 3563 | 08:00 | 1.119 | 0.957 | -0.162 | 1.184 | 0.065 |
-| 3563 | 17:00 | 1.265 | 1.118 | -0.147 | 1.339 | 0.074 |
-| 3639 | 08:00 | 4.935 | 5.771 | 0.835 | 5.087 | 0.151 |
-| 3639 | 17:00 | 1.561 | 1.174 | -0.388 | 1.609 | 0.048 |
-| 3696 | 08:00 | 1.084 | 1.040 | -0.043 | 1.181 | 0.097 |
-| 3696 | 17:00 | 1.191 | 1.130 | -0.060 | 1.297 | 0.107 |
-| 3697 | 08:00 | 2.250 | 2.213 | -0.036 | 2.419 | 0.169 |
-| 3697 | 17:00 | 1.087 | 1.020 | -0.067 | 1.168 | 0.082 |
-| 3698 | 08:00 | 5.648 | 5.991 | 0.343 | 5.573 | -0.075 |
-| 3698 | 17:00 | 1.224 | 1.015 | -0.209 | 1.208 | -0.016 |
-| 3699 | 08:00 | 1.161 | 1.029 | -0.131 | 1.190 | 0.030 |
-| 3699 | 17:00 | 4.522 | 4.754 | 0.232 | 4.638 | 0.116 |
-| 3700 | 08:00 | 1.645 | 1.457 | -0.187 | 1.651 | 0.006 |
-| 3700 | 17:00 | 1.052 | 1.007 | -0.045 | 1.056 | 0.004 |
-| 3701 | 08:00 | 2.126 | 2.320 | 0.194 | 2.164 | 0.037 |
-| 3701 | 17:00 | 1.072 | 1.015 | -0.057 | 1.091 | 0.019 |
-| 3702 | 08:00 | 1.010 | 1.010 | 0.000 | 1.029 | 0.019 |
-| 3702 | 17:00 | 3.130 | 4.547 | 1.417 | 3.189 | 0.059 |
-| 3703 | 08:00 | 1.002 | 1.001 | -0.002 | 1.045 | 0.043 |
-| 3703 | 17:00 | 1.857 | 2.046 | 0.189 | 1.937 | 0.080 |
-| 3704 | 08:00 | 1.691 | 1.752 | 0.062 | 1.750 | 0.059 |
-| 3704 | 17:00 | 1.076 | 1.013 | -0.064 | 1.114 | 0.038 |
-| 3705 | 08:00 | 1.006 | 0.999 | -0.007 | 1.035 | 0.029 |
-| 3705 | 17:00 | 1.878 | 2.418 | 0.540 | 1.932 | 0.054 |
-| 3706 | 08:00 | 1.562 | 1.598 | 0.036 | 1.617 | 0.055 |
-| 3706 | 17:00 | 1.052 | 1.013 | -0.040 | 1.089 | 0.037 |
-| 3707 | 08:00 | 1.687 | 1.844 | 0.157 | 1.732 | 0.045 |
-| 3707 | 17:00 | 1.072 | 1.026 | -0.047 | 1.101 | 0.028 |
-| 3708 | 08:00 | 1.014 | 1.010 | -0.004 | 1.032 | 0.018 |
-| 3708 | 17:00 | 1.799 | 1.849 | 0.050 | 1.830 | 0.031 |
-| 3710 | 08:00 | 1.535 | 1.595 | 0.061 | 1.608 | 0.073 |
-| 3710 | 17:00 | 1.112 | 1.052 | -0.060 | 1.165 | 0.053 |
-| 3711 | 08:00 | 1.030 | 1.019 | -0.012 | 1.051 | 0.021 |
-| 3711 | 17:00 | 1.232 | 1.103 | -0.129 | 1.258 | 0.025 |
-| 3712 | 08:00 | 1.072 | 1.064 | -0.008 | 1.103 | 0.030 |
-| 3712 | 17:00 | 1.171 | 1.090 | -0.081 | 1.204 | 0.033 |
-| 3713 | 08:00 | 1.035 | 1.026 | -0.009 | 1.045 | 0.010 |
-| 3713 | 17:00 | 1.388 | 1.191 | -0.197 | 1.402 | 0.013 |
-| 3715 | 08:00 | 1.494 | 1.512 | 0.018 | 1.569 | 0.075 |
-| 3715 | 17:00 | 1.142 | 1.087 | -0.055 | 1.200 | 0.058 |
-| 3716 | 08:00 | 1.021 | 1.017 | -0.004 | 1.031 | 0.010 |
-| 3716 | 17:00 | 1.525 | 1.489 | -0.035 | 1.539 | 0.015 |
-| 3717 | 08:00 | 1.789 | 1.884 | 0.095 | 1.849 | 0.060 |
-| 3717 | 17:00 | 1.039 | 1.017 | -0.022 | 1.073 | 0.035 |
-| 3718 | 08:00 | 1.030 | 1.026 | -0.005 | 0.854 | -0.176 |
-| 3718 | 17:00 | 2.120 | 2.040 | -0.080 | 1.757 | -0.362 |
-| 3719 | 08:00 | 1.063 | 1.058 | -0.005 | 1.086 | 0.023 |
-| 3719 | 17:00 | 2.290 | 2.404 | 0.114 | 2.339 | 0.049 |
-| 3720 | 08:00 | 2.013 | 2.223 | 0.211 | 2.055 | 0.043 |
-| 3720 | 17:00 | 1.046 | 1.028 | -0.018 | 1.068 | 0.022 |
-| 3721 | 08:00 | 1.115 | 1.104 | -0.010 | 1.143 | 0.028 |
-| 3721 | 17:00 | 2.467 | 2.575 | 0.107 | 2.529 | 0.061 |
-| 3722 | 08:00 | 1.956 | 2.125 | 0.169 | 1.987 | 0.030 |
-| 3722 | 17:00 | 1.046 | 1.023 | -0.023 | 1.062 | 0.016 |
-| 3723 | 08:00 | 1.031 | 1.031 | -0.000 | 1.065 | 0.034 |
-| 3723 | 17:00 | 3.352 | 3.656 | 0.303 | 3.464 | 0.112 |
-| 3724 | 08:00 | 2.380 | 2.716 | 0.336 | 2.432 | 0.051 |
-| 3724 | 17:00 | 1.063 | 1.023 | -0.040 | 1.086 | 0.023 |
-| 3725 | 08:00 | 1.013 | 1.012 | -0.002 | 1.010 | -0.004 |
-| 3725 | 17:00 | 5.332 | 5.868 | 0.536 | 5.312 | -0.020 |
-| 3726 | 08:00 | 1.100 | 1.007 | -0.094 | 1.089 | -0.011 |
-| 3726 | 17:00 | 1.301 | 1.023 | -0.278 | 1.287 | -0.013 |
-| 3728 | 08:00 | 1.065 | 1.002 | -0.063 | 0.842 | -0.223 |
-| 3728 | 17:00 | 1.143 | 1.061 | -0.081 | 0.904 | -0.239 |
-| 3730 | 08:00 | 1.284 | 1.098 | -0.187 | 1.367 | 0.082 |
-| 3730 | 17:00 | 3.633 | 3.746 | 0.112 | 3.866 | 0.233 |
-| 3731 | 08:00 | 1.901 | 2.097 | 0.196 | 2.006 | 0.106 |
-| 3731 | 17:00 | 1.059 | 1.003 | -0.056 | 1.118 | 0.059 |
-| 3732 | 08:00 | 1.052 | 1.007 | -0.045 | 1.118 | 0.066 |
-| 3732 | 17:00 | 2.777 | 2.682 | -0.095 | 2.951 | 0.174 |
-| 3733 | 08:00 | 1.782 | 1.720 | -0.062 | 1.918 | 0.136 |
-| 3733 | 17:00 | 1.084 | 1.018 | -0.066 | 1.168 | 0.083 |
-| 3734 | 08:00 | 3.133 | 3.303 | 0.170 | 3.304 | 0.171 |
-| 3734 | 17:00 | 1.092 | 1.021 | -0.071 | 1.152 | 0.060 |
-| 3735 | 08:00 | 1.060 | 1.008 | -0.051 | 1.156 | 0.096 |
-| 3735 | 17:00 | 2.154 | 1.964 | -0.190 | 2.350 | 0.196 |
-| 3736 | 08:00 | 1.092 | 1.043 | -0.049 | 1.160 | 0.068 |
-| 3736 | 17:00 | 1.796 | 1.647 | -0.149 | 1.908 | 0.112 |
-| 3737 | 08:00 | 4.085 | 4.234 | 0.149 | 4.272 | 0.188 |
-| 3737 | 17:00 | 1.055 | 1.020 | -0.035 | 1.104 | 0.048 |
-| 3738 | 08:00 | 1.082 | 1.043 | -0.039 | 1.120 | 0.038 |
-| 3738 | 17:00 | 2.015 | 2.087 | 0.072 | 2.086 | 0.071 |
-| 3739 | 08:00 | 3.766 | 4.112 | 0.346 | 3.819 | 0.053 |
-| 3739 | 17:00 | 1.054 | 1.036 | -0.019 | 1.069 | 0.015 |
-| 3740 | 08:00 | 1.043 | 1.021 | -0.023 | 1.131 | 0.088 |
-| 3740 | 17:00 | 1.531 | 1.638 | 0.107 | 1.660 | 0.129 |
-| 3741 | 08:00 | 3.010 | 3.194 | 0.184 | 3.282 | 0.272 |
-| 3741 | 17:00 | 1.411 | 1.429 | 0.017 | 1.539 | 0.128 |
-| 3742 | 08:00 | 2.626 | 2.936 | 0.310 | 2.770 | 0.144 |
-| 3742 | 17:00 | 1.341 | 1.351 | 0.009 | 1.415 | 0.074 |
-| 3743 | 08:00 | 1.053 | 1.028 | -0.025 | 1.174 | 0.121 |
-| 3743 | 17:00 | 1.544 | 1.714 | 0.170 | 1.721 | 0.177 |
-| 3746 | 08:00 | 1.055 | 1.047 | -0.008 | 1.115 | 0.060 |
-| 3746 | 17:00 | 1.563 | 1.229 | -0.333 | 1.651 | 0.089 |
-| 3748 | 08:00 | 3.122 | 3.279 | 0.156 | 3.325 | 0.203 |
-| 3748 | 17:00 | 2.032 | 1.924 | -0.108 | 2.164 | 0.132 |
-| 3751 | 08:00 | 1.027 | 1.029 | 0.003 | 1.126 | 0.099 |
-| 3751 | 17:00 | 1.440 | 1.224 | -0.216 | 1.579 | 0.139 |
-| 3752 | 08:00 | 3.097 | 3.258 | 0.161 | 3.223 | 0.126 |
-| 3752 | 17:00 | 2.145 | 2.137 | -0.007 | 2.232 | 0.087 |
-| 3756 | 08:00 | 2.403 | 3.060 | 0.657 | 2.522 | 0.119 |
-| 3756 | 17:00 | 2.489 | 2.543 | 0.053 | 2.613 | 0.124 |
-| 3759 | 08:00 | 0.997 | 0.986 | -0.011 | 1.037 | 0.040 |
-| 3759 | 17:00 | 1.624 | 1.436 | -0.188 | 1.689 | 0.065 |
-| 3760 | 08:00 | 2.158 | 3.460 | 1.303 | 2.374 | 0.217 |
-| 3760 | 17:00 | 2.427 | 2.438 | 0.011 | 2.671 | 0.244 |
-| 3764 | 08:00 | 1.058 | 1.034 | -0.024 | 1.103 | 0.045 |
-| 3764 | 17:00 | 1.447 | 1.300 | -0.147 | 1.508 | 0.061 |
-| 3768 | 08:00 | 1.192 | 1.116 | -0.076 | 1.220 | 0.028 |
-| 3768 | 17:00 | 1.763 | 1.355 | -0.408 | 1.805 | 0.041 |
-| 3769 | 08:00 | 1.821 | 1.838 | 0.016 | 1.891 | 0.070 |
-| 3769 | 17:00 | 2.478 | 2.672 | 0.194 | 2.573 | 0.095 |
-| 3771 | 08:00 | 1.383 | 1.233 | -0.151 | 1.397 | 0.013 |
-| 3771 | 17:00 | 2.208 | 1.997 | -0.211 | 2.229 | 0.021 |
-| 3774 | 08:00 | 1.793 | 1.796 | 0.003 | 1.839 | 0.046 |
-| 3774 | 17:00 | 2.501 | 2.235 | -0.266 | 2.565 | 0.064 |
-| 3776 | 08:00 | 1.318 | 1.394 | 0.076 | 1.373 | 0.055 |
-| 3776 | 17:00 | 1.967 | 1.464 | -0.502 | 2.048 | 0.082 |
-| 3777 | 08:00 | 1.544 | 1.316 | -0.228 | 1.571 | 0.027 |
-| 3777 | 17:00 | 2.216 | 2.040 | -0.176 | 2.255 | 0.039 |
-| 3778 | 08:00 | 1.684 | 1.472 | -0.212 | 1.694 | 0.010 |
-| 3778 | 17:00 | 2.302 | 2.217 | -0.085 | 2.316 | 0.014 |
-| 3779 | 08:00 | 1.242 | 1.238 | -0.004 | 1.293 | 0.051 |
-| 3779 | 17:00 | 1.911 | 1.580 | -0.332 | 1.989 | 0.078 |
-| 3780 | 08:00 | 1.163 | 1.158 | -0.005 | 1.205 | 0.042 |
-| 3780 | 17:00 | 1.785 | 1.726 | -0.060 | 1.849 | 0.064 |
-| 3781 | 08:00 | 1.673 | 1.652 | -0.022 | 1.739 | 0.066 |
-| 3781 | 17:00 | 2.002 | 1.827 | -0.175 | 2.081 | 0.079 |
-| 3782 | 08:00 | 1.039 | 1.037 | -0.002 | 1.097 | 0.058 |
-| 3782 | 17:00 | 1.358 | 1.132 | -0.227 | 1.434 | 0.076 |
-| 3783 | 08:00 | 2.419 | 2.613 | 0.194 | 2.558 | 0.138 |
-| 3783 | 17:00 | 2.251 | 2.089 | -0.162 | 2.380 | 0.129 |
-| 3784 | 08:00 | 3.231 | 3.568 | 0.337 | 3.490 | 0.259 |
-| 3784 | 17:00 | 2.457 | 2.253 | -0.204 | 2.654 | 0.197 |
-| 3785 | 08:00 | 1.018 | 1.017 | -0.001 | 1.076 | 0.057 |
-| 3785 | 17:00 | 1.210 | 1.019 | -0.191 | 1.278 | 0.068 |
-| 3786 | 08:00 | 2.609 | 2.738 | 0.129 | 2.936 | 0.327 |
-| 3786 | 17:00 | 1.664 | 1.627 | -0.037 | 1.872 | 0.208 |
-| 3787 | 08:00 | 1.437 | 1.311 | -0.126 | 1.630 | 0.193 |
-| 3787 | 17:00 | 1.557 | 1.263 | -0.294 | 1.766 | 0.209 |
-| 3789 | 08:00 | 1.048 | 1.048 | 0.000 | 1.059 | 0.011 |
-| 3789 | 17:00 | 1.379 | 1.187 | -0.192 | 1.393 | 0.014 |
-| 3791 | 08:00 | 1.707 | 1.223 | -0.484 | 1.830 | 0.123 |
-| 3791 | 17:00 | 2.163 | 1.463 | -0.700 | 2.320 | 0.156 |
-| 3793 | 08:00 | 3.509 | 3.772 | 0.262 | 3.411 | -0.098 |
-| 3793 | 17:00 | 1.048 | 1.024 | -0.023 | 1.018 | -0.029 |
-| 3796 | 08:00 | 5.475 | 6.354 | 0.878 | 5.498 | 0.023 |
-| 3796 | 17:00 | 1.034 | 1.016 | -0.018 | 1.038 | 0.004 |
-| 3797 | 08:00 | 1.001 | 0.991 | -0.011 | 1.009 | 0.008 |
-| 3797 | 17:00 | 1.176 | 1.131 | -0.045 | 1.185 | 0.009 |
-| 3799 | 08:00 | 1.963 | 2.142 | 0.179 | 2.082 | 0.120 |
-| 3799 | 17:00 | 1.068 | 1.034 | -0.034 | 1.133 | 0.065 |
-| 3801 | 08:00 | 1.114 | 1.060 | -0.054 | 1.217 | 0.103 |
-| 3801 | 17:00 | 1.445 | 1.395 | -0.050 | 1.578 | 0.133 |
-| 3804 | 08:00 | 1.922 | 1.936 | 0.014 | 2.012 | 0.091 |
-| 3804 | 17:00 | 1.029 | 1.025 | -0.004 | 1.078 | 0.048 |
-| 3807 | 08:00 | 1.142 | 1.123 | -0.019 | 1.200 | 0.057 |
-| 3807 | 17:00 | 1.542 | 1.615 | 0.074 | 1.619 | 0.077 |
-| 3813 | 08:00 | 1.610 | 1.297 | -0.314 | 1.620 | 0.010 |
-| 3813 | 17:00 | 5.395 | 5.571 | 0.177 | 5.427 | 0.032 |
-| 3816 | 08:00 | 1.445 | 1.166 | -0.279 | 1.430 | -0.015 |
-| 3816 | 17:00 | 1.033 | 1.004 | -0.029 | 1.022 | -0.010 |
-| 3821 | 08:00 | 1.060 | 1.016 | -0.043 | 1.095 | 0.036 |
-| 3821 | 17:00 | 5.258 | 5.818 | 0.560 | 5.434 | 0.177 |
-| 3824 | 08:00 | 2.232 | 2.559 | 0.327 | 2.262 | 0.030 |
-| 3824 | 17:00 | 1.102 | 1.045 | -0.057 | 1.117 | 0.015 |
-| 3826 | 08:00 | 2.157 | 2.253 | 0.096 | 2.174 | 0.017 |
-| 3826 | 17:00 | 1.107 | 1.042 | -0.065 | 1.116 | 0.009 |
-| 3827 | 08:00 | 1.111 | 1.037 | -0.074 | 1.143 | 0.031 |
-| 3827 | 17:00 | 4.050 | 4.087 | 0.037 | 4.163 | 0.113 |
-| 3830 | 08:00 | 1.027 | 1.009 | -0.019 | 1.053 | 0.026 |
-| 3830 | 17:00 | 4.896 | 4.692 | -0.203 | 5.018 | 0.122 |
-| 3832 | 08:00 | 2.408 | 2.601 | 0.193 | 2.464 | 0.056 |
-| 3832 | 17:00 | 1.087 | 1.070 | -0.017 | 1.113 | 0.025 |
-| 3835 | 08:00 | 1.001 | 0.998 | -0.003 | 1.016 | 0.015 |
-| 3835 | 17:00 | 2.615 | 2.053 | -0.562 | 2.655 | 0.040 |
-| 3837 | 08:00 | 2.623 | 2.891 | 0.269 | 2.673 | 0.050 |
-| 3837 | 17:00 | 1.103 | 1.011 | -0.092 | 1.124 | 0.021 |
-| 3840 | 08:00 | 1.034 | 1.005 | -0.029 | 1.051 | 0.018 |
-| 3840 | 17:00 | 1.978 | 2.535 | 0.558 | 2.011 | 0.034 |
-| 3843 | 08:00 | 1.654 | 1.750 | 0.096 | 1.675 | 0.021 |
-| 3843 | 17:00 | 1.071 | 1.020 | -0.050 | 1.084 | 0.013 |
-| 3848 | 08:00 | 1.989 | 1.664 | -0.325 | 2.047 | 0.058 |
-| 3848 | 17:00 | 1.118 | 1.024 | -0.093 | 1.150 | 0.033 |
-| 3855 | 08:00 | 1.010 | 1.010 | 0.000 | 1.028 | 0.017 |
-| 3855 | 17:00 | 1.598 | 1.389 | -0.209 | 1.626 | 0.027 |
-| 3857 | 08:00 | 1.122 | 1.105 | -0.017 | 1.157 | 0.035 |
-| 3857 | 17:00 | 1.155 | 1.053 | -0.102 | 1.191 | 0.036 |
-| 3863 | 08:00 | 2.372 | 2.519 | 0.147 | 2.428 | 0.055 |
-| 3863 | 17:00 | 1.154 | 1.056 | -0.098 | 1.181 | 0.027 |
-| 3865 | 08:00 | 1.029 | 1.025 | -0.004 | 1.053 | 0.024 |
-| 3865 | 17:00 | 1.771 | 1.738 | -0.033 | 1.812 | 0.042 |
-| 3871 | 08:00 | 2.059 | 2.293 | 0.234 | 2.103 | 0.043 |
-| 3871 | 17:00 | 1.039 | 1.013 | -0.026 | 1.060 | 0.022 |
-| 3875 | 08:00 | 2.282 | 2.641 | 0.359 | 2.326 | 0.044 |
-| 3875 | 17:00 | 1.102 | 1.036 | -0.066 | 1.124 | 0.021 |
-| 3876 | 08:00 | 1.031 | 1.031 | 0.000 | 1.054 | 0.022 |
-| 3876 | 17:00 | 3.320 | 3.060 | -0.260 | 3.392 | 0.072 |
-| 3881 | 08:00 | 2.010 | 2.091 | 0.081 | 2.089 | 0.079 |
-| 3881 | 17:00 | 1.119 | 1.004 | -0.115 | 1.163 | 0.044 |
-| 3888 | 08:00 | 1.050 | 1.004 | -0.046 | 1.096 | 0.046 |
-| 3888 | 17:00 | 3.791 | 3.920 | 0.130 | 3.956 | 0.165 |
-| 3889 | 08:00 | 1.067 | 1.003 | -0.064 | 1.120 | 0.053 |
-| 3889 | 17:00 | 2.983 | 3.113 | 0.130 | 3.131 | 0.148 |
-| 3893 | 08:00 | 3.000 | 3.022 | 0.022 | 3.164 | 0.164 |
-| 3893 | 17:00 | 1.081 | 1.022 | -0.058 | 1.140 | 0.059 |
-| 3900 | 08:00 | 1.054 | 1.011 | -0.043 | 1.102 | 0.048 |
-| 3900 | 17:00 | 2.179 | 2.044 | -0.135 | 2.278 | 0.099 |
-| 3902 | 08:00 | 3.323 | 3.322 | -0.001 | 3.541 | 0.219 |
-| 3902 | 17:00 | 1.063 | 1.025 | -0.038 | 1.133 | 0.070 |
-| 3912 | 08:00 | 2.943 | 3.349 | 0.406 | 3.050 | 0.107 |
-| 3912 | 17:00 | 2.479 | 2.372 | -0.107 | 2.569 | 0.090 |
-| 3913 | 08:00 | 1.018 | 1.015 | -0.003 | 1.047 | 0.030 |
-| 3913 | 17:00 | 1.367 | 1.101 | -0.266 | 1.407 | 0.040 |
-| 3916 | 08:00 | 1.034 | 1.028 | -0.006 | 0.924 | -0.110 |
-| 3916 | 17:00 | 1.140 | 1.021 | -0.119 | 1.019 | -0.121 |
-| 3917 | 08:00 | 3.074 | 3.300 | 0.226 | 3.584 | 0.510 |
-| 3917 | 17:00 | 1.836 | 1.410 | -0.426 | 2.141 | 0.305 |
-| 3919 | 08:00 | 3.942 | 4.426 | 0.484 | 3.981 | 0.039 |
-| 3919 | 17:00 | 2.116 | 1.844 | -0.272 | 2.137 | 0.021 |
-| 3921 | 08:00 | 2.442 | 2.577 | 0.135 | 3.129 | 0.686 |
-| 3921 | 17:00 | 1.634 | 1.530 | -0.104 | 2.093 | 0.459 |
-| 3922 | 08:00 | 1.039 | 1.027 | -0.013 | 1.107 | 0.067 |
-| 3922 | 17:00 | 1.303 | 1.062 | -0.242 | 1.388 | 0.085 |
-| 3924 | 08:00 | 2.803 | 2.436 | -0.367 | 3.298 | 0.495 |
-| 3924 | 17:00 | 2.801 | 2.909 | 0.107 | 3.296 | 0.495 |
+| Road | Hour | Sensitivity | Median difference | P90 absolute difference | Count above 0.2 |
+| --- | ---: | --- | ---: | ---: | ---: |
+| A630 ring road | 08:00 | D | -0.003 | 0.310 | 13 |
+| A630 ring road | 08:00 | reference a | 0.045 | 0.169 | 5 |
+| A630 ring road | 17:00 | D | -0.050 | 0.333 | 17 |
+| A630 ring road | 17:00 | reference a | 0.049 | 0.165 | 4 |
+| N230 | 08:00 | D | -0.003 | 0.406 | 7 |
+| N230 | 08:00 | reference a | 0.055 | 0.259 | 4 |
+| N230 | 17:00 | D | -0.191 | 0.332 | 11 |
+| N230 | 17:00 | reference a | 0.076 | 0.209 | 4 |
+| other motorways | 08:00 | D | -0.054 | 0.398 | 8 |
+| other motorways | 08:00 | reference a | 0.033 | 0.150 | 1 |
+| other motorways | 17:00 | D | -0.042 | 0.177 | 3 |
+| other motorways | 17:00 | reference a | 0.035 | 0.138 | 2 |
+| other roads | 08:00 | D | 0.878 | 0.878 | 1 |
+| other roads | 08:00 | reference a | 0.023 | 0.023 | 0 |
+| other roads | 17:00 | D | -0.018 | 0.045 | 0 |
+| other roads | 17:00 | reference a | 0.009 | 0.009 | 0 |
+| other trunk roads | 08:00 | D | 0.226 | 0.835 | 2 |
+| other trunk roads | 08:00 | reference a | 0.510 | 0.686 | 2 |
+| other trunk roads | 17:00 | D | -0.388 | 0.426 | 2 |
+| other trunk roads | 17:00 | reference a | 0.305 | 0.459 | 2 |
 Figure: [step12_avatar_peak_factors.png](step12_avatar_peak_factors.png)

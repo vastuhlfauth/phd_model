@@ -3,6 +3,24 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Step 12: AVATAR P3 repair (2026-12-07)
+
+- Replaced repeated `to_pylist` inbound scans with NumPy arrays reused once per
+  candidate table build. The synthetic slow/fast regression is included.
+- P3 now fits only school-term and school-holiday weekdays. Coefficient output
+  includes standardised and own-unit values, training mean/SD and factor at means.
+- Residual reports now use out-of-fold predictions and list the largest ten
+  station residuals. Transfer tests select on each source road set and compare
+  the held-out result to an intercept fitted on the same training roads.
+- Truck shares now use only rows where truck and total flow are both present,
+  avoiding summation across six-minute non-hourly rows. Night correlation is
+  Spearman across stations, with n.
+- The P2 `report` step completed in 34.442 s and regenerated
+  `docs/data/step12_avatar_peak_factors.md`.
+- The 17 focused AVATAR factor tests pass and Ruff passes.
+- The real P3 model run exceeds the local two-minute limit; run it in the user's
+  terminal with `python -m mobgrid.osm.avatar_factors model`.
+
 ### Step 12: AVATAR P3 period type repair (2026-12-07)
 
 - Fixed the model CLI's validated `datetime.time` period boundaries and

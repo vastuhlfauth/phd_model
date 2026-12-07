@@ -610,9 +610,24 @@ def compute_inbound_feature(
     radius_m: int,
 ) -> float:
     """Log 4 km activity ahead minus behind along the station edge direction."""
-    bearing = math.radians(float(bearing_deg))
-    dx = math.sin(bearing) * 2000.0
-    dy = math.cos(bearing) * 2000.0
+    xs, ys, activities = _prepare_activity_arrays(
+        activity_cells, grid_cell_m
+    )
+    return _inbound_feature_arrays(
+        station_x_m=station_x_m,
+        station_y_m=station_y_m,
+        bearing_deg=bearing_deg,
+        xs=xs,
+        ys=ys,
+        activities=activities,
+        radius_m=radius_m,
+    )
+
+
+def _prepare_activity_arrays(
+    activity_cells: pa.Table,
+    grid_cell_m: int,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     rows = activity_cells.to_pylist()
     xs: list[float] = []
     ys: list[float] = []
@@ -625,13 +640,34 @@ def compute_inbound_feature(
             xs.append(float(row["gx"]) * grid_cell_m)
             ys.append(float(row["gy"]) * grid_cell_m)
         activities.append(float(row["activity"]))
+    return (
+        np.asarray(xs, dtype=np.float64),
+        np.asarray(ys, dtype=np.float64),
+        np.asarray(activities, dtype=np.float64),
+    )
+
+
+def _inbound_feature_arrays(
+    *,
+    station_x_m: float,
+    station_y_m: float,
+    bearing_deg: float,
+    xs: np.ndarray,
+    ys: np.ndarray,
+    activities: np.ndarray,
+    radius_m: int,
+) -> float:
+    bearing = math.radians(float(bearing_deg))
+    dx = math.sin(bearing) * 2000.0
+    dy = math.cos(bearing) * 2000.0
 
     def density(point_x: float, point_y: float) -> float:
-        total = sum(
-            activity
-            for x, y, activity in zip(xs, ys, activities, strict=True)
-            if (x - point_x) ** 2 + (y - point_y) ** 2 <= radius_m**2
+        inside = (
+            (xs - point_x) ** 2
+            + (ys - point_y) ** 2
+            <= radius_m**2
         )
+        total = float(np.sum(activities[inside], dtype=np.float64))
         return total / (math.pi * (radius_m / 1000.0) ** 2)
 
     ahead = density(station_x_m + dx, station_y_m + dy)
@@ -681,6 +717,11 @@ def build_peak_candidate_features(
         for row in edge_features.to_pylist()
         if row.get("edge_key") is not None
     }
+    activity_arrays = (
+        _prepare_activity_arrays(activity_cells, grid_cell_m)
+        if activity_cells is not None
+        else None
+    )
     rows: list[dict[str, object]] = []
     for row in period_factors.to_pylist():
         station_id = int(row["count_point_id"])
@@ -706,6 +747,7 @@ def build_peak_candidate_features(
             {
                 "count_point_id": station_id,
                 "station_name": str(station.get("station_name") or station_id),
+                "op_destination": str(station.get("op_destination") or ""),
                 "road_group": road_group,
                 "period": row["period"],
                 "day_type": row["day_type"],
@@ -727,7 +769,7 @@ def build_peak_candidate_features(
                     "activity_density_4km_log"
                 ),
                 "inbound": (
-                    compute_inbound_feature(
+                    _inbound_feature_arrays(
                         station_x_m=float(station.get("x_3035") or 0.0),
                         station_y_m=float(station.get("y_3035") or 0.0),
                         bearing_deg=float(
@@ -735,11 +777,12 @@ def build_peak_candidate_features(
                             or station.get("section_bearing_deg")
                             or 0.0
                         ),
-                        activity_cells=activity_cells,
-                        grid_cell_m=grid_cell_m,
+                        xs=activity_arrays[0],
+                        ys=activity_arrays[1],
+                        activities=activity_arrays[2],
                         radius_m=radius_m,
                     )
-                    if activity_cells is not None
+                    if activity_arrays is not None
                     else 0.0
                 ),
             }
@@ -803,6 +846,23 @@ def _relative_error(target: np.ndarray, prediction: np.ndarray) -> float:
     )
 
 
+def _spearman(values_a: np.ndarray, values_b: np.ndarray) -> float | None:
+    if len(values_a) < 2 or np.std(values_a) == 0 or np.std(values_b) == 0:
+        return None
+
+    def ranks(values: np.ndarray) -> np.ndarray:
+        unique, inverse = np.unique(values, return_inverse=True)
+        result = np.empty(len(values), dtype=np.float64)
+        for index in range(len(unique)):
+            positions = np.flatnonzero(inverse == index)
+            result[positions] = float(np.mean(positions)) + 1.0
+        return result
+
+    ranks_a = ranks(values_a)
+    ranks_b = ranks(values_b)
+    return float(np.corrcoef(ranks_a, ranks_b)[0, 1])
+
+
 def fit_peak_factor_models(
     table: pa.Table,
     *,
@@ -818,6 +878,8 @@ def fit_peak_factor_models(
     models: dict[str, dict[str, object]] = {}
     for period in sorted(set(str(row["period"]) for row in rows)):
         for day_type in sorted(set(str(row["day_type"]) for row in rows)):
+            if day_type not in ("school-term-weekday", "school-holiday-weekday"):
+                continue
             subset = [
                 row
                 for row in rows
@@ -994,11 +1056,14 @@ def fit_peak_factor_models(
                     levels = sorted(set(str(v) for v in values))
                     for level in levels[1:]:
                         train_columns.append((values == level).astype(float))
+                        indicator = (values == level).astype(float)
                         terms.append(
                             {
                                 "term": feature,
                                 "level": level,
                                 "baseline": levels[0],
+                                "mean": float(np.mean(indicator)),
+                                "scale": float(np.std(indicator)),
                             }
                         )
                 else:
@@ -1014,17 +1079,113 @@ def fit_peak_factor_models(
                     terms.append({"term": feature, **params})
             x_full = np.column_stack(train_columns)
             coefficients = np.linalg.lstsq(x_full, target_log, rcond=None)[0]
+            coefficient_table: list[dict[str, object]] = [
+                {
+                    "term": "(intercept)",
+                    "level": None,
+                    "standardised_coefficient": float(coefficients[0]),
+                    "own_unit_coefficient": None,
+                    "training_mean": None,
+                    "training_std": None,
+                }
+            ]
+            coefficient_index = 1
+            for term in terms:
+                if "scale" in term:
+                    standardised = float(coefficients[coefficient_index])
+                    coefficient_table.append(
+                        {
+                            "term": str(term["term"]),
+                            "level": None,
+                            "standardised_coefficient": standardised,
+                            "own_unit_coefficient": standardised / float(term["scale"]),
+                            "training_mean": float(term["mean"]),
+                            "training_std": float(term["scale"]),
+                        }
+                    )
+                else:
+                    standardised = float(coefficients[coefficient_index])
+                    coefficient_table.append(
+                        {
+                            "term": str(term["term"]),
+                            "level": str(term["level"]),
+                            "baseline": str(term["baseline"]),
+                            "standardised_coefficient": standardised,
+                            "own_unit_coefficient": standardised,
+                            "training_mean": float(term["mean"]),
+                            "training_std": float(term["scale"]),
+                        }
+                    )
+                coefficient_index += 1
+            out_of_fold = np.full(len(subset), np.nan)
+            for fold in range(cv_folds):
+                test = np.flatnonzero(folds == fold)
+                train = np.flatnonzero(folds != fold)
+                if not len(test) or not len(train):
+                    continue
+                fold_train_columns: list[np.ndarray] = [np.ones(len(train))]
+                fold_test_columns: list[np.ndarray] = [np.ones(len(test))]
+                for feature in selected:
+                    if feature == "road_class_group":
+                        train_values = np.asarray(
+                            [subset[int(i)][feature] for i in train],
+                            dtype=object,
+                        )
+                        test_values = np.asarray(
+                            [subset[int(i)][feature] for i in test],
+                            dtype=object,
+                        )
+                        levels = sorted(set(str(v) for v in train_values))
+                        if len(levels) < 2:
+                            fold_train_columns = []
+                            break
+                        for level in levels[1:]:
+                            fold_train_columns.append(
+                                (train_values == level).astype(float)
+                            )
+                            fold_test_columns.append(
+                                (test_values == level).astype(float)
+                            )
+                    else:
+                        values = np.asarray(
+                            [subset[int(i)][feature] for i in range(len(subset))],
+                            dtype=np.float64,
+                        )
+                        train_col, test_col, _ = _numeric_matrix(
+                            values, train, test
+                        )
+                        fold_train_columns.append(train_col[:, 0])
+                        fold_test_columns.append(test_col[:, 0])
+                if not fold_train_columns:
+                    continue
+                fold_coefficients = np.linalg.lstsq(
+                    np.column_stack(fold_train_columns),
+                    target_log[train],
+                    rcond=None,
+                )[0]
+                out_of_fold[test] = np.exp(
+                    np.column_stack(fold_test_columns) @ fold_coefficients
+                )
+            factor_at_training_means = float(
+                np.exp(np.mean(x_full @ coefficients))
+            )
             models[f"{period}|{day_type}"] = {
                 "period": period,
                 "day_type": day_type,
                 "intercept": float(coefficients[0]),
+                "exp_intercept": factor_at_training_means,
                 "coefficients": terms,
                 "coefficient_values": [
                     float(value) for value in coefficients
                 ],
+                "coefficient_table": coefficient_table,
                 "selected_features": selected,
                 "heldout_error_percent": current_error,
                 "selection_steps": steps,
+                "out_of_fold_predictions": [
+                    None if not np.isfinite(value) else float(value)
+                    for value in out_of_fold
+                ],
             }
     return {
         "cv_folds": cv_folds,
@@ -1195,6 +1356,9 @@ def compute_vehicle_mix(
                   sum(m.flow_veh_h)::DOUBLE AS flow
            FROM avatar_measures m
            WHERE m.flow_usable
+             AND m.flow_trucks_veh_h IS NOT NULL
+             AND m.flow_veh_h IS NOT NULL
+             AND extract(minute FROM m.measure_start_local)::INTEGER = 0
            GROUP BY m.count_point_id, local_hour"""
     ).fetch_arrow_table()
     hourly: dict[str, list[dict[str, object]]] = {}
@@ -1272,12 +1436,11 @@ def compute_vehicle_mix(
     if len(night_rows) >= 2:
         factors = np.asarray([row["night_factor"] for row in night_rows])
         shares = np.asarray([row["night_truck_share"] for row in night_rows])
-        if np.std(factors) > 0 and np.std(shares) > 0:
-            correlation = float(np.corrcoef(factors, shares)[0, 1])
-        else:
-            correlation = None
+        correlation = _spearman(factors, shares)
+        night_n = len(night_rows)
     else:
         correlation = None
+        night_n = len(night_rows)
 
     peak_vs_interpeak: list[dict[str, object]] = []
     for station_id in sorted(station_period_shares):
@@ -1300,6 +1463,7 @@ def compute_vehicle_mix(
     return {
         "truck_share_by_hour_road_group": hourly_by_group,
         "night_correlation": correlation,
+        "night_correlation_n": night_n,
         "peak_vs_interpeak": peak_vs_interpeak,
     }
 
@@ -1310,28 +1474,40 @@ def transfer_peak_factor_tests(
     cv_folds: int = 5,
     stopping_percentage_points: float = 0.5,
 ) -> dict[str, object]:
-    """Fit A630 and predict all other roads, then reverse."""
+    """Select on one road set, fit it fully, and predict the held-out road set."""
+    rows = table.to_pylist()
     result: dict[str, object] = {}
-    for period in sorted(set(str(row["period"]) for row in table.to_pylist())):
-        for day_type in sorted(set(str(row["day_type"]) for row in table.to_pylist())):
+    for period in sorted(set(str(row["period"]) for row in rows)):
+        for day_type in sorted(set(str(row["day_type"]) for row in rows)):
+            if day_type not in ("school-term-weekday", "school-holiday-weekday"):
+                continue
             subset = [
                 row
-                for row in table.to_pylist()
-                if row["period"] == period and row["day_type"] == day_type
+                for row in rows
+                if str(row["period"]) == period
+                and str(row["day_type"]) == day_type
             ]
             if not subset:
                 continue
-            fits = {}
-            for source, target in (
-                ("A630 ring road", "other"),
-                ("other", "A630 ring road"),
+            fits: dict[str, object] = {}
+            for key, source_name, target_name in (
+                (
+                    "A630_to_other",
+                    "A630 ring road",
+                    "other roads",
+                ),
+                (
+                    "other_to_A630",
+                    "other roads",
+                    "A630 ring road",
+                ),
             ):
                 train = [
                     row
                     for row in subset
                     if (
                         row["road_group"] == "A630 ring road"
-                        if source == "A630 ring road"
+                        if source_name == "A630 ring road"
                         else row["road_group"] != "A630 ring road"
                     )
                 ]
@@ -1340,29 +1516,172 @@ def transfer_peak_factor_tests(
                     for row in subset
                     if (
                         row["road_group"] != "A630 ring road"
-                        if target == "other"
+                        if target_name == "other roads"
                         else row["road_group"] == "A630 ring road"
                     )
                 ]
                 if not train or not test:
                     continue
-                y = np.log(
-                    np.asarray([float(row["factor"]) for row in train])
+                train_sites = sorted(set(str(row["station_name"]) for row in train))
+                if len(train_sites) < 2:
+                    continue
+                train_folds = {
+                    site: index % min(cv_folds, len(train_sites))
+                    for index, site in enumerate(train_sites)
+                }
+                folds = np.asarray(
+                    [train_folds[str(row["station_name"])] for row in train]
                 )
-                x = np.ones(len(train))
+                target_train = np.asarray(
+                    [float(row["factor"]) for row in train]
+                )
+                target_log = np.log(target_train)
+                baseline_error = _relative_error(
+                    target_train,
+                    np.full(len(train), np.exp(np.mean(target_log))),
+                )
+                current_error = baseline_error
+                selected: list[str] = []
+                remaining = list(_PEAK_CANDIDATES)
+                for _ in range(len(remaining)):
+                    trials: list[tuple[float, str]] = []
+                    for candidate in remaining:
+                        predictions = np.full(len(train), np.nan)
+                        for fold in range(min(cv_folds, len(train_sites))):
+                            test_idx = np.flatnonzero(folds == fold)
+                            train_idx = np.flatnonzero(folds != fold)
+                            if not len(test_idx) or not len(train_idx):
+                                continue
+                            features = [*selected, candidate]
+                            train_columns: list[np.ndarray] = [
+                                np.ones(len(train_idx))
+                            ]
+                            test_columns: list[np.ndarray] = [
+                                np.ones(len(test_idx))
+                            ]
+                            estimable = True
+                            for feature in features:
+                                if feature == "road_class_group":
+                                    train_values = np.asarray(
+                                        [train[int(i)][feature] for i in train_idx],
+                                        dtype=object,
+                                    )
+                                    test_values = np.asarray(
+                                        [train[int(i)][feature] for i in test_idx],
+                                        dtype=object,
+                                    )
+                                    levels = sorted(set(str(v) for v in train_values))
+                                    if len(levels) < 2:
+                                        estimable = False
+                                        break
+                                    for level in levels[1:]:
+                                        train_columns.append(
+                                            (train_values == level).astype(float)
+                                        )
+                                        test_columns.append(
+                                            (test_values == level).astype(float)
+                                        )
+                                else:
+                                    values = np.asarray(
+                                        [row[feature] for row in train],
+                                        dtype=np.float64,
+                                    )
+                                    train_col, test_col, _ = _numeric_matrix(
+                                        values,
+                                        train_idx,
+                                        test_idx,
+                                    )
+                                    train_columns.append(train_col[:, 0])
+                                    test_columns.append(test_col[:, 0])
+                            if estimable:
+                                coeff = np.linalg.lstsq(
+                                    np.column_stack(train_columns),
+                                    target_log[train_idx],
+                                    rcond=None,
+                                )[0]
+                                predictions[test_idx] = np.exp(
+                                    np.column_stack(test_columns) @ coeff
+                                )
+                        error = _relative_error(target_train, predictions)
+                        if np.isfinite(error):
+                            trials.append((error, candidate))
+                    if not trials:
+                        break
+                    error, candidate = min(
+                        trials,
+                        key=lambda item: (
+                            item[0],
+                            _PEAK_CANDIDATES.index(item[1]),
+                        ),
+                    )
+                    if current_error - error < stopping_percentage_points:
+                        break
+                    selected.append(candidate)
+                    remaining.remove(candidate)
+                    current_error = error
+
+                train_columns = [np.ones(len(train))]
+                test_columns = [np.ones(len(test))]
+                for feature in selected:
+                    if feature == "road_class_group":
+                        train_values = np.asarray(
+                            [row[feature] for row in train],
+                            dtype=object,
+                        )
+                        test_values = np.asarray(
+                            [row[feature] for row in test],
+                            dtype=object,
+                        )
+                        levels = sorted(set(str(v) for v in train_values))
+                        for level in levels[1:]:
+                            train_columns.append(
+                                (train_values == level).astype(float)
+                            )
+                            test_columns.append(
+                                (test_values == level).astype(float)
+                            )
+                    else:
+                        values = np.asarray(
+                            [row[feature] for row in train],
+                            dtype=np.float64,
+                        )
+                        full_values = np.asarray(
+                            [row[feature] for row in train + test],
+                            dtype=np.float64,
+                        )
+                        train_col, test_col, _ = _numeric_matrix(
+                            full_values,
+                            np.arange(len(train)),
+                            np.arange(len(train), len(train) + len(test)),
+                        )
+                        train_columns.append(train_col[:, 0])
+                        test_columns.append(test_col[:, 0])
                 coeff = np.linalg.lstsq(
-                    x[:, None], y, rcond=None
-                )[0][0]
+                    np.column_stack(train_columns),
+                    target_log,
+                    rcond=None,
+                )[0]
                 target_values = np.asarray(
                     [float(row["factor"]) for row in test]
                 )
-                predictions = np.full(len(test), np.exp(coeff))
-                key = (
-                    "A630_to_other"
-                    if source == "A630 ring road"
-                    else "other_to_A630"
+                model_predictions = np.exp(
+                    np.column_stack(test_columns) @ coeff
                 )
-                fits[key] = _relative_error(target_values, predictions)
+                baseline_predictions = np.full(
+                    len(test),
+                    np.exp(np.mean(target_log)),
+                )
+                fits[key] = {
+                    "selected_features": selected,
+                    "heldout_error_percent": _relative_error(
+                        target_values,
+                        model_predictions,
+                    ),
+                    "baseline_error_percent": _relative_error(
+                        target_values,
+                        baseline_predictions,
+                    ),
+                }
             result[f"{period}|{day_type}"] = fits
     return result
 
@@ -1776,6 +2095,26 @@ def write_peak_model_report(
         )
     lines += [
         "",
+        "## Inbound feature distribution",
+        "",
+        "| Road group | Destination | Median inbound | Mean inbound |",
+        "| --- | --- | ---: | ---: |",
+    ]
+    inbound_groups: dict[tuple[str, str], list[float]] = {}
+    for row in rows:
+        inbound_groups.setdefault(
+            (str(row["road_group"]), str(row.get("op_destination") or "")),
+            [],
+        ).append(float(row["inbound"]))
+    for (road, destination), values in sorted(inbound_groups.items()):
+        ordered = sorted(values)
+        median = ordered[len(ordered) // 2]
+        lines.append(
+            f"| {road} | {destination} | {median:.6f} "
+            f"| {float(np.mean(ordered)):.6f} |"
+        )
+    lines += [
+        "",
         "## Forward selection",
         "",
         "| Model | Step | Selected | Held-out error |",
@@ -1792,14 +2131,40 @@ def write_peak_model_report(
         "",
         "## Coefficients",
         "",
-        "| Model | Intercept | Selected terms |",
-        "| --- | ---: | --- |",
+        "| Model | Term | Level | Standardised coefficient | Own-unit coefficient | "
+        "Training mean | Training SD | exp(intercept) |",
+        "| --- | --- | --- | ---: | ---: | ---: | ---: | ---: |",
     ]
     for key, model in sorted(fit["models"].items()):
-        terms = ", ".join(str(value) for value in model["selected_features"])
-        lines.append(
-            f"| {key} | {model['intercept']:.6f} | {terms or 'none'} |"
+        for term in model["coefficient_table"]:
+            mean = term["training_mean"]
+            std = term["training_std"]
+            own = term["own_unit_coefficient"]
+            lines.append(
+                f"| {key} | {term['term']} | {term.get('level') or 'baseline'} "
+                f"| {term['standardised_coefficient']:.6f} "
+                f"| {('n/a' if own is None else f'{float(own):.6f}')} "
+                f"| {('n/a' if mean is None else f'{float(mean):.6f}')} "
+                f"| {('n/a' if std is None else f'{float(std):.6f}')} "
+                f"| {model['exp_intercept']:.6f} |"
+            )
+    lines += ["", "## Inbound coefficient signs", ""]
+    for key, model in sorted(fit["models"].items()):
+        inbound = next(
+            (
+                term
+                for term in model["coefficient_table"]
+                if term["term"] == "inbound"
+            ),
+            None,
         )
+        if inbound is None:
+            lines.append(f"- {key}: inbound not selected")
+        else:
+            lines.append(
+                f"- {key}: inbound standardised coefficient "
+                f"{inbound['standardised_coefficient']:.6f}"
+            )
     lines += [
         "",
         "## Held-out errors",
@@ -1829,9 +2194,24 @@ def write_peak_model_report(
         "| --- | ---: | ---: |",
     ]
     for key, values in sorted(transfer.items()):
+        a630 = values.get("A630_to_other", {})
+        other = values.get("other_to_A630", {})
+        a630_error = a630.get("heldout_error_percent", float("nan"))
+        a630_baseline = a630.get("baseline_error_percent", float("nan"))
+        a630_features = ", ".join(
+            a630.get("selected_features", [])
+        ) or "none"
+        other_error = other.get("heldout_error_percent", float("nan"))
+        other_baseline = other.get("baseline_error_percent", float("nan"))
+        other_features = ", ".join(
+            other.get("selected_features", [])
+        ) or "none"
         lines.append(
-            f"| {key} | {values.get('A630_to_other', float('nan')):.3f}% "
-            f"| {values.get('other_to_A630', float('nan')):.3f}% |"
+            f"| {key} | "
+            f"{a630_error:.3f}% "
+            f"(baseline {a630_baseline:.3f}%; {a630_features}) | "
+            f"{other_error:.3f}% "
+            f"(baseline {other_baseline:.3f}%; {other_features}) |"
         )
     lines += [
         "",
@@ -1841,14 +2221,54 @@ def write_peak_model_report(
         "| --- | ---: |",
     ]
     residual_groups: dict[str, list[float]] = {}
-    for row in rows:
-        residual_groups.setdefault(str(row["road_group"]), []).append(
-            abs(float(row["factor"]) - 1.0)
-        )
+    largest: list[dict[str, object]] = []
+    for key, model in sorted(fit["models"].items()):
+        period, day_type = key.split("|", 1)
+        subset = [
+            row
+            for row in rows
+            if str(row["period"]) == period
+            and str(row["day_type"]) == day_type
+        ]
+        predictions = model["out_of_fold_predictions"]
+        for row, prediction in zip(subset, predictions, strict=True):
+            if prediction is None:
+                continue
+            residual = abs(float(row["factor"]) - float(prediction)) / float(
+                row["factor"]
+            )
+            residual_groups.setdefault(str(row["road_group"]), []).append(residual)
+            largest.append(
+                {
+                    "station_name": str(row["station_name"]),
+                    "road": str(row["road_group"]),
+                    "destination": str(row.get("op_destination") or ""),
+                    "period": str(row["period"]),
+                    "observed": float(row["factor"]),
+                    "predicted": float(prediction),
+                    "residual": residual,
+                }
+            )
     for road, residuals in sorted(residual_groups.items()):
         values = sorted(residuals)
         lines.append(
             f"| {road} | {values[len(values) // 2] * 100:.3f}% |"
+        )
+    lines += [
+        "",
+        "## Largest station residuals",
+        "",
+        "| Station | Road | Destination | Period | Observed | Predicted | "
+        "Relative residual |",
+        "| --- | --- | --- | --- | ---: | ---: | ---: |",
+    ]
+    for row in sorted(largest, key=lambda item: float(item["residual"]), reverse=True)[
+        :10
+    ]:
+        lines.append(
+            f"| {row['station_name']} | {row['road']} | {row['destination']} "
+            f"| {row['period']} | {row['observed']:.3f} "
+            f"| {row['predicted']:.3f} | {row['residual'] * 100:.3f}% |"
         )
     lines += [
         "",
@@ -1862,6 +2282,30 @@ def write_peak_model_report(
             f"| {row['road_group']} | {row['local_hour']:02d}:00 "
             f"| {row['truck_share']:.3f} |"
         )
+    lines += [
+        "",
+        "## Peak and night truck shares",
+        "",
+        f"- Night factor vs night truck-share Spearman correlation: "
+        f"{vehicle_mix['night_correlation']:.3f}"
+        if vehicle_mix["night_correlation"] is not None
+        else "- Night factor vs night truck-share Spearman correlation: n/a",
+        f"- n: {vehicle_mix['night_correlation_n']}",
+        "",
+    ]
+    peak_rows = vehicle_mix["peak_vs_interpeak"]
+    for period in ("AM peak", "PM peak", "interpeak"):
+        shares = [
+            float(row["truck_shares"][period])
+            for row in peak_rows
+            if row["truck_shares"].get(period) is not None
+        ]
+        if shares:
+            ordered = sorted(shares)
+            median = ordered[len(ordered) // 2]
+            lines.append(
+                f"- {period} median truck share: {median:.3f} (n={len(shares)})"
+            )
     output.parent.mkdir(parents=True, exist_ok=True)
     output.write_text("\n".join(lines), encoding="utf-8")
     return output
@@ -2200,10 +2644,15 @@ def main(argv: list[str] | None = None) -> int:
                 ):
                     logger.info("model: checkpoint valid -> %s", peak_model_path)
                 else:
+                    substep_start = time.perf_counter()
                     calendar = pq.read_table(calendar_path)
                     references = pq.read_table(references_path)
                     stations = pq.read_table(stations_path)
                     matches = pq.read_table(matches_path)
+                    logger.info(
+                        "model: load inputs %.3fs",
+                        time.perf_counter() - substep_start,
+                    )
                     kept_ids = [
                         int(row["count_point_id"])
                         for row in references.to_pylist()
@@ -2213,6 +2662,7 @@ def main(argv: list[str] | None = None) -> int:
                         for row in references.to_pylist()
                         if row["reference_b_kmh"] is not None
                     }
+                    substep_start = time.perf_counter()
                     period_factors = compute_period_factors(
                         con,
                         measures_path,
@@ -2225,6 +2675,11 @@ def main(argv: list[str] | None = None) -> int:
                     )
                     period_output = output_dir / "peak_period_factors.parquet"
                     pq.write_table(period_factors, period_output)
+                    logger.info(
+                        "model: period factors %.3fs",
+                        time.perf_counter() - substep_start,
+                    )
+                    substep_start = time.perf_counter()
                     edge_features = pq.read_table(edge_features_path)
                     activity_cells = build_activity_cells(
                         con,
@@ -2233,6 +2688,11 @@ def main(argv: list[str] | None = None) -> int:
                         network=network,
                         table_name="_avatar_activity_cells",
                     )
+                    logger.info(
+                        "model: load edge/activity features %.3fs",
+                        time.perf_counter() - substep_start,
+                    )
+                    substep_start = time.perf_counter()
                     candidates = build_peak_candidate_features(
                         period_factors=period_factors,
                         stations=stations,
@@ -2242,6 +2702,11 @@ def main(argv: list[str] | None = None) -> int:
                         grid_cell_m=network.radar_speeds.fit.activity_grid_cell_m,
                         radius_m=network.radar_speeds.fit.activity_density_radii_m[1],
                     )
+                    logger.info(
+                        "model: build candidate features %.3fs",
+                        time.perf_counter() - substep_start,
+                    )
+                    substep_start = time.perf_counter()
                     fit = fit_peak_factor_models(
                         candidates,
                         cv_folds=network.radar_speeds.fit.cv_folds,
@@ -2249,6 +2714,11 @@ def main(argv: list[str] | None = None) -> int:
                             network.radar_speeds.fit.min_error_reduction_percentage_points
                         ),
                     )
+                    logger.info(
+                        "model: fit peak models %.3fs",
+                        time.perf_counter() - substep_start,
+                    )
+                    substep_start = time.perf_counter()
                     transfer = transfer_peak_factor_tests(
                         candidates,
                         cv_folds=network.radar_speeds.fit.cv_folds,
@@ -2256,6 +2726,11 @@ def main(argv: list[str] | None = None) -> int:
                             network.radar_speeds.fit.min_error_reduction_percentage_points
                         ),
                     )
+                    logger.info(
+                        "model: transfer tests %.3fs",
+                        time.perf_counter() - substep_start,
+                    )
+                    substep_start = time.perf_counter()
                     vehicle_mix = compute_vehicle_mix(
                         con,
                         measures_path,
@@ -2264,6 +2739,10 @@ def main(argv: list[str] | None = None) -> int:
                         period_factors=period_factors,
                         peak_periods=peak_periods,
                         hourly_factors=pq.read_table(factors_path),
+                    )
+                    logger.info(
+                        "model: vehicle mix %.3fs",
+                        time.perf_counter() - substep_start,
                     )
                     peak_model_path.parent.mkdir(parents=True, exist_ok=True)
                     payload = {
@@ -2289,6 +2768,7 @@ def main(argv: list[str] | None = None) -> int:
                         json.dumps(payload, indent=2, sort_keys=True) + "\n",
                         encoding="utf-8",
                     )
+                    substep_start = time.perf_counter()
                     write_peak_model_report(
                         period_factors=period_factors,
                         candidate_features=candidates,
@@ -2296,6 +2776,10 @@ def main(argv: list[str] | None = None) -> int:
                         transfer=transfer,
                         vehicle_mix=vehicle_mix,
                         output=peak_model_report,
+                    )
+                    logger.info(
+                        "model: write report %.3fs",
+                        time.perf_counter() - substep_start,
                     )
                     model_checkpoint.write_text(
                         json.dumps(

@@ -1,4 +1,5 @@
 import json
+import math
 import subprocess
 import sys
 from datetime import date, datetime, time
@@ -504,6 +505,20 @@ def test_inbound_activity_feature_is_forward_minus_backward():
     )
     assert value == pytest.approx(0.0)
 
+    ahead = pa.table(
+        {"gx": [10], "gy": [10], "activity": [100.0]}
+    )
+    slow = math.log1p(100.0 / (math.pi * 16.0)) - math.log1p(0.0)
+    fast = avatar_factors.compute_inbound_feature(
+        station_x_m=0.0,
+        station_y_m=0.0,
+        bearing_deg=0.0,
+        activity_cells=ahead,
+        grid_cell_m=200,
+        radius_m=4000,
+    )
+    assert fast == pytest.approx(slow)
+
 
 def test_fit_period_models_has_grouped_cv_and_transfer_tests():
     rows = []
@@ -529,6 +544,24 @@ def test_fit_period_models_has_grouped_cv_and_transfer_tests():
                         "inbound": 0.0,
                     }
                 )
+    rows.append(
+        {
+            "station_name": "site-0",
+            "road_group": "A630",
+            "period": "AM peak",
+            "day_type": "weekend-or-public-holiday",
+            "factor": 1.1,
+            "road_class_group": "motorway",
+            "link_indicator": 0.0,
+            "lanes_value": 3.0,
+            "lanes_missing": 0.0,
+            "intersection_spacing_m": 500.0,
+            "intersection_density_400m": 1.0,
+            "activity_density_400m_log": 2.0,
+            "activity_density_4km_log": 3.0,
+            "inbound": 0.0,
+        }
+    )
     table = pa.Table.from_pylist(rows)
     result = avatar_factors.fit_peak_factor_models(
         table,
@@ -544,6 +577,95 @@ def test_fit_period_models_has_grouped_cv_and_transfer_tests():
         "PM peak|school-term-weekday",
         "PM peak|school-holiday-weekday",
     }
+    assert all("weekend" not in key for key in result["models"])
+    for model in result["models"].values():
+        assert "coefficient_table" in model
+        assert "out_of_fold_predictions" in model
+
+
+def test_transfer_fit_selects_features_and_reports_intercept_baseline():
+    rows = []
+    for site in range(12):
+        road = "A630 ring road" if site < 6 else "A62"
+        rows.append(
+            {
+                "station_name": f"site-{site}",
+                "road_group": road,
+                "period": "AM peak",
+                "day_type": "school-term-weekday",
+                "factor": 1.2 if road == "A630 ring road" else 1.1,
+                "road_class_group": "motorway",
+                "link_indicator": 0.0,
+                "lanes_value": 3.0,
+                "lanes_missing": 0.0,
+                "intersection_spacing_m": 500.0,
+                "intersection_density_400m": 1.0,
+                "activity_density_400m_log": 2.0,
+                "activity_density_4km_log": 3.0,
+                "inbound": 0.0,
+            }
+        )
+    result = avatar_factors.transfer_peak_factor_tests(
+        pa.Table.from_pylist(rows),
+        cv_folds=3,
+        stopping_percentage_points=0.5,
+    )
+    values = result["AM peak|school-term-weekday"]
+    assert "A630_to_other" in values
+    assert "other_to_A630" in values
+    assert "selected_features" in values["A630_to_other"]
+    assert "baseline_error_percent" in values["A630_to_other"]
+
+
+def test_vehicle_mix_uses_hourly_truck_rows_only():
+    con = duckdb.connect()
+    measures = pa.table(
+        {
+            "count_point_id": [1, 1, 1, 1, 1, 1, 1],
+            "measure_start_local": [
+                datetime(2024, 5, 6, 8, 0),
+                datetime(2024, 5, 6, 8, 6),
+                datetime(2024, 5, 6, 8, 12),
+                datetime(2024, 5, 6, 8, 18),
+                datetime(2024, 5, 6, 8, 24),
+                datetime(2024, 5, 6, 8, 30),
+                datetime(2024, 5, 6, 8, 36),
+            ],
+            "flow_veh_h": [100, 100, 100, 100, 100, 100, 100],
+            "flow_trucks_veh_h": [10, None, None, None, None, None, None],
+            "flow_usable": [True] * 7,
+        }
+    )
+    stations = pa.table(
+        {"count_point_id": [1], "station_name": ["Test"], "op_road_name": ["A630"]}
+    )
+    matches = pa.table(
+        {
+            "count_point_id": [1],
+            "match_status": ["directional"],
+            "highway": ["motorway"],
+        }
+    )
+    period_factors = pa.table(
+        {
+            "count_point_id": pa.array([1], type=pa.int64()),
+            "factor": pa.array([1.0]),
+        }
+    )
+    result = avatar_factors.compute_vehicle_mix(
+        con,
+        measures,
+        stations=stations,
+        matches=matches,
+        period_factors=period_factors,
+        peak_periods=(("07:00", "09:30"), ("16:30", "19:00")),
+    )
+    row = next(
+        row
+        for row in result["truck_share_by_hour_road_group"]
+        if row["local_hour"] == 8
+    )
+    assert row["truck_share"] == pytest.approx(0.1)
 
 
 def test_peak_report_summarizes_sensitivity_by_road_and_hour():

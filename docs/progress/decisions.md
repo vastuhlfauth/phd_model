@@ -1,5 +1,12 @@
 ## Decisions taken while coding
 
+- 2026-12-07, step 12 AVATAR P3: fit models only on school-term and
+  school-holiday weekdays. Report weekend and public-holiday factors as
+  descriptions. Use out-of-fold predictions for residuals, whole-road-set
+  forward selection for transfer tests, and a same-training-road intercept
+  baseline. Compute truck shares from hourly rows with both truck and total
+  flow present; calculate the 01:00-03:00 station correlation by Spearman rank.
+
 - 2026-12-07, step 12 AVATAR P3: keep reference (b) as the default and floor
   station-period factors at 1.0 only after computing log-target factors.
   Retain D-coded original speeds because they measure congestion; reference
