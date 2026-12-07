@@ -3,6 +3,23 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Step 6: AVATAR station speeds, P1 (2026-12-07)
+
+- New `mobgrid.osm.avatar` (stations, download, clean, match, report, all),
+  settings in `config/network.yaml` (`avatar`), report
+  `docs/data/step06_avatar_stations.md`. Cerema confirmed reuse for
+  publication on 7 December 2026.
+- The API serves several points per CSV request: 40 points per month keeps
+  each file near 300,000 rows; the Gironde download is about 96 requests,
+  some 20 minutes at the public limit of five per minute.
+- Counted direction from `meas_roadlink` and `meas_roadlink_way` (fallback:
+  `linear_section` orientation). On the pilot network, points 3696 and 3697
+  (A630, both carriageways) and 3538 (A63 slip road) match their own
+  directed edges at 2-3 m, within 2 degrees.
+- Quality codes A-D are original values, E-I reconstructed (AVATAR
+  documentation); usable speeds need A-D and `speed_predicted` = 0.
+- Synthetic tests: 11 passed. The full download has not been run.
+
 ### Step 6: Group B speed regimes (2026-12-04)
 
 - Split B at 70 km/h, using recorded limits to train and model limits to

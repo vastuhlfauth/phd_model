@@ -499,8 +499,13 @@ sources:
   license: 'Public data, reusable for publication (AVATAR team, Cerema, email of
     2026-12-07); formal licence being clarified; data.gouv.fr catalogue: not specified'
   notes: 'Platform metadata accessed 2026-12-03; API documentation: https://avatar.cerema.fr/api/doc.
-    Source and query remain to be selected.'
-  checked_date: '2026-12-03'
+    Downloaded by python -m mobgrid.osm.avatar (config/network.yaml, avatar): GET
+    /operator/6?include_count_points=true, then GET /fixed_measures/download with
+    count_point_ids (40 per request), start_time and end_time per calendar month
+    (local, both inclusive), time_zone=Europe/Paris, traffic_vars=flow,speed,trucks,
+    with_quality=true, limit=1000000; at most 5 requests per minute without an
+    Orion account. Quality codes: https://avatar.cerema.fr/documentation/module-ia#qualite.'
+  checked_date: '2026-12-07'
 - id: overture-places
   source: overture
   provider: Overture Maps

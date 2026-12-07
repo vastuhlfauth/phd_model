@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import time
+from datetime import date, time
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -245,6 +245,46 @@ class SpeedFeaturesConfig(BaseModel):
     comparison_tolerance: float = Field(ge=0, allow_inf_nan=False)
 
 
+class AvatarConfig(BaseModel):
+    """AVATAR station download, cleaning and matching for peak factors (12)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    api_url: str
+    operator_id: int = Field(gt=0)
+    state: int = Field(gt=0)
+    department: str = Field(pattern=r"^\d{2}[AB]?$")
+    period_start: date
+    period_end: date
+    traffic_vars: tuple[Literal["flow", "speed", "occ", "trucks"], ...]
+    points_per_request: int = Field(gt=0, le=1000)
+    row_limit: int = Field(gt=0)
+    requests_per_minute: float = Field(gt=0, allow_inf_nan=False)
+    request_timeout_s: float = Field(gt=0, allow_inf_nan=False)
+    max_retries: int = Field(ge=0)
+    max_speed_kmh: PositiveSpeed
+    usable_confidence_codes: tuple[str, ...]
+    match_highways: tuple[str, ...]
+    match_distance_m: float = Field(gt=0, allow_inf_nan=False)
+    max_bearing_difference_deg: float = Field(gt=0, le=90, allow_inf_nan=False)
+    bearing_half_window_m: float = Field(gt=0, allow_inf_nan=False)
+    boundary_path: str
+    raw_directory: str
+    output_directory: str
+    report_path: str
+    log_directory: str
+
+    @model_validator(mode="after")
+    def validate_period(self) -> "AvatarConfig":
+        if self.period_end < self.period_start:
+            raise ValueError("AVATAR period must not end before it starts")
+        if not {"flow", "speed"}.issubset(self.traffic_vars):
+            raise ValueError("AVATAR downloads need flow and speed")
+        if not self.usable_confidence_codes or not self.match_highways:
+            raise ValueError("AVATAR quality codes and match classes must be set")
+        return self
+
+
 class NetworkConfig(BaseModel):
     """Validated OSM extraction and tiling parameters."""
 
@@ -274,6 +314,7 @@ class NetworkConfig(BaseModel):
     geovelo_report: GeoveloReportConfig
     radar_speeds: RadarSpeedConfig
     speed_features: SpeedFeaturesConfig
+    avatar: AvatarConfig | None = None
     tile_size_m: int = Field(gt=0)
 
 

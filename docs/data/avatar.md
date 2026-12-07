@@ -39,6 +39,49 @@ aggregates) and qualified by the `*_confidence` codes. Cerema suggested a
 contact who runs a traffic observatory covering the territory, for
 complementary series.
 
+## Station series for peak factors (section 12)
+
+`python -m mobgrid.osm.avatar` (settings in `config/network.yaml`, section
+`avatar`) downloads, cleans and matches the six-minute public corrected
+series of DIR Atlantique's count points in the pilot, for 1 November 2023 to
+31 October 2024; its report is
+[step06_avatar_stations.md](step06_avatar_stations.md).
+
+- **Stations.** `GET /operator/6?include_count_points=true`, cached in
+  `data/raw/avatar/countpoints/operator_6.json`; points covered by the Gironde
+  boundary go to `data/interim/avatar/stations.parquet`.
+- **Counted direction.** Each point carries the BD TOPO road link that
+  supports it (`meas_roadlink`, with its geometry and nature, e.g.
+  "Bretelle" for slip roads) and `meas_roadlink_way`: 1 when the counted
+  direction follows the link's digitised direction, -1 when it is opposite.
+  The point's `linear_section` (about 300 m) also follows the counted
+  direction in the points checked; it serves as a fallback when the way is
+  missing. `op_direction` ("Sens 1"/"Sens 2") and `op_destination` ("Vers
+  A10") are operator labels.
+- **Download.** `GET /fixed_measures/download`, 40 points and one calendar
+  month per request (about 300,000 rows, below the 1,000,000-row limit of the
+  CSV endpoint), at most five requests per minute. Files go to
+  `data/raw/avatar/fixed_measures/<month>/`, each with a JSON sidecar of its
+  query, rows, size and SHA-256; complete files are skipped on rerun. The
+  `start_time` and `end_time` parameters are local times, both inclusive.
+- **Quality codes** ([AVATAR](https://avatar.cerema.fr/documentation/module-ia#qualite)).
+  Original values are graded by their deviation from AVATAR's forecast: A
+  below 5% of the sample maximum, B 5-10%, C 10-25%, D above 25%
+  ("évènement exceptionnel suspecté"). Values missing or filtered are
+  reconstructed and coded E (absent), F (zero), G (constant), H (excessive)
+  or I (low cumulative confidence). Only A-D values with `*_predicted` = 0
+  count as measurements; D is kept, since congestion itself departs from the
+  forecast.
+- **Cleaning.** `data/interim/avatar/measures.parquet`: one row per point and
+  six-minute interval, UTC and local start times, UTC offset, flows, speed,
+  flags, and `speed_usable`/`flow_usable`. Speeds above 200 km/h or at or
+  below 0 are unusable. Duplicates across files are kept once.
+- **Matching.** `data/interim/avatar/station_edges.parquet`: the nearest
+  directed pilot car edge of class motorway, trunk or their links within
+  30 m whose local bearing is within 45 degrees of the counted direction;
+  slip-road points prefer link classes. The edge's limit and cruising speed
+  come from the current car costs (edge time minus control delays).
+
 ## Operators and Gironde inventory
 
 Of the public points returned by `countpoints/?limit=0`, those inside the

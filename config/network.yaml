@@ -529,3 +529,33 @@ tile_size_m: 50000
 speed_features:
   batch_segments: 10000
   comparison_tolerance: 1.0e-9
+avatar:
+  # Public corrected series of AVATAR (Cerema), reusable for publication
+  # (Cerema, 7 December 2026); DIR Atlantique stations in the pilot (section 12).
+  api_url: https://avatar.cerema.fr/api
+  operator_id: 6
+  state: 2021
+  department: "33"
+  # First full year of six-minute speeds (they start on 25 October 2023).
+  period_start: 2023-11-01
+  period_end: 2024-10-31
+  traffic_vars: [flow, speed, trucks]
+  # 40 points x 31 days x 240 intervals = 297,600 rows, below row_limit.
+  points_per_request: 40
+  row_limit: 1000000
+  # Public limit without an Orion account.
+  requests_per_minute: 5
+  request_timeout_s: 600
+  max_retries: 3
+  max_speed_kmh: 200
+  # A-D: original values; E-I: missing or filtered, hence reconstructed.
+  usable_confidence_codes: [A, B, C, D]
+  match_highways: [motorway, motorway_link, trunk, trunk_link]
+  match_distance_m: 30
+  max_bearing_difference_deg: 45
+  bearing_half_window_m: 10
+  boundary_path: data/interim/landgrid/osm_jobs_gironde_2026_boundary.parquet
+  raw_directory: data/raw/avatar
+  output_directory: data/interim/avatar
+  report_path: docs/data/step06_avatar_stations.md
+  log_directory: logs
