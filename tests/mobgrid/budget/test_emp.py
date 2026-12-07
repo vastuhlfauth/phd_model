@@ -4,10 +4,7 @@
 network, no ``data/raw`` access): it runs the full command against the
 tiny synthetic archive of ``conftest.py``. The one real-data check,
 ``test_real_emp_2019_mean_daily_energy_is_within_kh_order_of_magnitude``,
-is gated by ``@pytest.mark.skipif`` (not ``@pytest.mark.pilot``, unlike
-``.github/instructions/tests.instructions.md``'s convention) and skipped
-only when the EMP 2019 archive has not been downloaded; it otherwise
-runs as part of the default suite.
+is gated by ``@pytest.mark.pilot`` and skipped by the default suite.
 """
 
 from __future__ import annotations
@@ -778,11 +775,11 @@ def test_f4_energy_and_time_figures_export_means_and_medians_by_mode(
         panel_sets.append({row["panel"] for row in rows})
         assert panel_sets[-1] == {
             "overall",
-            "children_6_17",
-            "employed",
-            "unemployed",
-            "retired",
-            "other_inactive",
+            "Children 6–17",
+            "Employed",
+            "Unemployed",
+            "Retired",
+            "Other inactive",
         }
         category_row = next(
             row
@@ -1095,9 +1092,9 @@ _EXPECTED_BASE_CASE_GROUP_TABLE = {
     "car_driver": (1, 100.0, 25.0, 172.8, 176.12, 172.8, 176.12),
     "car_passenger_carpool": (1, 100.0, 25.0, 122.1, 103.5349, 122.1, 103.5349),
     "car_passenger_household": (1, 100.0, 25.0, 118.8, 100.2848, 118.8, 100.2848),
-    "cycle": (2, 200.0, 15.0, 149.526, 150.068, 149.526, 150.068),
+    "cycle": (1, 100.0, 15.0, 149.526, 150.068, 149.526, 150.068),
     "multimodal": (1, 100.0, 50.0, 308.3889, 285.0515, 308.3889, 285.0515),
-    "train": (2, 200.0, 60.0, 193.4735, 172.6743, 147.3205, 126.5213),
+    "train": (1, 100.0, 30.0, 147.3205, 126.5213, 147.3205, 126.5213),
     "urban_pt": (1, 100.0, 30.0, 156.5889, 136.0155, 156.5889, 136.0155),
     "walking_only": (1, 100.0, 20.0, 333.0, 254.19, 333.0, 254.19),
 }
@@ -1408,6 +1405,7 @@ def test_cli_compare_writes_report_and_figures_under_ten_seconds(
         "mode_time_stats": [],
         "population_time_stats_weekday": [],
         "person_budget_weekday_population": {},
+        "_weekday_person_rows": {"household": np.array([], dtype=str)},
         "all_days": {"typejour": np.array([], dtype=int)},
     }
     calls = []
@@ -1517,6 +1515,7 @@ def test_suppressed_person_budget_cell_keeps_true_n() -> None:
     assert "| unemployed | q4 | 12 | - | - |" in lines
 
 
+@pytest.mark.pilot
 @pytest.mark.skipif(
     not _REAL_DATA_AVAILABLE,
     reason="EMP 2019 public data (data/raw/emp2019/emp2019-data.zip) is absent",
