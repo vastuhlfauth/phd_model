@@ -216,7 +216,7 @@ def compute_station_references(
              ON cast(m.measure_start_local AS DATE) = c.day
            JOIN avatar_kept k USING (count_point_id)
            WHERE m.speed_usable
-             AND (extract(hour FROM m.measure_start_local) >= ? 
+             AND (extract(hour FROM m.measure_start_local) >= ?
                   OR extract(hour FROM m.measure_start_local) <= ?)
            GROUP BY m.count_point_id
          ), offpeak AS (
