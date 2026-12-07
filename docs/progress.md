@@ -157,10 +157,10 @@ Status values: not started, in progress, review, merged.
   snapshot, not an exhaustive capability or history inventory. Operator
   licences and raw-data access require confirmation; predicted values are
   not direct observations. See `docs/data/avatar.md`.
-- 2026-12-07, step 12 AVATAR P2: incomplete and blocked from execution.
-  Corrected synthetic tests pass, but full-data processing, calendar parsing,
-  sensitivity and reporting need completion and validation. Reference (b)
-  remains provisional (section 12).
+- 2026-12-07, step 12 AVATAR P2: implementation and synthetic CLI validation
+  are complete; real P1 Parquet outputs and calendar caches are absent, so the
+  national/period execution and generated report remain for the local run.
+  Reference (b) remains the provisional default (section 12).
 - 2026-12-03, step 6 DVVRCE: positions are assumed WGS84; confirm the source
   CRS. Exact outside-France shares await the user-run boundary checks in the
   data page. Nearest-edge matches are descriptive, not verified road joins.

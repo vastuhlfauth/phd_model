@@ -1,6 +1,8 @@
+import json
 import subprocess
 import sys
 from datetime import date, datetime
+from pathlib import Path
 
 import duckdb
 import pyarrow as pa
@@ -155,10 +157,10 @@ def test_daily_percentiles_are_not_weighted_by_interval_count():
         for row in factors.to_pylist()
         if row["day_type"] == "school-term-weekday" and row["local_hour"] == 8
     )
-    assert row["mean_factor"] == pytest.approx(36 / 19)
-    assert row["daily_median_factor"] == pytest.approx(2)
+    assert row["mean_factor"] == pytest.approx(20 / 15)
+    assert row["daily_median_factor"] == pytest.approx(1.5)
     assert row["distinct_days"] == 2
-    assert row["interval_count"] == 19
+    assert row["interval_count"] == 15
     too_few = avatar_factors.compute_peak_factors(
         con,
         measures,
@@ -176,15 +178,72 @@ def test_daily_percentiles_are_not_weighted_by_interval_count():
     assert row["mean_factor"] is None
 
 
-def test_module_cli_does_not_silently_run_incomplete_pipeline():
-    result = subprocess.run(
-        [sys.executable, "-m", "mobgrid.osm.avatar_factors", "all"],
-        capture_output=True,
-        text=True,
-        check=False,
+def test_reference_windows_are_end_exclusive(tmp_path):
+    con = duckdb.connect()
+    moments = [
+        datetime(2024, 5, 6, 4, 30),
+        datetime(2024, 5, 6, 5, 30),
+        datetime(2024, 5, 6, 10, 30),
+        datetime(2024, 5, 6, 15, 30),
+        datetime(2024, 5, 6, 16, 30),
+    ]
+    measures = pa.table(
+        {
+            "count_point_id": [1] * 5,
+            "measure_start_local": moments,
+            "speed_kmh": [80.0, 20.0, 60.0, 60.0, 20.0],
+            "speed_usable": [True] * 5,
+        }
     )
-    assert result.returncode != 0
-    assert "P2 pipeline is not ready" in result.stderr
+    stations = pa.table(
+        {"count_point_id": [1], "station_name": ["Test"], "op_road_name": ["A630"]}
+    )
+    matches = pa.table(
+        {
+            "count_point_id": [1],
+            "match_status": ["directional"],
+            "position_conflict": [False],
+            "sibling_conflict": [False],
+            "cruising_kmh": [80.0],
+        }
+    )
+    calendar = avatar_factors.build_calendar(
+        date(2024, 5, 6),
+        date(2024, 5, 6),
+        school_holidays=set(),
+        public_holidays=set(),
+    )
+    cfg = load_network_config("config/network.yaml").avatar.peak_factors
+    references = avatar_factors.compute_station_references(
+        con,
+        measures=measures,
+        matches=matches,
+        stations=stations,
+        calendar=calendar,
+        output=tmp_path / "references.parquet",
+        cfg=cfg,
+        station_usable_share_min=0.0,
+    )
+    row = references.to_pylist()[0]
+    assert row["reference_a_kmh"] == pytest.approx(80.0)
+    assert row["reference_b_kmh"] == pytest.approx(60.0)
+
+
+def test_school_calendar_real_field_names_and_paris_timestamps(tmp_path):
+    path = tmp_path / "school.csv"
+    path.write_text(
+        "zones;location;population;start_date;end_date;description\n"
+        "Zone A;Bordeaux;Élèves;2023-10-22T22:00:00Z;2023-11-05T23:00:00Z;Toussaint\n"
+        "Zone B;Bordeaux;Élèves;2023-10-21T22:00:00Z;2023-11-06T23:00:00Z;Wrong zone\n"
+        "Zone A;Lyon;Élèves;2023-10-21T22:00:00Z;2023-11-06T23:00:00Z;Wrong location\n"
+        "Zone A;Bordeaux;Personnel;"
+        "2023-10-21T22:00:00Z;2023-11-06T23:00:00Z;Teachers\n",
+        encoding="utf-8",
+    )
+    school = avatar_factors.parse_school_holiday_csv(path)
+    assert date(2023, 10, 23) in school
+    assert date(2023, 11, 5) in school
+    assert date(2023, 11, 6) not in school
 
 
 def test_network_config_loads_peak_factors():
@@ -192,3 +251,122 @@ def test_network_config_loads_peak_factors():
     assert config.avatar is not None
     assert config.avatar.peak_factors is not None
     assert config.avatar.peak_factors.default_reference == "b"
+
+
+def test_cli_all_runs_synthetic_cached_pipeline(tmp_path):
+    network_text = Path("config/network.yaml").read_text(encoding="utf-8")
+    output_dir = tmp_path / "avatar"
+    calendar_dir = tmp_path / "calendar"
+    report = tmp_path / "peak_report.md"
+    figure = tmp_path / "peak_report.png"
+    network_text = network_text.replace(
+        "  output_directory: data/interim/avatar",
+        f"  output_directory: {output_dir.as_posix()}",
+    )
+    network_text = network_text.replace(
+        "    calendar_cache_directory: data/raw/calendar",
+        f"    calendar_cache_directory: {calendar_dir.as_posix()}",
+    )
+    network_text = network_text.replace(
+        "    report_path: docs/data/step12_avatar_peak_factors.md",
+        f"    report_path: {report.as_posix()}",
+    )
+    network_text = network_text.replace(
+        "    figure_path: docs/data/step12_avatar_peak_factors.png",
+        f"    figure_path: {figure.as_posix()}",
+    )
+    network_text = network_text.replace(
+        "  period_start: 2023-10-25",
+        "  period_start: 2024-05-06",
+    )
+    network_text = network_text.replace(
+        "  period_end: 2024-10-31",
+        "  period_end: 2024-05-07",
+    )
+    network_text = network_text.replace(
+        "    min_station_usable_share: 0.5",
+        "    min_station_usable_share: 0.0",
+    )
+    network_text = network_text.replace(
+        "    min_distinct_days: 20",
+        "    min_distinct_days: 1",
+    )
+    network_text = network_text.replace(
+        "    min_intervals_per_hour: 5",
+        "    min_intervals_per_hour: 1",
+    )
+    network_path = tmp_path / "network.yaml"
+    network_path.write_text(network_text, encoding="utf-8")
+
+    calendar_dir.mkdir()
+    (calendar_dir / "metropole.json").write_text(
+        json.dumps({"2024-05-08": "Fête nationale"}), encoding="utf-8"
+    )
+    (calendar_dir / "fr-en-calendrier-scolaire.csv").write_text(
+        "zones;location;population;start_date;end_date\n"
+        "Zone A;Bordeaux;Élèves;"
+        "2024-04-28T22:00:00Z;2024-05-13T22:00:00Z\n",
+        encoding="utf-8",
+    )
+
+    output_dir.mkdir()
+    pq.write_table(
+        pa.table(
+            {
+                "count_point_id": [1],
+                "station_name": ["Test"],
+                "count_point_name": ["Test"],
+                "op_road_name": ["A630"],
+            }
+        ),
+        output_dir / "stations.parquet",
+    )
+    pq.write_table(
+        pa.table(
+            {
+                "count_point_id": [1],
+                "match_status": ["directional"],
+                "position_conflict": [False],
+                "sibling_conflict": [False],
+                "cruising_kmh": [80.0],
+                "highway": ["motorway"],
+            }
+        ),
+        output_dir / "station_edges.parquet",
+    )
+    moments = [
+        datetime(2024, 5, day, hour, minute)
+        for day in (6, 7)
+        for hour in (8, 17)
+        for minute in (0, 6, 12)
+    ]
+    pq.write_table(
+        pa.table(
+            {
+                "count_point_id": [1] * len(moments),
+                "measure_start_local": pa.array(moments, type=pa.timestamp("us")),
+                "speed_kmh": [40.0] * len(moments),
+                "speed_usable": [True] * len(moments),
+                "speed_confidence": ["A"] * len(moments),
+            }
+        ),
+        output_dir / "measures.parquet",
+    )
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "mobgrid.osm.avatar_factors",
+            "all",
+            "--network-config",
+            str(network_path),
+            "--pilot-config",
+            str(tmp_path / "config" / "pilot.yaml"),
+        ],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
+    assert (tmp_path / "peak_report.md").is_file()

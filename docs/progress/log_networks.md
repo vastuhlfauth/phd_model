@@ -3,6 +3,21 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Step 12: AVATAR P2 pipeline completion (2026-12-07)
+
+- Fixed night and off-peak windows as start-inclusive, end-exclusive:
+  22:00-05:00 and 10:00-16:00.
+- Added exact zone-A/Bordeaux/Élèves-or-dash/2023-2024 or 2024-2025
+  calendar filtering and Europe/Paris timestamp conversion.
+- Only hour/day cells with at least the configured usable interval count enter
+  mean, median, P15, P85 and distinct-day statistics.
+- Added resumable `calendar`, `references`, `factors`, `sensitivity`, `report`
+  and `all` checkpoints; the full measures file is queried lazily through
+  DuckDB rather than loaded with PyArrow.
+- Added synthetic CLI end-to-end coverage. Nine P2 tests pass; Ruff passes.
+- Real P1 outputs and calendar caches are absent, so no real-data P2 run or
+  generated report/figure was produced in this session.
+
 ### Step 12: AVATAR P2 test repair (2026-12-07)
 
 - Corrected inconsistent holiday fixtures and Arrow timestamp values; fixed

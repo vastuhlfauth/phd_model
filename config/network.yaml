@@ -570,8 +570,10 @@ avatar:
     min_distinct_days: 20
     min_intervals_per_hour: 5
     night_start_hour: 22
+    # Night is start-inclusive and end-exclusive: 22:00–05:00.
     night_end_hour: 5
     offpeak_start_hour: 10
+    # Off-peak is start-inclusive and end-exclusive: 10:00–16:00.
     offpeak_end_hour: 16
     public_holidays_url: https://calendrier.api.gouv.fr/jours-feries/metropole.json
     school_holidays_url: https://data.education.gouv.fr/api/explore/v2.1/catalog/datasets/fr-en-calendrier-scolaire/exports/csv

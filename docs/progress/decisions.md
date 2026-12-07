@@ -1,5 +1,12 @@
 ## Decisions taken while coding
 
+- 2026-12-07, step 12 AVATAR P2: night and off-peak reference windows are
+  start-inclusive and end-exclusive (22:00-05:00 and 10:00-16:00). School
+  calendar parsing keeps only Zone A, Bordeaux, Élèves or dash rows in the
+  2023-2024 and 2024-2025 periods, converts timestamps to Europe/Paris and
+  treats `end_date` as exclusive. Only sufficiently populated hour/day cells
+  enter factor statistics.
+
 - 2026-12-07, step 12 AVATAR P2: use reference (b), the median usable
   school-term weekday 10:00–16:00 speed, as the default free-flow station
   reference. Retain (a) night median and (c) matched-edge cruising median

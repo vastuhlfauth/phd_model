@@ -47,9 +47,10 @@ series of DIR Atlantique's count points in the pilot, for 1 November 2023 to
 31 October 2024; its report is
 [step06_avatar_stations.md](step06_avatar_stations.md).
 
-P2 is incomplete: its CLI explicitly refuses to run until full-data processing,
-calendar parsing, sensitivity and reporting are validated. Intended settings
-are in `config/network.yaml`, subsection `avatar.peak_factors`.
+P2 is implemented and resumable by `calendar`, `references`, `factors`,
+`sensitivity`, `report` and `all`. Settings are in `config/network.yaml`,
+subsection `avatar.peak_factors`. Real P1 outputs and calendar caches were not
+present in this session, so the generated report and figure remain pending.
 
 - **Stations.** `GET /operator/6?include_count_points=true`, cached in
   `data/raw/avatar/countpoints/operator_6.json`; points covered by the Gironde
