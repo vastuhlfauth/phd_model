@@ -47,6 +47,31 @@ DAY_TYPES = (
     "school-holiday-weekday",
     "weekend-or-public-holiday",
 )
+_APPLIED_DAY_TYPES = ("school-term-weekday", "school-holiday-weekday")
+_NATIONAL_PEAK_HIGHWAYS = (
+    "motorway",
+    "motorway_link",
+    "trunk",
+    "trunk_link",
+)
+_APPLY_EDGE_COLUMNS = (
+    "edge_key",
+    "mode",
+    "highway",
+    "length_m",
+    "geometry_wkb",
+)
+_APPLY_FEATURE_COLUMNS = (
+    "edge_key",
+    "road_class",
+    "link_indicator",
+    "lanes_value",
+    "lanes_missing",
+    "intersection_spacing_m",
+    "intersection_density_400m",
+    "activity_density_400m_log",
+    "activity_density_4km_log",
+)
 
 
 def _file_signature(path: Path) -> dict[str, object] | None:
@@ -88,14 +113,20 @@ def _avatar_factors_logic_sha256() -> str:
             transfer_peak_factor_tests,
             compute_vehicle_mix,
             write_peak_model_report,
+            _oof_factor_metrics,
+            _oof_factor_report_lines,
+            _radial_check_results,
             write_peak_factor_report,
             _spearman,
             _inbound_feature_arrays,
             density_taper_weight,
             evaluate_peak_model,
             edge_peak_factor,
+            _read_application_inputs,
+            _read_station_candidate_inputs,
             build_applied_peak_factors,
             write_period_car_costs,
+            _station_check_groups,
         )
     )
     return hashlib.sha256(source.encode("utf-8")).hexdigest()
@@ -824,11 +855,14 @@ def edge_peak_factor(
     density_log: float,
     density_min_log: float,
     density_p05_log: float,
+    smearing_factor: float = 1.0,
 ) -> dict[str, float]:
     """Apply the tapered AVATAR factor to one national-network edge."""
-    if highway not in {"motorway", "motorway_link", "trunk", "trunk_link"}:
+    if highway not in _NATIONAL_PEAK_HIGHWAYS:
         return {"F_model": 1.0, "w": 0.0, "F": 1.0}
-    model_factor = evaluate_peak_model(model, features)
+    if not math.isfinite(smearing_factor) or smearing_factor <= 0.0:
+        raise ValueError("Duan smearing factor must be finite and positive")
+    model_factor = evaluate_peak_model(model, features) * smearing_factor
     weight = density_taper_weight(
         density_log=density_log,
         density_min_log=density_min_log,
@@ -840,6 +874,161 @@ def edge_peak_factor(
         "w": float(weight),
         "F": float(factor),
     }
+
+
+def _oof_factor_metrics(
+    candidate_features: pa.Table,
+    models: dict[str, object],
+) -> list[dict[str, str | int | float]]:
+    """Summarize arithmetic station factors and Duan smearing by period."""
+    candidate_rows = candidate_features.to_pylist()
+    summaries: list[dict[str, str | int | float]] = []
+    for model_key, model in sorted(models.items()):
+        if not isinstance(model, dict):
+            raise ValueError(f"invalid peak model for {model_key}")
+        period, day_type = model_key.split("|", 1)
+        subset = [
+            row
+            for row in candidate_rows
+            if str(row["period"]) == period
+            and str(row["day_type"]) == day_type
+        ]
+        predictions = model.get("out_of_fold_predictions")
+        if not isinstance(predictions, list) or len(predictions) != len(subset):
+            raise ValueError(
+                f"out-of-fold predictions do not match candidate rows for {model_key}"
+            )
+        observed_values: list[float] = []
+        predicted_values: list[float] = []
+        exp_residuals: list[float] = []
+        for row, prediction in zip(subset, predictions, strict=True):
+            if prediction is None:
+                continue
+            observed = float(row["factor"])
+            predicted = float(prediction)
+            if observed <= 0.0 or predicted <= 0.0:
+                raise ValueError("observed and predicted factors must be positive")
+            observed_values.append(observed)
+            predicted_values.append(predicted)
+            exp_residuals.append(observed / predicted)
+        if not observed_values:
+            continue
+        mean_observed = float(np.mean(observed_values))
+        mean_predicted = float(np.mean(predicted_values))
+        summaries.append(
+            {
+                "period": period,
+                "day_type": day_type,
+                "station_count": len(observed_values),
+                "mean_observed": mean_observed,
+                "mean_predicted": mean_predicted,
+                "observed_to_predicted_mean_ratio": (
+                    mean_observed / mean_predicted
+                ),
+                "duan_smearing_factor": float(np.mean(exp_residuals)),
+            }
+        )
+    return summaries
+
+
+def _oof_factor_report_lines(
+    candidate_features: pa.Table | None,
+    models: dict[str, object],
+) -> list[str]:
+    """Format arithmetic OOF means and Duan smearing for the pilot report."""
+    lines = [
+        "",
+        "## Out-of-fold factor level",
+        "",
+        "The mean ratio is arithmetic observed mean divided by arithmetic "
+        "out-of-fold predicted mean. Duan smearing is reported only; it is "
+        "not applied.",
+        "",
+        "| Period | Day type | Stations | Mean observed | Mean OOF predicted | "
+        "Observed/predicted mean ratio | Duan smearing factor |",
+        "| --- | --- | ---: | ---: | ---: | ---: | ---: |",
+    ]
+    if candidate_features is None:
+        lines.append("- Unavailable: matched station features missing.")
+        return lines
+    for row in _oof_factor_metrics(candidate_features, models):
+        mean_ratio = float(row["observed_to_predicted_mean_ratio"])
+        lines.append(
+            f"| {row['period']} | {row['day_type']} | {row['station_count']} "
+            f"| {float(row['mean_observed']):.3f} "
+            f"| {float(row['mean_predicted']):.3f} "
+            f"| {mean_ratio:.3f} "
+            f"| {float(row['duan_smearing_factor']):.3f} |"
+        )
+    return lines
+
+
+def _radial_check_results(
+    candidate_features: pa.Table,
+    *,
+    excluded_roads: Sequence[str],
+) -> tuple[set[int], list[tuple[int, str, str]]]:
+    """Return unique checked stations and direction failures for radial roads."""
+    excluded = set(excluded_roads)
+    checked: set[int] = set()
+    failures: set[tuple[int, str, str]] = set()
+    for row in candidate_features.to_pylist():
+        road = str(row.get("op_road_name") or "")
+        destination = str(row.get("op_destination") or "")
+        if (
+            road not in {"A62", "A63", "N230", "A631"}
+            or road in excluded
+            or not destination
+        ):
+            continue
+        station_id = int(row["count_point_id"])
+        checked.add(station_id)
+        inbound = float(row["inbound"])
+        toward_bordeaux = "bordeaux" in destination.lower()
+        if (inbound <= 0.0 if toward_bordeaux else inbound >= 0.0):
+            failures.add((station_id, road, destination))
+    return checked, sorted(failures)
+
+
+def _station_check_groups(
+    station_periods: pa.Table,
+    matches: pa.Table,
+    factors: pa.Table,
+    station_highways: dict[str, str],
+) -> dict[tuple[str, str], list[tuple[float, float]]]:
+    """Compare observed and applied weekday station factors (section 12)."""
+    matches_by_id = {
+        int(row["count_point_id"]): str(row["edge_key"])
+        for row in matches.to_pylist()
+        if row.get("edge_key") is not None
+    }
+    factor_by_key = {
+        (str(row["edge_key"]), str(row["day_type"]), str(row["period"])): float(
+            row["F"]
+        )
+        for row in factors.to_pylist()
+    }
+    groups: dict[tuple[str, str], list[tuple[float, float]]] = {}
+    for row in station_periods.to_pylist():
+        day_type = str(row["day_type"])
+        if day_type not in _APPLIED_DAY_TYPES or row.get("factor") is None:
+            continue
+        edge_key = matches_by_id.get(int(row["count_point_id"]))
+        if edge_key is None:
+            continue
+        period = str(row["period"])
+        applied = factor_by_key.get((edge_key, day_type, period))
+        if applied is None:
+            if station_highways.get(edge_key) in _NATIONAL_PEAK_HIGHWAYS:
+                raise ValueError(
+                    f"national-class station edge {edge_key} lacks an applied "
+                    f"factor for {day_type}, {period}"
+                )
+            applied = 1.0
+        groups.setdefault((period, day_type), []).append(
+            (applied, float(row["factor"]))
+        )
+    return groups
 
 
 def build_peak_candidate_features(
@@ -1412,6 +1601,23 @@ def fit_peak_factor_models(
                 out_of_fold[test] = np.exp(
                     np.column_stack(fold_test_columns) @ fold_coefficients
                 )
+            valid_oof = (
+                np.isfinite(out_of_fold)
+                & (out_of_fold > 0.0)
+                & np.isfinite(target_log)
+            )
+            duan_smearing_factor = (
+                float(
+                    np.mean(
+                        np.exp(
+                            target_log[valid_oof]
+                            - np.log(out_of_fold[valid_oof])
+                        )
+                    )
+                )
+                if np.any(valid_oof)
+                else 1.0
+            )
             factor_at_training_means = float(
                 np.exp(np.mean(x_full @ coefficients))
             )
@@ -1427,6 +1633,7 @@ def fit_peak_factor_models(
                 "coefficient_table": coefficient_table,
                 "selected_features": selected,
                 "heldout_error_percent": current_error,
+                "duan_smearing_factor": duan_smearing_factor,
                 "selection_steps": steps,
                 "out_of_fold_predictions": [
                     None if not np.isfinite(value) else float(value)
@@ -2608,6 +2815,65 @@ def _read_pilot_boundary(connection: duckdb.DuckDBPyConnection, path: Path):
     return shapely.from_wkb(bytes(rows[0][0]))
 
 
+def _read_application_inputs(
+    con: duckdb.DuckDBPyConnection,
+    *,
+    edges_path: Path,
+    edge_features_path: Path,
+) -> tuple[pa.Table, pa.Table]:
+    """Read only national-class car edges and the fields needed to score them."""
+    placeholders = ", ".join("?" for _ in _NATIONAL_PEAK_HIGHWAYS)
+    rows = con.execute(
+        f"""
+        SELECT e.edge_key, e.mode, e.highway, e.length_m, e.geometry_wkb,
+               f.road_class, f.link_indicator, f.lanes_value, f.lanes_missing,
+               f.intersection_spacing_m, f.intersection_density_400m,
+               f.activity_density_400m_log, f.activity_density_4km_log
+        FROM read_parquet(?) e
+        JOIN read_parquet(?) f USING (edge_key)
+        WHERE e.mode = 'car'
+          AND e.highway IN ({placeholders})
+        """,
+        [str(edges_path), str(edge_features_path), *_NATIONAL_PEAK_HIGHWAYS],
+    ).to_arrow_table()
+    return (
+        rows.select(_APPLY_EDGE_COLUMNS),
+        rows.select(_APPLY_FEATURE_COLUMNS),
+    )
+
+
+def _read_station_candidate_inputs(
+    con: duckdb.DuckDBPyConnection,
+    *,
+    edges_path: Path,
+    edge_features_path: Path,
+    matches_path: Path,
+) -> tuple[pa.Table, pa.Table]:
+    """Read matched station edges needed for OOF and radial report checks."""
+    rows = con.execute(
+        """
+        WITH station_edges AS (
+            SELECT DISTINCT edge_key
+            FROM read_parquet(?)
+            WHERE edge_key IS NOT NULL
+        )
+        SELECT e.edge_key, e.mode, e.highway, e.length_m, e.geometry_wkb,
+               f.road_class, f.link_indicator, f.lanes_value, f.lanes_missing,
+               f.intersection_spacing_m, f.intersection_density_400m,
+               f.activity_density_400m_log, f.activity_density_4km_log
+        FROM read_parquet(?) e
+        JOIN read_parquet(?) f USING (edge_key)
+        JOIN station_edges s USING (edge_key)
+        WHERE e.mode = 'car'
+        """,
+        [str(matches_path), str(edges_path), str(edge_features_path)],
+    ).to_arrow_table()
+    return (
+        rows.select(_APPLY_EDGE_COLUMNS),
+        rows.select(_APPLY_FEATURE_COLUMNS),
+    )
+
+
 def build_applied_peak_factors(
     *,
     edges: pa.Table,
@@ -2618,12 +2884,7 @@ def build_applied_peak_factors(
     cfg: PeakFactorsConfig,
     boundary,
 ) -> tuple[pa.Table, dict[str, int | float]]:
-    """Build edge-period factors for all directed car edges."""
-    feature_by_key = {
-        str(row["edge_key"]): row
-        for row in edge_features.to_pylist()
-        if row.get("edge_key") is not None
-    }
+    """Build edge-period factors for selected directed national-class edges."""
     activity_arrays = _prepare_activity_arrays(
         activity_cells,
         network.radar_speeds.fit.activity_grid_cell_m,
@@ -2632,11 +2893,45 @@ def build_applied_peak_factors(
     if not isinstance(models, dict):
         raise ValueError("peak model has no fitted models")
     period_names = ("AM peak", "PM peak", "interpeak")
-    day_types = ("school-term-weekday", "school-holiday-weekday")
     rows: list[dict[str, object]] = []
     halo_edges = 0
     halo_length_m = 0.0
-    for edge in edges.to_pylist():
+    edge_rows = edges.to_pylist()
+    feature_rows = edge_features.to_pylist()
+    geometries = shapely.from_wkb(
+        [
+            bytes(row["geometry_wkb"])
+            if isinstance(row.get("geometry_wkb"), (bytes, bytearray, memoryview))
+            else row.get("geometry_wkb")
+            for row in edge_rows
+        ],
+        on_invalid="ignore",
+    )
+    midpoints = shapely.line_interpolate_point(
+        geometries,
+        0.5,
+        normalized=True,
+    )
+    halo_mask = np.zeros(len(edge_rows), dtype=bool)
+    if boundary is not None:
+        shapely.prepare(boundary)
+        has_midpoint = ~shapely.is_missing(midpoints)
+        halo_mask[has_midpoint] = ~np.asarray(
+            shapely.intersects(boundary, midpoints[has_midpoint]),
+            dtype=bool,
+        )
+    halo_lengths = np.asarray(
+        [float(row.get("length_m") or 0.0) for row in edge_rows],
+        dtype=np.float64,
+    )
+    halo_edges = int(np.count_nonzero(halo_mask))
+    halo_length_m = float(np.sum(halo_lengths[halo_mask], dtype=np.float64))
+    feature_by_key = {
+        str(row["edge_key"]): row
+        for row in feature_rows
+        if row.get("edge_key") is not None
+    }
+    for edge_index, edge in enumerate(edge_rows):
         if edge.get("mode") != "car":
             continue
         edge_key = str(edge["edge_key"])
@@ -2665,19 +2960,12 @@ def build_applied_peak_factors(
         }
         geometry_wkb = edge.get("geometry_wkb")
         inbound = 0.0
-        if geometry_wkb is not None:
+        if geometry_wkb is not None and not shapely.is_missing(
+            midpoints[edge_index]
+        ):
             try:
-                line = shapely.from_wkb(
-                    bytes(geometry_wkb)
-                    if isinstance(geometry_wkb, (bytes, bytearray, memoryview))
-                    else geometry_wkb
-                )
-                midpoint = shapely.line_interpolate_point(line, 0.5, normalized=True)
-                if boundary is not None and not shapely.intersects(
-                    boundary, midpoint
-                ):
-                    halo_edges += 1
-                    halo_length_m += float(edge.get("length_m") or 0.0)
+                line = geometries[edge_index]
+                midpoint = midpoints[edge_index]
                 local_bearing = bearing_at(
                     line,
                     midpoint,
@@ -2695,9 +2983,18 @@ def build_applied_peak_factors(
             except (TypeError, ValueError):
                 inbound = 0.0
         model_features["inbound"] = inbound
-        for day_type in day_types:
+        for day_type in _APPLIED_DAY_TYPES:
             for period in period_names:
                 model = models.get(f"{period}|{day_type}")
+                smearing_factor = 1.0
+                if cfg.apply_duan_smearing:
+                    if not isinstance(model, dict) or (
+                        "duan_smearing_factor" not in model
+                    ):
+                        raise ValueError(
+                            "peak model lacks a Duan smearing factor; refit it"
+                        )
+                    smearing_factor = float(model["duan_smearing_factor"])
                 values = edge_peak_factor(
                     highway=highway,
                     model=model if isinstance(model, dict) else None,
@@ -2705,6 +3002,7 @@ def build_applied_peak_factors(
                     density_log=density_log,
                     density_min_log=cfg.density_taper_min_log,
                     density_p05_log=cfg.density_taper_p05_log,
+                    smearing_factor=smearing_factor,
                 )
                 rows.append(
                     {
@@ -2770,14 +3068,15 @@ def write_period_car_costs(
                 f"""
                 COPY (
                     SELECT c.edge_key,
-                           CAST(c.time_s * f.F AS DOUBLE) AS time_s,
+                           CAST(c.time_s * coalesce(f.F, 1.0) AS DOUBLE) AS time_s,
                            c.is_urban,
                            c.road_class,
                            c.speed_limit_bucket
                     FROM read_parquet('{source}') c
-                    JOIN _avatar_peak_factors f USING (edge_key)
-                    WHERE f.period = '{period}'
-                      AND f.day_type = '{day_type}'
+                    LEFT JOIN _avatar_peak_factors f
+                      ON c.edge_key = f.edge_key
+                     AND f.period = '{period}'
+                     AND f.day_type = '{day_type}'
                 ) TO '{temporary_sql}' (FORMAT PARQUET)
                 """,
             )
@@ -3380,8 +3679,12 @@ def main(argv: list[str] | None = None) -> int:
                         factors_output,
                     )
                 else:
-                    edges = pq.read_table(edges_path)
-                    edge_features = pq.read_table(edge_features_path)
+                    features_started = time.perf_counter()
+                    edges, edge_features = _read_application_inputs(
+                        con,
+                        edges_path=edges_path,
+                        edge_features_path=edge_features_path,
+                    )
                     activity_cells = build_activity_cells(
                         con,
                         origins_path=origins_path,
@@ -3396,6 +3699,41 @@ def main(argv: list[str] | None = None) -> int:
                         con,
                         root / network.radar_speeds.boundary_path,
                     )
+                    period_factors_path = output_dir / "peak_period_factors.parquet"
+                    candidate_features = None
+                    station_highways: dict[str, str] = {}
+                    if period_factors_path.is_file():
+                        station_edges, station_features = (
+                            _read_station_candidate_inputs(
+                                con,
+                                edges_path=edges_path,
+                                edge_features_path=edge_features_path,
+                                matches_path=matches_path,
+                            )
+                        )
+                        station_highways = {
+                            str(row["edge_key"]): str(row["highway"])
+                            for row in station_edges.to_pylist()
+                        }
+                        candidate_features = build_peak_candidate_features(
+                            period_factors=pq.read_table(period_factors_path),
+                            stations=pq.read_table(stations_path),
+                            matches=pq.read_table(matches_path),
+                            edge_features=station_features,
+                            edges=station_edges,
+                            activity_cells=activity_cells,
+                            grid_cell_m=network.radar_speeds.fit.activity_grid_cell_m,
+                            radius_m=network.radar_speeds.fit.activity_density_radii_m[1],
+                            bearing_half_window_m=(
+                                network.avatar.bearing_half_window_m
+                            ),
+                        )
+                    logger.info(
+                        "apply: features %.3fs (%s national-class edges)",
+                        time.perf_counter() - features_started,
+                        len(edges),
+                    )
+                    factors_started = time.perf_counter()
                     factors, halo = build_applied_peak_factors(
                         edges=edges,
                         edge_features=edge_features,
@@ -3407,15 +3745,23 @@ def main(argv: list[str] | None = None) -> int:
                     )
                     factors_output.parent.mkdir(parents=True, exist_ok=True)
                     pq.write_table(factors, factors_output)
+                    logger.info(
+                        "apply: factors %.3fs",
+                        time.perf_counter() - factors_started,
+                    )
+                    period_costs_started = time.perf_counter()
                     period_outputs = write_period_car_costs(
                         con=con,
                         car_costs=car_costs_path,
                         factors=factors,
                         output_directory=base_network_dir,
                     )
+                    logger.info(
+                        "apply: period costs %.3fs",
+                        time.perf_counter() - period_costs_started,
+                    )
 
                     con.register("_peak_edges", edges)
-                    con.register("_peak_features", edge_features)
                     con.register("_peak_factors", factors)
                     con.register(
                         "_peak_car",
@@ -3503,44 +3849,12 @@ def main(argv: list[str] | None = None) -> int:
                         station_periods = pq.read_table(
                             output_dir / "peak_period_factors.parquet"
                         )
-                        station_matches = pq.read_table(matches_path)
-                        matches_by_id = {
-                            int(row["count_point_id"]): str(row["edge_key"])
-                            for row in station_matches.to_pylist()
-                            if row.get("edge_key") is not None
-                        }
-                        factor_by_key = {
-                            (
-                                str(row["edge_key"]),
-                                str(row["day_type"]),
-                                str(row["period"]),
-                            ): float(row["F"])
-                            for row in factors.to_pylist()
-                        }
-                        station_groups: dict[
-                            tuple[str, str], list[tuple[float, float]]
-                        ] = {}
-                        for row in station_periods.to_pylist():
-                            station_id = int(row["count_point_id"])
-                            edge_key = matches_by_id.get(station_id)
-                            if edge_key is None:
-                                continue
-                            key = (
-                                str(row["period"]),
-                                str(row["day_type"]),
-                            )
-                            observed = row.get("factor")
-                            applied = factor_by_key.get(
-                                (
-                                    edge_key,
-                                    str(row["day_type"]),
-                                    str(row["period"]),
-                                )
-                            )
-                            if observed is not None and applied is not None:
-                                station_groups.setdefault(key, []).append(
-                                    (float(applied), float(observed))
-                                )
+                        station_groups = _station_check_groups(
+                            station_periods,
+                            pq.read_table(matches_path),
+                            factors,
+                            station_highways,
+                        )
                         for (period, day_type), values in sorted(
                             station_groups.items()
                         ):
@@ -3560,57 +3874,47 @@ def main(argv: list[str] | None = None) -> int:
                                 f"| {float(np.median(observed_values)):.3f} "
                                 f"| {float(np.median(relative)):.3f} |"
                             )
+                    lines.extend(
+                        _oof_factor_report_lines(
+                            candidate_features,
+                            peak_model["models"],
+                        )
+                    )
 
                     lines += [
                         "",
                         "## Radial-road inbound destination check",
                         "",
                     ]
-                    period_factors_path = output_dir / "peak_period_factors.parquet"
-                    if period_factors_path.is_file():
-                        period_factors = pq.read_table(period_factors_path)
-                        candidate_features = build_peak_candidate_features(
-                            period_factors=period_factors,
-                            stations=pq.read_table(stations_path),
-                            matches=pq.read_table(matches_path),
-                            edge_features=edge_features,
-                            edges=edges,
-                            activity_cells=activity_cells,
-                            grid_cell_m=network.radar_speeds.fit.activity_grid_cell_m,
-                            radius_m=network.radar_speeds.fit.activity_density_radii_m[1],
-                            bearing_half_window_m=(
-                                network.avatar.bearing_half_window_m
-                            ),
+                    if candidate_features is not None:
+                        excluded_roads = set(pfcfg.radial_check_excluded_roads)
+                        checked_stations, failures = _radial_check_results(
+                            candidate_features,
+                            excluded_roads=pfcfg.radial_check_excluded_roads,
                         )
-                        failures: list[tuple[int, str, str]] = []
-                        for row in candidate_features.to_pylist():
-                            road = str(row.get("op_road_name") or "")
-                            destination = str(row.get("op_destination") or "")
-                            if (
-                                road not in {"A62", "A63", "N230", "A631"}
-                                or not destination
-                            ):
-                                continue
-                            inbound = float(row["inbound"])
-                            toward_bordeaux = "bordeaux" in destination.lower()
-                            failed = (
-                                inbound <= 0.0
-                                if toward_bordeaux
-                                else inbound >= 0.0
+                        excluded_label = ", ".join(sorted(excluded_roads)) or "none"
+                        if "N230" in excluded_roads:
+                            lines.append(
+                                "- N230 is excluded: it is the right-bank half "
+                                "of the Bordeaux ring road, not a radial road."
                             )
-                            if failed:
-                                failures.append(
-                                    (
-                                        int(row["count_point_id"]),
-                                        road,
-                                        destination,
-                                    )
-                                )
-                        for station_id, road, destination in sorted(set(failures)):
+                        lines.append(f"- Excluded roads: {excluded_label}")
+                        lines.append(
+                            f"- Checked stations: {len(checked_stations)}"
+                        )
+                        lines.append(
+                            f"- Remaining failures: {len(set(failures))}"
+                        )
+                        for station_id, road, destination in failures:
                             lines.append(
                                 f"- {station_id}: {road}; {destination}"
                             )
+                        if not failures:
+                            lines.append("- No failures.")
+                    else:
+                        lines.append("- Unavailable: matched station features missing.")
 
+                    routes_started = time.perf_counter()
                     lines += [
                         "",
                         "## Routes",
@@ -3798,9 +4102,12 @@ def main(argv: list[str] | None = None) -> int:
                             "- Route comparison unavailable: saved step 6 "
                             "speed-fit baseline not found."
                         )
+                    logger.info(
+                        "apply: routes %.3fs",
+                        time.perf_counter() - routes_started,
+                    )
 
                     con.unregister("_peak_edges")
-                    con.unregister("_peak_features")
                     con.unregister("_peak_factors")
                     con.unregister("_peak_car")
                     report_output.parent.mkdir(parents=True, exist_ok=True)

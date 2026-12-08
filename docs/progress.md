@@ -105,7 +105,7 @@ decisions in `decisions.md`, and the step row, assumptions and open points below
 | 9 | `mobgrid/layers/gridgraph.py` | not started | | |
 | 10 | `mobgrid/od` | not started | | |
 | 11 | `mobgrid/budget` | review | `step/mobgrid-budget-entd2008` | Notes moved to `docs/progress/log_time_budget.md` (Step 11: notes from the tables); budget test repairs preserve deliberate labels, scope, roster-key and fixture changes; real EMP 2019 remains pilot. |
-| 12 | `mobgrid/congestion` P4 | in progress | `step/mobgrid-peak-factors` | AVATAR P3 models applied through a configured density taper to pilot national-network car edges. Synthetic factors/tests pass; the real pilot apply remains to be run locally because it exceeds two minutes. |
+| 12 | `mobgrid/congestion` P4 | in progress | `step/mobgrid-peak-factors` | Fast apply selects national-class car edges and uses SQL factor-1 fallback; OOF and radial reporting are implemented. The user-run apply failed in the station check on weekend observations; the weekday filter is repaired and the six groups checked against existing pilot tables. Full rerun, report refresh and route-equivalence check remain pending. |
 
 Status values: not started, in progress, review, merged.
 
@@ -128,11 +128,12 @@ Status values: not started, in progress, review, merged.
 
 ## Assumptions to check
 
-- 2026-12-07, step 12 AVATAR P4: the density taper uses the stated
-  training minimum and 5th percentile 2.9 and 5.14; pilot factors and routes
-  remain unverified until the real-data apply completes locally. The 12
-  radial sign-check stations are listed only after that apply builds
-  `step12_peak_costs_pilot.md`.
+- 2026-12-08, step 12 AVATAR P4: the apply fast path has synthetic parity
+  coverage. The user-run apply failed after feature, factor and cost steps
+  because weekend station observations lack modeled factors; the report
+  check now filters to weekdays. The refreshed `step12_peak_costs_pilot.md`
+  and route changes await a local `python -m mobgrid.osm.avatar_factors apply
+  --force` rerun.
 - 2026-12-04, step 6: the two Group B regimes and no-borrowing fallback
   are an approved exception pending a section 8.1 update. The new pilot
   coefficients, held-out errors, speeds and OSRM-sample changes await the

@@ -273,6 +273,8 @@ class PeakFactorsConfig(BaseModel):
     )
     density_taper_min_log: float = Field(gt=0, allow_inf_nan=False)
     density_taper_p05_log: float = Field(gt=0, allow_inf_nan=False)
+    apply_duan_smearing: bool = False
+    radial_check_excluded_roads: tuple[str, ...] = ("N230",)
     route_distance_bands_km: tuple[PositiveSpeed, ...] = (
         10.0,
         20.0,

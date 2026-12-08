@@ -1,5 +1,10 @@
 ## Decisions taken while coding
 
+- 2026-12-08, step 12: compute application factors only for motorway,
+  motorway-link, trunk and trunk-link edges; preserve all other car costs with
+  a SQL factor-1 fallback. Report arithmetic OOF station means and Duan
+  smearing, but keep smearing disabled. Exclude N230 from radial checks.
+
 - 2026-12-07, step 12 AVATAR P4: taper model factors to 1 by
   `activity_density_4km_log`, using configured station-training bounds
   2.9 and 5.14. Apply only motorway, motorway-link, trunk and trunk-link

@@ -3,6 +3,33 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Step 12: AVATAR P4 station-check day-type repair (2026-12-08)
+
+- The user-run fast apply reached features in 21.649 s, factors in 73.895 s
+  and period costs in 3.751 s, then failed before route timings or a report.
+- Station-period observations include weekends/public holidays, but applied
+  factors cover only school-term and school-holiday weekdays. Filter the
+  station comparison to these modeled day types before checking for missing
+  factors; retain the factor-1 fallback for non-national roads.
+- The generated pilot tables now yield all six weekday station groups with
+  145 pairs each; a synthetic regression checks weekend filtering and missing
+  national-factor errors. The complete pilot apply still needs a user rerun.
+
+### Step 12: AVATAR P4 apply fast path and report checks (2026-12-08)
+
+- Restrict apply inputs in DuckDB to directed car edges of the four national
+  classes and only the geometry and feature columns used for scoring.
+- Prepare the pilot boundary and compute midpoint halo membership with
+  vectorized Shapely predicates; write non-national car-edge costs unchanged
+  through a SQL left join with factor 1.
+- Report arithmetic observed and OOF predicted means, their ratio and Duan
+  smearing by period/day type. Smearing remains off by configuration; exclude
+  N230 from the radial check and report remaining failures.
+- Synthetic slow-path parity test, all 27 AVATAR factor tests, and Ruff pass.
+- The real `apply --force` was not run under the two-minute pilot-computation
+  limit; runtime timings, pilot report refresh and route equivalence remain
+  pending. Run `python -m mobgrid.osm.avatar_factors apply --force`.
+
 ### Step 12: AVATAR P4 peak factors on the pilot network (2026-12-07)
 
 - Added the resumable `apply` CLI, national-network edge features and

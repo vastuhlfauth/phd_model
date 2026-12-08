@@ -158,6 +158,268 @@ def test_period_factor_leaves_other_road_classes_at_one():
     }
 
 
+def test_optional_duan_smearing_scales_the_modelled_factor():
+    factor = avatar_factors.edge_peak_factor(
+        highway="motorway",
+        model={
+            "intercept": math.log(1.5),
+            "coefficients": [],
+            "coefficient_values": [],
+        },
+        features={},
+        density_log=5.14,
+        density_min_log=2.9,
+        density_p05_log=5.14,
+        smearing_factor=2.0,
+    )
+    assert factor["F_model"] == pytest.approx(3.0)
+    assert factor["F"] == pytest.approx(3.0)
+
+
+def test_oof_factor_metrics_report_arithmetic_means_and_duan_smearing():
+    candidates = pa.Table.from_pylist(
+        [
+            {
+                "period": "AM peak",
+                "day_type": "school-term-weekday",
+                "factor": 2.0,
+            },
+            {
+                "period": "AM peak",
+                "day_type": "school-term-weekday",
+                "factor": 4.0,
+            },
+        ]
+    )
+    metrics = avatar_factors._oof_factor_metrics(
+        candidates,
+        {
+            "AM peak|school-term-weekday": {
+                "out_of_fold_predictions": [1.0, 2.0],
+            }
+        },
+    )
+    assert metrics == [
+        {
+            "period": "AM peak",
+            "day_type": "school-term-weekday",
+            "station_count": 2,
+            "mean_observed": 3.0,
+            "mean_predicted": 1.5,
+            "observed_to_predicted_mean_ratio": 2.0,
+            "duan_smearing_factor": 2.0,
+        }
+    ]
+    report_lines = avatar_factors._oof_factor_report_lines(
+        candidates,
+        {
+            "AM peak|school-term-weekday": {
+                "out_of_fold_predictions": [1.0, 2.0],
+            }
+        },
+    )
+    assert any("Observed/predicted mean ratio" in line for line in report_lines)
+    assert any("| 3.000 | 1.500 | 2.000 | 2.000 |" in line for line in report_lines)
+
+
+def test_radial_check_excludes_configured_roads_only():
+    candidates = pa.Table.from_pylist(
+        [
+            {
+                "count_point_id": 1,
+                "op_road_name": "N230",
+                "op_destination": "Vers Paris",
+                "inbound": 1.0,
+            },
+            {
+                "count_point_id": 2,
+                "op_road_name": "A63",
+                "op_destination": "Vers A10",
+                "inbound": 1.0,
+            },
+            {
+                "count_point_id": 3,
+                "op_road_name": "A62",
+                "op_destination": "Vers Bordeaux",
+                "inbound": 1.0,
+            },
+        ]
+    )
+    checked, failures = avatar_factors._radial_check_results(
+        candidates,
+        excluded_roads=("N230",),
+    )
+    assert checked == {2, 3}
+    assert failures == [(2, "A63", "Vers A10")]
+
+
+def test_station_check_skips_unmodelled_day_types_and_keeps_factor_one():
+    periods = pa.Table.from_pylist(
+        [
+            {"count_point_id": 1, "day_type": "school-term-weekday",
+             "period": "AM peak", "factor": 1.4},
+            {"count_point_id": 1, "day_type": "weekend-or-public-holiday",
+             "period": "AM peak", "factor": 1.2},
+            {"count_point_id": 2, "day_type": "school-term-weekday",
+             "period": "AM peak", "factor": 1.1},
+        ]
+    )
+    matches = pa.Table.from_pylist(
+        [
+            {"count_point_id": 1, "edge_key": "national"},
+            {"count_point_id": 2, "edge_key": "primary"},
+        ]
+    )
+    factors = pa.Table.from_pylist(
+        [
+            {"edge_key": "national", "day_type": "school-term-weekday",
+             "period": "AM peak", "F": 1.5},
+        ]
+    )
+    highways = {"national": "motorway", "primary": "primary"}
+    groups = avatar_factors._station_check_groups(
+        periods, matches, factors, highways
+    )
+    assert groups == {("AM peak", "school-term-weekday"): [(1.5, 1.4), (1.0, 1.1)]}
+
+    with pytest.raises(ValueError, match="national.*school-term-weekday.*AM peak"):
+        avatar_factors._station_check_groups(
+            periods, matches, factors.slice(0, 0), highways
+        )
+
+
+def test_apply_costs_match_slow_reference_on_synthetic_network(tmp_path):
+    edge_rows = [
+        {
+            "edge_key": "motorway-1",
+            "mode": "car",
+            "highway": "motorway",
+            "length_m": 1000.0,
+            "geometry_wkb": shapely.to_wkb(
+                shapely.LineString([(0.0, 0.0), (1.0, 0.0)])
+            ),
+        },
+        {
+            "edge_key": "trunk-link-1",
+            "mode": "car",
+            "highway": "trunk_link",
+            "length_m": 1200.0,
+            "geometry_wkb": shapely.to_wkb(
+                shapely.LineString([(2.0, 0.0), (3.0, 0.0)])
+            ),
+        },
+        {
+            "edge_key": "primary-1",
+            "mode": "car",
+            "highway": "primary",
+            "length_m": 800.0,
+            "geometry_wkb": shapely.to_wkb(
+                shapely.LineString([(4.0, 0.0), (5.0, 0.0)])
+            ),
+        },
+        {
+            "edge_key": "bike-1",
+            "mode": "bike",
+            "highway": "cycleway",
+            "length_m": 500.0,
+            "geometry_wkb": shapely.to_wkb(
+                shapely.LineString([(6.0, 0.0), (7.0, 0.0)])
+            ),
+        },
+    ]
+    feature_rows = [
+        {
+            "edge_key": edge["edge_key"],
+            "road_class": edge["highway"],
+            "link_indicator": 0.0,
+            "lanes_value": 2.0,
+            "lanes_missing": 0.0,
+            "intersection_spacing_m": 500.0,
+            "intersection_density_400m": 1.0,
+            "activity_density_400m_log": 2.0,
+            "activity_density_4km_log": 5.14,
+        }
+        for edge in edge_rows
+    ]
+    edges_path = tmp_path / "edges.parquet"
+    features_path = tmp_path / "features.parquet"
+    costs_path = tmp_path / "car_costs.parquet"
+    pq.write_table(pa.Table.from_pylist(edge_rows), edges_path)
+    pq.write_table(pa.Table.from_pylist(feature_rows), features_path)
+    pq.write_table(
+        pa.table(
+            {
+                "edge_key": ["motorway-1", "trunk-link-1", "primary-1"],
+                "time_s": [10.0, 20.0, 30.0],
+                "is_urban": [False, True, False],
+                "road_class": ["motorway", "trunk_link", "primary"],
+                "speed_limit_bucket": ["motorway", "trunk", "primary"],
+            }
+        ),
+        costs_path,
+    )
+    network_config = load_network_config("config/network.yaml")
+    assert network_config.avatar is not None
+    assert network_config.avatar.peak_factors is not None
+    cfg = network_config.avatar.peak_factors
+    models = {
+        f"{period}|{day_type}": {
+            "intercept": math.log(1.5),
+            "coefficients": [],
+            "coefficient_values": [],
+        }
+        for period in ("AM peak", "PM peak", "interpeak")
+        for day_type in (
+            "school-term-weekday",
+            "school-holiday-weekday",
+        )
+    }
+
+    con = duckdb.connect()
+    try:
+        edges, features = avatar_factors._read_application_inputs(
+            con,
+            edges_path=edges_path,
+            edge_features_path=features_path,
+        )
+        assert {row["edge_key"] for row in edges.to_pylist()} == {
+            "motorway-1",
+            "trunk-link-1",
+        }
+        factors, summary = avatar_factors.build_applied_peak_factors(
+            edges=edges,
+            edge_features=features,
+            activity_cells=pa.Table.from_pylist([]),
+            peak_model={"models": models},
+            network=network_config,
+            cfg=cfg,
+            boundary=shapely.box(-0.1, -0.1, 0.6, 0.1),
+        )
+        assert len(factors) == 12
+        assert set(factors["F"].to_pylist()) == {1.5}
+        assert summary == {"halo_edge_count": 1, "halo_length_m": 1200.0}
+
+        outputs = avatar_factors.write_period_car_costs(
+            con=con,
+            car_costs=costs_path,
+            factors=factors,
+            output_directory=tmp_path / "period_costs",
+        )
+        assert len(outputs) == 6
+        for output in outputs:
+            times = {
+                row["edge_key"]: row["time_s"]
+                for row in pq.read_table(output).to_pylist()
+            }
+            assert times == {
+                "motorway-1": 15.0,
+                "trunk-link-1": 30.0,
+                "primary-1": 30.0,
+            }
+    finally:
+        con.close()
+
+
 def test_daily_percentiles_are_not_weighted_by_interval_count():
     con = duckdb.connect()
     moments = [
@@ -288,6 +550,8 @@ def test_network_config_loads_peak_factors():
     assert config.avatar is not None
     assert config.avatar.peak_factors is not None
     assert config.avatar.peak_factors.default_reference == "b"
+    assert config.avatar.peak_factors.apply_duan_smearing is False
+    assert config.avatar.peak_factors.radial_check_excluded_roads == ("N230",)
 
 
 def test_cli_all_runs_synthetic_cached_pipeline(tmp_path):
@@ -740,6 +1004,7 @@ def test_fit_period_models_has_grouped_cv_and_transfer_tests():
     for model in result["models"].values():
         assert "coefficient_table" in model
         assert "out_of_fold_predictions" in model
+        assert model["duan_smearing_factor"] > 0.0
 
 
 def test_transfer_fit_selects_features_and_reports_intercept_baseline():

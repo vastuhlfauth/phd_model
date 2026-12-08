@@ -586,4 +586,6 @@ avatar:
     # Training-station minimum and 5th percentile of log activity density.
     density_taper_min_log: 2.9
     density_taper_p05_log: 5.14
+    apply_duan_smearing: false
+    radial_check_excluded_roads: [N230]
     route_distance_bands_km: [10.0, 20.0, 50.0]
