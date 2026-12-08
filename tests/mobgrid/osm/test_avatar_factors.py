@@ -176,6 +176,36 @@ def test_optional_duan_smearing_scales_the_modelled_factor():
     assert factor["F"] == pytest.approx(3.0)
 
 
+def test_smearing_preflight_rejects_old_model_before_apply():
+    old_model = {"models": {"AM peak|school-term-weekday": {}}}
+    avatar_factors._validate_apply_smearing(old_model, enabled=False)
+    with pytest.raises(ValueError, match=r"model --force"):
+        avatar_factors._validate_apply_smearing(old_model, enabled=True)
+    complete_model = {
+        "models": {
+            f"{period}|{day_type}": {"duan_smearing_factor": 1.2}
+            for period in ("AM peak", "PM peak", "interpeak")
+            for day_type in ("school-term-weekday", "school-holiday-weekday")
+        }
+    }
+    avatar_factors._validate_apply_smearing(complete_model, enabled=True)
+    complete_model["models"]["AM peak|school-term-weekday"][
+        "duan_smearing_factor"
+    ] = 0.0
+    with pytest.raises(ValueError, match="AM peak"):
+        avatar_factors._validate_apply_smearing(complete_model, enabled=True)
+
+
+@pytest.mark.parametrize(
+    "enabled, expected", [(False, "not applied"), (True, "applied")]
+)
+def test_oof_report_states_smearing_configuration(enabled, expected):
+    lines = avatar_factors._oof_factor_report_lines(
+        None, {}, smearing_applied=enabled
+    )
+    assert f"Duan smearing is {expected}." in " ".join(lines)
+
+
 def test_oof_factor_metrics_report_arithmetic_means_and_duan_smearing():
     candidates = pa.Table.from_pylist(
         [
@@ -361,7 +391,9 @@ def test_apply_costs_match_slow_reference_on_synthetic_network(tmp_path):
     network_config = load_network_config("config/network.yaml")
     assert network_config.avatar is not None
     assert network_config.avatar.peak_factors is not None
-    cfg = network_config.avatar.peak_factors
+    cfg = network_config.avatar.peak_factors.model_copy(
+        update={"apply_duan_smearing": False}
+    )
     models = {
         f"{period}|{day_type}": {
             "intercept": math.log(1.5),
@@ -398,6 +430,19 @@ def test_apply_costs_match_slow_reference_on_synthetic_network(tmp_path):
         assert len(factors) == 12
         assert set(factors["F"].to_pylist()) == {1.5}
         assert summary == {"halo_edge_count": 1, "halo_length_m": 1200.0}
+
+        for model in models.values():
+            model["duan_smearing_factor"] = 2.0
+        smeared, _ = avatar_factors.build_applied_peak_factors(
+            edges=edges,
+            edge_features=features,
+            activity_cells=pa.Table.from_pylist([]),
+            peak_model={"models": models},
+            network=network_config,
+            cfg=cfg.model_copy(update={"apply_duan_smearing": True}),
+            boundary=None,
+        )
+        assert set(smeared["F"].to_pylist()) == {3.0}
 
         outputs = avatar_factors.write_period_car_costs(
             con=con,
@@ -550,7 +595,6 @@ def test_network_config_loads_peak_factors():
     assert config.avatar is not None
     assert config.avatar.peak_factors is not None
     assert config.avatar.peak_factors.default_reference == "b"
-    assert config.avatar.peak_factors.apply_duan_smearing is False
     assert config.avatar.peak_factors.radial_check_excluded_roads == ("N230",)
 
 

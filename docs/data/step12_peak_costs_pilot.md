@@ -8,54 +8,54 @@ Control delays are unchanged on these classes; control delay contribution is at 
 
 | Road class | Context | Day type | Period | Edge share F>1.05 | Length share F>1.05 | Length-weighted mean F |
 | --- | --- | --- | --- | ---: | ---: | ---: |
-| motorway | rural | school-holiday-weekday | AM peak | 0.335 | 0.269 | 1.035 |
-| motorway | rural | school-holiday-weekday | PM peak | 0.479 | 0.384 | 1.132 |
-| motorway | rural | school-holiday-weekday | interpeak | 0.479 | 0.384 | 1.097 |
-| motorway | rural | school-term-weekday | AM peak | 0.408 | 0.302 | 1.114 |
-| motorway | rural | school-term-weekday | PM peak | 0.479 | 0.384 | 1.130 |
-| motorway | rural | school-term-weekday | interpeak | 0.343 | 0.235 | 1.019 |
-| motorway | urban | school-holiday-weekday | AM peak | 0.619 | 0.593 | 1.081 |
-| motorway | urban | school-holiday-weekday | PM peak | 0.771 | 0.744 | 1.184 |
-| motorway | urban | school-holiday-weekday | interpeak | 0.768 | 0.740 | 1.111 |
-| motorway | urban | school-term-weekday | AM peak | 0.756 | 0.720 | 1.333 |
-| motorway | urban | school-term-weekday | PM peak | 0.771 | 0.744 | 1.364 |
-| motorway | urban | school-term-weekday | interpeak | 0.743 | 0.693 | 1.045 |
-| motorway_link | rural | school-holiday-weekday | AM peak | 0.343 | 0.344 | 1.047 |
-| motorway_link | rural | school-holiday-weekday | PM peak | 0.484 | 0.494 | 1.177 |
-| motorway_link | rural | school-holiday-weekday | interpeak | 0.484 | 0.494 | 1.143 |
-| motorway_link | rural | school-term-weekday | AM peak | 0.461 | 0.471 | 1.205 |
-| motorway_link | rural | school-term-weekday | PM peak | 0.484 | 0.494 | 1.198 |
-| motorway_link | rural | school-term-weekday | interpeak | 0.411 | 0.413 | 1.027 |
-| motorway_link | urban | school-holiday-weekday | AM peak | 0.567 | 0.568 | 1.079 |
-| motorway_link | urban | school-holiday-weekday | PM peak | 0.775 | 0.767 | 1.192 |
-| motorway_link | urban | school-holiday-weekday | interpeak | 0.775 | 0.767 | 1.125 |
-| motorway_link | urban | school-term-weekday | AM peak | 0.763 | 0.753 | 1.355 |
-| motorway_link | urban | school-term-weekday | PM peak | 0.775 | 0.767 | 1.274 |
-| motorway_link | urban | school-term-weekday | interpeak | 0.701 | 0.703 | 1.045 |
-| trunk | rural | school-holiday-weekday | AM peak | 0.192 | 0.158 | 1.024 |
-| trunk | rural | school-holiday-weekday | PM peak | 0.298 | 0.240 | 1.203 |
-| trunk | rural | school-holiday-weekday | interpeak | 0.295 | 0.232 | 1.054 |
-| trunk | rural | school-term-weekday | AM peak | 0.236 | 0.180 | 1.073 |
-| trunk | rural | school-term-weekday | PM peak | 0.295 | 0.232 | 1.095 |
-| trunk | rural | school-term-weekday | interpeak | 0.295 | 0.232 | 1.068 |
-| trunk | urban | school-holiday-weekday | AM peak | 0.380 | 0.432 | 1.060 |
-| trunk | urban | school-holiday-weekday | PM peak | 0.491 | 0.508 | 1.406 |
-| trunk | urban | school-holiday-weekday | interpeak | 0.491 | 0.508 | 1.089 |
-| trunk | urban | school-term-weekday | AM peak | 0.480 | 0.501 | 1.257 |
-| trunk | urban | school-term-weekday | PM peak | 0.491 | 0.508 | 1.239 |
-| trunk | urban | school-term-weekday | interpeak | 0.491 | 0.508 | 1.164 |
-| trunk_link | rural | school-holiday-weekday | AM peak | 0.204 | 0.161 | 1.021 |
-| trunk_link | rural | school-holiday-weekday | PM peak | 0.267 | 0.219 | 1.189 |
-| trunk_link | rural | school-holiday-weekday | interpeak | 0.267 | 0.219 | 1.058 |
-| trunk_link | rural | school-term-weekday | AM peak | 0.233 | 0.177 | 1.095 |
-| trunk_link | rural | school-term-weekday | PM peak | 0.267 | 0.219 | 1.077 |
-| trunk_link | rural | school-term-weekday | interpeak | 0.267 | 0.219 | 1.066 |
-| trunk_link | urban | school-holiday-weekday | AM peak | 0.519 | 0.451 | 1.066 |
-| trunk_link | urban | school-holiday-weekday | PM peak | 0.671 | 0.578 | 1.460 |
-| trunk_link | urban | school-holiday-weekday | interpeak | 0.671 | 0.578 | 1.106 |
-| trunk_link | urban | school-term-weekday | AM peak | 0.661 | 0.553 | 1.310 |
-| trunk_link | urban | school-term-weekday | PM peak | 0.671 | 0.578 | 1.218 |
-| trunk_link | urban | school-term-weekday | interpeak | 0.671 | 0.578 | 1.186 |
+| motorway | rural | school-holiday-weekday | AM peak | 0.361 | 0.282 | 1.039 |
+| motorway | rural | school-holiday-weekday | PM peak | 0.480 | 0.387 | 1.157 |
+| motorway | rural | school-holiday-weekday | interpeak | 0.479 | 0.384 | 1.102 |
+| motorway | rural | school-term-weekday | AM peak | 0.443 | 0.335 | 1.140 |
+| motorway | rural | school-term-weekday | PM peak | 0.480 | 0.387 | 1.167 |
+| motorway | rural | school-term-weekday | interpeak | 0.374 | 0.254 | 1.021 |
+| motorway | urban | school-holiday-weekday | AM peak | 0.676 | 0.645 | 1.092 |
+| motorway | urban | school-holiday-weekday | PM peak | 0.771 | 0.744 | 1.234 |
+| motorway | urban | school-holiday-weekday | interpeak | 0.771 | 0.744 | 1.121 |
+| motorway | urban | school-term-weekday | AM peak | 0.768 | 0.737 | 1.402 |
+| motorway | urban | school-term-weekday | PM peak | 0.771 | 0.744 | 1.456 |
+| motorway | urban | school-term-weekday | interpeak | 0.746 | 0.697 | 1.049 |
+| motorway_link | rural | school-holiday-weekday | AM peak | 0.372 | 0.401 | 1.054 |
+| motorway_link | rural | school-holiday-weekday | PM peak | 0.484 | 0.494 | 1.210 |
+| motorway_link | rural | school-holiday-weekday | interpeak | 0.484 | 0.494 | 1.151 |
+| motorway_link | rural | school-term-weekday | AM peak | 0.484 | 0.494 | 1.247 |
+| motorway_link | rural | school-term-weekday | PM peak | 0.484 | 0.494 | 1.251 |
+| motorway_link | rural | school-term-weekday | interpeak | 0.411 | 0.413 | 1.030 |
+| motorway_link | urban | school-holiday-weekday | AM peak | 0.619 | 0.619 | 1.090 |
+| motorway_link | urban | school-holiday-weekday | PM peak | 0.775 | 0.767 | 1.243 |
+| motorway_link | urban | school-holiday-weekday | interpeak | 0.775 | 0.767 | 1.136 |
+| motorway_link | urban | school-term-weekday | AM peak | 0.775 | 0.767 | 1.427 |
+| motorway_link | urban | school-term-weekday | PM peak | 0.775 | 0.767 | 1.359 |
+| motorway_link | urban | school-term-weekday | interpeak | 0.704 | 0.709 | 1.050 |
+| trunk | rural | school-holiday-weekday | AM peak | 0.203 | 0.173 | 1.027 |
+| trunk | rural | school-holiday-weekday | PM peak | 0.298 | 0.240 | 1.226 |
+| trunk | rural | school-holiday-weekday | interpeak | 0.295 | 0.232 | 1.057 |
+| trunk | rural | school-term-weekday | AM peak | 0.278 | 0.207 | 1.091 |
+| trunk | rural | school-term-weekday | PM peak | 0.295 | 0.232 | 1.121 |
+| trunk | rural | school-term-weekday | interpeak | 0.295 | 0.232 | 1.070 |
+| trunk | urban | school-holiday-weekday | AM peak | 0.384 | 0.436 | 1.068 |
+| trunk | urban | school-holiday-weekday | PM peak | 0.491 | 0.508 | 1.457 |
+| trunk | urban | school-holiday-weekday | interpeak | 0.491 | 0.508 | 1.096 |
+| trunk | urban | school-term-weekday | AM peak | 0.491 | 0.508 | 1.308 |
+| trunk | urban | school-term-weekday | PM peak | 0.491 | 0.508 | 1.302 |
+| trunk | urban | school-term-weekday | interpeak | 0.491 | 0.508 | 1.168 |
+| trunk_link | rural | school-holiday-weekday | AM peak | 0.218 | 0.175 | 1.023 |
+| trunk_link | rural | school-holiday-weekday | PM peak | 0.267 | 0.219 | 1.210 |
+| trunk_link | rural | school-holiday-weekday | interpeak | 0.267 | 0.219 | 1.061 |
+| trunk_link | rural | school-term-weekday | AM peak | 0.257 | 0.212 | 1.115 |
+| trunk_link | rural | school-term-weekday | PM peak | 0.267 | 0.219 | 1.100 |
+| trunk_link | rural | school-term-weekday | interpeak | 0.267 | 0.219 | 1.067 |
+| trunk_link | urban | school-holiday-weekday | AM peak | 0.552 | 0.471 | 1.074 |
+| trunk_link | urban | school-holiday-weekday | PM peak | 0.671 | 0.578 | 1.517 |
+| trunk_link | urban | school-holiday-weekday | interpeak | 0.671 | 0.578 | 1.115 |
+| trunk_link | urban | school-term-weekday | AM peak | 0.671 | 0.578 | 1.369 |
+| trunk_link | urban | school-term-weekday | PM peak | 0.671 | 0.578 | 1.285 |
+| trunk_link | urban | school-term-weekday | interpeak | 0.671 | 0.578 | 1.191 |
 
 ## Distribution
 
@@ -74,16 +74,16 @@ These are in-sample predictions at the 145 station edges.
 
 | Period | Day type | Station-period pairs | Median applied factor | Median observed factor | Median absolute relative error |
 | --- | --- | ---: | ---: | ---: | ---: |
-| AM peak | school-holiday-weekday | 145 | 1.110 | 1.026 | 0.076 |
-| AM peak | school-term-weekday | 145 | 1.417 | 1.241 | 0.223 |
-| PM peak | school-holiday-weekday | 145 | 1.245 | 1.289 | 0.199 |
-| PM peak | school-term-weekday | 145 | 1.569 | 1.386 | 0.232 |
-| interpeak | school-holiday-weekday | 145 | 1.138 | 1.092 | 0.088 |
-| interpeak | school-term-weekday | 145 | 1.063 | 1.096 | 0.043 |
+| AM peak | school-holiday-weekday | 145 | 1.126 | 1.026 | 0.092 |
+| AM peak | school-term-weekday | 145 | 1.511 | 1.241 | 0.266 |
+| PM peak | school-holiday-weekday | 145 | 1.314 | 1.289 | 0.234 |
+| PM peak | school-term-weekday | 145 | 1.701 | 1.386 | 0.255 |
+| interpeak | school-holiday-weekday | 145 | 1.153 | 1.092 | 0.092 |
+| interpeak | school-term-weekday | 145 | 1.069 | 1.096 | 0.045 |
 
 ## Out-of-fold factor level
 
-The mean ratio is arithmetic observed mean divided by arithmetic out-of-fold predicted mean. Duan smearing is reported only; it is not applied.
+The mean ratio is arithmetic observed mean divided by arithmetic out-of-fold predicted mean. Duan smearing is applied.
 
 | Period | Day type | Stations | Mean observed | Mean OOF predicted | Observed/predicted mean ratio | Duan smearing factor |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
@@ -108,18 +108,18 @@ Free-flow, AM, PM and interpeak school-term routes on the 1,500 OSRM sample pair
 
 | Case | Pair count | Mean change (s) | Median change (s) | Mean change (%) |
 | --- | ---: | ---: | ---: | ---: |
-| AM peak | 1466 | 71.0 | 0.0 | 3.0% |
-| AM peak 0-10 km | 619 | 2.1 | 0.0 | 0.3% |
-| AM peak 10-20 km | 241 | 27.7 | 0.0 | 2.5% |
-| AM peak 20-50 km | 357 | 88.6 | 0.0 | 4.8% |
-| AM peak >=50 km | 249 | 258.8 | 132.5 | 7.8% |
-| PM peak | 1463 | 81.1 | 0.0 | 3.5% |
-| PM peak 0-10 km | 619 | 2.3 | 0.0 | 0.4% |
-| PM peak 10-20 km | 240 | 28.8 | 0.0 | 2.6% |
-| PM peak 20-50 km | 359 | 103.5 | 0.0 | 5.5% |
-| PM peak >=50 km | 245 | 298.9 | 129.0 | 9.1% |
-| interpeak | 1473 | 24.1 | 0.0 | 1.0% |
+| AM peak | 1462 | 82.2 | 0.0 | 3.6% |
+| AM peak 0-10 km | 619 | 2.5 | 0.0 | 0.4% |
+| AM peak 10-20 km | 241 | 32.5 | 0.0 | 2.9% |
+| AM peak 20-50 km | 358 | 106.8 | 0.0 | 5.7% |
+| AM peak >=50 km | 244 | 297.4 | 139.6 | 9.1% |
+| PM peak | 1459 | 96.6 | 0.0 | 4.2% |
+| PM peak 0-10 km | 619 | 2.8 | 0.0 | 0.5% |
+| PM peak 10-20 km | 243 | 38.3 | 0.0 | 3.3% |
+| PM peak 20-50 km | 356 | 124.3 | 0.0 | 6.7% |
+| PM peak >=50 km | 241 | 355.5 | 145.7 | 10.9% |
+| interpeak | 1472 | 25.3 | 0.0 | 1.0% |
 | interpeak 0-10 km | 618 | 0.7 | 0.0 | 0.1% |
-| interpeak 10-20 km | 238 | 5.3 | 0.0 | 0.5% |
-| interpeak 20-50 km | 358 | 27.8 | 0.0 | 1.5% |
-| interpeak >=50 km | 259 | 92.3 | 45.0 | 2.7% |
+| interpeak 10-20 km | 238 | 5.6 | 0.0 | 0.5% |
+| interpeak 20-50 km | 358 | 29.3 | 0.0 | 1.6% |
+| interpeak >=50 km | 258 | 96.9 | 49.7 | 2.8% |

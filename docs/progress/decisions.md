@@ -1,5 +1,9 @@
 ## Decisions taken while coding
 
+- 2026-12-08, step 12: the user enabled Duan smearing for peak-factor
+  application. Rebuild the fitted model to store per-period OOF smearing
+  factors before producing smeared costs and reports.
+
 - 2026-12-08, step 12: compute application factors only for motorway,
   motorway-link, trunk and trunk-link edges; preserve all other car costs with
   a SQL factor-1 fallback. Report arithmetic OOF station means and Duan

@@ -3,6 +3,20 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Step 12: AVATAR P4 smearing preflight (2026-12-08)
+
+- The user-run unsmeared apply completed in 397.863 s: features 14.769 s,
+  factors 42.058 s, period costs 2.308 s and routes 338.365 s. The report's
+  route table matches the previous slow-run rounded values; total runtime
+  remains above two minutes.
+- The user enabled Duan smearing. The saved model predates the stored
+  smearing coefficients, so the subsequent apply failed before writing
+  updated outputs. Apply now checks the model before loading features and
+  reports whether smearing was actually applied.
+- Rebuild the model and rerun apply locally; `model --force` rewrites the
+  existing model report, so preserve any wanted local edits before running it.
+  Smeared factors, routes and the updated report remain unverified.
+
 ### Step 12: AVATAR P4 station-check day-type repair (2026-12-08)
 
 - The user-run fast apply reached features in 21.649 s, factors in 73.895 s

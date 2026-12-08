@@ -105,7 +105,7 @@ decisions in `decisions.md`, and the step row, assumptions and open points below
 | 9 | `mobgrid/layers/gridgraph.py` | not started | | |
 | 10 | `mobgrid/od` | not started | | |
 | 11 | `mobgrid/budget` | review | `step/mobgrid-budget-entd2008` | Notes moved to `docs/progress/log_time_budget.md` (Step 11: notes from the tables); budget test repairs preserve deliberate labels, scope, roster-key and fixture changes; real EMP 2019 remains pilot. |
-| 12 | `mobgrid/congestion` P4 | in progress | `step/mobgrid-peak-factors` | Fast apply selects national-class car edges and uses SQL factor-1 fallback; OOF and radial reporting are implemented. The user-run apply failed in the station check on weekend observations; the weekday filter is repaired and the six groups checked against existing pilot tables. Full rerun, report refresh and route-equivalence check remain pending. |
+| 12 | `mobgrid/congestion` P4 | in progress | `step/mobgrid-peak-factors` | User-run unsmeared apply completed in 397.863 s (routes 338.365 s); rounded routes match the old report. Smearing is now enabled, but the saved model lacks its coefficients; refit and reapply locally. Smeared report and costs remain pending; route runtime exceeds the two-minute target. |
 
 Status values: not started, in progress, review, merged.
 
@@ -128,12 +128,10 @@ Status values: not started, in progress, review, merged.
 
 ## Assumptions to check
 
-- 2026-12-08, step 12 AVATAR P4: the apply fast path has synthetic parity
-  coverage. The user-run apply failed after feature, factor and cost steps
-  because weekend station observations lack modeled factors; the report
-  check now filters to weekdays. The refreshed `step12_peak_costs_pilot.md`
-  and route changes await a local `python -m mobgrid.osm.avatar_factors apply
-  --force` rerun.
+- 2026-12-08, step 12 AVATAR P4: the completed unsmeared apply report has
+  the old rounded route changes; route calculation takes 338.365 s. The
+  enabled smearing option requires a model refit to populate the stored OOF
+  factors, followed by another apply; smeared results remain unverified.
 - 2026-12-04, step 6: the two Group B regimes and no-borrowing fallback
   are an approved exception pending a section 8.1 update. The new pilot
   coefficients, held-out errors, speeds and OSRM-sample changes await the

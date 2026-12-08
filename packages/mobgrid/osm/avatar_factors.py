@@ -48,6 +48,7 @@ DAY_TYPES = (
     "weekend-or-public-holiday",
 )
 _APPLIED_DAY_TYPES = ("school-term-weekday", "school-holiday-weekday")
+_APPLIED_PERIODS = ("AM peak", "PM peak", "interpeak")
 _NATIONAL_PEAK_HIGHWAYS = (
     "motorway",
     "motorway_link",
@@ -124,6 +125,7 @@ def _avatar_factors_logic_sha256() -> str:
             edge_peak_factor,
             _read_application_inputs,
             _read_station_candidate_inputs,
+            _validate_apply_smearing,
             build_applied_peak_factors,
             write_period_car_costs,
             _station_check_groups,
@@ -934,15 +936,18 @@ def _oof_factor_metrics(
 def _oof_factor_report_lines(
     candidate_features: pa.Table | None,
     models: dict[str, object],
+    *,
+    smearing_applied: bool = False,
 ) -> list[str]:
     """Format arithmetic OOF means and Duan smearing for the pilot report."""
+    smearing_status = "applied" if smearing_applied else "not applied"
     lines = [
         "",
         "## Out-of-fold factor level",
         "",
         "The mean ratio is arithmetic observed mean divided by arithmetic "
-        "out-of-fold predicted mean. Duan smearing is reported only; it is "
-        "not applied.",
+        "out-of-fold predicted mean. "
+        f"Duan smearing is {smearing_status}.",
         "",
         "| Period | Day type | Stations | Mean observed | Mean OOF predicted | "
         "Observed/predicted mean ratio | Duan smearing factor |",
@@ -2874,6 +2879,36 @@ def _read_station_candidate_inputs(
     )
 
 
+def _validate_apply_smearing(
+    peak_model: dict[str, object], *, enabled: bool
+) -> None:
+    """Validate OOF smearing factors before applying peak costs (section 12)."""
+    if not enabled:
+        return
+    models = peak_model.get("models")
+    if not isinstance(models, dict):
+        raise ValueError("peak model has no fitted models")
+    for day_type in _APPLIED_DAY_TYPES:
+        for period in _APPLIED_PERIODS:
+            key = f"{period}|{day_type}"
+            model = models.get(key)
+            factor = (
+                model.get("duan_smearing_factor")
+                if isinstance(model, dict)
+                else None
+            )
+            if (
+                not isinstance(factor, (float, int))
+                or not math.isfinite(factor)
+                or factor <= 0
+            ):
+                raise ValueError(
+                    f"peak model {key} lacks a valid Duan smearing factor; "
+                    "run python -m mobgrid.osm.avatar_factors model --force "
+                    "before applying"
+                )
+
+
 def build_applied_peak_factors(
     *,
     edges: pa.Table,
@@ -2892,7 +2927,6 @@ def build_applied_peak_factors(
     models = peak_model["models"]
     if not isinstance(models, dict):
         raise ValueError("peak model has no fitted models")
-    period_names = ("AM peak", "PM peak", "interpeak")
     rows: list[dict[str, object]] = []
     halo_edges = 0
     halo_length_m = 0.0
@@ -2984,7 +3018,7 @@ def build_applied_peak_factors(
                 inbound = 0.0
         model_features["inbound"] = inbound
         for day_type in _APPLIED_DAY_TYPES:
-            for period in period_names:
+            for period in _APPLIED_PERIODS:
                 model = models.get(f"{period}|{day_type}")
                 smearing_factor = 1.0
                 if cfg.apply_duan_smearing:
@@ -3679,6 +3713,12 @@ def main(argv: list[str] | None = None) -> int:
                         factors_output,
                     )
                 else:
+                    peak_model = json.loads(
+                        peak_model_path.read_text(encoding="utf-8")
+                    )
+                    _validate_apply_smearing(
+                        peak_model, enabled=pfcfg.apply_duan_smearing
+                    )
                     features_started = time.perf_counter()
                     edges, edge_features = _read_application_inputs(
                         con,
@@ -3691,9 +3731,6 @@ def main(argv: list[str] | None = None) -> int:
                         jobs_path=jobs_path,
                         network=network,
                         table_name="_avatar_peak_activity_cells",
-                    )
-                    peak_model = json.loads(
-                        peak_model_path.read_text(encoding="utf-8")
                     )
                     boundary = _read_pilot_boundary(
                         con,
@@ -3878,6 +3915,7 @@ def main(argv: list[str] | None = None) -> int:
                         _oof_factor_report_lines(
                             candidate_features,
                             peak_model["models"],
+                            smearing_applied=pfcfg.apply_duan_smearing,
                         )
                     )
 
