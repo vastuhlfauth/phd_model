@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import time
+from datetime import date, time
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -245,6 +245,86 @@ class SpeedFeaturesConfig(BaseModel):
     comparison_tolerance: float = Field(ge=0, allow_inf_nan=False)
 
 
+class PeakFactorsConfig(BaseModel):
+    """AVATAR peak-factor and calendar settings (section 12)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    min_station_usable_share: float = Field(default=0.5, ge=0, le=1)
+    default_reference: Literal["a", "b", "c"] = "b"
+    min_distinct_days: int = Field(default=20, gt=0)
+    min_intervals_per_hour: int = Field(default=5, gt=0)
+    night_start_hour: int = Field(default=22, ge=0, le=23)
+    night_end_hour: int = Field(default=5, ge=0, le=23)
+    offpeak_start_hour: int = Field(default=10, ge=0, le=23)
+    offpeak_end_hour: int = Field(default=16, ge=0, le=23)
+    public_holidays_url: str = "https://calendrier.api.gouv.fr/jours-feries/metropole.json"
+    school_holidays_url: str = (
+        "https://data.education.gouv.fr/api/explore/v2.1/catalog/datasets/"
+        "fr-en-calendrier-scolaire/exports/csv"
+    )
+    calendar_cache_directory: str = "data/raw/calendar"
+    report_path: str = "docs/data/step12_avatar_peak_factors.md"
+    figure_path: str = "docs/data/step12_avatar_peak_factors.png"
+    peak_model_path: str = "data/interim/avatar/peak_model.json"
+    peak_model_report_path: str = "docs/data/step12_avatar_peak_model.md"
+    density_taper_feature: Literal["activity_density_4km_log"] = (
+        "activity_density_4km_log"
+    )
+    density_taper_min_log: float = Field(gt=0, allow_inf_nan=False)
+    density_taper_p05_log: float = Field(gt=0, allow_inf_nan=False)
+    apply_duan_smearing: bool = False
+    radial_check_excluded_roads: tuple[str, ...] = ("N230",)
+    route_distance_bands_km: tuple[PositiveSpeed, ...] = (
+        10.0,
+        20.0,
+        50.0,
+    )
+
+
+class AvatarConfig(BaseModel):
+    """AVATAR station download, cleaning and matching for peak factors (12)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    api_url: str
+    operator_id: int = Field(gt=0)
+    state: int = Field(gt=0)
+    department: str = Field(pattern=r"^\d{2}[AB]?$")
+    period_start: date
+    period_end: date
+    traffic_vars: tuple[Literal["flow", "speed", "occ", "trucks"], ...]
+    points_per_request: int = Field(gt=0, le=1000)
+    row_limit: int = Field(gt=0)
+    requests_per_minute: float = Field(gt=0, allow_inf_nan=False)
+    request_timeout_s: float = Field(gt=0, allow_inf_nan=False)
+    max_retries: int = Field(ge=0)
+    max_speed_kmh: PositiveSpeed
+    usable_confidence_codes: tuple[str, ...]
+    match_highways: tuple[str, ...]
+    match_distance_m: float = Field(gt=0, allow_inf_nan=False)
+    max_bearing_difference_deg: float = Field(gt=0, le=90, allow_inf_nan=False)
+    bearing_half_window_m: float = Field(gt=0, allow_inf_nan=False)
+    positional_max_distance_m: float = Field(gt=0, allow_inf_nan=False)
+    positional_min_distance_ratio: float = Field(gt=1, allow_inf_nan=False)
+    boundary_path: str
+    raw_directory: str
+    output_directory: str
+    report_path: str
+    log_directory: str
+    peak_factors: PeakFactorsConfig | None = None
+
+    @model_validator(mode="after")
+    def validate_period(self) -> "AvatarConfig":
+        if self.period_end < self.period_start:
+            raise ValueError("AVATAR period must not end before it starts")
+        if not {"flow", "speed"}.issubset(self.traffic_vars):
+            raise ValueError("AVATAR downloads need flow and speed")
+        if not self.usable_confidence_codes or not self.match_highways:
+            raise ValueError("AVATAR quality codes and match classes must be set")
+        return self
+
+
 class NetworkConfig(BaseModel):
     """Validated OSM extraction and tiling parameters."""
 
@@ -274,6 +354,7 @@ class NetworkConfig(BaseModel):
     geovelo_report: GeoveloReportConfig
     radar_speeds: RadarSpeedConfig
     speed_features: SpeedFeaturesConfig
+    avatar: AvatarConfig | None = None
     tile_size_m: int = Field(gt=0)
 
 

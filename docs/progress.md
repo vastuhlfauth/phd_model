@@ -7,6 +7,8 @@ Read this file at the start of every task and update it at the end.
 This file holds the current state only. Search the history for your step; don't read it whole.
 
 - `docs/progress/log_networks.md`: steps 6, 8, 9 and 10. Latest entries:
+  - Step 12: AVATAR P2 test repair (2026-12-07)
+  - Step 12: AVATAR station peak factors, P2 (2026-12-07)
   - Step 6: Group B speed regimes (2026-12-04)
   - Step 6: preserving sampled endpoints during contraction (2026-12-04)
   - Step 6: rebuilding a consistent no-fit baseline (2026-12-04)
@@ -103,6 +105,7 @@ decisions in `decisions.md`, and the step row, assumptions and open points below
 | 9 | `mobgrid/layers/gridgraph.py` | not started | | |
 | 10 | `mobgrid/od` | not started | | |
 | 11 | `mobgrid/budget` | review | `step/mobgrid-budget-entd2008` | Notes moved to `docs/progress/log_time_budget.md` (Step 11: notes from the tables); budget test repairs preserve deliberate labels, scope, roster-key and fixture changes; real EMP 2019 remains pilot. |
+| 12 | `mobgrid/congestion` P4 | in progress | `step/mobgrid-peak-factors` | User-run unsmeared apply completed in 397.863 s (routes 338.365 s); rounded routes match the old report. Smearing is now enabled, but the saved model lacks its coefficients; refit and reapply locally. Smeared report and costs remain pending; route runtime exceeds the two-minute target. |
 
 Status values: not started, in progress, review, merged.
 
@@ -125,6 +128,10 @@ Status values: not started, in progress, review, merged.
 
 ## Assumptions to check
 
+- 2026-12-08, step 12 AVATAR P4: the completed unsmeared apply report has
+  the old rounded route changes; route calculation takes 338.365 s. The
+  enabled smearing option requires a model refit to populate the stored OOF
+  factors, followed by another apply; smeared results remain unverified.
 - 2026-12-04, step 6: the two Group B regimes and no-borrowing fallback
   are an approved exception pending a section 8.1 update. The new pilot
   coefficients, held-out errors, speeds and OSRM-sample changes await the
@@ -155,6 +162,15 @@ Status values: not started, in progress, review, merged.
   snapshot, not an exhaustive capability or history inventory. Operator
   licences and raw-data access require confirmation; predicted values are
   not direct observations. See `docs/data/avatar.md`.
+- 2026-12-07, step 12 AVATAR P2: implementation and synthetic CLI validation
+  are complete; real P1 Parquet outputs and calendar caches are absent, so the
+  national/period execution and generated report remain for the local run.
+  Reference (b) remains the provisional default (section 12).
+- 2026-12-07, step 12 AVATAR P3c: period handling, weekday model filtering,
+  inbound edge bearings, Spearman ranks, sparse categorical levels,
+  coefficient reporting, OOF residuals, transfer selection and checkpoint
+  fingerprints are repaired. The real P3 pilot model completed in 82.903 s;
+  21 focused AVATAR factor tests and Ruff pass.
 - 2026-12-03, step 6 DVVRCE: positions are assumed WGS84; confirm the source
   CRS. Exact outside-France shares await the user-run boundary checks in the
   data page. Nearest-edge matches are descriptive, not verified road joins.
@@ -382,8 +398,8 @@ Each item stays open until a value is decided; the value goes into `config/`.
 - [x] Step 6: run `python -m mobgrid.osm.speed_features --state 2021` and
   inspect its summary and matched-edge comparison.
 - [ ] Step 6: review the refreshed matching report and free-flow fit; confirm
-  peak periods and the dual-carriageway radius. Confirm AVATAR licensing and obtain
-  operator-specific raw-data access if needed. Establish full
+  peak periods and the dual-carriageway radius. AVATAR reuse is confirmed
+  (Cerema, 7 December 2026); raw operator data are not public. Establish full
   station-by-station speed-history starts if AVATAR data are considered.
 - [ ] Step 6: run the DVVRCE France-boundary checks in `docs/data/dvvrce.md`;
   record exact outside shares and confirm the position CRS.

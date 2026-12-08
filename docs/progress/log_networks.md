@@ -3,6 +3,183 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Step 12: AVATAR P4 smearing preflight (2026-12-08)
+
+- The user-run unsmeared apply completed in 397.863 s: features 14.769 s,
+  factors 42.058 s, period costs 2.308 s and routes 338.365 s. The report's
+  route table matches the previous slow-run rounded values; total runtime
+  remains above two minutes.
+- The user enabled Duan smearing. The saved model predates the stored
+  smearing coefficients, so the subsequent apply failed before writing
+  updated outputs. Apply now checks the model before loading features and
+  reports whether smearing was actually applied.
+- Rebuild the model and rerun apply locally; `model --force` rewrites the
+  existing model report, so preserve any wanted local edits before running it.
+  Smeared factors, routes and the updated report remain unverified.
+
+### Step 12: AVATAR P4 station-check day-type repair (2026-12-08)
+
+- The user-run fast apply reached features in 21.649 s, factors in 73.895 s
+  and period costs in 3.751 s, then failed before route timings or a report.
+- Station-period observations include weekends/public holidays, but applied
+  factors cover only school-term and school-holiday weekdays. Filter the
+  station comparison to these modeled day types before checking for missing
+  factors; retain the factor-1 fallback for non-national roads.
+- The generated pilot tables now yield all six weekday station groups with
+  145 pairs each; a synthetic regression checks weekend filtering and missing
+  national-factor errors. The complete pilot apply still needs a user rerun.
+
+### Step 12: AVATAR P4 apply fast path and report checks (2026-12-08)
+
+- Restrict apply inputs in DuckDB to directed car edges of the four national
+  classes and only the geometry and feature columns used for scoring.
+- Prepare the pilot boundary and compute midpoint halo membership with
+  vectorized Shapely predicates; write non-national car-edge costs unchanged
+  through a SQL left join with factor 1.
+- Report arithmetic observed and OOF predicted means, their ratio and Duan
+  smearing by period/day type. Smearing remains off by configuration; exclude
+  N230 from the radial check and report remaining failures.
+- Synthetic slow-path parity test, all 27 AVATAR factor tests, and Ruff pass.
+- The real `apply --force` was not run under the two-minute pilot-computation
+  limit; runtime timings, pilot report refresh and route equivalence remain
+  pending. Run `python -m mobgrid.osm.avatar_factors apply --force`.
+
+### Step 12: AVATAR P4 peak factors on the pilot network (2026-12-07)
+
+- Added the resumable `apply` CLI, national-network edge features and
+  midpoint/local-bearing `inbound` reuse for AM, PM and interpeak factors.
+- Added the configured 4 km activity-density taper at 2.9 to 5.14 log
+  activity; motorway, motorway-link, trunk and trunk-link edges taper,
+  while every other road class remains at factor 1.
+- Writes `car_peak_factors.parquet`, six period-cost Parquet outputs and the
+  P4 report scaffold with class/context, station, radial and route checks.
+- Added synthetic taper and non-target-class tests; 23 AVATAR factor tests
+  pass and Ruff passes.
+- The pilot real-data apply crossed the two-minute guard and was stopped;
+  no P4 Parquet or report output was left behind. Run
+  `python -m mobgrid.osm.avatar_factors apply` in the project `.venv`.
+
+### Step 12: AVATAR P3c inbound and checkpoint repair (2026-12-07)
+
+- Fixed positional-station inbound by reading the local bearing of the matched
+  directed edge with `avatar.bearing_at` at the station point, instead of
+  counted/section bearing fallbacks.
+- Replaced the `_spearman` position-index ranks with average ranks of sorted
+  values; the night factor/truck-share correlation is -0.438 (n=138).
+- Merged sparse categorical levels below three station sites: `primary` road
+  class is merged into `trunk`; link indicator support is also categorical
+  and merge-aware. Coefficient rows now show level and baseline.
+- Added source-function SHA-256 fingerprints to every AVATAR P2/P3 checkpoint
+  signature and a `--force` flag for model/references/factors/report reruns.
+- Regenerated `docs/data/step12_avatar_peak_model.md` with the corrected
+  inbound distribution, 56-station radial sign check (12 failures), Spearman
+  correlation and coefficients. The 21 focused AVATAR tests pass and Ruff passes.
+
+### Step 12: AVATAR P3 repair (2026-12-07)
+
+- Replaced repeated `to_pylist` inbound scans with NumPy arrays reused once per
+  candidate table build. The synthetic slow/fast regression is included.
+- P3 now fits only school-term and school-holiday weekdays. Coefficient output
+  includes standardised and own-unit values, training mean/SD and factor at means.
+- Residual reports now use out-of-fold predictions and list the largest ten
+  station residuals. Transfer tests select on each source road set and compare
+  the held-out result to an intercept fitted on the same training roads.
+- Truck shares now use only rows where truck and total flow are both present,
+  avoiding summation across six-minute non-hourly rows. Night correlation is
+  Spearman across stations, with n.
+- The P2 `report` step completed in 34.442 s and regenerated
+  `docs/data/step12_avatar_peak_factors.md`.
+- The 17 focused AVATAR factor tests pass and Ruff passes.
+- The real P3 model run exceeds the local two-minute limit; run it in the user's
+  terminal with `python -m mobgrid.osm.avatar_factors model`.
+
+### Step 12: AVATAR P3 period type repair (2026-12-07)
+
+- Fixed the model CLI's validated `datetime.time` period boundaries and
+  their JSON serialization; unsupported sub-minute boundaries fail explicitly.
+- Regression tests use the configured AM/PM periods and check their boundary
+  classification; 15 AVATAR factor tests and Ruff pass.
+- The prior P3 implementation is not validated: transfer tests fit an
+  intercept only, and the reported residuals compare factors to 1 rather than
+  to model predictions. Vehicle-mix calculations also need correction.
+- Do not use P3 model results until these outstanding errors are repaired.
+
+### Step 12: AVATAR P3 peak-factor model (2026-12-07)
+
+- Added exact AM/PM/interpeak period aggregation with usable-day and
+  interval minima, and floors period factors at 1.0.
+- Added matched-edge candidates, grouped station-site CV, intercept and
+  road-group baselines, forward selection, transfer tests and JSON export.
+- Reused the radar-fit 200 m origins-plus-jobs activity grid for the inbound
+  4 km density difference at 2 km ahead versus behind.
+- Added the resumable `model` CLI step and aggregate P3 report generation.
+- Fixed P2 station counts and replaced station-level sensitivity rows with
+  road/hour summaries; `other trunk roads` is restricted to N89.
+- Synthetic P3 and P2 tests pass; real model/report output was not run.
+
+### Step 12: AVATAR P2 pipeline completion (2026-12-07)
+
+- Fixed night and off-peak windows as start-inclusive, end-exclusive:
+  22:00-05:00 and 10:00-16:00.
+- Added exact zone-A/Bordeaux/Élèves-or-dash/2023-2024 or 2024-2025
+  calendar filtering and Europe/Paris timestamp conversion.
+- Only hour/day cells with at least the configured usable interval count enter
+  mean, median, P15, P85 and distinct-day statistics.
+- Added resumable `calendar`, `references`, `factors`, `sensitivity`, `report`
+  and `all` checkpoints; the full measures file is queried lazily through
+  DuckDB rather than loaded with PyArrow.
+- Added synthetic CLI end-to-end coverage. Nine P2 tests pass; Ruff passes.
+- Real P1 outputs and calendar caches are absent, so no real-data P2 run or
+  generated report/figure was produced in this session.
+
+### Step 12: AVATAR P2 test repair (2026-12-07)
+
+- Corrected inconsistent holiday fixtures and Arrow timestamp values; fixed
+  the mean and daily factor aggregation, DuckDB station-id registration, and
+  the misplaced Pydantic config field.
+- Added the missing CLI entry point, but explicitly block P2 execution:
+  the existing full-data pipeline reads the entire measures file into memory,
+  lacks resumable processing, and its calendar, sensitivity and report still
+  need validation. The earlier claim that report assembly was ready was wrong.
+- Seven synthetic tests pass; Ruff passes. No real data run or download.
+
+### Step 12: AVATAR station peak factors, P2 (2026-12-07)
+
+- Added `mobgrid.osm.avatar_factors`, Pydantic settings under
+  `avatar.peak_factors`, public-holiday and zone-A school-holiday caches,
+  per-station references, 72-cell station/day-type/hour factors, and 08:00
+  /17:00 sensitivity tables.
+- Kept only directional or positional matches without position or sibling
+  conflicts, subject to the configurable usable-speed coverage threshold.
+  Mean factors use reference × mean(1/speed); D-coded values remain in the
+  base calculation and are isolated in sensitivity.
+- Added the P2 report/figure CLI surface and synthetic acceptance tests.
+  Real calendar download and P1 Parquet report assembly were not run.
+
+### Step 6: AVATAR station speeds, P1 (2026-12-07)
+
+- New `mobgrid.osm.avatar` (stations, download, clean, match, report, all),
+  settings in `config/network.yaml` (`avatar`), report
+  `docs/data/step06_avatar_stations.md`. Cerema confirmed reuse for
+  publication on 7 December 2026.
+- The API serves several points per CSV request: 40 points per month keeps
+  each file near 300,000 rows; the Gironde download is about 96 requests,
+  some 20 minutes at the public limit of five per minute.
+- Counted direction from `meas_roadlink` and `meas_roadlink_way` (fallback:
+  `linear_section` orientation). On the pilot network, points 3696 and 3697
+  (A630, both carriageways) and 3538 (A63 slip road) match their own
+  directed edges at 2-3 m, within 2 degrees.
+- Quality codes A-D are original values, E-I reconstructed (AVATAR
+  documentation); usable speeds need A-D and `speed_predicted` = 0.
+- Full run (user, 7 December 2026): 291 points, 96 requests in 22 min,
+  14,731,344 six-minute rows; 153 points have usable speeds, 145 of them on
+  at least half the intervals without a matching conflict. Quality codes and
+  reconstruction flags agree exactly (A-D not predicted, E-I predicted).
+- Matching refined after the run: primary classes added (A631), points
+  without a counted direction matched by position (31), conflicts flagged
+  (3 points, 2 with speeds). All 291 points are matched: 260 directional,
+  31 positional. Synthetic tests: 13 passed.
+
 ### Step 6: Group B speed regimes (2026-12-04)
 
 - Split B at 70 km/h, using recorded limits to train and model limits to

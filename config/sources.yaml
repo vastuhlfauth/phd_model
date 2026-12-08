@@ -496,10 +496,36 @@ sources:
   url: https://avatar.cerema.fr/
   local_path: data/raw/avatar/
   access: manual
-  license: Not specified in data.gouv.fr catalogue; confirm before use
+  license: 'Public data, reusable for publication (AVATAR team, Cerema, email of
+    2026-12-07); formal licence being clarified; data.gouv.fr catalogue: not specified'
   notes: 'Platform metadata accessed 2026-12-03; API documentation: https://avatar.cerema.fr/api/doc.
-    Source and query remain to be selected.'
-  checked_date: '2026-12-03'
+    Downloaded by python -m mobgrid.osm.avatar (config/network.yaml, avatar): GET
+    /operator/6?include_count_points=true, then GET /fixed_measures/download with
+    count_point_ids (40 per request), start_time and end_time per calendar month
+    (local, both inclusive), time_zone=Europe/Paris, traffic_vars=flow,speed,trucks,
+    with_quality=true, limit=1000000; at most 5 requests per minute without an
+    Orion account. Quality codes: https://avatar.cerema.fr/documentation/module-ia#qualite.'
+  checked_date: '2026-12-07'
+- id: france-public-holidays
+  source: calendrier-api-gouv
+  provider: "La Documentation française"
+  vintage: current
+  url: https://calendrier.api.gouv.fr/jours-feries/
+  local_path: data/raw/calendar/metropole.json
+  access: public
+  license: "Licence Ouverte 2.0"
+  notes: "Metropolitan public holidays; cached for AVATAR calendar P2."
+  checked_date: '2026-12-07'
+- id: france-school-holidays
+  source: fr-en-calendrier-scolaire
+  provider: "Ministère de l'Éducation nationale"
+  vintage: current
+  url: https://data.education.gouv.fr/explore/dataset/fr-en-calendrier-scolaire/
+  local_path: data/raw/calendar/fr-en-calendrier-scolaire.csv
+  access: public
+  license: "Licence Ouverte 2.0"
+  notes: "Zone A / académie de Bordeaux school holidays and listed bridge days."
+  checked_date: '2026-12-07'
 - id: overture-places
   source: overture
   provider: Overture Maps

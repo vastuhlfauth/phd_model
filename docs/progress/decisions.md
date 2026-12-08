@@ -1,5 +1,65 @@
 ## Decisions taken while coding
 
+- 2026-12-08, step 12: the user enabled Duan smearing for peak-factor
+  application. Rebuild the fitted model to store per-period OOF smearing
+  factors before producing smeared costs and reports.
+
+- 2026-12-08, step 12: compute application factors only for motorway,
+  motorway-link, trunk and trunk-link edges; preserve all other car costs with
+  a SQL factor-1 fallback. Report arithmetic OOF station means and Duan
+  smearing, but keep smearing disabled. Exclude N230 from radial checks.
+
+- 2026-12-07, step 12 AVATAR P4: taper model factors to 1 by
+  `activity_density_4km_log`, using configured station-training bounds
+  2.9 and 5.14. Apply only motorway, motorway-link, trunk and trunk-link
+  directed edges; keep every other road class at factor 1.
+
+- 2026-12-07, step 12 AVATAR P3c: compute inbound from the matched directed
+  edge's local bearing at every station point, including positional stations;
+  never substitute counted or section bearings or due north. For radial roads,
+  report the unique-station sign check for Bordeaux/opposite directions.
+- 2026-12-07, step 12 AVATAR P3c: use average sorted-value ranks for Spearman
+  correlation. Merge categorical road/link levels below three unique station
+  sites into the nearest supported level; report level baselines and merges.
+  Fingerprint the AVATAR factor computation functions in every step checkpoint
+  and provide `--force` to bypass checkpoint reuse.
+
+- 2026-12-07, step 12 AVATAR P3: fit models only on school-term and
+  school-holiday weekdays. Report weekend and public-holiday factors as
+  descriptions. Use out-of-fold predictions for residuals, whole-road-set
+  forward selection for transfer tests, and a same-training-road intercept
+  baseline. Compute truck shares from hourly rows with both truck and total
+  flow present; calculate the 01:00-03:00 station correlation by Spearman rank.
+
+- 2026-12-07, step 12 AVATAR P3: keep reference (b) as the default and floor
+  station-period factors at 1.0 only after computing log-target factors.
+  Retain D-coded original speeds because they measure congestion; reference
+  (a) remains 0.05 higher at the median in sensitivity only.
+
+- 2026-12-07, step 12 AVATAR P3: fit log(factor) models from matched-edge
+  network variables only, with five station-site folds. Standardize continuous
+  predictors inside each training fold, clip predictions to training ranges,
+  and stop forward selection below a 0.5 percentage-point CV improvement.
+  Keep the `inbound` candidate separate and reuse the same 200 m activity grid
+  as the radar fit.
+
+- 2026-12-07, step 12 AVATAR P2: night and off-peak reference windows are
+  start-inclusive and end-exclusive (22:00-05:00 and 10:00-16:00). School
+  calendar parsing keeps only Zone A, Bordeaux, Élèves or dash rows in the
+  2023-2024 and 2024-2025 periods, converts timestamps to Europe/Paris and
+  treats `end_date` as exclusive. Only sufficiently populated hour/day cells
+  enter factor statistics.
+
+- 2026-12-07, step 12 AVATAR P2: use reference (b), the median usable
+  school-term weekday 10:00–16:00 speed, as the default free-flow station
+  reference. Retain (a) night median and (c) matched-edge cruising median
+  alternatives for sensitivity and model checks.
+
+- 2026-12-07, step 6 AVATAR: Cerema confirmed that the data served on AVATAR
+  are public and can be reused for publication (formal licences being
+  clarified). Use the public corrected series and leave out values flagged as
+  reconstructed; raw operator data are not available. The rule that nothing
+  derived from AVATAR is published before the licence answer is lifted.
 - 2026-12-07, step 11 budget test repair: update tests to the already
   deliberate EMP 2019 clock columns, plain figure labels, merged train
   scope/table, and full-roster household result key. Do not change
