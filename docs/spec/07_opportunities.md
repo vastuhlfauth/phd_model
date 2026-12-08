@@ -65,7 +65,8 @@ Macro-economic dynamics enter through the totals T (for example sector growth by
 
 ## 7.3 Services
 
-- **Source:** BPE 2021 (baseline) and BPE 2025 (for the 2023 state), geolocated per equipment; location quality is not a concern (errors below 100 m). INSEE revised the nomenclature in 2023, so each group below is defined in both nomenclatures, from INSEE's lists of equipment types for 2021 and 2025.
+- **Source:** BPE 2021 (baseline) and BPE 2025 for the 2023 state (equipment at 1 January 2025, a proxy two years later), geolocated per equipment (`docs/data/bpe.md`).
+- **Location.** Equipment located within 500 m keeps its coordinates. Equipment located at 500 m or worse (2025 `TR_DIST_PRECISION` of 500 m or more, mostly placed at random in its commune; 2021 `QUALITE_XY` "Mauvaise") or without coordinates is placed in the most populated 200 m cell of its commune, from the origins of the same state; outside the area of the origin grids, in the cell holding the commune's point on surface. Among the selected types in Gironde this concerns 498 imprecise and 259 unlocated equipment in 2025, and 602 imprecise in 2021. Services in the 50 km halo of the pilot are kept, so that cells near the border find their nearest services beyond it. INSEE revised the nomenclature in 2023, so each group below is defined in both nomenclatures, from INSEE's lists of equipment types for 2021 and 2025.
 - **Measure:** set per group: the nearest, the k nearest, or the time needed to reach every type of a set. Two more destinations than required are kept to handle closures (section 11).
 
 Groups retained:
