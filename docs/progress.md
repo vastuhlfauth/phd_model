@@ -31,6 +31,7 @@ This file holds the current state only. Search the history for your step; don't 
   - Mode-cell report: CLI and synthetic integration (2026-11-20)
   - Mode-cell report: reference energy calculations (2026-11-20)
 - `docs/progress/log_landgrid.md`: steps 3 and 4. Latest entries:
+  - Step 5 S5b services pilot (2026-12-08)
   - Step 4 public and AZ scoped checkpoint repair (2026-12-02)
   - Step 4 output aggregation groundwork, incomplete (2026-12-02)
   - Step 4 construction polygon groundwork, incomplete (2026-12-02)
@@ -98,14 +99,14 @@ decisions in `decisions.md`, and the step row, assumptions and open points below
 | 2e | Acquisition robustness, own GTFS archives, offline feed checks, Filosofi 2019 | merged | `fix/acquire-robustness` | Per-file atomic manifest persistence; Windows replacement retries and short-lived readers; strict latest-own-archive fallback; offline GTFS inventory command; covered-resource exclusions; both Filosofi 2019 archives acquired. Tests first; Ruff clean; 108 tests pass. Offline check: 551 downloaded, 536 passing feeds, 47 expired, 15 invalid/unusable, 18 flex indicators; no files deleted. |
 | 3 | `landgrid/origins` | merged | `step/landgrid-origins` | Proportional wins within tolerance of the best regression; otherwise the lower-error regression wins. Configured section 6.6 1 km aliases, FF stocks and derived ratios are implemented; run the 2021/2023 commands. Eurostat mapping is an approved exception pending a spec update. |
 | 4 | `landgrid/jobs` | merged | `step/landgrid-jobs` | Gironde jobs 2021 and 2023 at 200 m and 1 km; keys chosen per group (section 7.2) |
-| 5 | `landgrid/services`, `nature`, `social`, `destinations` | in progress | `step/landgrid-services` | S5a BPE page, code/quality checks and Gironde/50 km counts are complete. A later refresh of the nationwide commune geometry check exceeded two minutes; the existing results are retained. Services tables (S5b) remain. |
-| 6 | `mobgrid/osm` | in progress | `step/mobgrid-speed-fit` | Group B is split at 70 km/h; A and undersized regimes use factor 1. Synthetic fit and costs pass; pilot rematching, refitting, edge-feature and cost/report rebuilds remain to be run. Group C retains configured speeds; OSRM remains a network check. |
+| 5 | `landgrid/services`, `nature`, `social`, `destinations` | in progress | `step/landgrid-services` | S5b services build and synthetic tests implemented; the two real-data services commands and their aggregate results remain to be run. Nature, social and destinations remain. |
+| 6 | `mobgrid/osm` | merged | `step/mobgrid-speed-fit` | Merged on 2026-12-08; pilot rematching, refitting, edge-feature and cost/report rebuilds remain to be run. |
 | 7 | `mobgrid/energy` | review | `step/mobgrid-energy` | Notes moved to `docs/progress/log_networks.md` (Step 7: notes from the steps table) |
 | 8 | `mobgrid/graph` | merged | `step/mobgrid-osm` | Compact CSR, bounded heap/Dial searches and three products tested synthetically; pilot benchmark favours Dial for all modes |
 | 9 | `mobgrid/layers/gridgraph.py` | not started | | |
 | 10 | `mobgrid/od` | not started | | |
 | 11 | `mobgrid/budget` | review | `step/mobgrid-budget-entd2008` | Notes moved to `docs/progress/log_time_budget.md` (Step 11: notes from the tables); budget test repairs preserve deliberate labels, scope, roster-key and fixture changes; real EMP 2019 remains pilot. |
-| 12 | `mobgrid/congestion` P4 | in progress | `step/mobgrid-peak-factors` | User-run unsmeared apply completed in 397.863 s (routes 338.365 s); rounded routes match the old report. Smearing is now enabled, but the saved model lacks its coefficients; refit and reapply locally. Smeared report and costs remain pending; route runtime exceeds the two-minute target. |
+| 12 | `mobgrid/congestion` P4 | merged | `step/mobgrid-peak-factors` | Merged on 2026-12-08 in `0d35359`; refit and reapply are still needed for smeared results. Route runtime exceeds the two-minute target. |
 
 Status values: not started, in progress, review, merged.
 
@@ -128,6 +129,11 @@ Status values: not started, in progress, review, merged.
 
 ## Assumptions to check
 
+- 2026-12-08, step 5 S5b: assign origin cells to communes by their 200 m
+  cell centre in the 2026 contours; boundary cells can overlap communes.
+  Final-point area counts reconcile against the checker scopes. Run both
+  services commands to obtain pilot counts, placement methods and runtimes.
+  S5d will define a separate cell-level Gironde flag by cell centroid.
 - 2026-12-08, step 5 S5a: BPE 2025 is a 2025-01-01 snapshot used as the
   specified 2023 proxy. No code crosswalk was found for the selected groups.
   The point-in-commune output was produced once; its refresh exceeded two

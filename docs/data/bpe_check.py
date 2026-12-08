@@ -9,184 +9,21 @@ from pathlib import Path
 import duckdb
 import pyarrow as pa
 import pyarrow.csv as pacsv
+from landgrid.services.code_list import ServiceGroups, load_groups
+from landgrid.services.shared import (
+    _build_geometry,
+    _coordinate_quality,
+    _csv_query,
+    _input_paths,
+    _load_codes,
+    _pilot_parameters,
+    _read_code_labels,
+)
+from landgrid.services.shared import (
+    load_data as _load_data,
+)
 
-GROUPS: dict[str, dict[str, tuple[str, ...]]] = {
-    "Primary school": {
-        "2021": ("C101", "C102", "C104", "C105"),
-        "2025": ("C107", "C108", "C109"),
-    },
-    "Lower secondary": {"2021": ("C201",), "2025": ("C201",)},
-    "Upper secondary": {
-        "2021": ("C301", "C302", "C303"),
-        "2025": ("C301", "C302", "C303"),
-    },
-    "University": {
-        "2021": ("C501", "C502", "C503", "C504", "C505", "C509"),
-        "2025": ("C501", "C502", "C503", "C504", "C505", "C509"),
-    },
-    "Childcare": {
-        "2021": ("D502",),
-        "2025": ("D502", "D509"),
-    },
-    "Large food stores": {
-        "2021": ("B101", "B102"),
-        "2025": ("B104", "B105"),
-    },
-    "Convenience stores": {"2021": ("B201",), "2025": ("B201",)},
-    "Employment and public-service desks": {
-        "2021": ("A122", "A128"),
-        "2025": ("A122", "A128"),
-    },
-    "Town hall": {"2021": ("A129",), "2025": ("A129",)},
-    "Bank": {"2021": ("A203",), "2025": ("A203",)},
-    "Post office": {
-        "2021": ("A206", "A208"),
-        "2025": ("A206", "A208"),
-    },
-    "Hospital": {
-        "2021": ("D101", "D102", "D103", "D106"),
-        "2025": ("D101", "D102", "D103", "D106"),
-    },
-    "General practitioner": {"2021": ("D201",), "2025": ("D265",)},
-    "Ophthalmologist": {"2021": ("D208",), "2025": ("D270",)},
-    "Dentist": {"2021": ("D221",), "2025": ("D277",)},
-    "Sports": {
-        "2021": ("F101", "F103", "F107", "F109"),
-        "2025": ("F101", "F103", "F107", "F109"),
-    },
-    "Restaurants": {"2021": ("A504",), "2025": ("A504",)},
-}
-
-SOURCE_IDS = {
-    "2021": {
-        "data": "bpe-data-2021",
-        "varmod": "bpe-varmod-2021",
-        "contours": "contours-2021",
-    },
-    "2025": {
-        "data": "bpe-2025",
-        "varmod": "bpe-varmod-2025",
-        "typequ": "bpe-typequ-2025",
-        "contours": "contours-2026",
-    },
-}
-PILOT_CONFIG = Path("config/pilot.yaml")
 OUTPUT_DIR = Path("docs/data/bpe")
-
-
-def _input_paths(root: Path) -> dict[str, dict[str, Path]]:
-    """Resolve BPE and commune inputs from the registered source catalog."""
-    import yaml
-
-    catalog = yaml.safe_load(
-        (root / "config" / "sources.yaml").read_text(encoding="utf-8")
-    )
-    registered = {
-        item["id"]: root / item["local_path"] for item in catalog["sources"]
-    }
-    missing = {
-        source_id
-        for vintage in SOURCE_IDS.values()
-        for source_id in vintage.values()
-        if source_id not in registered
-    }
-    if missing:
-        raise ValueError(f"Missing source registrations: {sorted(missing)}")
-    return {
-        vintage: {
-            name: registered[source_id] for name, source_id in inputs.items()
-        }
-        for vintage, inputs in SOURCE_IDS.items()
-    }
-
-
-def _csv_query(path: Path) -> str:
-    """Return a parameterized CSV reader for the source-defined schema."""
-    return "read_csv_auto(?, all_varchar=true, encoding='utf-8')"
-
-
-def _read_code_labels(
-    connection: duckdb.DuckDBPyConnection, path: Path, vintage: str
-) -> dict[str, str]:
-    """Read section 7.3 equipment-type labels from each vintage's nomenclature."""
-    if vintage == "2021":
-        rows = connection.execute(
-            f"""
-            SELECT COD_MOD, LIB_MOD
-            FROM {_csv_query(path)}
-            WHERE COD_VAR = 'TYPEQU'
-            """,
-            [str(path)],
-        ).fetchall()
-    else:
-        rows = connection.execute(
-            f"""
-            SELECT TYPEQU, LIB
-            FROM {_csv_query(path)}
-            """,
-            [str(path)],
-        ).fetchall()
-    labels = {str(code): str(label) for code, label in rows}
-    if len(labels) != len(rows):
-        raise ValueError(f"{vintage} nomenclature contains duplicate equipment codes")
-    return labels
-
-
-def _load_codes(
-    connection: duckdb.DuckDBPyConnection,
-    labels: dict[str, dict[str, str]],
-) -> list[dict[str, str]]:
-    """Validate section 7.3 codes and register their vintage-specific labels."""
-    rows = []
-    for group, vintages in GROUPS.items():
-        for vintage, codes in vintages.items():
-            missing = sorted(set(codes) - labels[vintage].keys())
-            if missing:
-                raise ValueError(
-                    f"{vintage} nomenclature is missing {group} codes: {missing}"
-                )
-            for code in codes:
-                rows.append(
-                    {
-                        "group_name": group,
-                        "vintage": vintage,
-                        "code": code,
-                        "label": labels[vintage][code],
-                    }
-                )
-    connection.register("service_codes_input", pa.Table.from_pylist(rows))
-    connection.execute(
-        "CREATE TEMP TABLE service_codes AS SELECT * FROM service_codes_input"
-    )
-    return rows
-
-
-def _load_data(
-    connection: duckdb.DuckDBPyConnection, files: dict[str, dict[str, Path]]
-) -> None:
-    """Load section 7.3 fields; Lambert X/Y coordinates are in metres."""
-    connection.execute(
-        f"""
-        CREATE TEMP TABLE bpe2021 AS
-        SELECT AN::VARCHAR AS year, DEP, DEPCOM, TYPEQU,
-               LAMBERT_X::DOUBLE AS x, LAMBERT_Y::DOUBLE AS y,
-               QUALITE_XY AS quality_xy, NULL::VARCHAR AS quality_geoloc,
-               NULL::VARCHAR AS precision, '2154' AS epsg
-        FROM {_csv_query(files['2021']['data'])}
-        """,
-        [str(files["2021"]["data"])],
-    )
-    connection.execute(
-        """
-        CREATE TEMP TABLE bpe2025 AS
-        SELECT AN::VARCHAR AS year, DEP, DEPCOM, TYPEQU,
-               LAMBERT_X::DOUBLE AS x, LAMBERT_Y::DOUBLE AS y,
-               QUALITE_XY AS quality_xy, QUALITE_GEOLOC AS quality_geoloc,
-               TR_DIST_PRECISION AS precision, EPSG AS epsg
-        FROM read_parquet(?)
-        """,
-        [str(files["2025"]["data"])],
-    )
 
 
 def _write_arrow_csv(table: pa.Table, path: Path) -> None:
@@ -225,9 +62,7 @@ def _write_schema(
     for vintage in ("2021", "2025"):
         data_path = files[vintage]["data"]
         varmod_path = files[vintage]["varmod"]
-        reader = (
-            _csv_query(data_path) if vintage == "2021" else "read_parquet(?)"
-        )
+        reader = _csv_query(data_path) if vintage == "2021" else "read_parquet(?)"
         schema = connection.execute(
             f"DESCRIBE SELECT * FROM {reader}", [str(data_path)]
         ).fetchall()
@@ -240,9 +75,11 @@ def _write_schema(
             [str(varmod_path)],
         ).fetchall()
         meanings = {str(name): str(meaning) for name, meaning in variables}
-        sample = connection.execute(
-            f"SELECT * FROM {reader} LIMIT 20", [str(data_path)]
-        ).to_arrow_table().to_pylist()
+        sample = (
+            connection.execute(f"SELECT * FROM {reader} LIMIT 20", [str(data_path)])
+            .to_arrow_table()
+            .to_pylist()
+        )
         for column, duckdb_type, *_ in schema:
             if column not in meanings:
                 raise ValueError(f"{vintage} Varmod has no definition for {column}")
@@ -285,117 +122,6 @@ def _write_schema(
                 }
             )
     _write_arrow_csv(pa.Table.from_pylist(rows), output_dir / "schema_columns.csv")
-
-
-def _pilot_parameters(root: Path) -> tuple[str, float, Path]:
-    """Read the configured department and halo distance in km."""
-    import yaml
-
-    config = yaml.safe_load((root / PILOT_CONFIG).read_text(encoding="utf-8"))
-    department = str(config["department"])
-    halo_km = float(config["halo_km"])
-    temp_directory = root / config["paths"]["interim"]
-    if halo_km <= 0:
-        raise ValueError("config/pilot.yaml halo_km must be positive")
-    return department, halo_km, temp_directory
-
-
-def _build_geometry(
-    connection: duckdb.DuckDBPyConnection,
-    files: dict[str, dict[str, Path]],
-    department: str,
-    halo_km: float,
-) -> tuple[float, float, float, float]:
-    """Buffer the pilot by km in EPSG:3035; return bounds in EPSG:2154 metres."""
-    contours_2026 = files["2025"]["contours"]
-    connection.execute(
-        """
-        CREATE TEMP TABLE pilot_halo AS
-        WITH communes AS (
-            SELECT ST_Transform(ST_MakeValid(geom), 'EPSG:4326', 'EPSG:3035',
-                                always_xy := true) AS geom
-            FROM ST_Read(?)
-            WHERE departement = ?
-        )
-        SELECT ST_Buffer(ST_Union_Agg(geom), ?) AS geom FROM communes
-        """,
-        [str(contours_2026), department, halo_km * 1000],
-    )
-    bounds = connection.execute(
-        """
-        SELECT ST_XMin(ST_Envelope(projected)),
-               ST_YMin(ST_Envelope(projected)),
-               ST_XMax(ST_Envelope(projected)),
-               ST_YMax(ST_Envelope(projected))
-        FROM (
-            SELECT ST_Transform(geom, 'EPSG:3035', 'EPSG:2154',
-                                always_xy := true) AS projected
-            FROM pilot_halo
-        )
-        """
-    ).fetchone()
-    if bounds is None or any(value is None for value in bounds):
-        raise ValueError(f"No commune contours found for department {department}")
-    return tuple(float(value) for value in bounds)
-
-
-def _coordinate_quality(
-    connection: duckdb.DuckDBPyConnection, department: str
-) -> pa.Table:
-    """Count coordinate-quality modalities nationally and in Gironde (section 7.3)."""
-    rows = []
-    quality_fields = {
-        "2021": ("quality_xy",),
-        "2025": ("quality_xy", "quality_geoloc", "precision"),
-    }
-    for vintage, fields in quality_fields.items():
-        table_name = f"bpe{vintage}"
-        selected_filter = (
-            f"AND TYPEQU IN (SELECT code FROM service_codes "
-            f"WHERE vintage = '{vintage}')"
-        )
-        for scope, scope_filter in (
-            ("all BPE", ""),
-            ("section 7.3 services", selected_filter),
-        ):
-            for area, where in (
-                ("national", "TRUE"),
-                ("Gironde", "DEP = ?"),
-            ):
-                for field in fields:
-                    sql = f"""
-                        SELECT coalesce({field}, '<NULL>') AS modality,
-                               count(*) AS equipment,
-                               countif(x IS NULL OR y IS NULL)
-                                   AS without_coordinates
-                        FROM {table_name}
-                        WHERE {where} {scope_filter}
-                        GROUP BY 1
-                        ORDER BY 1
-                    """
-                    params = [department] if area == "Gironde" else []
-                    for modality, equipment, missing in connection.execute(
-                        sql, params
-                    ).fetchall():
-                        rows.append(
-                            {
-                                "vintage": vintage,
-                                "scope": scope,
-                                "area": area,
-                                "quality_field": {
-                                    "quality_xy": "QUALITE_XY",
-                                    "quality_geoloc": "QUALITE_GEOLOC",
-                                    "precision": "TR_DIST_PRECISION",
-                                }[field],
-                                "modality": modality,
-                                "equipment": equipment,
-                                "without_coordinates": missing,
-                                "without_coordinates_pct": (
-                                    100 * missing / equipment if equipment else 0
-                                ),
-                            }
-                        )
-    return pa.Table.from_pylist(rows)
 
 
 def _commune_checks(
@@ -464,6 +190,7 @@ def _counts(
     department: str,
     halo_bounds: tuple[float, float, float, float],
     code_rows: list[dict[str, str]],
+    groups: ServiceGroups,
 ) -> pa.Table:
     """Count section 7.3 equipment rows by code and area, including a 50 km halo."""
     count_rows = []
@@ -502,8 +229,7 @@ def _counts(
             [vintage, department, *halo_bounds],
         ).fetchall()
         observed = {
-            (group, code, area): int(count)
-            for group, code, _label, area, count in rows
+            (group, code, area): int(count) for group, code, _label, area, count in rows
         }
         for item in (row for row in code_rows if row["vintage"] == vintage):
             for area in ("Gironde", "halo_50km"):
@@ -527,7 +253,7 @@ def _counts(
     group_rows_out = []
     for vintage in ("2021", "2025"):
         for area in ("Gironde", "halo_50km"):
-            for group in GROUPS:
+            for group in groups.groups:
                 group_rows_out.append(
                     {
                         "vintage": vintage,
@@ -607,9 +333,7 @@ def _coordinate_sharing(
     return pa.Table.from_pylist(rows)
 
 
-def run(
-    root: Path, *, pilot_only: bool = False, commune_only: bool = False
-) -> None:
+def run(root: Path, *, pilot_only: bool = False, commune_only: bool = False) -> None:
     """Generate BPE data-page evidence from the registered local inputs."""
     files = _input_paths(root)
     for vintage, inputs in files.items():
@@ -627,7 +351,8 @@ def run(
         "2021": _read_code_labels(connection, files["2021"]["varmod"], "2021"),
         "2025": _read_code_labels(connection, files["2025"]["typequ"], "2025"),
     }
-    code_rows = _load_codes(connection, labels)
+    groups = load_groups(root / "config" / "services.yaml")
+    code_rows = _load_codes(connection, labels, groups)
     _load_data(connection, files)
     print("Loaded both BPE tables.", flush=True)
     output_dir = root / OUTPUT_DIR
@@ -643,7 +368,7 @@ def run(
             output_dir / "coordinate_quality.csv",
         )
         _write_arrow_csv(
-            _counts(connection, department, halo_bounds, code_rows),
+            _counts(connection, department, halo_bounds, code_rows, groups),
             output_dir / "counts_by_code.csv",
         )
         print("Counted service equipment by code and area.", flush=True)

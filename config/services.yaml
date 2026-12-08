@@ -1,0 +1,69 @@
+states:
+  2021: "2021"
+  2023: "2025"
+coordinate_system: EPSG:3035
+resolutions_m: [200, 1000]
+scenario: baseline
+origin_pattern: data/interim/landgrid/origins_{year}_200m.parquet
+points_pattern: data/interim/landgrid/services_{year}_points.parquet
+cells_pattern: data/interim/landgrid/services_{year}_{resolution}m.parquet
+report: docs/data/step05_services_pilot.md
+reference_counts: docs/data/bpe/counts_by_code.csv
+checkpoint_pattern: data/interim/landgrid/services_{year}_checkpoint.json
+input_checkpoint_pattern: data/interim/landgrid/services_{year}_input.parquet
+input_checkpoint_metadata_pattern: data/interim/landgrid/services_{year}_input.json
+report_data_pattern: data/interim/landgrid/services_{year}_report.json
+log_directory: logs
+log_suppression_threshold: 0
+groups:
+  Primary school:
+    k: 1
+    codes: {"2021": [C101, C102, C104, C105], "2025": [C107, C108, C109]}
+  Lower secondary:
+    k: 1
+    codes: {"2021": [C201], "2025": [C201]}
+  Upper secondary:
+    k: 1
+    codes: {"2021": [C301, C302, C303], "2025": [C301, C302, C303]}
+  University:
+    k: 1
+    codes: {"2021": [C501, C502, C503, C504, C505, C509], "2025": [C501, C502, C503, C504, C505, C509]}
+  Childcare:
+    k: 1
+    codes: {"2021": [D502], "2025": [D502, D509]}
+  Large food stores:
+    k: 1
+    codes: {"2021": [B101, B102], "2025": [B104, B105]}
+  Convenience stores:
+    k: 1
+    codes: {"2021": [B201], "2025": [B201]}
+  Employment and public-service desks:
+    k: 1
+    codes: {"2021": [A122, A128], "2025": [A122, A128]}
+  Town hall:
+    k: 1
+    codes: {"2021": [A129], "2025": [A129]}
+  Bank:
+    k: 1
+    codes: {"2021": [A203], "2025": [A203]}
+  Post office:
+    k: 1
+    codes: {"2021": [A206, A208], "2025": [A206, A208]}
+  Hospital:
+    k: 1
+    codes: {"2021": [D101, D102, D103, D106], "2025": [D101, D102, D103, D106]}
+  General practitioner:
+    k: 3
+    codes: {"2021": [D201], "2025": [D265]}
+  Ophthalmologist:
+    k: 1
+    codes: {"2021": [D208], "2025": [D270]}
+  Dentist:
+    k: 1
+    codes: {"2021": [D221], "2025": [D277]}
+  Sports:
+    k: 3
+    codes: {"2021": [F101, F103, F107, F109], "2025": [F101, F103, F107, F109]}
+  Restaurants:
+    k: 5
+    codes: {"2021": [A504], "2025": [A504]}

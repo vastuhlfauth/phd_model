@@ -1,5 +1,12 @@
 ## Decisions taken while coding
 
+- 2026-12-08, step 5 S5b: for BPE 2025, relocate only records with missing
+  coordinates or `TR_DIST_PRECISION` `>= 500`; keep `_Z`/`_U` coordinates as
+  a separate placement method. `QUALITE_XY` does not override the precision.
+- 2026-12-08, step 5 S5b: assign equipment to Gironde and its halo by final
+  point, reconciling additions, drops and boundary changes to the data page.
+  Cell tables have no area flag. In S5d, cell flags use the cell centroid
+  against the checker's Gironde boundary at both resolutions.
 - 2026-12-08, step 5 S5a: keep the section 7.3 groups defined independently
   for each BPE vintage. No one-to-one 2021/2025 code crosswalk is published in
   the inspected Varmod/TYPEQU files; do not infer one from matching labels.

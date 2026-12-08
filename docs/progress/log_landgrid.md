@@ -1,5 +1,20 @@
 # Landgrid origins
 
+## 2026-12-08 - Step 5 S5b services pilot
+
+- Added configured BPE groups, source validation, final-point placement,
+  nested cell counts, checkpointed CLI and aggregate reconciliation report.
+- Kept 2025 `_U`/`_Z` precision coordinates as a distinct placement method;
+  area membership uses final points, not a cell flag.
+- Origin cells are assigned to communes by their centres; the pilot builds
+  and real group counts, placement shares and runtimes remain to be run.
+- Validated all 17 configured groups and 36 codes per vintage against the
+  local BPE nomenclatures.
+- Six synthetic tests pass; Ruff is clean. The checker pilot took 104.2 s:
+  five CSVs were byte-identical, while coordinate sharing had identical rows
+  in a different order because its query does not order results.
+- Updated steps 6 and 12 to merged; step 5 remains in progress.
+
 ## 2026-12-08 - Step 5 S5a BPE data page and checks
 
 - Added the BPE 2021/2025 schema page, code labels and source registrations.
