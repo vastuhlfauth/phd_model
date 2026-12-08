@@ -73,17 +73,24 @@ Groups retained:
 | Group | Measure | BPE 2021 codes | BPE 2025 codes (2023 nomenclature) |
 |---|---|---|---|
 | Primary school | Nearest | C1: C101, C102, C104, C105 | C1: C107, C108, C109 |
-| Lower secondary | Nearest | C2: C201 | Same |
-| Upper secondary | Nearest | C3: C301 to C305 | Same |
+| Lower secondary | Nearest | C201 | Same |
+| Upper secondary | Nearest | C301 general and technological, C302 vocational, C303 agricultural | Same |
 | University | Nearest | C5: C501 to C505, C509 | Same |
-| Childcare | Nearest | D502 | Same |
-| Large food stores | Nearest | B1: B101 hypermarket, B102 supermarket | B1: B104, B105 (wider scope: department stores, multi-stores) |
+| Childcare | Nearest | D502 (micro-crèches without a code of their own) | D502, D509 micro-crèche |
+| Large food stores | Nearest | B101 hypermarket, B102 supermarket | B104, B105 (wider scope: department stores, multi-stores) |
 | Convenience stores | Nearest | B201 | Same |
-| Employment agency | Nearest | A122 (Pôle emploi) | A122 (France Travail) |
+| Employment and public-service desks | Nearest | A122 Pôle emploi, A128 France services | A122 France Travail, A128 France services |
+| Town hall | Nearest | A129 | Same |
+| Bank | Nearest | A203 | Same |
+| Post office | Nearest | A206 post office, A208 agency (relay points A207 excluded) | Same |
+| Hospital | Nearest | D101 short stay, D102 medium stay, D103 long stay, D106 emergency | Same codes (short-term care, follow-up and rehabilitation, long-term care, emergency) |
 | General practitioner | Three nearest | D201 | D265 |
-| Specialists | Time until all four are reached | D207 psychiatry, D208 ophthalmology, D210 paediatrics, D221 dentist | D269, D270, D272, D277 |
+| Ophthalmologist | Nearest | D208 | D270 |
+| Dentist | Nearest | D221 | D277 |
 | Sports | Three nearest among the four types | F101 pool, F103 tennis, F107 athletics, F109 fitness trail | Same |
 | Restaurants | Five nearest | A504 | Same |
+
+**Selection** (user decision of 8 December 2026). Seventeen groups from 36 equipment types; types within a group count as one destination type. Sections of lycées (C304, C305), the specialists set (psychiatry and paediatrics) and post-office relay points in shops (A207) are not destinations. In Gironde, the groups keep their size across vintages (primary schools 1,001 in 2021 and 1,003 in 2025, upper secondary 113 and 113, hospitals 87 and 91), except where the nomenclature widened: large food stores 326 and 394, general practitioners 1,987 and 2,232, childcare 330 and 519 (micro-crèches coded apart since 2023), athletics (F107) 74 and 171 (kept as is).
 
 **Note on B1.** The prefix B1 also contains B103, DIY superstores, in both nomenclatures; for food, B103 is excluded. For the back-test, both vintages are mapped to these common groups, so that changes of nomenclature are not read as openings or closures.
 
