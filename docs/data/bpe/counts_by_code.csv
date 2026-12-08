@@ -1,0 +1,213 @@
+"vintage","area","level","group","code","label","equipment_count"
+"2021","Gironde","code","Primary school","C101","ÉCOLE MATERNELLE",281
+"2021","halo_50km","code","Primary school","C101","ÉCOLE MATERNELLE",457
+"2021","Gironde","code","Primary school","C102","ÉCOLE MATERNELLE DE REGROUPEMENT PÉDAGOGIQUE INTERCOMMUNAL (RPI) DISPERSÉ",36
+"2021","halo_50km","code","Primary school","C102","ÉCOLE MATERNELLE DE REGROUPEMENT PÉDAGOGIQUE INTERCOMMUNAL (RPI) DISPERSÉ",99
+"2021","Gironde","code","Primary school","C104","ÉCOLE ÉLÉMENTAIRE",562
+"2021","halo_50km","code","Primary school","C104","ÉCOLE ÉLÉMENTAIRE",1004
+"2021","Gironde","code","Primary school","C105","ÉCOLE ÉLÉMENTAIRE DE REGROUPEMENT PÉDAGOGIQUE INTERCOMMUNAL (RPI) DISPERSÉ",122
+"2021","halo_50km","code","Primary school","C105","ÉCOLE ÉLÉMENTAIRE DE REGROUPEMENT PÉDAGOGIQUE INTERCOMMUNAL (RPI) DISPERSÉ",480
+"2021","Gironde","code","Lower secondary","C201","COLLÈGE",144
+"2021","halo_50km","code","Lower secondary","C201","COLLÈGE",275
+"2021","Gironde","code","Upper secondary","C301","LYCÉE D’ENSEIGNEMENT GÉNÉRAL ET/OU TECHNOLOGIQUE",56
+"2021","halo_50km","code","Upper secondary","C301","LYCÉE D’ENSEIGNEMENT GÉNÉRAL ET/OU TECHNOLOGIQUE",91
+"2021","Gironde","code","Upper secondary","C302","LYCÉE D’ENSEIGNEMENT PROFESSIONNEL",41
+"2021","halo_50km","code","Upper secondary","C302","LYCÉE D’ENSEIGNEMENT PROFESSIONNEL",64
+"2021","Gironde","code","Upper secondary","C303","LYCÉE D’ENSEIGNEMENT TECHNIQUE ET/OU PROFESSIONNEL AGRICOLE",16
+"2021","halo_50km","code","Upper secondary","C303","LYCÉE D’ENSEIGNEMENT TECHNIQUE ET/OU PROFESSIONNEL AGRICOLE",48
+"2021","Gironde","code","University","C501","UFR",21
+"2021","halo_50km","code","University","C501","UFR",26
+"2021","Gironde","code","University","C502","INSTITUT UNIVERSITAIRE",5
+"2021","halo_50km","code","University","C502","INSTITUT UNIVERSITAIRE",8
+"2021","Gironde","code","University","C503","ÉCOLE D’INGÉNIEURS",12
+"2021","halo_50km","code","University","C503","ÉCOLE D’INGÉNIEURS",12
+"2021","Gironde","code","University","C504","ENSEIGNEMENT GÉNÉRAL SUPÉRIEUR PRIVÉ",2
+"2021","halo_50km","code","University","C504","ENSEIGNEMENT GÉNÉRAL SUPÉRIEUR PRIVÉ",2
+"2021","Gironde","code","University","C505","ÉCOLE D’ENSEIGNEMENT SUPÉRIEUR AGRICOLE",1
+"2021","halo_50km","code","University","C505","ÉCOLE D’ENSEIGNEMENT SUPÉRIEUR AGRICOLE",1
+"2021","Gironde","code","University","C509","AUTRE ENSEIGNEMENT SUPÉRIEUR",21
+"2021","halo_50km","code","University","C509","AUTRE ENSEIGNEMENT SUPÉRIEUR",21
+"2021","Gironde","code","Childcare","D502","ÉTABLISSEMENT D’ACCUEIL DU JEUNE ENFANT (EAJE)",330
+"2021","halo_50km","code","Childcare","D502","ÉTABLISSEMENT D’ACCUEIL DU JEUNE ENFANT (EAJE)",477
+"2021","Gironde","code","Large food stores","B101","HYPERMARCHÉ",48
+"2021","halo_50km","code","Large food stores","B101","HYPERMARCHÉ",99
+"2021","Gironde","code","Large food stores","B102","SUPERMARCHÉ",278
+"2021","halo_50km","code","Large food stores","B102","SUPERMARCHÉ",488
+"2021","Gironde","code","Convenience stores","B201","SUPÉRETTE",101
+"2021","halo_50km","code","Convenience stores","B201","SUPÉRETTE",197
+"2021","Gironde","code","Employment and public-service desks","A122","RÉSEAU DE PROXIMITÉ PÔLE EMPLOI",19
+"2021","halo_50km","code","Employment and public-service desks","A122","RÉSEAU DE PROXIMITÉ PÔLE EMPLOI",36
+"2021","Gironde","code","Employment and public-service desks","A128","IMPLANTATIONS FRANCE SERVICES (IFS)",31
+"2021","halo_50km","code","Employment and public-service desks","A128","IMPLANTATIONS FRANCE SERVICES (IFS)",71
+"2021","Gironde","code","Town hall","A129","MAIRIE",535
+"2021","halo_50km","code","Town hall","A129","MAIRIE",1622
+"2021","Gironde","code","Bank","A203","BANQUE, CAISSE D’ÉPARGNE",569
+"2021","halo_50km","code","Bank","A203","BANQUE, CAISSE D’ÉPARGNE",890
+"2021","Gironde","code","Post office","A206","BUREAU DE POSTE",169
+"2021","halo_50km","code","Post office","A206","BUREAU DE POSTE",340
+"2021","Gironde","code","Post office","A208","AGENCE POSTALE",141
+"2021","halo_50km","code","Post office","A208","AGENCE POSTALE",408
+"2021","Gironde","code","Hospital","D101","ÉTABLISSEMENT SANTÉ COURT SÉJOUR",34
+"2021","halo_50km","code","Hospital","D101","ÉTABLISSEMENT SANTÉ COURT SÉJOUR",59
+"2021","Gironde","code","Hospital","D102","ÉTABLISSEMENT SANTÉ MOYEN SÉJOUR",34
+"2021","halo_50km","code","Hospital","D102","ÉTABLISSEMENT SANTÉ MOYEN SÉJOUR",69
+"2021","Gironde","code","Hospital","D103","ÉTABLISSEMENT SANTÉ LONG SÉJOUR",5
+"2021","halo_50km","code","Hospital","D103","ÉTABLISSEMENT SANTÉ LONG SÉJOUR",18
+"2021","Gironde","code","Hospital","D106","URGENCES",14
+"2021","halo_50km","code","Hospital","D106","URGENCES",35
+"2021","Gironde","code","General practitioner","D201","MÉDECIN GÉNÉRALISTE",1987
+"2021","halo_50km","code","General practitioner","D201","MÉDECIN GÉNÉRALISTE",2894
+"2021","Gironde","code","Ophthalmologist","D208","SPÉCIALISTE EN OPHTALMOLOGIE",176
+"2021","halo_50km","code","Ophthalmologist","D208","SPÉCIALISTE EN OPHTALMOLOGIE",246
+"2021","Gironde","code","Dentist","D221","CHIRURGIEN DENTISTE",1158
+"2021","halo_50km","code","Dentist","D221","CHIRURGIEN DENTISTE",1717
+"2021","Gironde","code","Sports","F101","BASSIN DE NATATION",53
+"2021","halo_50km","code","Sports","F101","BASSIN DE NATATION",171
+"2021","Gironde","code","Sports","F103","TENNIS",361
+"2021","halo_50km","code","Sports","F103","TENNIS",880
+"2021","Gironde","code","Sports","F107","ATHLÉTISME",74
+"2021","halo_50km","code","Sports","F107","ATHLÉTISME",147
+"2021","Gironde","code","Sports","F109","PARCOURS SPORTIF/SANTÉ",50
+"2021","halo_50km","code","Sports","F109","PARCOURS SPORTIF/SANTÉ",113
+"2021","Gironde","code","Restaurants","A504","RESTAURANT- RESTAURATION RAPIDE",5650
+"2021","halo_50km","code","Restaurants","A504","RESTAURANT- RESTAURATION RAPIDE",9048
+"2025","Gironde","code","Primary school","C107","ÉCOLE MATERNELLE",297
+"2025","halo_50km","code","Primary school","C107","ÉCOLE MATERNELLE",518
+"2025","Gironde","code","Primary school","C108","ÉCOLE PRIMAIRE",386
+"2025","halo_50km","code","Primary school","C108","ÉCOLE PRIMAIRE",807
+"2025","Gironde","code","Primary school","C109","ÉCOLE ÉLÉMENTAIRE",320
+"2025","halo_50km","code","Primary school","C109","ÉCOLE ÉLÉMENTAIRE",682
+"2025","Gironde","code","Lower secondary","C201","COLLÈGE",161
+"2025","halo_50km","code","Lower secondary","C201","COLLÈGE",302
+"2025","Gironde","code","Upper secondary","C301","LYCÉE D’ENSEIGNEMENT GÉNÉRAL ET/OU TECHNOLOGIQUE",59
+"2025","halo_50km","code","Upper secondary","C301","LYCÉE D’ENSEIGNEMENT GÉNÉRAL ET/OU TECHNOLOGIQUE",96
+"2025","Gironde","code","Upper secondary","C302","LYCÉE D’ENSEIGNEMENT PROFESSIONNEL",39
+"2025","halo_50km","code","Upper secondary","C302","LYCÉE D’ENSEIGNEMENT PROFESSIONNEL",59
+"2025","Gironde","code","Upper secondary","C303","LYCÉE D’ENSEIGNEMENT TECHNIQUE ET/OU PROFESSIONNEL AGRICOLE",15
+"2025","halo_50km","code","Upper secondary","C303","LYCÉE D’ENSEIGNEMENT TECHNIQUE ET/OU PROFESSIONNEL AGRICOLE",47
+"2025","Gironde","code","University","C501","UFR",21
+"2025","halo_50km","code","University","C501","UFR",26
+"2025","Gironde","code","University","C502","INSTITUT UNIVERSITAIRE",5
+"2025","halo_50km","code","University","C502","INSTITUT UNIVERSITAIRE",8
+"2025","Gironde","code","University","C503","ÉCOLE D’INGÉNIEURS",15
+"2025","halo_50km","code","University","C503","ÉCOLE D’INGÉNIEURS",15
+"2025","Gironde","code","University","C504","ENSEIGNEMENT GÉNÉRAL SUPÉRIEUR PRIVÉ",4
+"2025","halo_50km","code","University","C504","ENSEIGNEMENT GÉNÉRAL SUPÉRIEUR PRIVÉ",4
+"2025","Gironde","code","University","C505","ÉCOLE D’ENSEIGNEMENT SUPÉRIEUR AGRICOLE",1
+"2025","halo_50km","code","University","C505","ÉCOLE D’ENSEIGNEMENT SUPÉRIEUR AGRICOLE",1
+"2025","Gironde","code","University","C509","AUTRE ENSEIGNEMENT SUPÉRIEUR",21
+"2025","halo_50km","code","University","C509","AUTRE ENSEIGNEMENT SUPÉRIEUR",22
+"2025","Gironde","code","Childcare","D502","ÉTABLISSEMENT D’ACCUEIL DU JEUNE ENFANT",339
+"2025","halo_50km","code","Childcare","D502","ÉTABLISSEMENT D’ACCUEIL DU JEUNE ENFANT",489
+"2025","Gironde","code","Childcare","D509","MICRO-CRECHE",180
+"2025","halo_50km","code","Childcare","D509","MICRO-CRECHE",202
+"2025","Gironde","code","Large food stores","B104","HYPERMARCHÉ ET GRAND MAGASIN",70
+"2025","halo_50km","code","Large food stores","B104","HYPERMARCHÉ ET GRAND MAGASIN",122
+"2025","Gironde","code","Large food stores","B105","SUPERMARCHÉ ET MAGASIN MULTI-COMMERCE",324
+"2025","halo_50km","code","Large food stores","B105","SUPERMARCHÉ ET MAGASIN MULTI-COMMERCE",555
+"2025","Gironde","code","Convenience stores","B201","SUPÉRETTE",104
+"2025","halo_50km","code","Convenience stores","B201","SUPÉRETTE",210
+"2025","Gironde","code","Employment and public-service desks","A122","RÉSEAU DE PROXIMITÉ FRANCE TRAVAIL",19
+"2025","halo_50km","code","Employment and public-service desks","A122","RÉSEAU DE PROXIMITÉ FRANCE TRAVAIL",35
+"2025","Gironde","code","Employment and public-service desks","A128","FRANCE SERVICES",48
+"2025","halo_50km","code","Employment and public-service desks","A128","FRANCE SERVICES",128
+"2025","Gironde","code","Town hall","A129","MAIRIE",534
+"2025","halo_50km","code","Town hall","A129","MAIRIE",1617
+"2025","Gironde","code","Bank","A203","BANQUE, CAISSE D’ÉPARGNE",619
+"2025","halo_50km","code","Bank","A203","BANQUE, CAISSE D’ÉPARGNE",1066
+"2025","Gironde","code","Post office","A206","BUREAU DE POSTE",145
+"2025","halo_50km","code","Post office","A206","BUREAU DE POSTE",282
+"2025","Gironde","code","Post office","A208","AGENCE POSTALE",148
+"2025","halo_50km","code","Post office","A208","AGENCE POSTALE",445
+"2025","Gironde","code","Hospital","D101","ÉTABLISSEMENT DE SOINS DE COURTE DURÉE",38
+"2025","halo_50km","code","Hospital","D101","ÉTABLISSEMENT DE SOINS DE COURTE DURÉE",69
+"2025","Gironde","code","Hospital","D102","ÉTABLISSEMENT DE SOINS DE SUITE ET DE RÉADAPTATION",32
+"2025","halo_50km","code","Hospital","D102","ÉTABLISSEMENT DE SOINS DE SUITE ET DE RÉADAPTATION",65
+"2025","Gironde","code","Hospital","D103","ÉTABLISSEMENT DE SOINS DE LONGUE DURÉE",5
+"2025","halo_50km","code","Hospital","D103","ÉTABLISSEMENT DE SOINS DE LONGUE DURÉE",17
+"2025","Gironde","code","Hospital","D106","URGENCES",16
+"2025","halo_50km","code","Hospital","D106","URGENCES",36
+"2025","Gironde","code","General practitioner","D265","MÉDECIN GÉNÉRALISTE",2232
+"2025","halo_50km","code","General practitioner","D265","MÉDECIN GÉNÉRALISTE",3128
+"2025","Gironde","code","Ophthalmologist","D270","SPÉCIALISTE EN OPHTALMOLOGIE",209
+"2025","halo_50km","code","Ophthalmologist","D270","SPÉCIALISTE EN OPHTALMOLOGIE",286
+"2025","Gironde","code","Dentist","D277","CHIRURGIEN DENTISTE",1221
+"2025","halo_50km","code","Dentist","D277","CHIRURGIEN DENTISTE",1786
+"2025","Gironde","code","Sports","F101","BASSIN DE NATATION",52
+"2025","halo_50km","code","Sports","F101","BASSIN DE NATATION",169
+"2025","Gironde","code","Sports","F103","TENNIS",346
+"2025","halo_50km","code","Sports","F103","TENNIS",837
+"2025","Gironde","code","Sports","F107","ATHLÉTISME",171
+"2025","halo_50km","code","Sports","F107","ATHLÉTISME",290
+"2025","Gironde","code","Sports","F109","PARCOURS SPORTIF/SANTÉ",52
+"2025","halo_50km","code","Sports","F109","PARCOURS SPORTIF/SANTÉ",104
+"2025","Gironde","code","Restaurants","A504","RESTAURANT- RESTAURATION RAPIDE",6275
+"2025","halo_50km","code","Restaurants","A504","RESTAURANT- RESTAURATION RAPIDE",9660
+"2021","Gironde","group","Primary school","","",1001
+"2021","Gironde","group","Lower secondary","","",144
+"2021","Gironde","group","Upper secondary","","",113
+"2021","Gironde","group","University","","",62
+"2021","Gironde","group","Childcare","","",330
+"2021","Gironde","group","Large food stores","","",326
+"2021","Gironde","group","Convenience stores","","",101
+"2021","Gironde","group","Employment and public-service desks","","",50
+"2021","Gironde","group","Town hall","","",535
+"2021","Gironde","group","Bank","","",569
+"2021","Gironde","group","Post office","","",310
+"2021","Gironde","group","Hospital","","",87
+"2021","Gironde","group","General practitioner","","",1987
+"2021","Gironde","group","Ophthalmologist","","",176
+"2021","Gironde","group","Dentist","","",1158
+"2021","Gironde","group","Sports","","",538
+"2021","Gironde","group","Restaurants","","",5650
+"2021","halo_50km","group","Primary school","","",2040
+"2021","halo_50km","group","Lower secondary","","",275
+"2021","halo_50km","group","Upper secondary","","",203
+"2021","halo_50km","group","University","","",70
+"2021","halo_50km","group","Childcare","","",477
+"2021","halo_50km","group","Large food stores","","",587
+"2021","halo_50km","group","Convenience stores","","",197
+"2021","halo_50km","group","Employment and public-service desks","","",107
+"2021","halo_50km","group","Town hall","","",1622
+"2021","halo_50km","group","Bank","","",890
+"2021","halo_50km","group","Post office","","",748
+"2021","halo_50km","group","Hospital","","",181
+"2021","halo_50km","group","General practitioner","","",2894
+"2021","halo_50km","group","Ophthalmologist","","",246
+"2021","halo_50km","group","Dentist","","",1717
+"2021","halo_50km","group","Sports","","",1311
+"2021","halo_50km","group","Restaurants","","",9048
+"2025","Gironde","group","Primary school","","",1003
+"2025","Gironde","group","Lower secondary","","",161
+"2025","Gironde","group","Upper secondary","","",113
+"2025","Gironde","group","University","","",67
+"2025","Gironde","group","Childcare","","",519
+"2025","Gironde","group","Large food stores","","",394
+"2025","Gironde","group","Convenience stores","","",104
+"2025","Gironde","group","Employment and public-service desks","","",67
+"2025","Gironde","group","Town hall","","",534
+"2025","Gironde","group","Bank","","",619
+"2025","Gironde","group","Post office","","",293
+"2025","Gironde","group","Hospital","","",91
+"2025","Gironde","group","General practitioner","","",2232
+"2025","Gironde","group","Ophthalmologist","","",209
+"2025","Gironde","group","Dentist","","",1221
+"2025","Gironde","group","Sports","","",621
+"2025","Gironde","group","Restaurants","","",6275
+"2025","halo_50km","group","Primary school","","",2007
+"2025","halo_50km","group","Lower secondary","","",302
+"2025","halo_50km","group","Upper secondary","","",202
+"2025","halo_50km","group","University","","",76
+"2025","halo_50km","group","Childcare","","",691
+"2025","halo_50km","group","Large food stores","","",677
+"2025","halo_50km","group","Convenience stores","","",210
+"2025","halo_50km","group","Employment and public-service desks","","",163
+"2025","halo_50km","group","Town hall","","",1617
+"2025","halo_50km","group","Bank","","",1066
+"2025","halo_50km","group","Post office","","",727
+"2025","halo_50km","group","Hospital","","",187
+"2025","halo_50km","group","General practitioner","","",3128
+"2025","halo_50km","group","Ophthalmologist","","",286
+"2025","halo_50km","group","Dentist","","",1786
+"2025","halo_50km","group","Sports","","",1400
+"2025","halo_50km","group","Restaurants","","",9660

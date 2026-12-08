@@ -1,5 +1,12 @@
 ## Decisions taken while coding
 
+- 2026-12-08, step 5 S5a: keep the section 7.3 groups defined independently
+  for each BPE vintage. No one-to-one 2021/2025 code crosswalk is published in
+  the inspected Varmod/TYPEQU files; do not infer one from matching labels.
+- 2026-12-08, step 5 S5a: treat BPE 2025 as the specified proxy for 2023, not
+  as a 2023 observation. Retain the completed commune-check output; its
+  national spatial refresh exceeded the two-minute limit.
+
 - 2026-12-08, step 12: the user enabled Duan smearing for peak-factor
   application. Rebuild the fitted model to store per-period OOF smearing
   factors before producing smeared costs and reports.

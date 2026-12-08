@@ -32,14 +32,28 @@ sources:
   vintage: '2021'
   local_path: data/raw/bpe/INSEE_bpe21-ensemble-xy-csv/
   access: manual
-  notes: Already available; register local files when desired.
+  notes: Parent directory for the separately registered 2021 BPE and Varmod files.
+- id: bpe-data-2021
+  source: bpe
+  provider: INSEE
+  vintage: '2021'
+  local_path: data/raw/bpe/INSEE_bpe21-ensemble-xy-csv/bpe21_ensemble_xy.csv
+  access: manual
+  notes: Equipment rows and Lambert coordinates; documented in docs/data/bpe.md.
+- id: bpe-varmod-2021
+  source: bpe
+  provider: INSEE
+  vintage: '2021'
+  local_path: data/raw/bpe/INSEE_bpe21-ensemble-xy-csv/Varmod_bpe21_ensemble_xy.csv
+  access: manual
+  notes: Variable and modality labels for BPE 2021.
 - id: bpe-nomenclature-2021
   source: bpe_nomenclature
   provider: INSEE
   vintage: '2021'
   local_path: data/raw/bpe/nomenclature/
   access: manual
-  notes: Already available; register local files when desired.
+  notes: Includes BPE21_Liste_hierarchisee_equipements.pdf.
 - id: eurostat-grid-2021
   source: eurostat_grid
   provider: Eurostat GISCO

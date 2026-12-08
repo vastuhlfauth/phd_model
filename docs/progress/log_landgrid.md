@@ -1,5 +1,23 @@
 # Landgrid origins
 
+## 2026-12-08 - Step 5 S5a BPE data page and checks
+
+- Added the BPE 2021/2025 schema page, code labels and source registrations.
+- Verified all 36 selected codes per vintage; no published code crosswalk was
+  present in the supplied Varmod/TYPEQU files.
+- Generated 20-row samples and code/group counts for Gironde and its configured
+  50 km halo; recorded quality modalities, commune checks and exact-coordinate
+  sharing in `docs/data/bpe/`.
+- The 2025 selected services include 498 Gironde records with reported
+  positioning precision of 500 m or more; section 7.3's blanket sub-100 m
+  statement needs review. BPE 2025 is dated 1 January 2025, used as the
+  specified 2023 proxy.
+- The nationwide point-in-commune check produced its CSV once; a later refresh
+  exceeded the two-minute limit and was stopped. Use
+  `python -m docs.data.bpe_check --commune-only` locally if it needs refreshing.
+- `ruff check docs/data/bpe_check.py` and the bounded pilot output command pass.
+- No services tables were built; S5b remains.
+
 ## 2026-12-03 - Step 4 J6b final jobs outputs and validation
 
 - Added the resumable section 7.6 command for 200 m and nested 1 km jobs.

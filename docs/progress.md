@@ -98,7 +98,7 @@ decisions in `decisions.md`, and the step row, assumptions and open points below
 | 2e | Acquisition robustness, own GTFS archives, offline feed checks, Filosofi 2019 | merged | `fix/acquire-robustness` | Per-file atomic manifest persistence; Windows replacement retries and short-lived readers; strict latest-own-archive fallback; offline GTFS inventory command; covered-resource exclusions; both Filosofi 2019 archives acquired. Tests first; Ruff clean; 108 tests pass. Offline check: 551 downloaded, 536 passing feeds, 47 expired, 15 invalid/unusable, 18 flex indicators; no files deleted. |
 | 3 | `landgrid/origins` | merged | `step/landgrid-origins` | Proportional wins within tolerance of the best regression; otherwise the lower-error regression wins. Configured section 6.6 1 km aliases, FF stocks and derived ratios are implemented; run the 2021/2023 commands. Eurostat mapping is an approved exception pending a spec update. |
 | 4 | `landgrid/jobs` | merged | `step/landgrid-jobs` | Gironde jobs 2021 and 2023 at 200 m and 1 km; keys chosen per group (section 7.2) |
-| 5 | `landgrid/services`, `nature`, `social`, `destinations` | not started | | |
+| 5 | `landgrid/services`, `nature`, `social`, `destinations` | in progress | `step/landgrid-services` | S5a BPE page, code/quality checks and Gironde/50 km counts are complete. A later refresh of the nationwide commune geometry check exceeded two minutes; the existing results are retained. Services tables (S5b) remain. |
 | 6 | `mobgrid/osm` | in progress | `step/mobgrid-speed-fit` | Group B is split at 70 km/h; A and undersized regimes use factor 1. Synthetic fit and costs pass; pilot rematching, refitting, edge-feature and cost/report rebuilds remain to be run. Group C retains configured speeds; OSRM remains a network check. |
 | 7 | `mobgrid/energy` | review | `step/mobgrid-energy` | Notes moved to `docs/progress/log_networks.md` (Step 7: notes from the steps table) |
 | 8 | `mobgrid/graph` | merged | `step/mobgrid-osm` | Compact CSR, bounded heap/Dial searches and three products tested synthetically; pilot benchmark favours Dial for all modes |
@@ -128,6 +128,12 @@ Status values: not started, in progress, review, merged.
 
 ## Assumptions to check
 
+- 2026-12-08, step 5 S5a: BPE 2025 is a 2025-01-01 snapshot used as the
+  specified 2023 proxy. No code crosswalk was found for the selected groups.
+  The point-in-commune output was produced once; its refresh exceeded two
+  minutes, so rerun `python -m docs.data.bpe_check --commune-only` locally if
+  needed. Section 7.3's blanket sub-100 m claim needs review against the
+  recorded precision classes.
 - 2026-12-08, step 12 AVATAR P4: the completed unsmeared apply report has
   the old rounded route changes; route calculation takes 338.365 s. The
   enabled smearing option requires a model refit to populate the stored OOF

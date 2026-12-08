@@ -1,0 +1,83 @@
+"vintage","scope","area","quality_field","modality","equipment","without_coordinates","without_coordinates_pct"
+"2021","all BPE","national","QUALITE_XY","Acceptable",103798,0,0
+"2021","all BPE","national","QUALITE_XY","Bonne",2124536,0,0
+"2021","all BPE","national","QUALITE_XY","Mauvaise",166332,0,0
+"2021","all BPE","national","QUALITE_XY","Non géolocalisé",4870,4870,100
+"2021","all BPE","Gironde","QUALITE_XY","Acceptable",1985,0,0
+"2021","all BPE","Gironde","QUALITE_XY","Bonne",58163,0,0
+"2021","all BPE","Gironde","QUALITE_XY","Mauvaise",3371,0,0
+"2021","section 7.3 services","national","QUALITE_XY","Acceptable",22756,0,0
+"2021","section 7.3 services","national","QUALITE_XY","Bonne",462217,0,0
+"2021","section 7.3 services","national","QUALITE_XY","Mauvaise",34402,0,0
+"2021","section 7.3 services","national","QUALITE_XY","Non géolocalisé",809,809,100
+"2021","section 7.3 services","Gironde","QUALITE_XY","Acceptable",399,0,0
+"2021","section 7.3 services","Gironde","QUALITE_XY","Bonne",12136,0,0
+"2021","section 7.3 services","Gironde","QUALITE_XY","Mauvaise",602,0,0
+"2025","all BPE","national","QUALITE_XY","A",90450,0,0
+"2025","all BPE","national","QUALITE_XY","B",2314594,0,0
+"2025","all BPE","national","QUALITE_XY","M",179344,0,0
+"2025","all BPE","national","QUALITE_XY","_U",326830,113051,34.590153902640516
+"2025","all BPE","national","QUALITE_XY","_Z",10552,10552,100
+"2025","all BPE","national","QUALITE_GEOLOC","11",2272667,0,0
+"2025","all BPE","national","QUALITE_GEOLOC","12",154602,0,0
+"2025","all BPE","national","QUALITE_GEOLOC","21",38799,0,0
+"2025","all BPE","national","QUALITE_GEOLOC","22",30460,0,0
+"2025","all BPE","national","QUALITE_GEOLOC","33",46206,0,0
+"2025","all BPE","national","QUALITE_GEOLOC","_U",113051,113051,100
+"2025","all BPE","national","QUALITE_GEOLOC","_Z",265985,10552,3.9671410041919657
+"2025","all BPE","national","TR_DIST_PRECISION","< 100",2343673,0,0
+"2025","all BPE","national","TR_DIST_PRECISION",">= 500",125877,0,0
+"2025","all BPE","national","TR_DIST_PRECISION","[100 - 500[",105016,0,0
+"2025","all BPE","national","TR_DIST_PRECISION","_U",113064,113051,99.98850208731338
+"2025","all BPE","national","TR_DIST_PRECISION","_Z",234140,10552,4.506705389937644
+"2025","all BPE","Gironde","QUALITE_XY","A",1642,0,0
+"2025","all BPE","Gironde","QUALITE_XY","B",66931,0,0
+"2025","all BPE","Gironde","QUALITE_XY","M",4334,0,0
+"2025","all BPE","Gironde","QUALITE_XY","_U",7042,3469,49.261573416642996
+"2025","all BPE","Gironde","QUALITE_XY","_Z",162,162,100
+"2025","all BPE","Gironde","QUALITE_GEOLOC","11",66007,0,0
+"2025","all BPE","Gironde","QUALITE_GEOLOC","12",3021,0,0
+"2025","all BPE","Gironde","QUALITE_GEOLOC","21",1358,0,0
+"2025","all BPE","Gironde","QUALITE_GEOLOC","22",452,0,0
+"2025","all BPE","Gironde","QUALITE_GEOLOC","33",1146,0,0
+"2025","all BPE","Gironde","QUALITE_GEOLOC","_U",3469,3469,100
+"2025","all BPE","Gironde","QUALITE_GEOLOC","_Z",4658,162,3.4778875053671103
+"2025","all BPE","Gironde","TR_DIST_PRECISION","< 100",68166,0,0
+"2025","all BPE","Gironde","TR_DIST_PRECISION",">= 500",2734,0,0
+"2025","all BPE","Gironde","TR_DIST_PRECISION","[100 - 500[",1884,0,0
+"2025","all BPE","Gironde","TR_DIST_PRECISION","_U",3470,3469,99.97118155619597
+"2025","all BPE","Gironde","TR_DIST_PRECISION","_Z",3857,162,4.200155561317086
+"2025","section 7.3 services","national","QUALITE_XY","A",23458,0,0
+"2025","section 7.3 services","national","QUALITE_XY","B",465691,0,0
+"2025","section 7.3 services","national","QUALITE_XY","M",28529,0,0
+"2025","section 7.3 services","national","QUALITE_XY","_U",35595,7257,20.387694900969237
+"2025","section 7.3 services","national","QUALITE_XY","_Z",1311,1311,100
+"2025","section 7.3 services","national","QUALITE_GEOLOC","11",465651,0,0
+"2025","section 7.3 services","national","QUALITE_GEOLOC","12",34049,0,0
+"2025","section 7.3 services","national","QUALITE_GEOLOC","21",6035,0,0
+"2025","section 7.3 services","national","QUALITE_GEOLOC","22",4808,0,0
+"2025","section 7.3 services","national","QUALITE_GEOLOC","33",7135,0,0
+"2025","section 7.3 services","national","QUALITE_GEOLOC","_U",7257,7257,100
+"2025","section 7.3 services","national","QUALITE_GEOLOC","_Z",29649,1311,4.421734291207123
+"2025","section 7.3 services","national","TR_DIST_PRECISION","< 100",471737,0,0
+"2025","section 7.3 services","national","TR_DIST_PRECISION",">= 500",20207,0,0
+"2025","section 7.3 services","national","TR_DIST_PRECISION","[100 - 500[",25729,0,0
+"2025","section 7.3 services","national","TR_DIST_PRECISION","_U",7262,7257,99.93114844395484
+"2025","section 7.3 services","national","TR_DIST_PRECISION","_Z",29649,1311,4.421734291207123
+"2025","section 7.3 services","Gironde","QUALITE_XY","A",399,0,0
+"2025","section 7.3 services","Gironde","QUALITE_XY","B",12508,0,0
+"2025","section 7.3 services","Gironde","QUALITE_XY","M",746,0,0
+"2025","section 7.3 services","Gironde","QUALITE_XY","_U",860,249,28.953488372093023
+"2025","section 7.3 services","Gironde","QUALITE_XY","_Z",10,10,100
+"2025","section 7.3 services","Gironde","QUALITE_GEOLOC","11",12508,0,0
+"2025","section 7.3 services","Gironde","QUALITE_GEOLOC","12",641,0,0
+"2025","section 7.3 services","Gironde","QUALITE_GEOLOC","21",202,0,0
+"2025","section 7.3 services","Gironde","QUALITE_GEOLOC","22",104,0,0
+"2025","section 7.3 services","Gironde","QUALITE_GEOLOC","33",198,0,0
+"2025","section 7.3 services","Gironde","QUALITE_GEOLOC","_U",249,249,100
+"2025","section 7.3 services","Gironde","QUALITE_GEOLOC","_Z",621,10,1.6103059581320451
+"2025","section 7.3 services","Gironde","TR_DIST_PRECISION","< 100",12710,0,0
+"2025","section 7.3 services","Gironde","TR_DIST_PRECISION",">= 500",498,0,0
+"2025","section 7.3 services","Gironde","TR_DIST_PRECISION","[100 - 500[",445,0,0
+"2025","section 7.3 services","Gironde","TR_DIST_PRECISION","_U",249,249,100
+"2025","section 7.3 services","Gironde","TR_DIST_PRECISION","_Z",621,10,1.6103059581320451
