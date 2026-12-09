@@ -526,7 +526,7 @@ sources:
   vintage: current
   url: https://calendrier.api.gouv.fr/jours-feries/
   local_path: data/raw/calendar/metropole.json
-  access: public
+  access: manual
   license: "Licence Ouverte 2.0"
   notes: "Metropolitan public holidays; cached for AVATAR calendar P2."
   checked_date: '2026-12-07'
@@ -536,7 +536,7 @@ sources:
   vintage: current
   url: https://data.education.gouv.fr/explore/dataset/fr-en-calendrier-scolaire/
   local_path: data/raw/calendar/fr-en-calendrier-scolaire.csv
-  access: public
+  access: manual
   license: "Licence Ouverte 2.0"
   notes: "Zone A / académie de Bordeaux school holidays and listed bridge days."
   checked_date: '2026-12-07'
