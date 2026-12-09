@@ -9,14 +9,9 @@ from landgrid.osm.extract import assemble_features
 _CLASS_TAGS = {
     "forest": [{"landuse": "forest"}, {"natural": "wood"}],
     "park": [{"leisure": "park"}],
-    "protected_area": [
-        {"boundary": "protected_area"},
-        {"boundary": "national_park"},
-    ],
     "sea_beach": [{"natural": "beach"}],
     "river": [{"water": "river"}],
 }
-_LAND_CLIP_AUDIT_NAMES = ["gironde", "arcachon"]
 
 
 def _connection() -> duckdb.DuckDBPyConnection:
@@ -32,15 +27,12 @@ def _connection() -> duckdb.DuckDBPyConnection:
             -100 1000, -100 -100))') AS geom;
         CREATE TEMP TABLE pilot_department AS
         SELECT ST_GeomFromText('POLYGON ((-50 -50, 500 -50, 500 500,
-            -50 500, -50 -50))') AS geom;
-        CREATE TEMP TABLE nature_land AS
-        SELECT ST_GeomFromText('POLYGON ((-50 -50, 600 -50, 600 600,
-            -50 600, -50 -50))') AS geom
+            -50 500, -50 -50))') AS geom
     """)
     return connection
 
 
-def test_classes_dissolve_parks_beaches_and_land_clip() -> None:
+def test_classes_dissolve_parks_and_beaches() -> None:
     connection = _connection()
     connection.execute("""
         INSERT INTO nature_features VALUES
@@ -71,9 +63,10 @@ def test_classes_dissolve_parks_beaches_and_land_clip() -> None:
     build_polygons(
         connection,
         class_tags=_CLASS_TAGS,
-        land_clip_audit_name_fragments=_LAND_CLIP_AUDIT_NAMES,
         park_min_area_m2=2500,
+        forest_min_area_m2=5000,
         beach_distance_m=200,
+        beach_audit_distance_m=2000,
     )
 
     rows = connection.execute(
@@ -82,7 +75,6 @@ def test_classes_dissolve_parks_beaches_and_land_clip() -> None:
     assert rows == [
         ("forest", 20000.0),
         ("park", 2500.0),
-        ("protected_area", 5000.0),
         ("river", 500.0),
         ("sea_beach", 100.0),
         ("sea_beach", 100.0),
@@ -130,6 +122,26 @@ def test_shared_assembly_keeps_multipolygon_holes(tmp_path: Path) -> None:
     ).fetchone()[0] == 1
 
 
+def test_beach_retention_includes_exactly_500_m() -> None:
+    connection = _connection()
+    connection.execute("""
+        INSERT INTO nature_features VALUES
+        ('way', 50, map {'natural':'coastline'},
+         ST_GeomFromText('LINESTRING (0 0, 1000 0)')),
+        ('way', 51, map {'natural':'beach'},
+         ST_MakeEnvelope(0, 500, 10, 510)),
+        ('way', 52, map {'natural':'beach'},
+         ST_MakeEnvelope(100, 500.01, 110, 510))
+    """)
+    build_polygons(
+        connection, class_tags=_CLASS_TAGS, park_min_area_m2=2500,
+        forest_min_area_m2=5000, beach_distance_m=500, beach_audit_distance_m=2000,
+    )
+    assert connection.execute(
+        "SELECT osm_id, retained FROM beach_audit ORDER BY osm_id"
+    ).fetchall() == [(51, True), (52, False)]
+
+
 def test_beach_bands_include_exclusions_and_named_distances() -> None:
     connection = _connection()
     connection.execute("""
@@ -141,7 +153,6 @@ def test_beach_bands_include_exclusions_and_named_distances() -> None:
             'POLYGON ((-50 -50, 1000 -50, 1000 3500,
                        -50 3500, -50 -50))'
         );
-        UPDATE nature_land SET geom = (SELECT geom FROM pilot_halo);
         INSERT INTO nature_features VALUES
         ('way', 30, map {'natural':'coastline'},
          ST_GeomFromText('LINESTRING (0 400, 1000 400)')),
@@ -158,9 +169,10 @@ def test_beach_bands_include_exclusions_and_named_distances() -> None:
     build_polygons(
         connection,
         class_tags=_CLASS_TAGS,
-        land_clip_audit_name_fragments=_LAND_CLIP_AUDIT_NAMES,
         park_min_area_m2=2500,
-        beach_distance_m=2000,
+        forest_min_area_m2=5000,
+        beach_distance_m=500,
+        beach_audit_distance_m=2000,
     )
     data = report_aggregates(
         connection,
@@ -168,7 +180,8 @@ def test_beach_bands_include_exclusions_and_named_distances() -> None:
         class_names=list(_CLASS_TAGS),
         beach_distance_bands_m=[100, 500, 2000],
         size_bands_ha=[0.25, 1, 5, 25],
-        land_clip_audit_name_fragments=_LAND_CLIP_AUDIT_NAMES,
+        beach_distance_m=500,
+        forest_min_area_m2=5000,
     )
 
     gironde = {
@@ -190,64 +203,4 @@ def test_beach_bands_include_exclusions_and_named_distances() -> None:
     assert [
         (row["name"], row["distance_m"])
         for row in data["gironde_beaches_over_minimum_m"]
-    ] == [("Coast", 800.0), ("Distant", 2600.0), ("Lake", 300.0)]
-
-
-def test_protected_area_report_measures_land_clip_by_protect_class() -> None:
-    connection = _connection()
-    connection.execute("""
-        UPDATE nature_land
-        SET geom = ST_MakeEnvelope(-50, -50, 480, 600);
-        INSERT INTO nature_features VALUES
-        ('way', 40, map {'natural':'coastline'},
-         ST_GeomFromText('LINESTRING (0 400, 1000 400)')),
-        ('relation', 41,
-         map {'boundary':'protected_area','protect_class':'5',
-              'name':'Estuaire de la Gironde'},
-         ST_MakeEnvelope(450, 0, 650, 100)),
-        ('relation', 42,
-         map {'boundary':'protected_area','protect_class':'5',
-              'name':'Bassin d''Arcachon'},
-         ST_MakeEnvelope(600, 200, 650, 300))
-    """)
-
-    build_polygons(
-        connection,
-        class_tags=_CLASS_TAGS,
-        land_clip_audit_name_fragments=_LAND_CLIP_AUDIT_NAMES,
-        park_min_area_m2=2500,
-        beach_distance_m=2000,
-    )
-    data = report_aggregates(
-        connection,
-        year=2021,
-        class_names=list(_CLASS_TAGS),
-        beach_distance_bands_m=[100, 500, 2000],
-        size_bands_ha=[0.25, 1, 5, 25],
-        land_clip_audit_name_fragments=_LAND_CLIP_AUDIT_NAMES,
-    )
-
-    assert data["protected_area_land_clip"] == [
-        {
-            "scope": "Gironde",
-            "protect_class": "5",
-            "area_before_ha": 0.5,
-            "area_after_ha": 0.3,
-            "area_removed_ha": 0.2,
-        },
-        {
-            "scope": "halo",
-            "protect_class": "5",
-            "area_before_ha": 2.5,
-            "area_after_ha": 0.3,
-            "area_removed_ha": 2.2,
-        },
-    ]
-    named_areas = {
-        (row["scope"], row["name"]): row
-        for row in data["named_protected_area_land_clip"]
-    }
-    assert named_areas[("Gironde", "Estuaire de la Gironde")][
-        "area_removed_ha"
-    ] == 0.2
-    assert named_areas[("halo", "Bassin d'Arcachon")]["area_after_ha"] == 0.0
+    ] == [("Coast", 800.0), ("Distant", 2600.0)]

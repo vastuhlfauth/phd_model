@@ -24,7 +24,7 @@ def main() -> None:
         return
     try:
         destination = write_nature_report(args.root)
-    except FileNotFoundError as error:
+    except (FileNotFoundError, ValueError) as error:
         parser.error(str(error))
     print(f"Wrote {destination}")
 

@@ -124,14 +124,13 @@ def _pilot_parameters(root: Path) -> tuple[str, float, Path]:
     return department, halo_km, temp_directory
 
 
-def _build_geometry(
+def _build_pilot_halo(
     connection: duckdb.DuckDBPyConnection,
-    files: dict[str, dict[str, Path]],
+    contours_path: Path,
     department: str,
     halo_km: float,
-) -> tuple[float, float, float, float]:
-    """Buffer the pilot by km in EPSG:3035; return bounds in EPSG:2154 metres."""
-    contours_2026 = files["2025"]["contours"]
+) -> None:
+    """Build the services pilot halo in EPSG:3035 metres."""
     connection.execute(
         """
         CREATE TEMP TABLE pilot_halo AS
@@ -143,8 +142,19 @@ def _build_geometry(
         )
         SELECT ST_Buffer(ST_Union_Agg(geom), ?) AS geom FROM communes
         """,
-        [str(contours_2026), department, halo_km * 1000],
+        [str(contours_path), department, halo_km * 1000],
     )
+
+
+def _build_geometry(
+    connection: duckdb.DuckDBPyConnection,
+    files: dict[str, dict[str, Path]],
+    department: str,
+    halo_km: float,
+) -> tuple[float, float, float, float]:
+    """Buffer the pilot by km in EPSG:3035; return bounds in EPSG:2154 metres."""
+    contours_2026 = files["2025"]["contours"]
+    _build_pilot_halo(connection, contours_2026, department, halo_km)
     bounds = connection.execute(
         """
         SELECT ST_XMin(ST_Envelope(projected)),

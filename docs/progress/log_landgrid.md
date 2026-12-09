@@ -1,5 +1,28 @@
 # Landgrid origins
 
+## 2026-12-09 - Step 5 S5c3 nature corrections
+
+- Extract polygon components, label nature geometries EPSG:3035, remove the
+  protected class and land mask, and share the services halo construction.
+- The 0.5 ha forest minimum follows clipping and dissolve; beaches use 500 m
+  to coastline boundaries. Reports include geometry, forest and state audits.
+- 2023 40 km window, 708 features, old/new seconds: beach 0.18/0.08;
+  classification 0.01/0.01; clip 0.05/0.02; dissolve plus provenance and
+  flags 0.13/0.15; forest and park minimums <0.01 each. Old protected audits
+  <0.01 each; new Gironde report intersection 0.02. Largest new forest part
+  83,821 ha. Thresholds/classes differ, so timings are not like-for-like.
+- A 100 km window with the actual Gironde geometry identified repeated report
+  intersections: 13.06 + 8.76 s before reuse, 10.41 s after; dissolve
+  1.92/3.71 s, provenance 1.60/1.70 s. Full-state runtime remains unverified.
+- A 140 km window included a 193,492 ha forest; dissolve took 5.38 s,
+  provenance 3.46 s and Gironde report intersections 15.86 s. The 2023
+  checkpoint contains 196 forest collections with 264,679.21 ha of polygon
+  components before halo clipping, matching the reported diagnosis.
+- Jobs collection and CRS findings are in `docs/data/osm_jobs.md`. Nature
+  extraction fingerprints change and both states need re-extraction/build;
+  the last extraction took 206 s, but the new full build time is unknown.
+- Nature tests: 15 passed; changed-file Ruff clean.
+
 ## 2026-12-09 - Step 5 S5c land-mask build repair
 
 - Both user-run builds failed after extraction: DuckDB rejected the halo

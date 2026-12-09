@@ -1,5 +1,8 @@
 ## Decisions taken while coding
 
+- 2026-12-09, step 5 S5c3: exclude protected areas, retain contours only for
+  the services-identical pilot area, apply a 0.5 ha dissolved forest minimum,
+  and select beaches within 500 m of the coastline boundary (section 7.4).
 - 2026-12-09, step 5 S5c: retain the existing vertex-based OSM candidate
   selection, documenting its limitation. Audit the configured coastline
   distance as a proxy and list named Gironde beaches over 100 m from it.

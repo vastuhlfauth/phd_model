@@ -31,6 +31,7 @@ This file holds the current state only. Search the history for your step; don't 
   - Mode-cell report: CLI and synthetic integration (2026-11-20)
   - Mode-cell report: reference energy calculations (2026-11-20)
 - `docs/progress/log_landgrid.md`: steps 3 and 4. Latest entries:
+  - Step 5 S5c3 nature corrections and bounded profiling (2026-12-09)
   - Step 5 S5c land-mask build repair (2026-12-09)
   - Step 5 S5c nature polygon stages, real runs pending (2026-12-09)
   - Step 5 S5b services pilot (2026-12-08)
@@ -101,7 +102,7 @@ decisions in `decisions.md`, and the step row, assumptions and open points below
 | 2e | Acquisition robustness, own GTFS archives, offline feed checks, Filosofi 2019 | merged | `fix/acquire-robustness` | Per-file atomic manifest persistence; Windows replacement retries and short-lived readers; strict latest-own-archive fallback; offline GTFS inventory command; covered-resource exclusions; both Filosofi 2019 archives acquired. Tests first; Ruff clean; 108 tests pass. Offline check: 551 downloaded, 536 passing feeds, 47 expired, 15 invalid/unusable, 18 flex indicators; no files deleted. |
 | 3 | `landgrid/origins` | merged | `step/landgrid-origins` | Proportional wins within tolerance of the best regression; otherwise the lower-error regression wins. Configured section 6.6 1 km aliases, FF stocks and derived ratios are implemented; run the 2021/2023 commands. Eurostat mapping is an approved exception pending a spec update. |
 | 4 | `landgrid/jobs` | merged | `step/landgrid-jobs` | Gironde jobs 2021 and 2023 at 200 m and 1 km; keys chosen per group (section 7.2) |
-| 5 | `landgrid/services`, `nature`, `social`, `destinations` | in progress | `step/landgrid-services` | S5b services implemented; real runs remain. S5c extraction completed for both states, but builds failed on land-mask SQL; repaired synthetically, rerun builds and report. Social and destinations remain. |
+| 5 | `landgrid/services`, `nature`, `social`, `destinations` | in progress | `step/landgrid-services` | S5c3 nature fixes tested on synthetic data and bounded 2023 windows; re-extract/build both states and regenerate report. Full-state runtime remains unverified. Social and destinations remain. |
 | 6 | `mobgrid/osm` | merged | `step/mobgrid-speed-fit` | Merged on 2026-12-08; pilot rematching, refitting, edge-feature and cost/report rebuilds remain to be run. |
 | 7 | `mobgrid/energy` | review | `step/mobgrid-energy` | Notes moved to `docs/progress/log_networks.md` (Step 7: notes from the steps table) |
 | 8 | `mobgrid/graph` | merged | `step/mobgrid-osm` | Compact CSR, bounded heap/Dial searches and three products tested synthetically; pilot benchmark favours Dial for all modes |
@@ -131,11 +132,10 @@ Status values: not started, in progress, review, merged.
 
 ## Assumptions to check
 
-- 2026-12-09, step 5 S5c: vertex-based OSM selection can miss polygons
-  crossing the bounding box with no vertex inside. Coastline proximity is a
-  configured proxy; review named Gironde beaches over 100 m after processing
-  both snapshots. The 2026 commune land mask clips protected areas only.
-  Run both state builds before the report; no France PBF was read here.
+- 2026-12-09, step 5 S5c3: vertex-based selection can miss polygons crossing
+  the bounding box without an inside vertex. Coastline proximity is a proxy;
+  review named Gironde beaches over 500 m after rebuilding both snapshots.
+  The ten-minute full-state build target remains unverified.
 - 2026-12-08, step 5 S5b: assign origin cells to communes by their 200 m
   cell centre in the 2026 contours; boundary cells can overlap communes.
   Final-point area counts reconcile against the checker scopes. Run both

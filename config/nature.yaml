@@ -2,9 +2,7 @@ snapshots:
   2021: osm-2022
   2023: osm-2024
 area: services_halo
-land_mask:
-  source_id: contours-2026
-  vintage: "2026"
+contours_source: contours-2026
 features_pattern: data/interim/landgrid/nature_{year}_features.parquet
 polygons_pattern: data/interim/landgrid/nature_{year}_polygons.parquet
 report_data_pattern: data/interim/landgrid/nature_{year}_report.json
@@ -12,7 +10,8 @@ checkpoint_directory_pattern: data/interim/landgrid/nature_{year}_checkpoint
 report: docs/data/step05_nature_pilot.md
 log_directory: logs
 park_min_area_m2: 2500
-beach_distance_m: 2000
+forest_min_area_m2: 5000
+beach_distance_m: 500
 beach_distance_bands_m: [100, 500, 2000]
 size_bands_ha: [0.25, 1, 5, 25]
 class_tags:
@@ -21,11 +20,7 @@ class_tags:
     - {natural: wood}
   park:
     - {leisure: park}
-  protected_area:
-    - {boundary: protected_area}
-    - {boundary: national_park}
   sea_beach:
     - {natural: beach}
   river:
     - {water: river}
-land_clip_audit_name_fragments: [gironde, arcachon]

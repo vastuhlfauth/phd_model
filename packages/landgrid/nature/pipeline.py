@@ -20,6 +20,7 @@ from landgrid.nature.config import NatureConfig, load_nature_config
 from landgrid.nature.polygons import build_polygons, report_aggregates
 from landgrid.origins.job import logged_job
 from landgrid.osm import extract
+from landgrid.services.shared import _build_pilot_halo
 
 logger = logging.getLogger(__name__)
 
@@ -144,14 +145,7 @@ def _create_services_geometry(
         """,
         [str(contours_path), department],
     )
-    connection.execute(
-        """
-        CREATE OR REPLACE TEMP TABLE pilot_halo AS
-        SELECT ST_Buffer(ST_Union_Agg(geom), ?) AS geom
-        FROM _nature_department_communes
-        """,
-        [halo_km * 1000],
-    )
+    _build_pilot_halo(connection, contours_path, department, halo_km)
     connection.execute(
         """
         CREATE OR REPLACE TEMP TABLE pilot_department AS
@@ -165,36 +159,6 @@ def _create_services_geometry(
     ).fetchone()
     if row is None or not row[0] or not row[1]:
         raise ValueError(f"no commune contours found for department {department!r}")
-
-
-def _create_land_mask(
-    connection: duckdb.DuckDBPyConnection,
-    contours_path: Path,
-) -> None:
-    """Build the land mask from commune polygons for protected areas only."""
-    connection.execute(
-        """
-        CREATE OR REPLACE TEMP TABLE _nature_communes AS
-        SELECT ST_Transform(ST_MakeValid(geom), 'EPSG:4326', 'EPSG:3035',
-                            always_xy := true) AS geom
-        FROM ST_Read(?)
-        WHERE departement IS NOT NULL
-        """,
-        [str(contours_path)],
-    )
-    connection.execute(
-        """
-        CREATE OR REPLACE TEMP TABLE nature_land AS
-        SELECT ST_Intersection(ST_Union_Agg(c.geom), ANY_VALUE(h.geom)) AS geom
-        FROM _nature_communes c CROSS JOIN pilot_halo h
-        WHERE ST_Intersects(c.geom, h.geom)
-        """
-    )
-    if not connection.execute(
-        "SELECT geom IS NULL OR ST_IsEmpty(geom) FROM nature_land"
-    ).fetchone()[0]:
-        return
-    raise ValueError("could not construct the land mask inside the services halo")
 
 
 def _source_path(root: Path, source: SourceFile) -> Path:
@@ -252,7 +216,7 @@ def _extract_features(
         _tag_filter("n.tags", class_tags, include_coastline=True),
     )
     query = f"""
-        SELECT osm_kind, osm_id, tags, geom
+        SELECT osm_kind, osm_id, tags, ST_SetCRS(geom, 'EPSG:3035') AS geom
         FROM osm_assembled
         WHERE {_tag_filter("tags", class_tags, include_coastline=True)}
           AND geom IS NOT NULL AND NOT ST_IsEmpty(geom)
@@ -272,15 +236,17 @@ def _build_outputs(
 ) -> None:
     connection.execute(
         "CREATE OR REPLACE TEMP TABLE nature_features AS "
-        "SELECT osm_kind, osm_id, tags, geom FROM read_parquet(?)",
+        "SELECT osm_kind, osm_id, tags, ST_SetCRS(geom, 'EPSG:3035') AS geom "
+        "FROM read_parquet(?)",
         [str(features_path)],
     )
     build_polygons(
         connection,
         class_tags=config.class_tags,
-        land_clip_audit_name_fragments=config.land_clip_audit_name_fragments,
         park_min_area_m2=config.park_min_area_m2,
+        forest_min_area_m2=config.forest_min_area_m2,
         beach_distance_m=config.beach_distance_m,
+        beach_audit_distance_m=config.beach_distance_bands_m[-1],
     )
     data = report_aggregates(
         connection,
@@ -288,10 +254,13 @@ def _build_outputs(
         class_names=list(config.class_tags),
         beach_distance_bands_m=config.beach_distance_bands_m,
         size_bands_ha=config.size_bands_ha,
-        land_clip_audit_name_fragments=config.land_clip_audit_name_fragments,
+        beach_distance_m=config.beach_distance_m,
+        forest_min_area_m2=config.forest_min_area_m2,
     )
     extract._write_parquet_stage(
-        connection, "SELECT * FROM nature_polygons", polygons_path
+        connection,
+        "SELECT * REPLACE (ST_SetCRS(geom, 'EPSG:3035') AS geom) FROM nature_polygons",
+        polygons_path,
     )
     _write_json(report_data_path, data)
 
@@ -299,14 +268,12 @@ def _build_outputs(
 def _build_stage(
     connection: duckdb.DuckDBPyConnection,
     *,
-    contours_path: Path,
     features_path: Path,
     polygons_path: Path,
     report_data_path: Path,
     config: NatureConfig,
     year: int,
 ) -> None:
-    _create_land_mask(connection, contours_path)
     _build_outputs(
         connection,
         features_path=features_path,
@@ -329,15 +296,10 @@ def run_polygons(root: Path, year: int, *, force: bool = False) -> None:
     pbf_source = _find_source(sources, config.snapshots[year])
     if pbf_source.source != "osm":
         raise ValueError(f"nature snapshot {pbf_source.id!r} is not an OSM source")
-    contours_source = _find_source(sources, config.land_mask.source_id)
-    if (
-        contours_source.source != "contours"
-        or contours_source.vintage != config.land_mask.vintage
-    ):
+    contours_source = _find_source(sources, config.contours_source)
+    if contours_source.source != "contours":
         raise ValueError(
-            "configured nature land mask must resolve to the requested "
-            f"commune-contour vintage: {config.land_mask.source_id!r}, "
-            f"{config.land_mask.vintage!r}"
+            f"nature area source {config.contours_source!r} is not commune contours"
         )
     pbf_path = _source_path(root, pbf_source)
     contours_path = _source_path(root, contours_source)
@@ -388,6 +350,7 @@ def run_polygons(root: Path, year: int, *, force: bool = False) -> None:
                 _tag_filter,
                 _clear_extract_pass_checkpoints,
                 _create_services_geometry,
+                _build_pilot_halo,
                 _file_signature,
                 _fingerprint,
                 _run_stage,
@@ -412,7 +375,7 @@ def run_polygons(root: Path, year: int, *, force: bool = False) -> None:
                     "snapshot": pbf_source.id,
                     "area": config.area,
                     "class_tags": config.class_tags,
-                    "land_mask": config.land_mask.model_dump(),
+                    "contours_source": config.contours_source,
                     "department": pilot.department,
                     "halo_km": pilot.halo_km,
                 },
@@ -448,10 +411,10 @@ def run_polygons(root: Path, year: int, *, force: bool = False) -> None:
                     polygon_logic._sql_literal,
                     polygon_logic._tag_rule,
                     polygon_logic._class_expressions,
-                    _create_land_mask,
                     _build_stage,
                     build_polygons,
                     report_aggregates,
+                    polygon_logic._step,
                     extract._write_parquet_stage,
                     extract._sql_path,
                     _write_json,
@@ -459,15 +422,13 @@ def run_polygons(root: Path, year: int, *, force: bool = False) -> None:
                 {
                     "year": year,
                     "class_tags": config.class_tags,
-                    "land_clip_audit_name_fragments": (
-                        config.land_clip_audit_name_fragments
-                    ),
                     "park_min_area_m2": config.park_min_area_m2,
+                    "forest_min_area_m2": config.forest_min_area_m2,
                     "beach_distance_m": config.beach_distance_m,
                     "beach_distance_bands_m": config.beach_distance_bands_m,
                     "size_bands_ha": config.size_bands_ha,
                     "area": config.area,
-                    "land_mask": config.land_mask.model_dump(),
+                    "contours_source": config.contours_source,
                     "department": pilot.department,
                     "halo_km": pilot.halo_km,
                 },
@@ -482,7 +443,6 @@ def run_polygons(root: Path, year: int, *, force: bool = False) -> None:
                 build_signature,
                 lambda: _build_stage(
                     connection,
-                    contours_path=contours_path,
                     features_path=features_path,
                     polygons_path=polygons_path,
                     report_data_path=report_data_path,

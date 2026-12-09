@@ -22,6 +22,21 @@
   requires a way vertex in the buffered bounding box; an enormous feature
   crossing it without any vertex inside can be missed.
 
+### Geometry collection check (2026-12-09)
+
+The jobs extract itself retains geometry collections. The 2022 and 2024
+snapshots contain 32 and 29 collections respectively, all agricultural land
+(farmland, meadow or vineyard). Their polygon components total 30,284.48 and
+11,836.04 ha respectively, summed over possibly overlapping features in the
+jobs extraction area, not Gironde alone. The agriculture build filters for
+polygon and multipolygon geometry types, so it excludes those collections.
+Other jobs polygon consumers also use polygon-only filters; none of these
+collections was flagged as a building, public feature or construction site.
+
+The extract stores `geometry_wkb` as a BLOB, with EPSG:3035 coordinates but
+no CRS label on that column, rather than the nature files' incorrect CRS84
+geometry label. Jobs code and checkpoints were not changed.
+
 ## Public-sector tags and footprints
 
 ### Public job-cell keys

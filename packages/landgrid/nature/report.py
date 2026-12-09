@@ -36,6 +36,12 @@ def _read_state_data(root: Path, config: NatureConfig, year: int) -> dict[str, A
     data = json.loads(report_data.read_text(encoding="utf-8"))
     if data.get("year") != year:
         raise ValueError(f"nature report data has the wrong year for state {year}")
+    required = {
+        "classes", "size_bands", "beach_bands", "gironde_beaches_over_minimum_m",
+        "geometry_types", "forest_minimum",
+    }
+    if not required.issubset(data):
+        raise ValueError(f"nature report data is outdated for state {year}; rebuild it")
     return data
 
 
@@ -53,19 +59,18 @@ def write_report(root: Path, config: NatureConfig) -> Path:
     if not years:
         raise ValueError("nature report requires configured states")
     first_year, last_year = years[0], years[-1]
-    named_beach_minimum_m = config.beach_distance_bands_m[0]
+    named_beach_minimum_m = config.beach_distance_m
     lines = [
         "# Nature polygons pilot",
         "",
         "Nature polygons are selected from the configured OSM snapshots, "
         "clipped to the services halo, and dissolved by class. The Gironde "
         "column reports area intersecting the department; the halo column "
-        "reports the full clipped area. Only protected areas receive the "
-        "commune-contour land clip; beaches and rivers are not clipped to land.",
+        "reports the full clipped area.",
         "",
         "Classes: forest (`landuse=forest` or `natural=wood`), parks "
         f"(`leisure=park`, at least {config.park_min_area_m2:g} m² after clipping), "
-        "protected areas (`boundary=protected_area` or `national_park`), "
+        f"forests (at least {config.forest_min_area_m2:g} m² after dissolving), "
         "sea beaches (`natural=beach` within "
         f"{config.beach_distance_m:g} m of `natural=coastline`) and rivers "
         "(`water=river`).",
@@ -100,69 +105,57 @@ def write_report(root: Path, config: NatureConfig) -> Path:
                 f"{_markdown_cell(row['band'])} | {row['polygon_count']} |"
             )
 
-    lines.extend(
-        [
-            "",
-            "## Protected-area land clip",
-            "",
-            f"Land mask: `{config.land_mask.source_id}` "
-            f"(vintage {config.land_mask.vintage}). Before is the protected "
-            "area clipped to the halo; after is the portion intersecting "
-            "the commune land mask. The difference is the clipped marine area.",
-            "",
-            "| State | Scope | Protect class | Before (ha) | After (ha) | "
-            "Removed (ha) |",
-            "|---:|---|---|---:|---:|---:|",
-        ]
-    )
-    land_clip_rows = 0
+    lines.extend([
+        "", "## Feature geometry types", "",
+        "Polygon areas are summed before halo clipping and can overlap.",
+        "", "| State | Class | Geometry | Features | Polygon area (ha) |",
+        "|---:|---|---|---:|---:|",
+    ])
     for year, data in state_data.items():
-        for row in data["protected_area_land_clip"]:
-            land_clip_rows += 1
+        for row in data["geometry_types"]:
             lines.append(
-                f"| {year} | {_markdown_cell(row['scope'])} | "
-                f"{_markdown_cell(row['protect_class'])} | "
-                f"{row['area_before_ha']:.2f} | {row['area_after_ha']:.2f} | "
-                f"{row['area_removed_ha']:.2f} |"
+                f"| {year} | {_markdown_cell(row['class'])} | "
+                f"{_markdown_cell(row['geometry_type'])} | {row['feature_count']} | "
+                f"{row['polygon_area_ha']:.2f} |"
             )
-    if not land_clip_rows:
-        lines.append("| - | - | None mapped | 0.00 | 0.00 | 0.00 |")
-
-    lines.extend(
-        [
-            "",
-            "### Named areas matching the configured audit terms",
-            "",
-            "Named protected-area features are included when their OSM name "
-            "contains one of: "
-            f"{', '.join(config.land_clip_audit_name_fragments)}. A zero "
-            "after-clip area means the feature is outside the commune land mask.",
-            "",
-            "| State | Scope | OSM name | Protect class | Before (ha) | "
-            "After (ha) | Removed (ha) |",
-            "|---:|---|---|---|---:|---:|---:|",
-        ]
-    )
-    named_land_clip_rows = 0
+    lines.extend([
+        "", "## Forest minimum", "",
+        "The minimum applies to each halo-clipped dissolved forest part.",
+        "", "| State | Scope | Before count | Before (ha) | After count | After (ha) |",
+        "|---:|---|---:|---:|---:|---:|",
+    ])
     for year, data in state_data.items():
-        for row in data["named_protected_area_land_clip"]:
-            named_land_clip_rows += 1
+        for row in data["forest_minimum"]:
             lines.append(
-                f"| {year} | {_markdown_cell(row['scope'])} | "
-                f"{_markdown_cell(row['name'])} | "
-                f"{_markdown_cell(row['protect_class'])} | "
-                f"{row['area_before_ha']:.2f} | {row['area_after_ha']:.2f} | "
-                f"{row['area_removed_ha']:.2f} |"
+                f"| {year} | {_markdown_cell(row['scope'])} | {row['before_count']} | "
+                f"{row['before_area_ha']:.2f} | {row['after_count']} | "
+                f"{row['after_area_ha']:.2f} |"
             )
-    if not named_land_clip_rows:
-        lines.append("| - | - | No matching protected area | - | 0.00 | 0.00 | 0.00 |")
+    lines.extend([
+        "", f"## Gironde change from {first_year} to {last_year}", "",
+        "| Class | Count change | Area change (ha) |", "|---|---:|---:|",
+    ])
+    first = {row["class"]: row for row in state_data[first_year]["classes"]
+             if row["scope"] == "Gironde"}
+    last = {row["class"]: row for row in state_data[last_year]["classes"]
+            if row["scope"] == "Gironde"}
+    for class_name in config.class_tags:
+        count_change = (
+            last[class_name]["polygon_count"] - first[class_name]["polygon_count"]
+        )
+        lines.append(
+            f"| {_markdown_cell(class_name)} | "
+            f"{count_change:+d} | "
+            f"{last[class_name]['area_ha'] - first[class_name]['area_ha']:+.2f} |"
+        )
 
     lines.extend(
         [
             "",
             "## Beach distance to coastline",
             "",
-            "The final band is excluded from the nature polygon output.",
+            f"Distances above {config.beach_distance_m:g} m are excluded "
+            "from the nature polygon output.",
             "",
             "| State | Scope | Coastline distance | Beaches |",
             "|---:|---|---|---:|",
