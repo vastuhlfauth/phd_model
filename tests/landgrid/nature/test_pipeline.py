@@ -11,6 +11,7 @@ from landgrid.nature.config import load_nature_config
 from landgrid.nature.pipeline import (
     _build_outputs,
     _clear_extract_pass_checkpoints,
+    _create_land_mask,
     _fingerprint,
     _run_stage,
 )
@@ -29,6 +30,66 @@ def _build_v1() -> None:
 
 def _build_v2() -> None:
     return None
+
+
+def test_land_mask_unions_communes_and_clips_to_halo(tmp_path: Path) -> None:
+    contours = tmp_path / "communes.geojson"
+    contours.write_text(
+        json.dumps(
+            {
+                "type": "FeatureCollection",
+                "features": [
+                    {
+                        "type": "Feature",
+                        "properties": {"departement": department},
+                        "geometry": {
+                            "type": "Polygon",
+                            "coordinates": [[
+                                [x, 44], [x + 0.1, 44],
+                                [x + 0.1, 44.1], [x, 44.1], [x, 44],
+                            ]],
+                        },
+                    }
+                    for x, department in [(-0.5, "33"), (-0.4, "33"),
+                                          (0.0, "33"), (-0.3, None)]
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    connection = duckdb.connect()
+    connection.execute("LOAD spatial")
+    connection.execute("""
+        CREATE TEMP TABLE pilot_halo AS
+        SELECT ST_Transform(ST_MakeEnvelope(-0.45, 43.99, -0.25, 44.11),
+                            'EPSG:4326', 'EPSG:3035', always_xy := true) AS geom
+    """)
+
+    _create_land_mask(connection, contours)
+
+    difference, area = connection.execute("""
+        SELECT ST_Area(ST_SymDifference(
+                   n.geom, ST_Intersection(
+                       ST_Union(c1.geom, c2.geom), h.geom))),
+               ST_Area(n.geom)
+        FROM nature_land n CROSS JOIN pilot_halo h
+        CROSS JOIN (
+            SELECT geom FROM _nature_communes
+            ORDER BY ST_XMin(geom) LIMIT 1
+        ) c1
+        CROSS JOIN (
+            SELECT geom FROM _nature_communes
+            ORDER BY ST_XMin(geom) LIMIT 1 OFFSET 1
+        ) c2
+    """).fetchone()
+    assert area > 0
+    assert difference == pytest.approx(0, abs=1e-6)
+
+    connection.execute("""
+        UPDATE pilot_halo SET geom = ST_MakeEnvelope(0, 0, 1, 1)
+    """)
+    with pytest.raises(ValueError, match="could not construct the land mask"):
+        _create_land_mask(connection, contours)
 
 
 def test_nature_config_has_required_states_classes_and_bands() -> None:

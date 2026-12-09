@@ -1,5 +1,17 @@
 # Landgrid origins
 
+## 2026-12-09 - Step 5 S5c land-mask build repair
+
+- Both user-run builds failed after extraction: DuckDB rejected the halo
+  geometry outside the commune union aggregate.
+- Aggregate the single halo geometry in the land-mask query; extraction
+  fingerprinted functions and settings are unchanged, and both feature
+  checkpoints match their recorded output signatures.
+- Added a synthetic commune-file test for union, halo clipping and an empty
+  mask. Pipeline tests: 8 passed; Ruff clean. No PBF scan was run for this
+  repair.
+- Both builds and the combined report still need to be rerun and verified.
+
 ## 2026-12-09 - Step 5 S5c nature polygon stages (implemented; real runs pending)
 
 - Shared OSM passes and assembly are committed with the calendar manifest

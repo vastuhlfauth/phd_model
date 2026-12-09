@@ -185,7 +185,7 @@ def _create_land_mask(
     connection.execute(
         """
         CREATE OR REPLACE TEMP TABLE nature_land AS
-        SELECT ST_Intersection(ST_Union_Agg(c.geom), h.geom) AS geom
+        SELECT ST_Intersection(ST_Union_Agg(c.geom), ANY_VALUE(h.geom)) AS geom
         FROM _nature_communes c CROSS JOIN pilot_halo h
         WHERE ST_Intersects(c.geom, h.geom)
         """
