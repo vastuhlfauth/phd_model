@@ -1,5 +1,24 @@
 # Landgrid origins
 
+## 2026-12-09 - Step 5 S5c nature polygon stages (implemented; real runs pending)
+
+- Shared OSM passes and assembly are committed with the calendar manifest
+  repair in `12b8308`; jobs OSM and manifest tests passed (23 passed, 1
+  deselected).
+- Added configured snapshots, services-halo geometry, 2026 commune land mask,
+  separately fingerprinted extract/build checkpoints, `--force`, and stage
+  timing logs.
+- Protected areas alone are clipped to commune land. Beaches and rivers keep
+  their full halo-clipped geometries; the report audits land removed by
+  protect class and by matching Gironde/Arcachon feature names.
+- Synthetic pipeline tests: 11 passed; Ruff clean. A 50,000-overlapping-
+  polygon build took 3.905 s, below the one-minute threshold; DuckDB dissolve
+  retained, no Shapely switch.
+- No France PBF was read. The previous jobs extraction took 6,744.2 s per
+  snapshot; each nature state is expected to take about 112 minutes plus build.
+- Real nature outputs and the report remain to be generated after both
+  configured PBF snapshots are processed.
+
 ## 2026-12-08 - Step 5 S5b services pilot
 
 - Added configured BPE groups, source validation, final-point placement,

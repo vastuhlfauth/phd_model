@@ -1,5 +1,15 @@
 ## Decisions taken while coding
 
+- 2026-12-09, step 5 S5c: retain the existing vertex-based OSM candidate
+  selection, documenting its limitation. Audit the configured coastline
+  distance as a proxy and list named Gironde beaches over 100 m from it.
+- 2026-12-09, step 5 S5c: use the services' `contours-2026` geometry for both
+  states and as the land mask. Apply the land clip only to protected areas;
+  beaches (including intertidal polygons) and rivers are clipped only to halo.
+- 2026-12-09, step 5 S5c: keep DuckDB's dissolve because 50,000 overlapping
+  synthetic polygons built in 3.905 seconds, below the one-minute switch
+  threshold. Fingerprint extract and build separately; `--force` clears all
+  extraction pass checkpoints and rebuilds both stages.
 - 2026-12-08, step 5 S5b: for BPE 2025, relocate only records with missing
   coordinates or `TR_DIST_PRECISION` `>= 500`; keep `_Z`/`_U` coordinates as
   a separate placement method. `QUALITE_XY` does not override the precision.

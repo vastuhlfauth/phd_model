@@ -1,0 +1,527 @@
+"""Checkpointed nature feature extraction and polygon build stages."""
+
+from __future__ import annotations
+
+import hashlib
+import inspect
+import json
+import logging
+import time
+from collections.abc import Callable, Sequence
+from pathlib import Path
+
+import duckdb
+from acquire.manifest import SourceFile, load_manifest
+from common.config import load_pilot_config
+from common.duckdb_io import open_connection
+
+from landgrid.nature import polygons as polygon_logic
+from landgrid.nature.config import NatureConfig, load_nature_config
+from landgrid.nature.polygons import build_polygons, report_aggregates
+from landgrid.origins.job import logged_job
+from landgrid.osm import extract
+
+logger = logging.getLogger(__name__)
+
+
+def _sql_literal(value: str) -> str:
+    return "'" + value.replace("'", "''") + "'"
+
+
+def _file_signature(path: Path) -> dict[str, int | str]:
+    stat = path.stat()
+    return {
+        "path": str(path.resolve()),
+        "size": stat.st_size,
+        "mtime_ns": stat.st_mtime_ns,
+    }
+
+
+def _output_signatures(paths: Sequence[Path]) -> list[dict[str, int | str]] | None:
+    if not all(path.is_file() for path in paths):
+        return None
+    return [_file_signature(path) for path in paths]
+
+
+def _fingerprint(
+    functions: Sequence[Callable[..., object]],
+    settings: object,
+    inputs: object,
+) -> str:
+    """Hash stage function sources, settings and input signatures."""
+    source = "\n".join(inspect.getsource(function) for function in functions)
+    payload = {
+        "code_sha256": hashlib.sha256(source.encode("utf-8")).hexdigest(),
+        "settings": settings,
+        "inputs": inputs,
+    }
+    return hashlib.sha256(
+        json.dumps(payload, sort_keys=True, default=str).encode("utf-8")
+    ).hexdigest()
+
+
+def _write_json(path: Path, payload: dict[str, object]) -> None:
+    temporary = path.with_suffix(".tmp.json")
+    temporary.write_text(
+        json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8"
+    )
+    temporary.replace(path)
+
+
+def _run_stage(
+    outputs: list[Path],
+    marker: Path,
+    signature: str,
+    producer: Callable[[], None],
+    *,
+    force: bool = False,
+) -> tuple[float, bool]:
+    """Run a stage when its fingerprint or output files no longer match."""
+    previous = None
+    if marker.is_file():
+        previous = json.loads(marker.read_text(encoding="utf-8"))
+    current_outputs = _output_signatures(outputs)
+    if (
+        not force
+        and previous == {"signature": signature, "outputs": current_outputs}
+        and current_outputs is not None
+    ):
+        logger.info("stage %s reused in 0.0 seconds", marker.stem)
+        return 0.0, True
+
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    marker.unlink(missing_ok=True)
+    started = time.perf_counter()
+    logger.info("stage %s started", marker.stem)
+    producer()
+    current_outputs = _output_signatures(outputs)
+    if current_outputs is None:
+        missing = [str(path) for path in outputs if not path.is_file()]
+        raise RuntimeError(
+            f"stage {marker.stem} did not create expected outputs: {missing}"
+        )
+    elapsed = time.perf_counter() - started
+    _write_json(marker, {"signature": signature, "outputs": current_outputs})
+    logger.info("stage %s finished in %.1f seconds", marker.stem, elapsed)
+    return elapsed, False
+
+
+def _tag_filter(
+    tags_expression: str,
+    class_tags: dict[str, list[dict[str, str]]],
+    *,
+    include_coastline: bool,
+) -> str:
+    rules = [
+        " AND ".join(
+            f"{tags_expression}[{_sql_literal(key)}] = {_sql_literal(value)}"
+            for key, value in rule.items()
+        )
+        for class_rules in class_tags.values()
+        for rule in class_rules
+    ]
+    if include_coastline:
+        rules.append(
+            f"{tags_expression}['natural'] = 'coastline'"
+        )
+    return "(" + " OR ".join(f"({rule})" for rule in rules) + ")"
+
+
+def _create_services_geometry(
+    connection: duckdb.DuckDBPyConnection,
+    contours_path: Path,
+    department: str,
+    halo_km: float,
+) -> None:
+    """Create the services halo and Gironde geometry in EPSG:3035."""
+    connection.execute(
+        """
+        CREATE OR REPLACE TEMP TABLE _nature_department_communes AS
+        SELECT ST_Transform(ST_MakeValid(geom), 'EPSG:4326', 'EPSG:3035',
+                            always_xy := true) AS geom
+        FROM ST_Read(?)
+        WHERE departement = ?
+        """,
+        [str(contours_path), department],
+    )
+    connection.execute(
+        """
+        CREATE OR REPLACE TEMP TABLE pilot_halo AS
+        SELECT ST_Buffer(ST_Union_Agg(geom), ?) AS geom
+        FROM _nature_department_communes
+        """,
+        [halo_km * 1000],
+    )
+    connection.execute(
+        """
+        CREATE OR REPLACE TEMP TABLE pilot_department AS
+        SELECT ST_Union_Agg(geom) AS geom
+        FROM _nature_department_communes
+        """
+    )
+    row = connection.execute(
+        "SELECT h.geom IS NOT NULL, d.geom IS NOT NULL "
+        "FROM pilot_halo h CROSS JOIN pilot_department d"
+    ).fetchone()
+    if row is None or not row[0] or not row[1]:
+        raise ValueError(f"no commune contours found for department {department!r}")
+
+
+def _create_land_mask(
+    connection: duckdb.DuckDBPyConnection,
+    contours_path: Path,
+) -> None:
+    """Build the land mask from commune polygons for protected areas only."""
+    connection.execute(
+        """
+        CREATE OR REPLACE TEMP TABLE _nature_communes AS
+        SELECT ST_Transform(ST_MakeValid(geom), 'EPSG:4326', 'EPSG:3035',
+                            always_xy := true) AS geom
+        FROM ST_Read(?)
+        WHERE departement IS NOT NULL
+        """,
+        [str(contours_path)],
+    )
+    connection.execute(
+        """
+        CREATE OR REPLACE TEMP TABLE nature_land AS
+        SELECT ST_Intersection(ST_Union_Agg(c.geom), h.geom) AS geom
+        FROM _nature_communes c CROSS JOIN pilot_halo h
+        WHERE ST_Intersects(c.geom, h.geom)
+        """
+    )
+    if not connection.execute(
+        "SELECT geom IS NULL OR ST_IsEmpty(geom) FROM nature_land"
+    ).fetchone()[0]:
+        return
+    raise ValueError("could not construct the land mask inside the services halo")
+
+
+def _source_path(root: Path, source: SourceFile) -> Path:
+    path = Path(source.local_path)
+    return path if path.is_absolute() else root / path
+
+
+def _find_source(sources: list[SourceFile], source_id: str) -> SourceFile:
+    matches = [source for source in sources if source.id == source_id]
+    if len(matches) != 1:
+        raise ValueError(
+            f"expected one source {source_id!r} in the acquisition manifest, "
+            f"found {len(matches)}"
+        )
+    return matches[0]
+
+
+def _clear_extract_pass_checkpoints(checkpoint_directory: Path) -> None:
+    for name in ("pass1_seed", "pass2_ways", "selection", "pass3_nodes"):
+        (checkpoint_directory / f"{name}.parquet").unlink(missing_ok=True)
+        (checkpoint_directory / f"{name}.json").unlink(missing_ok=True)
+
+
+def _extract_features(
+    connection: duckdb.DuckDBPyConnection,
+    *,
+    pbf_path: Path,
+    checkpoint_directory: Path,
+    output_path: Path,
+    signature: str,
+    class_tags: dict[str, list[dict[str, str]]],
+    force: bool,
+) -> None:
+    feature_filter = _tag_filter(
+        "tags", class_tags, include_coastline=True
+    )
+    node_filter = feature_filter
+    checkpoint_directory.mkdir(parents=True, exist_ok=True)
+    if force:
+        _clear_extract_pass_checkpoints(checkpoint_directory)
+    candidate_path = checkpoint_directory / "candidates.parquet"
+    extract._write_candidate_stage(
+        connection,
+        pbf_path,
+        checkpoint_directory,
+        candidate_path,
+        signature,
+        feature_filter,
+        node_filter,
+    )
+    extract.assemble_features(
+        connection,
+        candidate_path,
+        _tag_filter("w.tags", class_tags, include_coastline=True),
+        _tag_filter("n.tags", class_tags, include_coastline=True),
+    )
+    query = f"""
+        SELECT osm_kind, osm_id, tags, geom
+        FROM osm_assembled
+        WHERE {_tag_filter("tags", class_tags, include_coastline=True)}
+          AND geom IS NOT NULL AND NOT ST_IsEmpty(geom)
+    """
+    extract._write_parquet_stage(connection, query, output_path)
+    candidate_path.unlink(missing_ok=True)
+
+
+def _build_outputs(
+    connection: duckdb.DuckDBPyConnection,
+    *,
+    features_path: Path,
+    polygons_path: Path,
+    report_data_path: Path,
+    config: NatureConfig,
+    year: int,
+) -> None:
+    connection.execute(
+        "CREATE OR REPLACE TEMP TABLE nature_features AS "
+        "SELECT osm_kind, osm_id, tags, geom FROM read_parquet(?)",
+        [str(features_path)],
+    )
+    build_polygons(
+        connection,
+        class_tags=config.class_tags,
+        land_clip_audit_name_fragments=config.land_clip_audit_name_fragments,
+        park_min_area_m2=config.park_min_area_m2,
+        beach_distance_m=config.beach_distance_m,
+    )
+    data = report_aggregates(
+        connection,
+        year=year,
+        class_names=list(config.class_tags),
+        beach_distance_bands_m=config.beach_distance_bands_m,
+        size_bands_ha=config.size_bands_ha,
+        land_clip_audit_name_fragments=config.land_clip_audit_name_fragments,
+    )
+    extract._write_parquet_stage(
+        connection, "SELECT * FROM nature_polygons", polygons_path
+    )
+    _write_json(report_data_path, data)
+
+
+def _build_stage(
+    connection: duckdb.DuckDBPyConnection,
+    *,
+    contours_path: Path,
+    features_path: Path,
+    polygons_path: Path,
+    report_data_path: Path,
+    config: NatureConfig,
+    year: int,
+) -> None:
+    _create_land_mask(connection, contours_path)
+    _build_outputs(
+        connection,
+        features_path=features_path,
+        polygons_path=polygons_path,
+        report_data_path=report_data_path,
+        config=config,
+        year=year,
+    )
+
+
+def run_polygons(root: Path, year: int, *, force: bool = False) -> None:
+    """Run the checkpointed extraction and polygon stages for one state."""
+    root = root.resolve()
+    config_path = root / "config" / "nature.yaml"
+    config = load_nature_config(config_path)
+    if year not in config.snapshots:
+        raise ValueError(f"unsupported nature state: {year}")
+
+    sources = load_manifest(root / "config" / "sources.yaml")
+    pbf_source = _find_source(sources, config.snapshots[year])
+    if pbf_source.source != "osm":
+        raise ValueError(f"nature snapshot {pbf_source.id!r} is not an OSM source")
+    contours_source = _find_source(sources, config.land_mask.source_id)
+    if (
+        contours_source.source != "contours"
+        or contours_source.vintage != config.land_mask.vintage
+    ):
+        raise ValueError(
+            "configured nature land mask must resolve to the requested "
+            f"commune-contour vintage: {config.land_mask.source_id!r}, "
+            f"{config.land_mask.vintage!r}"
+        )
+    pbf_path = _source_path(root, pbf_source)
+    contours_path = _source_path(root, contours_source)
+    for label, path in (("OSM PBF", pbf_path), ("commune contours", contours_path)):
+        if not path.is_file():
+            raise FileNotFoundError(f"Missing nature {label}: {path}")
+
+    pilot = load_pilot_config(root / "config" / "pilot.yaml")
+    features_path = root / config.features_pattern.format(year=year)
+    polygons_path = root / config.polygons_pattern.format(year=year)
+    report_data_path = root / config.report_data_pattern.format(year=year)
+    checkpoint_directory = root / config.checkpoint_directory_pattern.format(
+        year=year
+    )
+    feature_marker = features_path.with_suffix(".json")
+    polygon_marker = polygons_path.with_suffix(".json")
+    inputs = [pbf_path, contours_path, config_path, root / "config" / "pilot.yaml"]
+
+    with logged_job(
+        root / config.log_directory,
+        f"nature_{year}",
+        [str(path) for path in inputs],
+        threshold=0,
+    ) as summary:
+        connection = open_connection()
+        try:
+            connection.execute("LOAD spatial")
+            temp_directory = root / pilot.paths["interim"] / "_nature_duckdb_temp"
+            temp_directory.mkdir(parents=True, exist_ok=True)
+            connection.execute("SET temp_directory = ?", [str(temp_directory)])
+            _create_services_geometry(
+                connection,
+                contours_path,
+                pilot.department,
+                pilot.halo_km,
+            )
+            area_wkb = connection.execute(
+                "SELECT ST_AsWKB(geom) FROM pilot_halo"
+            ).fetchone()[0]
+            connection.execute(
+                "CREATE OR REPLACE TEMP TABLE _osm_jobs_area AS "
+                "SELECT ST_GeomFromWKB(?) AS geom",
+                [area_wkb],
+            )
+            extract_functions = (
+                _sql_literal,
+                _extract_features,
+                _tag_filter,
+                _clear_extract_pass_checkpoints,
+                _create_services_geometry,
+                _file_signature,
+                _fingerprint,
+                _run_stage,
+                extract._area_bbox,
+                extract._bbox_filter,
+                extract._seed_pass_query,
+                extract._way_pass_query,
+                extract._selection_query,
+                extract._node_pass_query,
+                extract._candidate_assembly_query,
+                extract._run_stage,
+                extract._write_candidate_stage,
+                extract._write_parquet_stage,
+                extract._write_json,
+                extract._sql_path,
+                extract.assemble_features,
+            )
+            extract_signature = _fingerprint(
+                extract_functions,
+                {
+                    "year": year,
+                    "snapshot": pbf_source.id,
+                    "area": config.area,
+                    "class_tags": config.class_tags,
+                    "land_mask": config.land_mask.model_dump(),
+                    "department": pilot.department,
+                    "halo_km": pilot.halo_km,
+                },
+                {
+                    "pbf": _file_signature(pbf_path),
+                    "contours": _file_signature(contours_path),
+                    "area_wkb_sha256": hashlib.sha256(area_wkb).hexdigest(),
+                },
+            )
+            extract_elapsed, extract_reused = _run_stage(
+                [features_path],
+                feature_marker,
+                extract_signature,
+                lambda: _extract_features(
+                    connection,
+                    pbf_path=pbf_path,
+                    checkpoint_directory=checkpoint_directory / "extract",
+                    output_path=features_path,
+                    signature=extract_signature,
+                    class_tags=config.class_tags,
+                    force=force,
+                ),
+                force=force,
+            )
+
+            build_signature = _fingerprint(
+                (
+                    _sql_literal,
+                    _file_signature,
+                    _fingerprint,
+                    _run_stage,
+                    _build_outputs,
+                    polygon_logic._sql_literal,
+                    polygon_logic._tag_rule,
+                    polygon_logic._class_expressions,
+                    _create_land_mask,
+                    _build_stage,
+                    build_polygons,
+                    report_aggregates,
+                    extract._write_parquet_stage,
+                    extract._sql_path,
+                    _write_json,
+                ),
+                {
+                    "year": year,
+                    "class_tags": config.class_tags,
+                    "land_clip_audit_name_fragments": (
+                        config.land_clip_audit_name_fragments
+                    ),
+                    "park_min_area_m2": config.park_min_area_m2,
+                    "beach_distance_m": config.beach_distance_m,
+                    "beach_distance_bands_m": config.beach_distance_bands_m,
+                    "size_bands_ha": config.size_bands_ha,
+                    "area": config.area,
+                    "land_mask": config.land_mask.model_dump(),
+                    "department": pilot.department,
+                    "halo_km": pilot.halo_km,
+                },
+                {
+                    "features": _file_signature(features_path),
+                    "contours": _file_signature(contours_path),
+                },
+            )
+            build_elapsed, build_reused = _run_stage(
+                [polygons_path, report_data_path],
+                polygon_marker,
+                build_signature,
+                lambda: _build_stage(
+                    connection,
+                    contours_path=contours_path,
+                    features_path=features_path,
+                    polygons_path=polygons_path,
+                    report_data_path=report_data_path,
+                    config=config,
+                    year=year,
+                ),
+                force=force,
+            )
+            summary.counts["features"] = connection.execute(
+                "SELECT count(*) FROM read_parquet(?)", [str(features_path)]
+            ).fetchone()[0]
+            summary.counts["polygons"] = connection.execute(
+                "SELECT count(*) FROM read_parquet(?)", [str(polygons_path)]
+            ).fetchone()[0]
+            summary.outputs.extend(
+                str(path)
+                for path in (
+                    features_path,
+                    feature_marker,
+                    polygons_path,
+                    polygon_marker,
+                    report_data_path,
+                )
+            )
+            logger.info(
+                "nature stages: extract %.1f seconds%s; build %.1f seconds%s",
+                extract_elapsed,
+                " (reused)" if extract_reused else "",
+                build_elapsed,
+                " (reused)" if build_reused else "",
+            )
+        finally:
+            connection.close()
+
+
+def write_nature_report(root: Path) -> Path:
+    """Write the two-state nature report from existing stage outputs."""
+    from landgrid.nature.report import write_report
+
+    root = root.resolve()
+    config = load_nature_config(root / "config" / "nature.yaml")
+    return write_report(root, config)
