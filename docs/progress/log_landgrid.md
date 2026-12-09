@@ -9,8 +9,8 @@
 - 2023 40 km window, 708 features, old/new seconds: beach 0.18/0.08;
   classification 0.01/0.01; clip 0.05/0.02; dissolve plus provenance and
   flags 0.13/0.15; forest and park minimums <0.01 each. Old protected audits
-  <0.01 each; new Gironde report intersection 0.02. Largest new forest part
-  83,821 ha. Thresholds/classes differ, so timings are not like-for-like.
+  <0.01 each; new report intersection 0.02, using the square as department.
+  Largest forest part 83,821 ha. Thresholds/classes differ between timings.
 - A 100 km window with the actual Gironde geometry identified repeated report
   intersections: 13.06 + 8.76 s before reuse, 10.41 s after; dissolve
   1.92/3.71 s, provenance 1.60/1.70 s. Full-state runtime remains unverified.
