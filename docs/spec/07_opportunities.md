@@ -99,7 +99,9 @@ Groups retained:
 
 ## 7.4 Nature
 
-- **Sources:** OSM forests and woods (`landuse=forest`, `natural=wood`), parks (`leisure=park`, at least 2,500 m², i.e. 50 m × 50 m), protected areas (`boundary=protected_area`, `boundary=national_park`), sea beaches (`natural=beach` near `natural=coastline`, as in the current scripts) and rivers (`water=river`) instead of all water bodies.
+- **Sources:** OSM forests and woods (`landuse=forest`, `natural=wood`), parks (`leisure=park`, at least 2,500 m², i.e. 50 m × 50 m), sea beaches (`natural=beach` within 500 m of `natural=coastline`) and rivers (`water=river`) instead of all water bodies. Polygons are dissolved within a class, so touching woods form one area; the classes stay separate.
+- **Thresholds** (user decision of 9 December 2026). A forest area counts from 0.5 ha after dissolving, the forest threshold of IGN and FAO; without a minimum, a copse would make almost every rural cell a nature destination. In the Gironde pilot, sea beaches lie within 100 m of the coastline, and the lake beaches (Hourtin-Carcans, Lacanau, Bègles, Libourne) more than 2 km from it; the 500 m distance also leaves out the few in between, at the mouth of the Leyre and on the lagoon of Vieux-Boucau. Lake and river beaches are not destinations.
+- **No protected-area class.** In OSM, `boundary=protected_area` mixes nature reserves with heritage sites (the World Heritage area of central Bordeaux, 1,783 ha, an abbey, a wash-house) and with regional natural parks that cover whole communes, towns included, so the tag does not mark a place to go.
 - **Access points:** where the walk, bike or car network crosses or meets the polygon boundary, plus OSM entrances, plus points every 50 m along the contour. Destinations are the cells containing access points. Access starts at the edge, not at the centroid, which can lie kilometres from any entrance.
 - **Measure:** the first one in reach for each class, without weighting by size.
 - **Dynamics:** mostly static; scenarios can add or remove areas (new park, greening).
