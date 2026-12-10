@@ -1,5 +1,17 @@
 # Landgrid origins
 
+## 2026-12-10 - Step 4 J4fix jobs geometry collections
+
+- Extract polygon components in farm, construction, FF and public consumers;
+  preserve point public sites and discard geometries without polygon parts.
+- Invalidate consumer checkpoints, not the shared OSM extraction checkpoints.
+- Add a pre-rebuild snapshot and aggregate comparison for Gironde farm areas
+  and AZ cell movement at both resolutions. Annual AZ validation retains
+  fitted coefficients, individuals shares and cross-validation errors.
+- Touched jobs tests: 69 passed; changed-file Ruff clean.
+- Rebuild chain and indicative timings: `docs/data/osm_jobs.md`. No real-data
+  builds or scans run; the baseline must be captured before rebuilding.
+
 ## 2026-12-09 - Step 5 S5c3 nature corrections
 
 - Extract polygon components, label nature geometries EPSG:3035, remove the

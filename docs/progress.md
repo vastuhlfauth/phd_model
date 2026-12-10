@@ -132,6 +132,9 @@ Status values: not started, in progress, review, merged.
 
 ## Assumptions to check
 
+- 2026-12-10, step 4 J4fix: capture existing AZ and farm products before the
+  ordered rebuild in `docs/data/osm_jobs.md`; refitted rates, errors, Gironde
+  areas and cell-movement shares remain pending the user's runs.
 - 2026-12-09, step 5 S5c3: vertex-based selection can miss polygons crossing
   the bounding box without an inside vertex. Coastline proximity is a proxy;
   review named Gironde beaches over 500 m after rebuilding both snapshots.

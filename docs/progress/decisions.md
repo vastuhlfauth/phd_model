@@ -1,5 +1,7 @@
 ## Decisions taken while coding
 
+- 2026-12-10, step 4 J4fix: retain polygon components of jobs geometry
+  collections without changing the shared extract or extraction checkpoints.
 - 2026-12-09, step 5 S5c3: exclude protected areas, retain contours only for
   the services-identical pilot area, apply a 0.5 ha dissolved forest minimum,
   and select beaches within 500 m of the coastline boundary (section 7.4).

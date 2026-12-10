@@ -36,13 +36,14 @@ def test_staging_includes_fallback_in_group_and_typeact(tmp_path: Path) -> None:
     con.execute("LOAD spatial")
     wkb = con.sql("""
         SELECT ST_AsWKB(ST_GeomFromText(
-            'POLYGON ((1000 2000, 1010 2000, 1010 2010, 1000 2010, 1000 2000))'
+            'GEOMETRYCOLLECTION (POLYGON ((1000 2000, 1010 2000, '
+            || '1010 2010, 1000 2010, 1000 2000)), LINESTRING (0 0, 2000 2000))'
         ))
     """).fetchone()[0]
     osm = tmp_path / "osm.parquet"
     pq.write_table(pa.Table.from_pylist([{
         "osm_kind": "way", "osm_id": 1, "is_building": True,
-        "geometry_type": "POLYGON", "geometry_wkb": wkb,
+        "geometry_type": "GEOMETRYCOLLECTION", "geometry_wkb": wkb,
     }]), osm)
     source = tmp_path / "source.parquet"
     pq.write_table(pa.Table.from_pylist([

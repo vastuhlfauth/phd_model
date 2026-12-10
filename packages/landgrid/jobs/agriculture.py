@@ -529,16 +529,19 @@ def _stage_farm_features(
     )
     connection.execute("""
         CREATE TEMP TABLE farm_osm_features AS
-        SELECT osm_kind, osm_id, tags,
-               ST_MakeValid(ST_GeomFromWKB(geometry_wkb)) AS geom
-        FROM farm_osm_source
-        WHERE (is_agricultural_land OR is_farm_building)
-          AND geometry_wkb IS NOT NULL
-          AND geometry_type IN ('POLYGON', 'MULTIPOLYGON')
-          AND EXISTS (
-              SELECT 1 FROM farm_feature_tags t
-              WHERE tags[t.tag_key] = t.tag_value
-          )
+        SELECT * FROM (
+            SELECT osm_kind, osm_id, tags,
+                   ST_CollectionExtract(
+                       ST_MakeValid(ST_GeomFromWKB(geometry_wkb)), 3
+                   ) AS geom
+            FROM farm_osm_source
+            WHERE (is_agricultural_land OR is_farm_building)
+              AND geometry_wkb IS NOT NULL
+              AND EXISTS (
+                  SELECT 1 FROM farm_feature_tags t
+                  WHERE tags[t.tag_key] = t.tag_value
+              )
+        ) WHERE NOT ST_IsEmpty(geom)
     """)
     connection.execute("""
         CREATE TEMP TABLE farm_commune_clips AS

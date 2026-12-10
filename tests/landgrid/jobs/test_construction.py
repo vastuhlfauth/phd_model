@@ -33,7 +33,10 @@ def test_construction_sites_union_overlaps_and_clip_to_member_cells(
             (map {'highway': 'construction'}, 'POLYGON',
              'POLYGON ((0 0,100 0,100 100,0 100,0 0))'),
             (map {'landuse': 'construction'}, 'LINESTRING',
-             'LINESTRING (0 0,400 0)')
+             'LINESTRING (0 0,400 0)'),
+            (map {'landuse': 'construction'}, 'GEOMETRYCOLLECTION',
+             'GEOMETRYCOLLECTION (POLYGON ((0 100,50 100,50 200,0 200,0 100)), '
+             || 'LINESTRING (0 0,400 0))')
         ) v(tags, geometry_type, wkt)
     """)
     osm = tmp_path / "osm.parquet"
@@ -44,7 +47,7 @@ def test_construction_sites_union_overlaps_and_clip_to_member_cells(
 
     assert con.sql("""
         SELECT cell_id, commune, area_m2 FROM construction_sites ORDER BY commune
-    """).fetchall() == [(0, "A", 10000.0), (1, "B", 20000.0)]
+    """).fetchall() == [(0, "A", 15000.0), (1, "B", 20000.0)]
 
 
 def test_population_threshold_uses_whole_cell_before_commune_split() -> None:
