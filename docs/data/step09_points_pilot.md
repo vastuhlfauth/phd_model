@@ -50,3 +50,12 @@ for bike. It checks every supplied ID against the mode's main component and
 the rebuilt graph. A failed validation does not replace existing graphs.
 The points CLI and the two point files are not implemented yet; do not run the
 point-preserving build until they have been produced and validated.
+
+After generation and rebuild, the standalone check is:
+
+```powershell
+python -m mobgrid.layers.gridgraph check --points-200m data\base\network\2021\pilot\points_200m.parquet --points-1000m data\base\network\2021\pilot\points_1000m.parquet --graph-directory data\base\network\2021\pilot\graph
+```
+
+It verifies unique point-node membership and graph mode, format version and
+timestamps. The check has only been exercised on synthetic data.

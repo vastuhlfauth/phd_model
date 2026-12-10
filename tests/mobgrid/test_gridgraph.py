@@ -2,14 +2,18 @@ import os
 
 import duckdb
 import numpy as np
+import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 from landgrid.jobs.controls import load_jobs_config
 from mobgrid.layers.gridgraph import (
     check_graph_freshness,
+    check_point_graph_membership,
     checkpoint_matches,
     choose_weight_source,
     foot_candidates,
     local_car_candidates,
+    main,
     nearest_bike_nodes,
     point_fingerprint,
     prepare_premises_weights,
@@ -209,3 +213,58 @@ def test_premises_staging_uses_shared_builder_and_checks_saved_totals(tmp_path):
         assert connection.sql(
             "SELECT x, y, weight FROM premises_scoped"
         ).fetchone() == (1000.0, 2000.0, 23.0)
+
+
+def test_point_graph_check_accepts_mode_specific_nodes_and_cli(tmp_path, capsys):
+    p200 = tmp_path / "points_200m.parquet"
+    p1000 = tmp_path / "points_1000m.parquet"
+    pq.write_table(pa.table({"node_id": [3, 3]}), p200)
+    pq.write_table(pa.table({"node_id": [1, 2], "bike_node_id": [1, 4]}), p1000)
+    for mode, ids in (("car", [1, 2]), ("bike", [1, 4]), ("foot", [3])):
+        np.savez(
+            tmp_path / f"{mode}.npz",
+            mode=np.array(mode),
+            build_version=np.array(2),
+            node_ids=np.array(ids, dtype=np.int64),
+        )
+    counts = check_point_graph_membership(p200, p1000, tmp_path)
+    assert counts == {"car": 2, "bike": 2, "foot": 1}
+    assert main(
+        [
+            "check",
+            "--points-200m",
+            str(p200),
+            "--points-1000m",
+            str(p1000),
+            "--graph-directory",
+            str(tmp_path),
+        ]
+    ) == 0
+    assert "car" in capsys.readouterr().out
+
+
+def test_point_graph_check_rejects_missing_stale_or_wrong_mode(tmp_path):
+    p200 = tmp_path / "points_200m.parquet"
+    p1000 = tmp_path / "points_1000m.parquet"
+    pq.write_table(pa.table({"node_id": [3]}), p200)
+    pq.write_table(pa.table({"node_id": [1], "bike_node_id": [2]}), p1000)
+    for mode, ids in (("car", [1]), ("bike", [9]), ("foot", [3])):
+        np.savez(
+            tmp_path / f"{mode}.npz",
+            mode=np.array(mode),
+            build_version=np.array(2),
+            node_ids=np.array(ids, dtype=np.int64),
+        )
+    with pytest.raises(ValueError, match="bike.*missing"):
+        check_point_graph_membership(p200, p1000, tmp_path)
+    np.savez(
+        tmp_path / "bike.npz",
+        mode=np.array("car"),
+        build_version=np.array(2),
+        node_ids=np.array([2], dtype=np.int64),
+    )
+    with pytest.raises(ValueError, match="bike.*mode"):
+        check_point_graph_membership(p200, p1000, tmp_path)
+    os.utime(tmp_path / "foot.npz", ns=(1, 1))
+    with pytest.raises(ValueError, match="stale"):
+        check_point_graph_membership(p200, p1000, tmp_path)

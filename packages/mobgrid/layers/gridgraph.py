@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import argparse
 import hashlib
 import json
 from dataclasses import dataclass
@@ -16,6 +17,8 @@ from landgrid.jobs.controls import PremisesConfig
 from landgrid.jobs.ff_premises import stage_premises
 from numba import njit
 
+from mobgrid.graph.build import _read_point_nodes
+from mobgrid.graph.csr import GRAPH_BUILD_VERSION
 from mobgrid.osm.edges import _strongly_connected_components
 
 
@@ -37,7 +40,7 @@ def check_graph_freshness(graphs: Collection[Path], inputs: Collection[Path]) ->
     latest = max(path.stat().st_mtime_ns for path in inputs)
     stale = [str(path) for path in graphs if path.stat().st_mtime_ns < latest]
     if stale:
-        raise ValueError(f"stale graph(s); rebuild before selecting points: {stale}")
+        raise ValueError(f"stale graph(s); rebuild required: {stale}")
 
 
 def point_fingerprint(inputs: Collection[Path], logic: bytes) -> str:
@@ -279,3 +282,60 @@ def nearest_bike_nodes(
         first = np.r_[True, queries[1:] != queries[:-1]]
         result[missing[queries[first]]] = bike_node_ids[pairs[1, order[first]]]
     return result
+
+
+def check_point_graph_membership(
+    points_200m: Path, points_1000m: Path, graph_directory: Path
+) -> dict[str, int]:
+    """Verify point node IDs in their rebuilt mode graphs (section 4.2)."""
+    paths = {
+        "car": (points_1000m, "node_id"),
+        "bike": (points_1000m, "bike_node_id"),
+        "foot": (points_200m, "node_id"),
+    }
+    for mode, (points, _) in paths.items():
+        check_graph_freshness([graph_directory / f"{mode}.npz"], [points])
+    counts: dict[str, int] = {}
+    for mode, (points, column) in paths.items():
+        selected = _read_point_nodes(points, column)
+        with np.load(graph_directory / f"{mode}.npz", allow_pickle=False) as archive:
+            if (
+                "build_version" not in archive
+                or int(archive["build_version"]) != GRAPH_BUILD_VERSION
+            ):
+                raise ValueError(f"{mode} graph build version is obsolete")
+            if "mode" not in archive or str(archive["mode"].item()) != mode:
+                raise ValueError(f"{mode} graph has an incorrect mode")
+            ids = archive["node_ids"]
+            if (
+                ids.dtype != np.int64
+                or ids.ndim != 1
+                or len(np.unique(ids)) != len(ids)
+            ):
+                raise ValueError(f"{mode} graph has invalid node IDs")
+            missing = np.setdiff1d(selected, ids, assume_unique=True)
+        if len(missing):
+            raise ValueError(f"{mode} graph is missing {len(missing)} point node(s)")
+        counts[mode] = len(selected)
+    return counts
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Check graph membership for section 4.2 point files."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    check = commands.add_parser("check", help="check point nodes in rebuilt graphs")
+    check.add_argument("--points-200m", type=Path, required=True)
+    check.add_argument("--points-1000m", type=Path, required=True)
+    check.add_argument("--graph-directory", type=Path, required=True)
+    args = parser.parse_args(argv)
+    counts = check_point_graph_membership(
+        args.points_200m, args.points_1000m, args.graph_directory
+    )
+    for mode, count in counts.items():
+        print(f"{mode}: {count} unique point nodes present")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

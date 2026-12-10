@@ -3,6 +3,14 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Step 9 G9a: point-in-graph check (2026-12-10)
+
+- Added a standalone check for foot, car and bike point-node membership in
+  their respective rebuilt graph archives, including graph mode, version,
+  node IDs and timestamps. The bike check uses `bike_node_id`.
+- The point-generation pipeline, point files, pilot report and pilot timings
+  remain outstanding; the check cannot yet be run on real point files.
+
 ### Step 9 G9a: uncontracted candidate rule (2026-12-10)
 
 - Candidate helpers now select the largest uncontracted local-car SCC and
