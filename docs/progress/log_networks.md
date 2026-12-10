@@ -3,6 +3,35 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Step 9 G9a: contracted candidates groundwork (2026-12-10)
+
+- The user rebuilt all 2021 pilot graphs after the current network inputs.
+  Graph versions are current and the cost checkpoints match their recorded
+  edge, node and output signatures; graph files lack input fingerprints.
+- Added tested weighted-node selection, local-road SCC filtering, premises
+  reconciliation, and checkpoint primitives. These are not a complete CLI.
+- Added the existing landgrid workspace package as a mobgrid dependency for
+  reuse of the unchanged FF premises staging function.
+- Measured whole-pilot exclusions and loss from contraction; aggregates are in
+  `docs/data/step09_points_pilot.md`. No FF positions were inspected or written.
+- Ten synthetic tests passed and Ruff was clean. Point generation, the
+  checkpointed pipeline, the requested final report and pilot timings remain
+  outstanding; no points were generated.
+
+### Step 9 G9a: pilot preflight (2026-12-10)
+
+- The three 2021 pilot graphs are dated 24 November; edges, nodes and joined
+  costs were rebuilt on 4 December. Rebuild the graphs before generating points.
+- Graph archives store a build version, not their input fingerprints. The
+  speed-fit baseline records the existing car graph and current edges and nodes,
+  but does not establish which inputs produced that graph.
+- The previous graph build took about 41 seconds in the step 6 report.
+- The FF premises output aggregates by cell, commune and sector and does not
+  retain point coordinates. Reuse its shared staging logic and reconcile
+  surface totals against the existing outputs for both years.
+- G9a implementation, synthetic tests, point outputs and pilot report remain
+  outstanding; no pilot point generation was run.
+
 ### Step 12: AVATAR P4 smearing preflight (2026-12-08)
 
 - The user-run unsmeared apply completed in 397.863 s: features 14.769 s,

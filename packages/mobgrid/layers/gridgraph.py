@@ -1,1 +1,236 @@
 """Grid graph construction for sections 4.2 and 8.3."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Collection, Mapping
+
+import duckdb
+import numpy as np
+import numpy.typing as npt
+from landgrid.jobs.controls import PremisesConfig
+from landgrid.jobs.ff_premises import stage_premises
+from numba import njit
+
+from mobgrid.osm.edges import _strongly_connected_components
+
+
+@dataclass(frozen=True)
+class RepresentativePoint:
+    """Selected network node and diagnostics; distances are metres (4.2)."""
+
+    node_id: int
+    in_cell: bool
+    n_candidates: int
+    total_weight: float
+    distance_to_weighted_centre_m: float
+
+
+def check_graph_freshness(graphs: Collection[Path], inputs: Collection[Path]) -> None:
+    """Reject graphs older than their network inputs (section 4.2)."""
+    if not graphs or not inputs:
+        raise ValueError("graph freshness requires graphs and inputs")
+    latest = max(path.stat().st_mtime_ns for path in inputs)
+    stale = [str(path) for path in graphs if path.stat().st_mtime_ns < latest]
+    if stale:
+        raise ValueError(f"stale graph(s); rebuild before selecting points: {stale}")
+
+
+def point_fingerprint(inputs: Collection[Path], logic: bytes) -> str:
+    """Fingerprint input file identities and point-building logic (section 4.2)."""
+    signatures = []
+    for path in sorted(inputs):
+        stat = path.stat()
+        signatures.append((str(path.resolve()), stat.st_size, stat.st_mtime_ns))
+    digest = hashlib.sha256(logic)
+    digest.update(json.dumps(signatures, ensure_ascii=True).encode("utf-8"))
+    return digest.hexdigest()
+
+
+def checkpoint_matches(
+    marker: Path, fingerprint: str, outputs: Collection[Path]
+) -> bool:
+    """Check that the inputs and every output match a completed checkpoint (4.2)."""
+    if not outputs:
+        raise ValueError("point checkpoint requires outputs")
+    if not marker.is_file() or not all(path.is_file() for path in outputs):
+        return False
+    data = json.loads(marker.read_text(encoding="utf-8"))
+    return data == {
+        "fingerprint": fingerprint,
+        "outputs": point_fingerprint(outputs, b""),
+    }
+
+
+def write_point_checkpoint(
+    marker: Path, fingerprint: str, outputs: Collection[Path]
+) -> None:
+    """Atomically record the completed point outputs and their fingerprint (4.2)."""
+    if not outputs:
+        raise ValueError("point checkpoint requires outputs")
+    data = {
+        "fingerprint": fingerprint,
+        "outputs": point_fingerprint(outputs, b""),
+    }
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    temporary = marker.with_name(marker.name + ".tmp")
+    try:
+        temporary.write_text(json.dumps(data, sort_keys=True), encoding="utf-8")
+        temporary.replace(marker)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def reconcile_premises(connection: duckdb.DuckDBPyConnection, expected: Path) -> None:
+    """Require staged and saved sector surface totals to match in m² (4.2)."""
+    duplicate_count = connection.execute(
+        """
+        SELECT count(*) FROM (
+            SELECT cell_id, commune, job_group
+            FROM read_parquet(?)
+            GROUP BY ALL HAVING count(*) > 1
+        )
+        """,
+        [str(expected)],
+    ).fetchone()
+    if duplicate_count is None or duplicate_count[0]:
+        raise ValueError(f"duplicate premises aggregates in {expected}")
+    mismatch = connection.execute(
+        """
+        SELECT count(*)
+        FROM premises_aggregated s
+        FULL OUTER JOIN read_parquet(?) p USING (cell_id, commune, job_group)
+        WHERE s.cell_id IS NULL OR p.cell_id IS NULL
+           OR s.weight IS DISTINCT FROM p.weight
+        """,
+        [str(expected)],
+    ).fetchone()
+    if mismatch is None or mismatch[0]:
+        raise ValueError(f"premises surface totals do not match {expected}: {mismatch}")
+
+
+def prepare_premises_weights(
+    connection: duckdb.DuckDBPyConnection,
+    paths: list[Path],
+    passage: dict[str, str],
+    members: dict[str, str],
+    config: PremisesConfig,
+    resolution: int,
+    expected: Path,
+) -> None:
+    """Stage FF premises and reconcile their surface weights in m² (4.2)."""
+    stage_premises(connection, paths, passage, members, config, resolution)
+    reconcile_premises(connection, expected)
+
+
+def choose_weight_source(weights: Mapping[str, np.ndarray]) -> str:
+    """Choose the first nonempty positive weight source (section 4.2)."""
+    for source in ("dwellings", "premises", "services", "nature"):
+        values = weights.get(source)
+        if values is not None:
+            if not np.isfinite(values).all() or np.any(values < 0):
+                raise ValueError(f"{source} weights must be finite and nonnegative")
+            if np.any(values > 0):
+                return source
+    return "centre"
+
+
+@njit(cache=True)
+def _weighted_distances(
+    candidates: np.ndarray, points: np.ndarray, weights: np.ndarray
+) -> np.ndarray:
+    scores = np.zeros(len(candidates), dtype=np.float64)
+    for i in range(len(candidates)):
+        for j in range(len(points)):
+            dx = candidates[i, 0] - points[j, 0]
+            dy = candidates[i, 1] - points[j, 1]
+            scores[i] += weights[j] * np.sqrt(dx * dx + dy * dy)
+    return scores
+
+
+def select_representative_point(
+    *,
+    node_ids: npt.NDArray[np.int64],
+    node_xy: npt.NDArray[np.float64],
+    weights_xy: npt.NDArray[np.float64],
+    weights: npt.NDArray[np.float64],
+    lower_xy: npt.NDArray[np.float64],
+    resolution: int,
+) -> RepresentativePoint:
+    """Select a weighted 1-median node; coordinates and distances are metres (4.2)."""
+    if (
+        len(node_ids) == 0
+        or node_xy.shape != (len(node_ids), 2)
+        or weights_xy.shape != (len(weights), 2)
+        or lower_xy.shape != (2,)
+        or resolution <= 0
+        or not np.isfinite(node_xy).all()
+        or not np.isfinite(weights_xy).all()
+        or not np.isfinite(weights).all()
+        or not np.isfinite(lower_xy).all()
+        or np.any(weights < 0)
+        or weights.sum() <= 0
+    ):
+        raise ValueError("invalid nodes, cell or weights for representative point")
+    centre = np.average(weights_xy, axis=0, weights=weights)
+    inside = np.all((node_xy >= lower_xy) & (node_xy < lower_xy + resolution), axis=1)
+    indices = np.flatnonzero(inside)
+    n_candidates = len(indices)
+    if n_candidates:
+        scores = _weighted_distances(node_xy[indices], weights_xy, weights)
+    else:
+        indices = np.arange(len(node_ids))
+        scores = np.hypot(node_xy[:, 0] - centre[0], node_xy[:, 1] - centre[1])
+    index = indices[np.lexsort((node_ids[indices], scores))[0]]
+    distance = np.hypot(*(node_xy[index] - centre))
+    return RepresentativePoint(
+        int(node_ids[index]),
+        bool(n_candidates),
+        n_candidates,
+        float(weights.sum()),
+        float(distance),
+    )
+
+
+def _csr_adjacency(
+    source: np.ndarray, target: np.ndarray, node_count: int
+) -> tuple[np.ndarray, np.ndarray]:
+    order = np.argsort(source, kind="stable")
+    indptr = np.empty(node_count + 1, dtype=np.int64)
+    indptr[0] = 0
+    np.cumsum(np.bincount(source, minlength=node_count), out=indptr[1:])
+    return indptr, target[order]
+
+
+def local_car_candidates(
+    from_ids: npt.NDArray[np.int64],
+    to_ids: npt.NDArray[np.int64],
+    highways: np.ndarray,
+    motorroad: npt.NDArray[np.bool_],
+    contracted_node_ids: npt.NDArray[np.int64],
+    *,
+    allowed_classes: Collection[str],
+) -> npt.NDArray[np.int64]:
+    """Return contracted nodes in the largest local-road SCC (section 4.2)."""
+    if not (len(from_ids) == len(to_ids) == len(highways) == len(motorroad)):
+        raise ValueError("local car edge arrays must have equal lengths")
+    keep = np.isin(highways, list(allowed_classes)) & ~motorroad
+    start = from_ids[keep]
+    end = to_ids[keep]
+    if not len(start):
+        raise ValueError("local car subgraph has no edges")
+    node_ids = np.unique(np.concatenate((start, end)))
+    source = np.searchsorted(node_ids, start)
+    target = np.searchsorted(node_ids, end)
+    indptr, indices = _csr_adjacency(source, target, len(node_ids))
+    reverse_indptr, reverse_indices = _csr_adjacency(target, source, len(node_ids))
+    labels, sizes, count = _strongly_connected_components(
+        indptr, indices, reverse_indptr, reverse_indices
+    )
+    if count == 0:
+        raise ValueError("local car subgraph has no connected component")
+    component = node_ids[labels == np.argmax(sizes[:count])]
+    return np.intersect1d(component, contracted_node_ids)
