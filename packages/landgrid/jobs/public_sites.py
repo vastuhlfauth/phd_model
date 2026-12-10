@@ -82,21 +82,26 @@ def match_public_buildings(
     """Share building footprints and floor area in m² among OSM use sites."""
     connection.execute("""
         CREATE TEMP TABLE public_use_sites AS
-        SELECT osm_kind AS site_kind, osm_id AS site_id, geom,
+        SELECT osm_kind AS site_kind, osm_id AS site_id,
+               CASE WHEN ST_GeometryType(geom) = 'POINT' THEN geom
+                    ELSE ST_CollectionExtract(ST_MakeValid(geom), 3) END AS geom,
                coalesce(amenity_group, office_group) AS job_group
         FROM public_tagged
         WHERE coalesce(amenity_group, office_group) IS NOT NULL
+          AND geom IS NOT NULL
+          AND (ST_GeometryType(geom) = 'POINT'
+               OR NOT ST_IsEmpty(ST_CollectionExtract(ST_MakeValid(geom), 3)))
     """)
     connection.execute("""
         CREATE TEMP TABLE public_candidate_buildings AS
-        SELECT osm_kind AS building_kind, osm_id AS building_id, geom,
-               tags['building:levels'] AS levels,
-               ST_Area(geom) AS area_m2
-        FROM osm_features
-        WHERE tags['building'] IS NOT NULL AND tags['building'] <> 'no'
-          AND geom IS NOT NULL
-          AND ST_GeometryType(geom) IN ('POLYGON', 'MULTIPOLYGON')
-          AND ST_Area(geom) > 0
+        SELECT *, ST_Area(geom) AS area_m2 FROM (
+            SELECT osm_kind AS building_kind, osm_id AS building_id,
+                   ST_CollectionExtract(ST_MakeValid(geom), 3) AS geom,
+                   tags['building:levels'] AS levels
+            FROM osm_features
+            WHERE tags['building'] IS NOT NULL AND tags['building'] <> 'no'
+              AND geom IS NOT NULL
+        ) WHERE NOT ST_IsEmpty(geom) AND ST_Area(geom) > 0
     """)
     connection.execute("""
         CREATE TEMP TABLE public_use_matches AS
@@ -114,7 +119,7 @@ def match_public_buildings(
         CREATE TEMP TABLE public_sites AS
         SELECT * FROM public_use_sites
         UNION ALL
-        SELECT t.osm_kind, t.osm_id, t.geom, t.building_group
+        SELECT t.osm_kind, t.osm_id, b.geom, t.building_group
         FROM public_tagged t
         JOIN public_candidate_buildings b
           ON b.building_kind = t.osm_kind AND b.building_id = t.osm_id

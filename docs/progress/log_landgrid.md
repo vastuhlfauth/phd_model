@@ -1,5 +1,134 @@
 # Landgrid origins
 
+## 2026-12-10 - Step 5 S5e social and destination flags
+
+- Add social tables and configured 23-bit destination tables, with input,
+  nested-count, flag-decoding and 2026 Gironde centre checks.
+- Both states passed the checks: 97.56 s for 2021, 103.19 s for 2023;
+  the two-state report took 95.64 s. Six synthetic tests pass; Ruff clean.
+- Expected social references match the inclusive source-cell counts, not
+  Gironde-centre counts. Some pilot job and population centres lie outside
+  Gironde; the sources do not cover the full halo.
+- Cell IDs alone cannot independently establish an input's absolute CRS;
+  the checks validate cross-resolution nesting and per-type child sums.
+- Report: `docs/data/step05_destinations_pilot.md`. No per-cell products
+  from restricted sources are committed.
+
+## 2026-12-10 - Step 5 S5d nature destination cells
+
+- Add separately fingerprinted cells stage, exact segmented ring intersections,
+  halo-boundary exclusion, nested aggregation and population-distance report.
+- 5 km square window from the largest 2021 forest, with a square test halo:
+  preparation 0.056 s; rings, segments, halo segments, halo matches and clip
+  exclusion each <0.01 s; cell intersections 0.05 s; 200 m and 1 km aggregation
+  0.01 s each; 226 cells; total 0.142 s. This is not a full-halo benchmark.
+- Attempted to prepare the actual halo for the window; stopped after 120 s
+  before geometry preparation finished. Full-state and report timings remain
+  unknown; the few-minute target is not verified.
+- Run `python -m landgrid.nature polygons --year 2021`, then the same command
+  for 2023, then `python -m landgrid.nature report`; expect over two minutes
+  for halo preparation and an unknown total per command on this machine.
+- Synthetic nature tests: 17 passed; changed-file Ruff clean.
+
+## 2026-12-10 - Step 4 J4fix jobs geometry collections
+
+- Extract polygon components in farm, construction, FF and public consumers;
+  preserve point public sites and discard geometries without polygon parts.
+- Invalidate consumer checkpoints, not the shared OSM extraction checkpoints.
+- Add a pre-rebuild snapshot and aggregate comparison for Gironde farm areas
+  and AZ cell movement at both resolutions. Annual AZ validation retains
+  fitted coefficients, individuals shares and cross-validation errors.
+- Touched jobs tests: 69 passed; changed-file Ruff clean.
+- Rebuild chain and indicative timings: `docs/data/osm_jobs.md`. No real-data
+  builds or scans run; the baseline must be captured before rebuilding.
+
+## 2026-12-09 - Step 5 S5c3 nature corrections
+
+- Extract polygon components, label nature geometries EPSG:3035, remove the
+  protected class and land mask, and share the services halo construction.
+- The 0.5 ha forest minimum follows clipping and dissolve; beaches use 500 m
+  to coastline boundaries. Reports include geometry, forest and state audits.
+- 2023 40 km window, 708 features, old/new seconds: beach 0.18/0.08;
+  classification 0.01/0.01; clip 0.05/0.02; dissolve plus provenance and
+  flags 0.13/0.15; forest and park minimums <0.01 each. Old protected audits
+  <0.01 each; new report intersection 0.02, using the square as department.
+  Largest forest part 83,821 ha. Thresholds/classes differ between timings.
+- A 100 km window with the actual Gironde geometry identified repeated report
+  intersections: 13.06 + 8.76 s before reuse, 10.41 s after; dissolve
+  1.92/3.71 s, provenance 1.60/1.70 s. Full-state runtime remains unverified.
+- A 140 km window included a 193,492 ha forest; dissolve took 5.38 s,
+  provenance 3.46 s and Gironde report intersections 15.86 s. The 2023
+  checkpoint contains 196 forest collections with 264,679.21 ha of polygon
+  components before halo clipping, matching the reported diagnosis.
+- Jobs collection and CRS findings are in `docs/data/osm_jobs.md`. Nature
+  extraction fingerprints change and both states need re-extraction/build;
+  the last extraction took 206 s, but the new full build time is unknown.
+- Nature tests: 15 passed; changed-file Ruff clean.
+
+## 2026-12-09 - Step 5 S5c land-mask build repair
+
+- Both user-run builds failed after extraction: DuckDB rejected the halo
+  geometry outside the commune union aggregate.
+- Aggregate the single halo geometry in the land-mask query; extraction
+  fingerprinted functions and settings are unchanged, and both feature
+  checkpoints match their recorded output signatures.
+- Added a synthetic commune-file test for union, halo clipping and an empty
+  mask. Pipeline tests: 8 passed; Ruff clean. No PBF scan was run for this
+  repair.
+- Both builds and the combined report still need to be rerun and verified.
+
+## 2026-12-09 - Step 5 S5c nature polygon stages (implemented; real runs pending)
+
+- Shared OSM passes and assembly are committed with the calendar manifest
+  repair in `12b8308`; jobs OSM and manifest tests passed (23 passed, 1
+  deselected).
+- Added configured snapshots, services-halo geometry, 2026 commune land mask,
+  separately fingerprinted extract/build checkpoints, `--force`, and stage
+  timing logs.
+- Protected areas alone are clipped to commune land. Beaches and rivers keep
+  their full halo-clipped geometries; the report audits land removed by
+  protect class and by matching Gironde/Arcachon feature names.
+- Synthetic pipeline tests: 11 passed; Ruff clean. A 50,000-overlapping-
+  polygon build took 3.905 s, below the one-minute threshold; DuckDB dissolve
+  retained, no Shapely switch.
+- No France PBF was read. The previous jobs extraction took 6,744.2 s per
+  snapshot; each nature state is expected to take about 112 minutes plus build.
+- Real nature outputs and the report remain to be generated after both
+  configured PBF snapshots are processed.
+
+## 2026-12-08 - Step 5 S5b services pilot
+
+- Added configured BPE groups, source validation, final-point placement,
+  nested cell counts, checkpointed CLI and aggregate reconciliation report.
+- Kept 2025 `_U`/`_Z` precision coordinates as a distinct placement method;
+  area membership uses final points, not a cell flag.
+- Origin cells are assigned to communes by their centres; the pilot builds
+  and real group counts, placement shares and runtimes remain to be run.
+- Validated all 17 configured groups and 36 codes per vintage against the
+  local BPE nomenclatures.
+- Six synthetic tests pass; Ruff is clean. The checker pilot took 104.2 s:
+  five CSVs were byte-identical, while coordinate sharing had identical rows
+  in a different order because its query does not order results.
+- Updated steps 6 and 12 to merged; step 5 remains in progress.
+
+## 2026-12-08 - Step 5 S5a BPE data page and checks
+
+- Added the BPE 2021/2025 schema page, code labels and source registrations.
+- Verified all 36 selected codes per vintage; no published code crosswalk was
+  present in the supplied Varmod/TYPEQU files.
+- Generated 20-row samples and code/group counts for Gironde and its configured
+  50 km halo; recorded quality modalities, commune checks and exact-coordinate
+  sharing in `docs/data/bpe/`.
+- The 2025 selected services include 498 Gironde records with reported
+  positioning precision of 500 m or more; section 7.3's blanket sub-100 m
+  statement needs review. BPE 2025 is dated 1 January 2025, used as the
+  specified 2023 proxy.
+- The nationwide point-in-commune check produced its CSV once; a later refresh
+  exceeded the two-minute limit and was stopped. Use
+  `python -m docs.data.bpe_check --commune-only` locally if it needs refreshing.
+- `ruff check docs/data/bpe_check.py` and the bounded pilot output command pass.
+- No services tables were built; S5b remains.
+
 ## 2026-12-03 - Step 4 J6b final jobs outputs and validation
 
 - Added the resumable section 7.6 command for 200 m and nested 1 km jobs.

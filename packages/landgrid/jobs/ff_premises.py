@@ -145,10 +145,13 @@ def stage_premises(
         connection.read_parquet(str(osm_path)).create_view("osm_buildings_source")
         connection.execute("""
             CREATE TEMP TABLE buildings AS
-            SELECT osm_kind, osm_id, ST_GeomFromWKB(geometry_wkb) AS geom
-            FROM osm_buildings_source
-            WHERE is_building AND geometry_wkb IS NOT NULL
-              AND geometry_type IN ('POLYGON', 'MULTIPOLYGON')
+            SELECT * FROM (
+                SELECT osm_kind, osm_id, ST_CollectionExtract(
+                    ST_MakeValid(ST_GeomFromWKB(geometry_wkb)), 3
+                ) AS geom
+                FROM osm_buildings_source
+                WHERE is_building AND geometry_wkb IS NOT NULL
+            ) WHERE NOT ST_IsEmpty(geom)
         """)
         _apply_footprint_fallback(connection, config.footprint_max_distance_m)
     else:

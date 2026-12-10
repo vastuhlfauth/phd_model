@@ -122,6 +122,32 @@ def test_shared_building_is_counted_once_and_use_overrides_building() -> None:
     """).fetchall() == [(4,)]
 
 
+def test_public_collection_uses_polygon_for_buildings_and_sites() -> None:
+    con = duckdb.connect()
+    con.execute("LOAD spatial")
+    con.execute("""
+        CREATE TABLE osm_features AS
+        SELECT 'relation' AS osm_kind, id AS osm_id, tags,
+               ST_GeomFromText(wkt) AS geom
+        FROM (VALUES
+            (1, map {'amenity': 'school'},
+             'GEOMETRYCOLLECTION (POLYGON ((0 0,20 0,20 20,0 20,0 0)), '
+             || 'LINESTRING (0 0,100 100))'),
+            (2, map {'building': 'school'},
+             'GEOMETRYCOLLECTION (POLYGON ((2 2,12 2,12 12,2 12,2 2)), '
+             || 'LINESTRING (0 0,100 100))'),
+            (3, map {'building': 'school'},
+             'GEOMETRYCOLLECTION (LINESTRING (0 0,100 100))')
+        ) v(id, tags, wkt)
+    """)
+    classify_public_features(con, load_jobs_config().public_sites)
+    match_public_buildings(con, load_jobs_config().public_sites)
+    assert con.sql("""
+        SELECT site_id, building_id, area_m2 FROM public_building_shares
+    """).fetchall() == [(1, 2, 100.0)]
+    assert con.sql("SELECT count(*) FROM public_candidate_buildings").fetchone()[0] == 1
+
+
 def test_covered_ff_premises_are_excluded_from_combined_key() -> None:
     con = duckdb.connect()
     con.execute("LOAD spatial")

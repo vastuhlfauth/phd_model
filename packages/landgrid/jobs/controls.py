@@ -537,6 +537,8 @@ def _stage_config_signature(
             source: str(_source_path(sources, source)) for source in source_ids
         },
     }
+    if stage in ("premises", "public_sites", "farm_land", "market"):
+        result["polygon_collection_revision"] = 1
     if stage in ("public", "agriculture"):
         result["allocation"] = yaml.safe_load(
             (root / "config" / f"jobs_{stage}.yaml").read_text(encoding="utf-8")

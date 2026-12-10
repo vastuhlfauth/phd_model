@@ -1,0 +1,31 @@
+snapshots:
+  2021: osm-2022
+  2023: osm-2024
+area: services_halo
+contours_source: contours-2026
+features_pattern: data/interim/landgrid/nature_{year}_features.parquet
+polygons_pattern: data/interim/landgrid/nature_{year}_polygons.parquet
+cells_pattern: data/interim/landgrid/nature_{year}_{resolution}m.parquet
+cells_report_data_pattern: data/interim/landgrid/nature_{year}_cells_report.json
+report_data_pattern: data/interim/landgrid/nature_{year}_report.json
+checkpoint_directory_pattern: data/interim/landgrid/nature_{year}_checkpoint
+report: docs/data/step05_nature_pilot.md
+log_directory: logs
+park_min_area_m2: 2500
+forest_min_area_m2: 5000
+beach_distance_m: 500
+access_spacing_m: 50
+clip_tolerance_m: 1
+population_distance_bands_m: [500, 1000, 2000, 5000]
+beach_distance_bands_m: [100, 500, 2000]
+size_bands_ha: [0.25, 1, 5, 25]
+class_tags:
+  forest:
+    - {landuse: forest}
+    - {natural: wood}
+  park:
+    - {leisure: park}
+  sea_beach:
+    - {natural: beach}
+  river:
+    - {water: river}

@@ -35,17 +35,19 @@ def stage_construction_sites(
     connection.executemany("INSERT INTO construction_site_tags VALUES (?, ?)", tags)
     connection.execute("""
         CREATE TEMP TABLE construction_site_clips AS
-        SELECT c.commune, ST_Intersection(
-            ST_MakeValid(ST_GeomFromWKB(f.geometry_wkb)), c.geom
-        ) AS geom
-        FROM construction_osm_source f JOIN site_contours c
-            ON ST_Intersects(ST_MakeValid(ST_GeomFromWKB(f.geometry_wkb)), c.geom)
-        WHERE c.epci IS NOT NULL AND f.geometry_wkb IS NOT NULL
-          AND f.geometry_type IN ('POLYGON', 'MULTIPOLYGON')
-          AND EXISTS (
-              SELECT 1 FROM construction_site_tags t
-              WHERE f.tags[t.tag_key] = t.tag_value
-          )
+        WITH features AS (
+            SELECT ST_CollectionExtract(
+                ST_MakeValid(ST_GeomFromWKB(f.geometry_wkb)), 3
+            ) AS geom
+            FROM construction_osm_source f
+            WHERE f.geometry_wkb IS NOT NULL AND EXISTS (
+                SELECT 1 FROM construction_site_tags t
+                WHERE f.tags[t.tag_key] = t.tag_value
+            )
+        )
+        SELECT c.commune, ST_Intersection(f.geom, c.geom) AS geom
+        FROM features f JOIN site_contours c ON ST_Intersects(f.geom, c.geom)
+        WHERE c.epci IS NOT NULL AND NOT ST_IsEmpty(f.geom)
     """)
     connection.execute("""
         CREATE TEMP TABLE construction_sites AS

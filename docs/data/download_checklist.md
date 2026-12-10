@@ -43,8 +43,10 @@ Published producer URL keys are retained verbatim; no private credentials are us
 
 ## Already available / register only
 
-- [ ] BPE 2021: `data/raw/bpe/INSEE_bpe21-ensemble-xy-csv/`
-- [ ] BPE 2021 equipment lists: `data/raw/bpe/nomenclature/`
+- [x] BPE 2021: `data/raw/bpe/INSEE_bpe21-ensemble-xy-csv/`
+  (equipment CSV and Varmod registered in `config/sources.yaml`)
+- [x] BPE 2021 equipment lists: `data/raw/bpe/nomenclature/`
+  (hierarchical list registered in `config/sources.yaml`)
 - [ ] Eurostat 2021 census grid: `data/raw/eurostat_grid/Eurostat_Census-GRID_2021_V3/`
 - [ ] Fichiers fonciers, all départements, 2021/2022/2024:
   `data/raw/fichiers_fonciers/{ff2021,ff2022,ff2024}/`

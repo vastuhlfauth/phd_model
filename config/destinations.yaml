@@ -1,0 +1,34 @@
+states: [2021, 2023]
+scenario: baseline
+resolutions_m: [200, 1000]
+jobs_minimum: 1
+social_thresholds: {200: 50, 1000: 200}
+service_groups:
+  - Primary school
+  - Lower secondary
+  - Upper secondary
+  - University
+  - Childcare
+  - Large food stores
+  - Convenience stores
+  - Employment and public-service desks
+  - Town hall
+  - Bank
+  - Post office
+  - Hospital
+  - General practitioner
+  - Ophthalmologist
+  - Dentist
+  - Sports
+  - Restaurants
+nature_classes: [forest, park, sea_beach, river]
+jobs_pattern: data/interim/landgrid/jobs_{year}_{resolution}.parquet
+origins_pattern: data/interim/landgrid/origins_{year}_{resolution}.parquet
+services_pattern: data/interim/landgrid/services_{year}_{resolution}m.parquet
+nature_pattern: data/interim/landgrid/nature_{year}_{resolution}m.parquet
+social_pattern: data/interim/landgrid/social_{year}_{resolution}m.parquet
+destinations_pattern: data/interim/landgrid/destinations_{year}.parquet
+checkpoint_pattern: data/interim/landgrid/destinations_{year}_checkpoint.json
+report: docs/data/step05_destinations_pilot.md
+log_directory: logs
+contours_source: contours-2026

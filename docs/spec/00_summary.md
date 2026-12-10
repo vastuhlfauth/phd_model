@@ -6,6 +6,16 @@ _Literature review and methodological proposal_
 
 _Working document · version 10 · 16 October 2026_
 
+> **Changes of 10 December 2026 (sections 7.3 and 7.6, close of step 5).** BPE 2025 equipment without stated precision keeps its coordinates; equipment relocated beyond the halo is dropped. A cell belongs to an area by its centre. In the pilot, jobs and population cover Gironde only, services and nature 50 km beyond.
+
+> **Changes of 10 December 2026 (sections 7.4, 7.6 and 10.2).** A nature destination is a cell crossed by the boundary of a polygon of the class, by an exact test. A cell is a job destination from one job: the O-D table records about a fifth of the 200 m cells holding jobs in Gironde, while the opportunity curves still count every job and resident.
+
+> **Changes of 10 December 2026 (section 7.2).** Farm land counts OSM relations by their polygon parts, which adds 131 km² of vineyards in Gironde in 2022 and 48 km² in 2024. The fitted AZ key stays the choice and improves (D 27.9% against 30.0%); 6% of AZ jobs change cell. Other groups are unchanged.
+
+> **Changes of 9 December 2026 (section 7.4).** Nature destinations are forests and woods of at least 0.5 ha, parks of at least 2,500 m², sea beaches within 500 m of the coastline, and rivers. Protected areas are dropped as a class: in OSM they mix nature reserves with heritage sites and with regional natural parks covering whole communes.
+
+> **Changes of 8 December 2026 (section 7.3).** The service destinations are seventeen groups of 36 BPE equipment types chosen by the user: schools by level (upper secondary merging general, vocational and agricultural lycées), university, childcare (with micro-crèches), large food stores, convenience stores, employment and public-service desks (France Travail and France services), town hall, bank, post office (without relay points in shops), hospitals (short, medium and long stay, emergency), general practitioners, ophthalmologists, dentists, sports and restaurants. The specialists set is replaced by separate ophthalmologist and dentist groups.
+
 > **Changes of 8 December 2026 (sections 12 and 15).** Peak factors on the national network are measured at 145 AVATAR stations of Gironde over one year (November 2023 to October 2024) and modelled by period: the ratio of mean travel time to free-flow time, by morning peak, evening peak and interpeak, school term and holidays. In term time, the morning factor grows with travel toward denser areas and falls with interchange spacing (held-out error 23%, against 37% for a constant; it transfers between the ring road and the other roads); the evening factor is less predictable (23% against 28%). The factor applies to motorways and trunk roads, tapering to 1 below the densities of the training stations, and raises peak car times on the sampled pairs by 4% on average, 9–11% beyond 50 km.
 
 > **Changes of 7 December 2026 (sections 5, 12 and 15).** Cerema confirmed that the data served on AVATAR are public and can be reused for publication, so peak factors on the national network can be measured and published; values that AVATAR reconstructed are left out. AVATAR holds no speeds before October 2023, so 2021 takes the measured factors unless the Cerema traffic observatory covering Gironde has earlier series.

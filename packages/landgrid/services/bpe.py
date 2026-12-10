@@ -1,1 +1,605 @@
 """BPE service data handling for section 7.3."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import duckdb
+from common.grid import cell_id, cell_origin_m
+from duckdb.sqltypes import BIGINT, DOUBLE
+
+from landgrid.jobs.controls import _file_signatures
+from landgrid.origins.job import logged_job
+from landgrid.services.code_list import ServicesConfig, load_config
+from landgrid.services.shared import (
+    _build_geometry,
+    _input_paths,
+    _load_codes,
+    _pilot_parameters,
+    _read_code_labels,
+    load_data,
+)
+
+
+def place_services(
+    connection: duckdb.DuckDBPyConnection,
+    vintage: str,
+    year: int,
+    department: str,
+    resolution_m: int,
+    parent_resolution_m: int,
+) -> None:
+    """Place selected equipment and assign EPSG:3035 grid cells (section 7.3).
+
+    The input relations are bpe{vintage}, service_codes, communes (EPSG:3035
+    polygons), origins (200 m cell_id and individuals), pilot_department and
+    pilot_halo. Coordinates in the resulting relations are in metres.
+    """
+    if vintage not in ("2021", "2025"):
+        raise ValueError(f"unsupported BPE vintage: {vintage}")
+    if (
+        resolution_m <= 0
+        or parent_resolution_m <= resolution_m
+        or parent_resolution_m % resolution_m
+    ):
+        raise ValueError("invalid grid resolutions")
+    invalid_coordinates = connection.execute(
+        f"""
+        SELECT count(*) FROM bpe{vintage} b JOIN service_codes s
+          ON b.TYPEQU = s.code AND s.vintage = ?
+        WHERE b.x IS NOT NULL AND b.y IS NOT NULL
+          AND (NOT isfinite(b.x) OR NOT isfinite(b.y) OR b.epsg IS NULL)
+          AND b.DEP NOT LIKE '97%' AND b.DEP NOT LIKE '98%'
+        """,
+        [vintage],
+    ).fetchone()[0]
+    if invalid_coordinates:
+        raise ValueError(
+            f"{invalid_coordinates} equipment have invalid coordinates/CRS"
+        )
+    connection.create_function(
+        "service_cell_id",
+        lambda north, east: cell_id(north, east, resolution_m),
+        [DOUBLE, DOUBLE],
+        BIGINT,
+    )
+    connection.create_function(
+        "service_parent_id",
+        lambda child: cell_id(*cell_origin_m(child, resolution_m), parent_resolution_m),
+        [BIGINT],
+        BIGINT,
+    )
+    connection.create_function(
+        "origin_easting",
+        lambda child: float(cell_origin_m(child, resolution_m)[1] + resolution_m / 2),
+        [BIGINT],
+        DOUBLE,
+    )
+    connection.create_function(
+        "origin_northing",
+        lambda child: float(cell_origin_m(child, resolution_m)[0] + resolution_m / 2),
+        [BIGINT],
+        DOUBLE,
+    )
+    connection.execute("""
+        CREATE TEMP TABLE populated_communes AS
+        SELECT code, cell_id, ind,
+               ST_Point(origin_easting(cell_id), origin_northing(cell_id)) AS point
+        FROM origins JOIN communes
+          ON ST_Covers(geom,
+                       ST_Point(origin_easting(cell_id), origin_northing(cell_id)))
+        QUALIFY row_number() OVER (PARTITION BY code ORDER BY ind DESC, cell_id) = 1
+    """)
+    bad_origins = connection.execute("""
+        SELECT count(*) FROM origins WHERE cell_id IS NULL OR ind IS NULL
+          OR ind < 0 OR NOT isfinite(ind)
+    """).fetchone()[0]
+    if bad_origins:
+        raise ValueError(f"invalid origin cells: {bad_origins}")
+    connection.execute(
+        f"""
+        CREATE TEMP TABLE service_candidates AS
+        WITH selected AS (
+            SELECT row_number() OVER () AS source_id, b.*, s.group_name,
+                   CASE WHEN b.x IS NOT NULL AND b.y IS NOT NULL THEN
+                       ST_Transform(ST_Point(b.x, b.y), 'EPSG:' || b.epsg,
+                                    'EPSG:3035', always_xy := true)
+                   END AS original_point,
+                   (b.x IS NULL OR b.y IS NULL) AS missing_coordinates,
+                   CASE WHEN ? = '2021' THEN b.quality_xy = 'Mauvaise'
+                        ELSE b.precision = '>= 500' END AS imprecise
+            FROM bpe{vintage} b JOIN service_codes s
+              ON s.code = b.TYPEQU AND s.vintage = ?
+            WHERE b.DEP NOT LIKE '97%' AND b.DEP NOT LIKE '98%'
+        ), placed AS (
+            SELECT s.*, c.geom AS commune_geometry,
+                   CASE WHEN NOT missing_coordinates AND NOT coalesce(imprecise, false)
+                        THEN original_point
+                        WHEN p.point IS NOT NULL
+                         AND ST_Covers(d.geom, ST_PointOnSurface(c.geom)) THEN p.point
+                        WHEN c.geom IS NOT NULL THEN ST_PointOnSurface(c.geom)
+                   END AS final_point,
+                   CASE WHEN NOT missing_coordinates AND NOT coalesce(imprecise, false)
+                             AND ? = '2025'
+                             AND (precision IS NULL OR precision IN ('_Z', '_U'))
+                        THEN 'source coordinates, precision not given'
+                        WHEN NOT missing_coordinates AND NOT coalesce(imprecise, false)
+                        THEN 'coordinates'
+                        WHEN p.point IS NOT NULL
+                         AND ST_Covers(d.geom, ST_PointOnSurface(c.geom))
+                        THEN 'population'
+                        WHEN c.geom IS NOT NULL THEN 'commune'
+                        ELSE 'unplaceable' END AS placement_method
+            FROM selected s LEFT JOIN communes c ON c.code = s.DEPCOM
+            LEFT JOIN populated_communes p ON p.code = s.DEPCOM
+            CROSS JOIN pilot_department d
+        )
+        SELECT p.*,
+               coalesce(ST_Covers(h.geom, original_point), false) AS original_halo,
+               coalesce(ST_Covers(h.geom, final_point), false) AS final_halo,
+               coalesce(ST_Covers(d.geom, final_point), false) AS final_gironde,
+               coalesce(ST_Covers(h.geom, ST_PointOnSurface(commune_geometry)),
+                        false) AS commune_halo
+        FROM placed p CROSS JOIN pilot_halo h CROSS JOIN pilot_department d
+    """,
+        [vintage, vintage, vintage],
+    )
+    connection.execute(
+        """
+        CREATE TEMP TABLE service_dropped AS
+        SELECT * FROM service_candidates
+        WHERE (DEP = ? OR original_halo OR commune_halo)
+          AND (final_point IS NULL OR NOT final_halo)
+    """,
+        [department],
+    )
+    connection.execute(
+        """
+        CREATE TEMP TABLE service_points AS
+        SELECT ?::INTEGER AS year, year AS vintage, TYPEQU, group_name, DEPCOM,
+               quality_xy, quality_geoloc, precision,
+               ST_X(final_point) AS x, ST_Y(final_point) AS y,
+               service_cell_id(ST_Y(final_point), ST_X(final_point)) AS cell_id_200m,
+               service_parent_id(cell_id_200m) AS cell_id_1km,
+               placement_method, final_gironde AS inside_gironde, source_id
+        FROM service_candidates WHERE final_halo
+    """,
+        [year],
+    )
+
+
+def aggregate_services(
+    connection: duckdb.DuckDBPyConnection, year: int, scenario: str
+) -> None:
+    """Count equipment per group and nested grid cell (section 7.6)."""
+    for resolution in ("200m", "1km"):
+        connection.execute(
+            f"""
+            CREATE TEMP TABLE services_{resolution} AS
+            SELECT ?::INTEGER AS year, ? AS scenario,
+                   cell_id_{resolution} AS cell_id, group_name AS "group",
+                   count(*)::BIGINT AS count
+            FROM service_points GROUP BY ALL
+        """,
+            [year, scenario],
+        )
+    counts = connection.execute("""
+        SELECT (SELECT count(*) FROM service_points),
+               (SELECT coalesce(sum(count), 0) FROM services_200m),
+               (SELECT coalesce(sum(count), 0) FROM services_1km)
+    """).fetchone()
+    if len(set(counts)) != 1:
+        raise ValueError(f"service counts are not conserved: {counts}")
+    mismatches = connection.execute("""
+        SELECT count(*) FROM
+        (SELECT "group", sum(count) AS n FROM services_200m GROUP BY 1) a
+        FULL JOIN
+        (SELECT "group", sum(count) AS n FROM services_1km GROUP BY 1) b
+        USING ("group") WHERE a.n IS DISTINCT FROM b.n
+    """).fetchone()[0]
+    if mismatches:
+        raise ValueError("service group totals differ between resolutions")
+
+
+def reconcile_counts(connection: duckdb.DuckDBPyConnection) -> None:
+    """Reconcile original-scope counts with final-point counts (section 7.3)."""
+    connection.execute("""
+        CREATE TEMP TABLE service_reconciliation AS
+        SELECT group_name, area,
+               countif(baseline) AS baseline,
+               countif(NOT baseline AND retained AND missing_coordinates)
+                   AS added_unlocated,
+               countif(baseline AND dropped) AS dropped,
+               countif(NOT baseline AND retained AND NOT missing_coordinates)
+                   AS moved_in,
+               countif(baseline AND NOT retained AND NOT dropped) AS moved_out,
+               countif(retained) AS retained
+        FROM reconciliation_input GROUP BY ALL
+    """)
+    errors = connection.execute("""
+        SELECT count(*) FROM service_reconciliation
+        WHERE baseline + added_unlocated - dropped + moved_in - moved_out <> retained
+    """).fetchone()[0]
+    if errors:
+        raise ValueError("service area reconciliation does not balance")
+
+
+def _write_parquet(
+    connection: duckdb.DuckDBPyConnection, table: str, path: Path
+) -> None:
+    """Atomically publish a DuckDB relation as Parquet."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(".tmp.parquet")
+    connection.execute(f"COPY {table} TO ? (FORMAT PARQUET)", [str(temporary)])
+    temporary.replace(path)
+
+
+def _write_json(path: Path, value: object) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(".tmp.json")
+    temporary.write_text(
+        json.dumps(value, ensure_ascii=False, indent=2), encoding="utf-8"
+    )
+    temporary.replace(path)
+
+
+def _load_selected(
+    connection: duckdb.DuckDBPyConnection,
+    root: Path,
+    config: ServicesConfig,
+    files: dict[str, dict[str, Path]],
+    year: int,
+    vintage: str,
+) -> None:
+    """Reuse a source-selection checkpoint when its inputs are unchanged."""
+    data = root / config.input_checkpoint_pattern.format(year=year)
+    metadata = root / config.input_checkpoint_metadata_pattern.format(year=year)
+    inputs = [
+        files[vintage]["data"],
+        root / "config" / "services.yaml",
+        root / "packages" / "landgrid" / "services" / "shared.py",
+    ]
+    signature = _file_signatures(inputs, root)
+    if data.is_file() and metadata.is_file():
+        state = json.loads(metadata.read_text(encoding="utf-8"))
+        if state == {"inputs": signature, "output": _file_signatures([data], root)}:
+            connection.execute(
+                f"CREATE TEMP TABLE bpe{vintage} AS SELECT * FROM read_parquet(?)",
+                [str(data)],
+            )
+            return
+    load_data(connection, files, (vintage,))
+    connection.execute(
+        f"""
+        CREATE TEMP TABLE selected_checkpoint AS
+        SELECT b.* FROM bpe{vintage} b
+        SEMI JOIN service_codes s ON b.TYPEQU = s.code AND s.vintage = ?
+    """,
+        [vintage],
+    )
+    _write_parquet(connection, "selected_checkpoint", data)
+    _write_json(
+        metadata, {"inputs": signature, "output": _file_signatures([data], root)}
+    )
+    connection.execute(f"DROP TABLE bpe{vintage}")
+    connection.execute(f"ALTER TABLE selected_checkpoint RENAME TO bpe{vintage}")
+
+
+def _create_reconciliation(
+    connection: duckdb.DuckDBPyConnection,
+    vintage: str,
+    department: str,
+    reference: Path,
+    halo_bounds: tuple[float, float, float, float],
+) -> None:
+    """Reconcile final geometry against the checker's published totals."""
+    connection.execute(
+        """
+        CREATE TEMP TABLE reconciliation_input AS
+        SELECT group_name, 'Gironde' AS area,
+               coalesce(DEP = ? AND (? <> '2025' OR epsg = '2154'), false) AS baseline,
+               (final_halo AND final_gironde) AS retained,
+               missing_coordinates, (final_point IS NULL) AS dropped
+        FROM service_candidates
+        UNION ALL
+        SELECT group_name, 'halo_50km',
+               coalesce(original_halo AND (? <> '2025' OR epsg = '2154')
+                        AND x BETWEEN ? AND ? AND y BETWEEN ? AND ?, false),
+               final_halo, missing_coordinates, (final_point IS NULL)
+        FROM service_candidates
+    """,
+        [
+            department,
+            vintage,
+            vintage,
+            halo_bounds[0],
+            halo_bounds[2],
+            halo_bounds[1],
+            halo_bounds[3],
+        ],
+    )
+    reconcile_counts(connection)
+    mismatches = connection.execute(
+        """
+        WITH expected AS (
+            SELECT DISTINCT group_name, area FROM service_codes
+            CROSS JOIN (VALUES ('Gironde'), ('halo_50km')) a(area)
+            WHERE vintage = ?
+        ), reference AS (
+            SELECT "group" AS group_name, area, equipment_count
+            FROM read_csv_auto(?, all_varchar = true)
+            WHERE vintage = ? AND level = 'group'
+        )
+        SELECT count(*) FROM expected e
+        FULL JOIN reference r USING (group_name, area)
+        FULL JOIN service_reconciliation s USING (group_name, area)
+        WHERE e.group_name IS NULL OR r.group_name IS NULL
+          OR cast(r.equipment_count AS BIGINT) <> coalesce(s.baseline, 0)
+    """,
+        [vintage, str(reference), vintage],
+    ).fetchone()[0]
+    if mismatches:
+        raise ValueError(f"{mismatches} published BPE group counts do not match")
+    unaccounted = connection.execute(
+        """
+        SELECT count(*) FROM service_candidates c
+        WHERE DEP = ?
+          AND NOT EXISTS
+              (SELECT 1 FROM service_points p WHERE p.source_id = c.source_id)
+          AND NOT EXISTS
+              (SELECT 1 FROM service_dropped d WHERE d.source_id = c.source_id)
+    """,
+        [department],
+    ).fetchone()[0]
+    if unaccounted:
+        raise ValueError(f"{unaccounted} department records were not accounted for")
+
+
+def _report_data(
+    connection: duckdb.DuckDBPyConnection, year: int, vintage: str
+) -> dict[str, object]:
+    """Collect aggregate-only reconciliation, placement and cell statistics."""
+    reconciliation = connection.execute("""
+        SELECT group_name, area, baseline, added_unlocated, dropped,
+               moved_in, moved_out, retained
+        FROM service_reconciliation ORDER BY group_name, area
+    """).fetchall()
+    methods = connection.execute("""
+        SELECT group_name, placement_method, count(*) FROM service_points
+        GROUP BY ALL ORDER BY 1, 2
+    """).fetchall()
+    cells = connection.execute("""
+        SELECT '200m', "group", count(*), sum(count),
+               sum(count) FILTER (WHERE count > 1)
+        FROM services_200m GROUP BY 1, 2
+        UNION ALL
+        SELECT '1km', "group", count(*), sum(count),
+               sum(count) FILTER (WHERE count > 1)
+        FROM services_1km GROUP BY 1, 2 ORDER BY 1, 2
+    """).fetchall()
+    dropped = connection.execute("""
+        SELECT group_name, DEPCOM,
+               CASE WHEN final_point IS NULL THEN 'commune not found'
+                    ELSE 'outside halo' END AS reason, count(*)
+        FROM service_dropped GROUP BY ALL ORDER BY 1, 2, 3
+    """).fetchall()
+    return {
+        "year": year,
+        "vintage": vintage,
+        "reconciliation": reconciliation,
+        "methods": methods,
+        "cells": cells,
+        "dropped": dropped,
+    }
+
+
+def _render_report(root: Path, config: ServicesConfig) -> None:
+    """Regenerate the combined aggregate report from annual checkpoints."""
+    lines = [
+        "# Step 5 services pilot",
+        "",
+        "Area membership uses final points; the published halo includes Gironde.",
+        "The published Gironde counts already include its unlocated records.",
+        "Added unlocated records are those absent from the published area count.",
+        "Moves include differences between source-department and final-point scopes.",
+        "",
+    ]
+    for year in config.states:
+        path = root / config.report_data_pattern.format(year=year)
+        checkpoint = root / config.checkpoint_pattern.format(year=year)
+        if not path.is_file() or not checkpoint.is_file():
+            lines.extend([f"## {year}", "", "Not built.", ""])
+            continue
+        state = json.loads(checkpoint.read_text(encoding="utf-8"))
+        input_paths = [root / name for name in state["inputs"]]
+        output_paths = [root / name for name in state["outputs"]]
+        if state["inputs"] != _file_signatures(input_paths, root) or state[
+            "outputs"
+        ] != _file_signatures(output_paths, root):
+            lines.extend([f"## {year}", "", "Checkpoint is stale; rebuild.", ""])
+            continue
+        data = json.loads(path.read_text(encoding="utf-8"))
+        lines.extend(
+            [
+                f"## {year} (BPE {data['vintage']})",
+                "",
+                "### Count reconciliation",
+                "",
+                "| Group | Area | Data page | Added unlocated | Dropped | Moved in | "
+                "Moved out | Retained |",
+                "|---|---|---:|---:|---:|---:|---:|---:|",
+            ]
+        )
+        for row in data["reconciliation"]:
+            lines.append("| " + " | ".join(map(str, row)) + " |")
+        lines.extend(
+            [
+                "",
+                "### Placement methods",
+                "",
+                "| Group | Method | Count |",
+                "|---|---|---:|",
+            ]
+        )
+        for row in data["methods"]:
+            lines.append("| " + " | ".join(map(str, row)) + " |")
+        lines.extend(
+            [
+                "",
+                "### Occupied cells and sharing",
+                "",
+                "| Resolution | Group | Cells | Equipment | "
+                "Equipment in shared cells |",
+                "|---|---|---:|---:|---:|",
+            ]
+        )
+        for res, group, cells, total, shared in data["cells"]:
+            shared = shared or 0
+            lines.append(
+                f"| {res} | {group} | {cells} | {total} | "
+                f"{shared} ({100 * shared / total:.1f}%) |"
+            )
+        lines.extend(
+            [
+                "",
+                "200 m and 1 km totals match for every group.",
+                "",
+                "### Dropped equipment",
+                "",
+                "| Group | Commune | Reason | Count |",
+                "|---|---|---|---:|",
+            ]
+        )
+        for row in data["dropped"]:
+            lines.append("| " + " | ".join(str(x) for x in row) + " |")
+        lines.append("")
+    path = root / config.report
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(".tmp.md")
+    temporary.write_text("\n".join(lines), encoding="utf-8")
+    temporary.replace(path)
+
+
+def run(root: Path, year: int) -> None:
+    """Build Gironde service products for one state (sections 7.3 and 7.6)."""
+    root = root.resolve()
+    config_path = root / "config" / "services.yaml"
+    config = load_config(config_path)
+    if year not in config.states:
+        raise ValueError(f"unsupported state: {year}")
+    vintage = config.states[year]
+    files = _input_paths(root)
+    origin = root / config.origin_pattern.format(year=year)
+    reference = root / config.reference_counts
+    required = [
+        files[vintage]["data"],
+        files["2021"]["varmod"],
+        files["2025"]["typequ"],
+        files["2025"]["contours"],
+        origin,
+        reference,
+        config_path,
+        root / "config" / "pilot.yaml",
+        root / "config" / "sources.yaml",
+        root / "packages" / "landgrid" / "services" / "bpe.py",
+        root / "packages" / "landgrid" / "services" / "shared.py",
+        root / "packages" / "landgrid" / "services" / "code_list.py",
+    ]
+    for path in required:
+        if not path.is_file():
+            raise FileNotFoundError(f"Missing service input: {path}")
+    child, parent = config.resolutions_m
+    points = root / config.points_pattern.format(year=year)
+    cell_files = [
+        root / config.cells_pattern.format(year=year, resolution=res)
+        for res in config.resolutions_m
+    ]
+    report_data = root / config.report_data_pattern.format(year=year)
+    checkpoint = root / config.checkpoint_pattern.format(year=year)
+    outputs = [points, *cell_files, report_data]
+    inputs = _file_signatures(required, root)
+    with logged_job(
+        root / config.log_directory,
+        f"services_{year}",
+        [str(p) for p in required],
+        config.log_suppression_threshold,
+    ) as summary:
+        if checkpoint.is_file() and all(path.is_file() for path in outputs):
+            state = json.loads(checkpoint.read_text(encoding="utf-8"))
+            if state == {"inputs": inputs, "outputs": _file_signatures(outputs, root)}:
+                _render_report(root, config)
+                data = json.loads(report_data.read_text(encoding="utf-8"))
+                summary.counts["retained"] = sum(row[2] for row in data["methods"])
+                summary.counts["dropped"] = sum(row[3] for row in data["dropped"])
+                summary.outputs.extend(str(p) for p in [*outputs, root / config.report])
+                summary.warnings.append("Reused completed checkpoint.")
+                return
+        connection = duckdb.connect()
+        try:
+            connection.execute("LOAD spatial")
+            department, halo_km, temp_directory = _pilot_parameters(root)
+            connection.execute("SET temp_directory = ?", [str(temp_directory)])
+            labels = {
+                "2021": _read_code_labels(connection, files["2021"]["varmod"], "2021"),
+                "2025": _read_code_labels(connection, files["2025"]["typequ"], "2025"),
+            }
+            _load_codes(connection, labels, config)
+            _load_selected(connection, root, config, files, year, vintage)
+            halo_bounds = _build_geometry(connection, files, department, halo_km)
+            connection.execute(
+                """
+                CREATE TEMP TABLE communes AS
+                SELECT code, departement,
+                       ST_Transform(ST_MakeValid(geom), 'EPSG:4326', 'EPSG:3035',
+                                    always_xy := true) AS geom
+                FROM ST_Read(?)
+                WHERE departement NOT LIKE '97%' AND departement NOT LIKE '98%'
+            """,
+                [str(files["2025"]["contours"])],
+            )
+            connection.execute(
+                """
+                CREATE TEMP TABLE pilot_department AS
+                SELECT ST_Union_Agg(geom) AS geom FROM communes
+                WHERE departement = ?
+            """,
+                [department],
+            )
+            connection.execute(
+                """
+                CREATE TEMP TABLE origins AS SELECT cell_id, ind FROM read_parquet(?)
+            """,
+                [str(origin)],
+            )
+            place_services(connection, vintage, year, department, child, parent)
+            aggregate_services(connection, year, config.scenario)
+            _create_reconciliation(
+                connection, vintage, department, reference, halo_bounds
+            )
+            connection.execute("""
+                CREATE TEMP VIEW output_points AS
+                SELECT * EXCLUDE (group_name, source_id), group_name AS "group"
+                FROM service_points
+            """)
+            _write_parquet(connection, "output_points", points)
+            _write_parquet(connection, "services_200m", cell_files[0])
+            _write_parquet(connection, "services_1km", cell_files[1])
+            _write_json(report_data, _report_data(connection, year, vintage))
+            _write_json(
+                checkpoint,
+                {
+                    "inputs": inputs,
+                    "outputs": _file_signatures(outputs, root),
+                },
+            )
+            _render_report(root, config)
+            summary.counts["retained"] = connection.execute(
+                "SELECT count(*) FROM service_points"
+            ).fetchone()[0]
+            summary.counts["dropped"] = connection.execute(
+                "SELECT count(*) FROM service_dropped"
+            ).fetchone()[0]
+            summary.outputs.extend(str(p) for p in [*outputs, root / config.report])
+        finally:
+            connection.close()

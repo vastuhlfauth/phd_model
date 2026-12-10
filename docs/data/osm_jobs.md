@@ -22,6 +22,71 @@
   requires a way vertex in the buffered bounding box; an enormous feature
   crossing it without any vertex inside can be missed.
 
+### Geometry collection check (2026-12-09)
+
+The jobs extract itself retains geometry collections. The 2022 and 2024
+snapshots contain 32 and 29 collections respectively, all agricultural land
+(farmland, meadow or vineyard). Their polygon components total 30,284.48 and
+11,836.04 ha respectively, summed over possibly overlapping features in the
+jobs extraction area, not Gironde alone. The former agriculture build filtered for polygon and multipolygon geometry
+types, excluding those collections. Other jobs polygon consumers used the same
+filter; none of these collections was flagged as a building, public feature or
+construction site. J4fix extracts polygon components in all four consumers.
+
+The extract stores `geometry_wkb` as a BLOB, with EPSG:3035 coordinates but
+no CRS label on that column, rather than the nature files' incorrect CRS84
+geometry label. At the time of this check, jobs code and checkpoints were not
+changed.
+
+### J4fix rebuild and comparison
+
+Run the following in order, stopping on any failure. First capture the
+existing chosen AZ allocations and farm land; the capture refuses an existing
+baseline directory, a provisional allocation, or a stale source. Do not
+rebuild anything before capturing it. No OSM extraction or download is needed.
+The comparison reports merged hectares by land type in Gironde and half the
+absolute cell change divided by baseline AZ jobs across the selected EPCIs.
+The annual agricultural validation reports give the fitted rates, individuals'
+share and both D errors. All products and the baseline remain restricted.
+
+Times below are approximate previous run times, not guarantees: FF premises
+34 s/year; farm land 172/195 s; public sites 145/164 s; market 524/260 s;
+public 68/67 s; agriculture 70/69 s; outputs 36/55 s (2021/2023 respectively).
+Comparison and final allocations may each take these times; choices and the
+audit should be short. Changed geometries may alter runtimes.
+
+```text
+python -m landgrid.jobs.agriculture_audit --capture --baseline-dir data\interim\landgrid\j4fix_baseline
+python -m landgrid.jobs.ff_premises --year 2021
+python -m landgrid.jobs.ff_premises --year 2023
+python -m landgrid.jobs.agriculture --year 2021
+python -m landgrid.jobs.agriculture --year 2023
+python -m landgrid.jobs.public_sites --year 2021
+python -m landgrid.jobs.public_sites --year 2023
+python -m landgrid.jobs.allocate --year 2021 --groups "BE,FZ,GZ,HZ,IZ,JZ-NZ,RZ-UZ" --ignore-choice
+python -m landgrid.jobs.allocate --year 2023 --groups "BE,FZ,GZ,HZ,IZ,JZ-NZ,RZ-UZ" --ignore-choice
+python -m landgrid.jobs.allocate --choose
+python -m landgrid.jobs.allocate --year 2021 --groups "OZ,PZ,QA,QB" --ignore-choice
+python -m landgrid.jobs.allocate --year 2023 --groups "OZ,PZ,QA,QB" --ignore-choice
+python -m landgrid.jobs.allocate --year 2021 --groups AZ --ignore-choice
+python -m landgrid.jobs.allocate --year 2023 --groups AZ --ignore-choice
+python -m landgrid.jobs.allocate --choose --groups "OZ,PZ,QA,QB"
+python -m landgrid.jobs.allocate --choose --groups AZ
+python -m landgrid.jobs.allocate --year 2021 --groups "BE,FZ,GZ,HZ,IZ,JZ-NZ,RZ-UZ"
+python -m landgrid.jobs.allocate --year 2023 --groups "BE,FZ,GZ,HZ,IZ,JZ-NZ,RZ-UZ"
+python -m landgrid.jobs.allocate --year 2021 --groups "OZ,PZ,QA,QB"
+python -m landgrid.jobs.allocate --year 2023 --groups "OZ,PZ,QA,QB"
+python -m landgrid.jobs.allocate --year 2021 --groups AZ
+python -m landgrid.jobs.allocate --year 2023 --groups AZ
+python -m landgrid.jobs.outputs --year 2021
+python -m landgrid.jobs.outputs --year 2023
+python -m landgrid.jobs.agriculture_audit --baseline-dir data\interim\landgrid\j4fix_baseline --report data\interim\landgrid\jobs_j4fix_comparison.md
+```
+
+Changing the consumer signatures also invalidates premises, public-site,
+market, public and final-output checkpoints. The two-year choices and their
+dependent allocations must therefore be refreshed as shown.
+
 ## Public-sector tags and footprints
 
 ### Public job-cell keys

@@ -31,6 +31,12 @@ This file holds the current state only. Search the history for your step; don't 
   - Mode-cell report: CLI and synthetic integration (2026-11-20)
   - Mode-cell report: reference energy calculations (2026-11-20)
 - `docs/progress/log_landgrid.md`: steps 3 and 4. Latest entries:
+  - Step 5 S5e social and destination flags (2026-12-10)
+  - Step 5 S5d nature destination cells (2026-12-10)
+  - Step 5 S5c3 nature corrections and bounded profiling (2026-12-09)
+  - Step 5 S5c land-mask build repair (2026-12-09)
+  - Step 5 S5c nature polygon stages, real runs pending (2026-12-09)
+  - Step 5 S5b services pilot (2026-12-08)
   - Step 4 public and AZ scoped checkpoint repair (2026-12-02)
   - Step 4 output aggregation groundwork, incomplete (2026-12-02)
   - Step 4 construction polygon groundwork, incomplete (2026-12-02)
@@ -98,14 +104,14 @@ decisions in `decisions.md`, and the step row, assumptions and open points below
 | 2e | Acquisition robustness, own GTFS archives, offline feed checks, Filosofi 2019 | merged | `fix/acquire-robustness` | Per-file atomic manifest persistence; Windows replacement retries and short-lived readers; strict latest-own-archive fallback; offline GTFS inventory command; covered-resource exclusions; both Filosofi 2019 archives acquired. Tests first; Ruff clean; 108 tests pass. Offline check: 551 downloaded, 536 passing feeds, 47 expired, 15 invalid/unusable, 18 flex indicators; no files deleted. |
 | 3 | `landgrid/origins` | merged | `step/landgrid-origins` | Proportional wins within tolerance of the best regression; otherwise the lower-error regression wins. Configured section 6.6 1 km aliases, FF stocks and derived ratios are implemented; run the 2021/2023 commands. Eurostat mapping is an approved exception pending a spec update. |
 | 4 | `landgrid/jobs` | merged | `step/landgrid-jobs` | Gironde jobs 2021 and 2023 at 200 m and 1 km; keys chosen per group (section 7.2) |
-| 5 | `landgrid/services`, `nature`, `social`, `destinations` | not started | | |
-| 6 | `mobgrid/osm` | in progress | `step/mobgrid-speed-fit` | Group B is split at 70 km/h; A and undersized regimes use factor 1. Synthetic fit and costs pass; pilot rematching, refitting, edge-feature and cost/report rebuilds remain to be run. Group C retains configured speeds; OSRM remains a network check. |
+| 5 | `landgrid/services`, `nature`, `social`, `destinations` | merged | `step/landgrid-services` | Merged on 2026-12-10. Services (17 BPE groups), nature (forest from 0.5 ha, parks, sea beaches, rivers; cells crossed by edges), social and destination flags for 2021 and 2023 at 200 m and 1 km, all real runs done; reports `step05_services_pilot`, `step05_nature_pilot`, `step05_destinations_pilot`. J4fix (jobs polygon parts) rerun and checked. |
+| 6 | `mobgrid/osm` | merged | `step/mobgrid-speed-fit` | Merged on 2026-12-08; pilot rematching, refitting, edge-feature and cost/report rebuilds remain to be run. |
 | 7 | `mobgrid/energy` | review | `step/mobgrid-energy` | Notes moved to `docs/progress/log_networks.md` (Step 7: notes from the steps table) |
 | 8 | `mobgrid/graph` | merged | `step/mobgrid-osm` | Compact CSR, bounded heap/Dial searches and three products tested synthetically; pilot benchmark favours Dial for all modes |
 | 9 | `mobgrid/layers/gridgraph.py` | not started | | |
 | 10 | `mobgrid/od` | not started | | |
 | 11 | `mobgrid/budget` | review | `step/mobgrid-budget-entd2008` | Notes moved to `docs/progress/log_time_budget.md` (Step 11: notes from the tables); budget test repairs preserve deliberate labels, scope, roster-key and fixture changes; real EMP 2019 remains pilot. |
-| 12 | `mobgrid/congestion` P4 | in progress | `step/mobgrid-peak-factors` | User-run unsmeared apply completed in 397.863 s (routes 338.365 s); rounded routes match the old report. Smearing is now enabled, but the saved model lacks its coefficients; refit and reapply locally. Smeared report and costs remain pending; route runtime exceeds the two-minute target. |
+| 12 | `mobgrid/congestion` P4 | merged | `step/mobgrid-peak-factors` | Merged on 2026-12-08 in `0d35359`; refit and reapply are still needed for smeared results. Route runtime exceeds the two-minute target. |
 
 Status values: not started, in progress, review, merged.
 
@@ -128,6 +134,31 @@ Status values: not started, in progress, review, merged.
 
 ## Assumptions to check
 
+- 2026-12-10, step 5 S5e: input ID nesting is validated at both resolutions,
+  but IDs without coordinates cannot independently prove absolute CRS. Some
+  jobs and population cells have centres outside Gironde; coverage beyond
+  the pilot's Gironde-scoped sources is incomplete.
+- 2026-12-10, step 5 S5d: a 5 km forest window passed; actual halo
+  preparation exceeded 120 s and was stopped. Full-state performance and
+  both-state destination/population reports remain unverified.
+- 2026-12-10, step 4 J4fix: capture existing AZ and farm products before the
+  ordered rebuild in `docs/data/osm_jobs.md`; refitted rates, errors, Gironde
+  areas and cell-movement shares remain pending the user's runs.
+- 2026-12-09, step 5 S5c3: vertex-based selection can miss polygons crossing
+  the bounding box without an inside vertex. Coastline proximity is a proxy;
+  review named Gironde beaches over 500 m after rebuilding both snapshots.
+  The ten-minute full-state build target remains unverified.
+- 2026-12-08, step 5 S5b: assign origin cells to communes by their 200 m
+  cell centre in the 2026 contours; boundary cells can overlap communes.
+  Final-point area counts reconcile against the checker scopes. Run both
+  services commands to obtain pilot counts, placement methods and runtimes.
+  S5d counts cell-level Gironde membership by cell centroid.
+- 2026-12-08, step 5 S5a: BPE 2025 is a 2025-01-01 snapshot used as the
+  specified 2023 proxy. No code crosswalk was found for the selected groups.
+  The point-in-commune output was produced once; its refresh exceeded two
+  minutes, so rerun `python -m docs.data.bpe_check --commune-only` locally if
+  needed. Section 7.3's blanket sub-100 m claim needs review against the
+  recorded precision classes.
 - 2026-12-08, step 12 AVATAR P4: the completed unsmeared apply report has
   the old rounded route changes; route calculation takes 338.365 s. The
   enabled smearing option requires a model refit to populate the stored OOF
@@ -386,6 +417,8 @@ Status values: not started, in progress, review, merged.
 
 Each item stays open until a value is decided; the value goes into `config/`.
 
+- [ ] Step 5: run S5d for both states and regenerate the destination report;
+  verify the full-halo runtime and population checks.
 - [x] Step 6: implement the selected intersection-density context rule,
   preserve tagged contexts and road-density selection, and update dependent
   car-cost checkpoint signatures.

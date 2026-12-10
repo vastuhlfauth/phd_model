@@ -17,6 +17,7 @@ One page per dataset, written with `/schema` before any step uses the dataset. A
 | EMP 2019 public tables | [emp2019.md](emp2019.md) | Fieldwork 2018-2019; public release December 2021, updated November 2024 | 11 |
 | Fichiers fonciers | [fichiers_fonciers.md](fichiers_fonciers.md) | 2022 and 2024 (pilot 33); schema comparison 2021 and 2025 | 3, 4 |
 | Census workplace employment | [census_jobs.md](census_jobs.md) | 2021 and 2023 | 4 |
+| Permanent database of facilities (BPE) | [bpe.md](bpe.md) | 2021 and 2025 (2025 proxy for 2023) | 5 |
 | Overture places | [overture_places.md](overture_places.md) | 2026-09-23.1 | 4 |
 | Filosofi grids | [filosofi.md](filosofi.md) | 2019 and 2021 | 3 |
 | Eurostat census grid | [eurostat_grid.md](eurostat_grid.md) | 2021, 1 km | 3 |

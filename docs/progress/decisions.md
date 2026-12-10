@@ -1,5 +1,39 @@
 ## Decisions taken while coding
 
+- 2026-12-10, step 5 S5e: use unbuffered 2026 department communes and
+  cell-centre coverage, matching the nature report; retain source cells
+  outside Gironde and distinguish them from complete halo coverage.
+- 2026-12-10, step 5 S5d: use the revised section 7.4 exact outer/inner
+  boundary rule; exclude the halo cut within 1 m and sum 200 m cells to 1 km.
+- 2026-12-10, step 4 J4fix: retain polygon components of jobs geometry
+  collections without changing the shared extract or extraction checkpoints.
+- 2026-12-09, step 5 S5c3: exclude protected areas, retain contours only for
+  the services-identical pilot area, apply a 0.5 ha dissolved forest minimum,
+  and select beaches within 500 m of the coastline boundary (section 7.4).
+- 2026-12-09, step 5 S5c: retain the existing vertex-based OSM candidate
+  selection, documenting its limitation. Audit the configured coastline
+  distance as a proxy and list named Gironde beaches over 100 m from it.
+- 2026-12-09, step 5 S5c: use the services' `contours-2026` geometry for both
+  states and as the land mask. Apply the land clip only to protected areas;
+  beaches (including intertidal polygons) and rivers are clipped only to halo.
+- 2026-12-09, step 5 S5c: keep DuckDB's dissolve because 50,000 overlapping
+  synthetic polygons built in 3.905 seconds, below the one-minute switch
+  threshold. Fingerprint extract and build separately; `--force` clears all
+  extraction pass checkpoints and rebuilds both stages.
+- 2026-12-08, step 5 S5b: for BPE 2025, relocate only records with missing
+  coordinates or `TR_DIST_PRECISION` `>= 500`; keep `_Z`/`_U` coordinates as
+  a separate placement method. `QUALITE_XY` does not override the precision.
+- 2026-12-08, step 5 S5b: assign equipment to Gironde and its halo by final
+  point, reconciling additions, drops and boundary changes to the data page.
+  Cell tables have no area flag. In S5d, cell flags use the cell centroid
+  against the checker's Gironde boundary at both resolutions.
+- 2026-12-08, step 5 S5a: keep the section 7.3 groups defined independently
+  for each BPE vintage. No one-to-one 2021/2025 code crosswalk is published in
+  the inspected Varmod/TYPEQU files; do not infer one from matching labels.
+- 2026-12-08, step 5 S5a: treat BPE 2025 as the specified proxy for 2023, not
+  as a 2023 observation. Retain the completed commune-check output; its
+  national spatial refresh exceeded the two-minute limit.
+
 - 2026-12-08, step 12: the user enabled Duan smearing for peak-factor
   application. Rebuild the fitted model to store per-period OOF smearing
   factors before producing smeared costs and reports.

@@ -15,6 +15,141 @@ from landgrid.jobs.agriculture import (
 from landgrid.jobs.controls import _jobs_config_signature, load_jobs_config
 
 
+def test_farm_collection_retains_only_polygon_area(tmp_path: Path) -> None:
+    con = duckdb.connect()
+    con.execute("LOAD spatial")
+    con.execute("""
+        CREATE TABLE site_contours AS
+        SELECT '33001' AS commune, '33' AS department, 'E' AS epci,
+               ST_MakeEnvelope(0, 0, 200, 200) AS geom;
+        CREATE TABLE source AS
+        SELECT 'relation' AS osm_kind, id AS osm_id,
+               map {'landuse': 'farmland'} AS tags,
+               true AS is_agricultural_land, false AS is_farm_building,
+               'GEOMETRYCOLLECTION' AS geometry_type,
+               ST_AsWKB(ST_GeomFromText(wkt)) AS geometry_wkb
+        FROM (VALUES
+            (1, 'GEOMETRYCOLLECTION (POLYGON ((10 10,110 10,110 110,10 110,10 10)), '
+                || 'LINESTRING (0 0,200 200))'),
+            (2, 'GEOMETRYCOLLECTION (LINESTRING (0 0,200 200))')
+        ) v(id, wkt)
+    """)
+    osm = tmp_path / "osm.parquet"
+    con.table("source").write_parquet(str(osm))
+
+    agriculture._stage_farm_features(con, osm, 200, load_jobs_config())
+
+    assert con.sql(
+        "SELECT sum(farmland_m2) FROM farm_land_cells"
+    ).fetchone()[0] == 10000
+    assert con.sql("SELECT count(*) FROM farm_osm_features").fetchone()[0] == 1
+
+
+def test_farm_change_report_compares_nested_cells(tmp_path: Path) -> None:
+    from landgrid.jobs.agriculture_audit import compare_year
+
+    con = duckdb.connect()
+    before_land = tmp_path / "before_land.parquet"
+    after_land = tmp_path / "after_land.parquet"
+    before_jobs = tmp_path / "before_jobs.parquet"
+    after_jobs = tmp_path / "after_jobs.parquet"
+    for path, farmland in ((before_land, 10000), (after_land, 20000)):
+        con.sql(f"""
+            SELECT '33001' AS commune, 0.0 AS horticulture_m2, 0.0 AS orchard_m2,
+                   0.0 AS vineyard_m2, {farmland}.0 AS farmland_m2,
+                   0.0 AS meadow_m2, 0.0 AS farmyard_m2, 0.0 AS farm_building_m2
+        """).write_parquet(str(path))
+    for path, cell in ((before_jobs, 0), (after_jobs, 1)):
+        con.sql(f"SELECT {cell} AS cell_id, 10.0 AS jobs").write_parquet(str(path))
+
+    areas, shares = compare_year(
+        con, before_land, after_land, before_jobs, after_jobs, "33", 200, 1000, 1e-9
+    )
+    assert areas["farmland"] == pytest.approx((1, 2))
+    assert shares == pytest.approx((1, 0))
+    con.sql("SELECT 1 AS cell_id, 11.0 AS jobs").write_parquet(str(after_jobs))
+    with pytest.raises(ValueError, match="totals differ"):
+        compare_year(
+            con, before_land, after_land, before_jobs, after_jobs,
+            "33", 200, 1000, 1e-9,
+        )
+
+
+def test_farm_audit_captures_before_rebuild_and_reports_after(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from landgrid.jobs import agriculture_audit
+    from landgrid.jobs.controls import _file_signatures
+
+    directory = tmp_path / "products"
+    directory.mkdir()
+    land = directory / "land_2021.parquet"
+    jobs = directory / "jobs_2021.parquet"
+    land_checkpoint = directory / "land_2021.json"
+    jobs_checkpoint = directory / "jobs_2021.json"
+    config = SimpleNamespace(
+        report=SimpleNamespace(
+            output_directory="products", conservation_relative_tolerance=1e-9
+        ),
+        premises=SimpleNamespace(vintages={2021: 2022}),
+        agriculture=SimpleNamespace(
+            output_pattern="land_{year}.parquet",
+            checkpoint_pattern="land_{year}.json",
+        ),
+    )
+    settings = SimpleNamespace(
+        output_pattern="jobs_{year}.parquet", checkpoint_pattern="jobs_{year}.json",
+        validation_pattern="validation_{year}.md",
+    )
+    monkeypatch.setattr(agriculture_audit, "load_jobs_config", lambda _: config)
+    monkeypatch.setattr(agriculture_audit, "_allocation_config", lambda _: settings)
+    monkeypatch.setattr(agriculture_audit, "_check_farm_source", lambda *_: None)
+    monkeypatch.setattr(
+        agriculture_audit, "load_origins_config",
+        lambda _: SimpleNamespace(
+            downscale=SimpleNamespace(cell_resolution_m=200),
+            validation=SimpleNamespace(eurostat_resolution_m=1000),
+        ),
+    )
+    monkeypatch.setattr(
+        agriculture_audit, "load_pilot_config",
+        lambda _: SimpleNamespace(department="33"),
+    )
+    con = duckdb.connect()
+
+    def write_products(area: int, cell: int, revision: bool) -> None:
+        con.sql(f"""
+            SELECT '33001' AS commune, 0.0 AS horticulture_m2, 0.0 AS orchard_m2,
+                   0.0 AS vineyard_m2, {area}.0 AS farmland_m2,
+                   0.0 AS meadow_m2, 0.0 AS farmyard_m2, 0.0 AS farm_building_m2
+        """).write_parquet(str(land))
+        con.sql(f"SELECT {cell} AS cell_id, 10.0 AS jobs").write_parquet(str(jobs))
+        land_checkpoint.write_text(json.dumps({
+            "signature": {"config": {"polygon_collection_revision": 1} if revision
+                          else {}},
+            "outputs": _file_signatures([land], tmp_path),
+        }))
+        jobs_checkpoint.write_text(json.dumps({
+            "signature": {
+                "inputs": _file_signatures([land, land_checkpoint], tmp_path)
+            },
+            "choice_provenance": {"applied": True},
+            "outputs": _file_signatures([jobs], tmp_path),
+        }))
+
+    write_products(10000, 0, False)
+    arguments = ["--root", str(tmp_path), "--baseline-dir", "baseline"]
+    assert agriculture_audit.main([*arguments, "--capture"]) == 0
+    with pytest.raises(FileExistsError):
+        agriculture_audit.main([*arguments, "--capture"])
+    write_products(20000, 1, True)
+    assert agriculture_audit.main([*arguments, "--report", "comparison.md"]) == 0
+    report = (tmp_path / "comparison.md").read_text(encoding="utf-8")
+    assert "| farmland | 1.00 | 2.00 |" in report
+    assert "Moved jobs, 200 m: 100.00%" in report
+    assert "Moved jobs, 1000 m: 0.00%" in report
+
+
 def test_horticulture_unions_all_three_tags_but_retains_source_areas() -> None:
     con = duckdb.connect()
     con.execute("LOAD spatial")
