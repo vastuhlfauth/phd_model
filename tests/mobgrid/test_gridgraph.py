@@ -106,8 +106,10 @@ def test_local_candidates_use_uncontracted_filtered_scc():
     np.testing.assert_array_equal(result, [1, 2, 3])
 
 
-def test_foot_candidates_use_largest_weak_component():
-    result = foot_candidates(np.array([1, 2, 4]), np.array([2, 3, 5]))
+def test_foot_candidates_exclude_nodes_only_weakly_connected():
+    result = foot_candidates(
+        np.array([1, 2, 3, 3, 5]), np.array([2, 3, 1, 4, 6])
+    )
     np.testing.assert_array_equal(result, [1, 2, 3])
 
 

@@ -1,8 +1,11 @@
 ## Decisions taken while coding
 
+- 2026-12-10, step 9 G9a: use the largest uncontracted foot SCC for
+  candidates, matching the routing graph; report weak-component differences
+  and cells losing candidates when the point pipeline is implemented.
 - 2026-12-10, step 9 G9a: representative candidates are uncontracted nodes:
   the largest whitelisted local-road car SCC for 1 km and the largest foot
-  connected component for 200 m. Rebuild graphs retaining selected nodes;
+  SCC for 200 m. Rebuild graphs retaining selected nodes;
   map car-only nodes to the nearest bike node in a separate column.
 - 2026-12-10, step 9 G9a: use the configured section-6.3 FF dwelling
   classification. Reuse FF premises staging for both vintages and require

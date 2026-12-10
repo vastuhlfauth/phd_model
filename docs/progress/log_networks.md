@@ -3,6 +3,15 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Step 9 G9a: foot candidate SCC (2026-12-10)
+
+- Foot candidates now use the largest uncontracted strongly connected
+  component, matching the routing graph's component rule.
+- A synthetic directed-network regression passes; gridgraph tests: 14 passed,
+  Ruff clean. No real data were inspected.
+- The points pipeline, end-to-end test, weak-versus-strong component report
+  and pilot timings remain outstanding. No points or graphs were generated.
+
 ### Step 9 G9a: point pipeline status (2026-12-10)
 
 - Committed the graph-rebuild report written by the user.

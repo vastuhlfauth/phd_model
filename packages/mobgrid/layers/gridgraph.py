@@ -252,8 +252,8 @@ def local_car_candidates(
 def foot_candidates(
     from_ids: npt.NDArray[np.int64], to_ids: npt.NDArray[np.int64]
 ) -> npt.NDArray[np.int64]:
-    """Return nodes in the largest uncontracted foot component (section 4.2)."""
-    return _largest_component(from_ids, to_ids, weak=True)
+    """Return nodes in the largest uncontracted foot SCC (section 4.2)."""
+    return _largest_component(from_ids, to_ids, weak=False)
 
 
 def nearest_bike_nodes(
