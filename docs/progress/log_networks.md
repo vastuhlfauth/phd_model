@@ -3,6 +3,17 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Step 9 G9a3: dwelling batch cursor repair (2026-12-10)
+
+- Reproduced the reported six-column unpacking failure using synthetic FF.
+  Inserts on the same connection replaced the active dwelling SELECT result.
+- Read through an independent DuckDB relation so inserts do not reset the
+  bounded read stream; classification and weight rules are unchanged.
+- Added one- and multi-batch regressions (8,193 occupied dwellings), including
+  vacant and hybrid-2024 second-home exclusions.
+- Gridgraph tests: 17 passed; Ruff clean. No pilot rerun or raw-data reads.
+- Rerun: `python -m mobgrid.layers.gridgraph points --state 2021 --area pilot`.
+
 ### Step 9 G9a3: point files (2026-12-10)
 
 - Added the `points` command, bounded cell blocks, all four prioritized weight

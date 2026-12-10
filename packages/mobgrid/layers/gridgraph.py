@@ -823,7 +823,7 @@ def _stage_occupied_dwelling_locations(
             x DOUBLE, y DOUBLE
         )
     """)
-    cursor = connection.execute(
+    cursor = connection.sql(
         f"""
         SELECT try_cast(f.X AS DOUBLE) AS x, try_cast(f.Y AS DOUBLE) AS y,
                f.logh, f.ccthp,
@@ -847,8 +847,8 @@ def _stage_occupied_dwelling_locations(
                   IN (SELECT cell_id FROM _point_cells_{resolutions[1]})
           )
         """,
-        [source_paths, later_paths, origins_config.logh],
-    )
+        params=[source_paths, later_paths, origins_config.logh],
+    ).execute()
     while True:
         batch = cursor.fetchmany(8192)
         if not batch:

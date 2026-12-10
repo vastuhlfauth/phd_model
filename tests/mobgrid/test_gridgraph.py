@@ -274,6 +274,59 @@ def test_point_graph_check_rejects_missing_stale_or_wrong_mode(tmp_path):
         check_point_graph_membership(p200, p1000, tmp_path)
 
 
+@pytest.mark.parametrize("occupied_count", [1, 8193])
+def test_dwelling_staging_preserves_read_batches_during_inserts(
+    tmp_path, occupied_count
+):
+    """Sections 4.2/6.3: retain every occupied dwelling across read batches."""
+    config = gridgraph.load_origins_config("config/origins.yaml")
+    vintage = config.vintages[2022]
+    source = tmp_path / "ff2022.parquet"
+    later = tmp_path / "ff2024.parquet"
+    count = occupied_count + 2
+    xs = [100.0 + index / 1000 for index in range(count)]
+    pq.write_table(
+        pa.table(
+            {
+                "idlocal": list(range(count)),
+                "X": xs,
+                "Y": [100.0] * count,
+                "logh": [config.logh] * count,
+                "ccthp": [config.owner_code] * occupied_count
+                + [config.vacant_code, config.owner_code],
+                vintage.second_home_column: ["RPPO"] * count,
+            }
+        ),
+        source,
+    )
+    pq.write_table(
+        pa.table(
+            {
+                "idlocal": list(range(count)),
+                "rppo_rs": ["RPPO"] * (count - 1) + [vintage.second_home_code],
+            }
+        ),
+        later,
+    )
+    with duckdb.connect() as connection:
+        for resolution in (200, 1000):
+            connection.execute(
+                f"CREATE TEMP TABLE _point_cells_{resolution} AS "
+                "SELECT 0::BIGINT AS cell_id"
+            )
+        gridgraph._stage_occupied_dwelling_locations(
+            connection, [source], [later], config, 2022, (200, 1000)
+        )
+        result = connection.execute(
+            "SELECT x, y FROM _point_dwelling_locations ORDER BY x"
+        ).fetchall()
+    assert len(result) == occupied_count
+    np.testing.assert_allclose(
+        result, np.column_stack((xs[:occupied_count], [100.0] * occupied_count)),
+        rtol=0, atol=1e-10,
+    )
+
+
 def test_points_command_builds_outputs_and_honours_checkpoint(
     tmp_path, monkeypatch, capsys
 ):

@@ -1,5 +1,8 @@
 ## Decisions taken while coding
 
+- 2026-12-10, step 9 G9a3 repair: keep the dwelling SELECT result on its own
+  DuckDB relation while writing classified batches through the connection.
+  Do not materialize the full FF input or change origins classification.
 - 2026-12-10, step 9 G9a3: define the cell universe as the 2021/2023 union,
   OR content flags across years, and use each cell's earliest available year
   for its weights; a cell first present in 2023 uses 2023 inputs. `jobs_lt1_only`
