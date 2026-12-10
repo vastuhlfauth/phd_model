@@ -216,6 +216,75 @@ Distances above 500 m are excluded from the nature polygon output.
 | 2023 | Plage du Port | 7196.9 | way/127254533 |
 | 2023 | Île de Mijema | 65424.8 | way/30472456 |
 
+## Destination cells
+
+Gironde membership uses the cell centre; halo counts cover the full output.
+
+| State | Resolution (m) | Scope | Class | Cells |
+|---:|---:|---|---|---:|
+| 2021 | 200 | Gironde | forest | 70699 |
+| 2021 | 200 | halo | forest | 276424 |
+| 2021 | 200 | Gironde | park | 2024 |
+| 2021 | 200 | halo | park | 2691 |
+| 2021 | 200 | Gironde | sea_beach | 658 |
+| 2021 | 200 | halo | sea_beach | 2660 |
+| 2021 | 200 | Gironde | river | 3832 |
+| 2021 | 200 | halo | river | 11677 |
+| 2021 | 1000 | Gironde | forest | 7041 |
+| 2021 | 1000 | halo | forest | 24655 |
+| 2021 | 1000 | Gironde | park | 426 |
+| 2021 | 1000 | halo | park | 668 |
+| 2021 | 1000 | Gironde | sea_beach | 113 |
+| 2021 | 1000 | halo | sea_beach | 437 |
+| 2021 | 1000 | Gironde | river | 553 |
+| 2021 | 1000 | halo | river | 1805 |
+| 2023 | 200 | Gironde | forest | 72643 |
+| 2023 | 200 | halo | forest | 283508 |
+| 2023 | 200 | Gironde | park | 2108 |
+| 2023 | 200 | halo | park | 2916 |
+| 2023 | 200 | Gironde | sea_beach | 666 |
+| 2023 | 200 | halo | sea_beach | 2689 |
+| 2023 | 200 | Gironde | river | 3832 |
+| 2023 | 200 | halo | river | 11774 |
+| 2023 | 1000 | Gironde | forest | 7251 |
+| 2023 | 1000 | halo | forest | 25121 |
+| 2023 | 1000 | Gironde | park | 446 |
+| 2023 | 1000 | halo | park | 726 |
+| 2023 | 1000 | Gironde | sea_beach | 115 |
+| 2023 | 1000 | halo | sea_beach | 440 |
+| 2023 | 1000 | Gironde | river | 553 |
+| 2023 | 1000 | halo | river | 1821 |
+
+### Population check
+
+Gironde population is weighted by `ind`; distances are between cell centres.
+
+| State | Class | Own cell | Median (m) | P75 (m) | P90 (m) | Within 500 m | Within 1000 m | Within 2000 m | Within 5000 m |
+|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 2021 | forest | 19.1% | 400 | 721 | 1265 | 63.1% | 85.0% | 99.2% | 100.0% |
+| 2021 | park | 9.5% | 600 | 2441 | 6135 | 45.9% | 60.5% | 71.6% | 86.3% |
+| 2021 | sea_beach | 0.2% | 39728 | 49501 | 66879 | 1.5% | 3.0% | 5.4% | 8.4% |
+| 2021 | river | 1.5% | 2506 | 5064 | 9069 | 9.9% | 22.6% | 41.8% | 74.5% |
+| 2023 | forest | 20.0% | 283 | 632 | 1166 | 65.8% | 87.3% | 99.5% | 100.0% |
+| 2023 | park | 10.0% | 600 | 2236 | 5886 | 47.2% | 61.8% | 73.3% | 87.6% |
+| 2023 | sea_beach | 0.2% | 39752 | 49662 | 67182 | 1.5% | 2.8% | 4.9% | 7.8% |
+| 2023 | river | 1.5% | 2506 | 5099 | 9121 | 10.0% | 22.6% | 41.9% | 74.4% |
+
+### Halo edge
+
+Cells lost entirely when the halo clip line is excluded (200 m).
+
+| State | Class | Cells lost |
+|---:|---|---:|
+| 2021 | forest | 596 |
+| 2021 | park | 1 |
+| 2021 | sea_beach | 0 |
+| 2021 | river | 1 |
+| 2023 | forest | 604 |
+| 2023 | park | 1 |
+| 2023 | sea_beach | 0 |
+| 2023 | river | 1 |
+
 ## Limitation and attribution
 
 OSM candidate selection is vertex-based: a polygon crossing the area box with no vertex inside it can be missed.
