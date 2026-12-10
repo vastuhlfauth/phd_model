@@ -1,5 +1,12 @@
 ## Decisions taken while coding
 
+- 2026-12-10, step 9 G9a3: define the cell universe as the 2021/2023 union,
+  OR content flags across years, and use each cell's earliest available year
+  for its weights; a cell first present in 2023 uses 2023 inputs. `jobs_lt1_only`
+  means positive sub-one jobs with no >=1 jobs in either state. Mark
+  `crossed_by_candidate_edge` when a selected edge intersects a cell for a
+  positive length and at least one endpoint lies outside that cell. Nature
+  samples use 50 m segment midpoints and omit the configured halo-cut line.
 - 2026-12-10, step 9 G9a: use the largest uncontracted foot SCC for
   candidates, matching the routing graph; report weak-component differences
   and cells losing candidates when the point pipeline is implemented.

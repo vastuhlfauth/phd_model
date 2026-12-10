@@ -589,3 +589,20 @@ avatar:
     apply_duan_smearing: true
     radial_check_excluded_roads: [N230]
     route_distance_bands_km: [10.0, 20.0, 50.0]
+gridgraph:
+  local_car_candidate_classes:
+    - residential
+    - living_street
+    - unclassified
+    - tertiary
+    - secondary
+    - primary
+    - trunk
+    - road
+    - primary_link
+    - secondary_link
+    - tertiary_link
+  cell_block_size: 512
+  points_200m_pattern: points_200m.parquet
+  points_1000m_pattern: points_1000m.parquet
+  checkpoint_pattern: .gridgraph_points.checkpoint.json

@@ -3,6 +3,16 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Step 9 G9a3: point files (2026-12-10)
+
+- Added the `points` command, bounded cell blocks, all four prioritized weight
+  sources, 2021/2023 cell flags, candidate-edge diagnostics, and checkpointed
+  Parquet outputs at 200 m and 1 km.
+- Synthetic end-to-end CLI test covers source priority, a 2023-only cell,
+  fallback, bike-node mapping, checkpoint skip and `--force`.
+- Gridgraph tests: 15 passed; Ruff clean. No pilot data or point files were read
+  or generated; run and report are deferred to the next task.
+
 ### Step 9 G9a: foot candidate SCC (2026-12-10)
 
 - Foot candidates now use the largest uncontracted strongly connected

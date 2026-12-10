@@ -1,4 +1,5 @@
 import os
+from types import SimpleNamespace
 
 import duckdb
 import numpy as np
@@ -6,6 +7,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 from landgrid.jobs.controls import load_jobs_config
+from mobgrid.layers import gridgraph
 from mobgrid.layers.gridgraph import (
     check_graph_freshness,
     check_point_graph_membership,
@@ -270,3 +272,369 @@ def test_point_graph_check_rejects_missing_stale_or_wrong_mode(tmp_path):
     os.utime(tmp_path / "foot.npz", ns=(1, 1))
     with pytest.raises(ValueError, match="stale"):
         check_point_graph_membership(p200, p1000, tmp_path)
+
+
+def test_points_command_builds_outputs_and_honours_checkpoint(
+    tmp_path, monkeypatch, capsys
+):
+    root = tmp_path
+
+    def write_parquet(relative, table):
+        path = root / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        pq.write_table(table, path)
+        return path
+
+    for name in (
+        "network.yaml",
+        "pilot.yaml",
+        "origins.yaml",
+        "jobs.yaml",
+        "services.yaml",
+        "nature.yaml",
+        "sources.yaml",
+    ):
+        (root / "config").mkdir(exist_ok=True)
+        (root / "config" / name).write_text("synthetic\n", encoding="utf-8")
+
+    inputs = {}
+    for year in (2021, 2023):
+        inputs[year] = {}
+        for resolution in (200, 1000):
+            def ids(index):
+                return (index * 1000) // resolution
+
+            is_200m = resolution == 200
+            origins_rows = [(ids(0), 100.0)] if year == 2021 else []
+            jobs_rows = (
+                [(ids(1), 0.5), (ids(4), 2.0), (ids(5), 1.0)]
+                if year == 2021
+                else []
+            )
+            services_rows = (
+                [(ids(2), 1.0, "baseline")]
+                if year == 2021
+                else [(ids(6), 1.0, "baseline")]
+            )
+            nature_rows = [(ids(3), 1.0)] if year == 2021 else []
+            origins_name = "ind" if is_200m else "individuals"
+            inputs[year][resolution] = {
+                "origins": write_parquet(
+                    f"inputs/{year}_{resolution}_origins.parquet",
+                    pa.table(
+                        {
+                            "cell_id": pa.array(
+                                [row[0] for row in origins_rows], type=pa.int64()
+                            ),
+                            origins_name: pa.array(
+                                [row[1] for row in origins_rows],
+                                type=pa.float64(),
+                            ),
+                        }
+                    ),
+                ),
+                "jobs": write_parquet(
+                    f"inputs/{year}_{resolution}_jobs.parquet",
+                    pa.table(
+                        {
+                            "cell_id": pa.array(
+                                [row[0] for row in jobs_rows], type=pa.int64()
+                            ),
+                            "jobs": pa.array(
+                                [row[1] for row in jobs_rows], type=pa.float64()
+                            ),
+                        }
+                    ),
+                ),
+                "services": write_parquet(
+                    f"inputs/{year}_{resolution}_services.parquet",
+                    pa.table(
+                        {
+                            "cell_id": pa.array(
+                                [row[0] for row in services_rows], type=pa.int64()
+                            ),
+                            "count": pa.array(
+                                [row[1] for row in services_rows],
+                                type=pa.float64(),
+                            ),
+                            "scenario": [row[2] for row in services_rows],
+                        }
+                    ),
+                ),
+                "nature": write_parquet(
+                    f"inputs/{year}_{resolution}_nature.parquet",
+                    pa.table(
+                        {
+                            "cell_id": pa.array(
+                                [row[0] for row in nature_rows], type=pa.int64()
+                            ),
+                            "access_points": pa.array(
+                                [row[1] for row in nature_rows],
+                                type=pa.float64(),
+                            ),
+                        }
+                    ),
+                ),
+            }
+
+    service_points = {
+        2021: write_parquet(
+            "data/interim/services/2021_points.parquet",
+            pa.table(
+                {
+                    "x": [2100.0],
+                    "y": [100.0],
+                    "cell_id_200m": [10],
+                    "cell_id_1km": [2],
+                }
+            ),
+        ),
+        2023: write_parquet(
+            "data/interim/services/2023_points.parquet",
+            pa.table(
+                {
+                    "x": [6100.0],
+                    "y": [100.0],
+                    "cell_id_200m": [30],
+                    "cell_id_1km": [6],
+                }
+            ),
+        ),
+    }
+    nature_paths = {
+        year: write_parquet(
+            f"data/interim/nature/{year}_polygons.parquet",
+            pa.table({"class": pa.array([], type=pa.string())}),
+        )
+        for year in (2021, 2023)
+    }
+    for relative in (
+        "data/interim/epci.parquet",
+        "data/interim/passage.parquet",
+        "data/interim/contours.parquet",
+        "data/interim/ff/2022_01.parquet",
+        "data/interim/ff/2024_01.parquet",
+        "data/interim/jobs/2021.parquet",
+        "data/interim/jobs/2023.parquet",
+    ):
+        write_parquet(relative, pa.table({"placeholder": pa.array([], pa.int8())}))
+
+    car_positions = [100.0, 1100.0, 2100.0, 3100.0, 4100.0, 6100.0]
+    nodes = []
+    edges = []
+    for mode, start_id, offset in (
+        ("car", 1, 0.0),
+        ("foot", 101, 0.0),
+        ("bike", 201, 10.0),
+    ):
+        node_ids = [start_id + index for index in range(len(car_positions))]
+        nodes.extend(
+            {
+                "node_id": node_id,
+                "x": x + offset,
+                "y": 100.0,
+            }
+            for node_id, x in zip(node_ids, car_positions, strict=True)
+        )
+        for source, target in zip(node_ids, node_ids[1:], strict=False):
+            for start, end in ((source, target), (target, source)):
+                edges.append(
+                    {
+                        "from_node_id": start,
+                        "to_node_id": end,
+                        "mode": mode,
+                        "highway": "residential" if mode == "car" else None,
+                        "motorroad": False if mode == "car" else None,
+                    }
+                )
+    edges_path = write_parquet(
+        "data/base/network/2021/pilot/edges.parquet",
+        pa.Table.from_pylist(edges),
+    )
+    nodes_path = write_parquet(
+        "data/base/network/2021/pilot/nodes.parquet",
+        pa.Table.from_pylist(nodes),
+    )
+    assert edges_path.is_file() and nodes_path.is_file()
+
+    origins = SimpleNamespace(
+        vintages={
+            year: SimpleNamespace(
+                parquet_pattern=f"data/interim/ff/{year}_{{department}}.parquet"
+            )
+            for year in (2022, 2024)
+        },
+        downscale=SimpleNamespace(ff_vintage=2022),
+    )
+    jobs = SimpleNamespace(
+        geography=SimpleNamespace(epci_source="epci", passage_source="passage"),
+        premises=SimpleNamespace(
+            vintages={2021: 2022, 2023: 2024}, output_pattern="{year}.parquet"
+        ),
+        report=SimpleNamespace(
+            output_directory="data/interim/jobs", logs_directory="logs"
+        ),
+    )
+    services = SimpleNamespace(
+        resolutions_m=(200, 1000),
+        points_pattern="data/interim/services/{year}_points.parquet",
+        scenario="baseline",
+    )
+    nature = SimpleNamespace(
+        polygons_pattern="data/interim/nature/{year}_polygons.parquet",
+        contours_source="contours",
+        access_spacing_m=50.0,
+        clip_tolerance_m=1.0,
+    )
+    pilot = SimpleNamespace(
+        years=(2021, 2023),
+        paths={"base": "data/base", "interim": "data/interim"},
+        department="01",
+        halo_km=0.1,
+    )
+    network = SimpleNamespace(
+        states={2021: "osm-2022"},
+        gridgraph=SimpleNamespace(
+            local_car_candidate_classes=("residential",),
+            cell_block_size=2,
+            points_200m_pattern="points_200m.parquet",
+            points_1000m_pattern="points_1000m.parquet",
+            checkpoint_pattern=".gridgraph_points.checkpoint.json",
+        ),
+    )
+    monkeypatch.setattr(gridgraph, "load_pilot_config", lambda _: pilot)
+    monkeypatch.setattr(gridgraph, "load_network_config", lambda _: network)
+    monkeypatch.setattr(gridgraph, "load_origins_config", lambda _: origins)
+    monkeypatch.setattr(gridgraph, "load_jobs_config", lambda _: jobs)
+    monkeypatch.setattr(gridgraph, "load_services_config", lambda _: services)
+    monkeypatch.setattr(gridgraph, "load_nature_config", lambda _: nature)
+    monkeypatch.setattr(gridgraph, "load_manifest", lambda _: [])
+    monkeypatch.setattr(
+        gridgraph,
+        "_find_source",
+        lambda *_: SimpleNamespace(local_path="data/interim/contours.parquet"),
+    )
+    monkeypatch.setattr(
+        gridgraph,
+        "_manifest_path",
+        lambda root, _manifest, source: root / "data/interim" / f"{source}.parquet",
+    )
+    monkeypatch.setattr(
+        gridgraph,
+        "_read_epci_members",
+        lambda *_: {"01001": "01001"},
+    )
+    monkeypatch.setattr(gridgraph, "_read_passage", lambda *_args, **_kwargs: {})
+    monkeypatch.setattr(
+        gridgraph,
+        "_point_cell_inputs",
+        lambda *_: inputs,
+    )
+
+    def stage_premises(temporary_directory, year, *_args):
+        path = temporary_directory / f"premises_{year}.parquet"
+        x_values = [1100.0] if year == 2021 else []
+        pq.write_table(
+            pa.table(
+                {
+                    "x": pa.array(x_values, type=pa.float64()),
+                    "y": pa.array([100.0] if x_values else [], type=pa.float64()),
+                    "weight": pa.array([25.0] if x_values else [], type=pa.float64()),
+                }
+            ),
+            path,
+        )
+        return path
+
+    premise_calls = []
+
+    def counted_stage_premises(*args):
+        premise_calls.append(args[1])
+        return stage_premises(*args)
+
+    monkeypatch.setattr(gridgraph, "_stage_premises_weights", counted_stage_premises)
+
+    def stage_dwellings(connection, *_args):
+        connection.execute(
+            """
+            CREATE OR REPLACE TEMP TABLE _point_dwelling_locations AS
+            SELECT 100.0::DOUBLE AS x, 100.0::DOUBLE AS y
+            """
+        )
+
+    monkeypatch.setattr(
+        gridgraph, "_stage_occupied_dwelling_locations", stage_dwellings
+    )
+
+    def stage_nature(connection, *_args):
+        connection.execute(
+            """
+            CREATE OR REPLACE TEMP TABLE _point_nature_boundaries AS
+            SELECT 2021::INTEGER AS year, 'park' AS class,
+                   ST_GeomFromText('LINESTRING (3000 100, 3200 100)') AS geom
+            """
+        )
+
+    monkeypatch.setattr(gridgraph, "_load_nature_boundaries", stage_nature)
+
+    assert main(["points", "--state", "2021", "--area", "pilot"], root=root) == 0
+    capsys.readouterr()
+
+    output_200 = pq.read_table(
+        root / "data/base/network/2021/pilot/points_200m.parquet"
+    ).to_pydict()
+    output_1000 = pq.read_table(
+        root / "data/base/network/2021/pilot/points_1000m.parquet"
+    ).to_pydict()
+    assert set(output_200) == {
+        "cell_id",
+        "node_id",
+        "x",
+        "y",
+        "weight_source",
+        "in_cell",
+        "n_candidates",
+        "total_weight",
+        "distance_to_weighted_centre_m",
+        "crossed_by_candidate_edge",
+        "residents",
+        "jobs_ge1",
+        "jobs_lt1_only",
+        "services",
+        "nature",
+    }
+    assert set(output_1000) == set(output_200) | {"bike_node_id"}
+    row_200 = dict(zip(output_200["cell_id"], range(len(output_200["cell_id"]))))
+    assert output_200["weight_source"][row_200[0]] == "dwellings"
+    assert output_200["weight_source"][row_200[5]] == "premises"
+    assert output_200["weight_source"][row_200[10]] == "services"
+    assert output_200["weight_source"][row_200[15]] == "nature"
+    assert output_200["weight_source"][row_200[20]] == "centre"
+    assert output_200["residents"][row_200[0]]
+    assert output_200["services"][row_200[10]]
+    assert output_200["nature"][row_200[15]]
+    assert output_200["jobs_ge1"][row_200[20]]
+    assert output_200["jobs_lt1_only"][row_200[5]]
+    assert output_200["total_weight"][row_200[5]] == 25.0
+    fallback = row_200[25]
+    assert not output_200["in_cell"][fallback]
+    assert output_200["n_candidates"][fallback] == 0
+    assert output_200["crossed_by_candidate_edge"][fallback]
+    row_1000 = dict(
+        zip(output_1000["cell_id"], range(len(output_1000["cell_id"])))
+    )
+    new_cell = row_1000[6]
+    assert output_1000["weight_source"][new_cell] == "services"
+    assert output_1000["bike_node_id"][new_cell] == 206
+    assert output_1000["bike_node_id"][new_cell] != output_1000["node_id"][new_cell]
+
+    assert main(["points", "--state", "2021", "--area", "pilot"], root=root) == 0
+    assert "skipped" in capsys.readouterr().out
+    assert len(premise_calls) == 2
+    assert main(
+        ["points", "--state", "2021", "--area", "pilot", "--force"], root=root
+    ) == 0
+    capsys.readouterr()
+    assert len(premise_calls) == 4
+    assert all(path.is_file() for path in service_points.values())
+    assert all(path.is_file() for path in nature_paths.values())

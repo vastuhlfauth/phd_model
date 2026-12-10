@@ -325,6 +325,33 @@ class AvatarConfig(BaseModel):
         return self
 
 
+class GridGraphConfig(BaseModel):
+    """Representative-point pipeline settings for section 4.2."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    local_car_candidate_classes: tuple[str, ...]
+    cell_block_size: int = Field(gt=0)
+    points_200m_pattern: str
+    points_1000m_pattern: str
+    checkpoint_pattern: str
+
+    @model_validator(mode="after")
+    def validate_point_patterns(self) -> "GridGraphConfig":
+        if not self.local_car_candidate_classes or len(
+            self.local_car_candidate_classes
+        ) != len(set(self.local_car_candidate_classes)):
+            raise ValueError("local car candidate classes must be nonempty and unique")
+        for pattern in (
+            self.points_200m_pattern,
+            self.points_1000m_pattern,
+            self.checkpoint_pattern,
+        ):
+            if Path(pattern).name != pattern:
+                raise ValueError("gridgraph point patterns must be local filenames")
+        return self
+
+
 class NetworkConfig(BaseModel):
     """Validated OSM extraction and tiling parameters."""
 
@@ -354,6 +381,7 @@ class NetworkConfig(BaseModel):
     geovelo_report: GeoveloReportConfig
     radar_speeds: RadarSpeedConfig
     speed_features: SpeedFeaturesConfig
+    gridgraph: GridGraphConfig
     avatar: AvatarConfig | None = None
     tile_size_m: int = Field(gt=0)
 
