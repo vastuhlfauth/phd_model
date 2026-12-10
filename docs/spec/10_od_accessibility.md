@@ -14,7 +14,7 @@
 A search settles destination cells in increasing time. When it settles a flagged cell d with time t, distance x and energy e, it updates three products at once:
 
 - **O-D table:** for cells holding jobs or social destinations, record (d, t, x, e) and, for PT, the components and route groups; the monetary cost follows (section 9.10).
-- **Opportunity curves:** for each counted type k (jobs in total and by sector, population for social access), add the count O_k(d) to bin ⌊t/Δt⌋ of the time curve, bin ⌊x/Δx⌋ of the distance curve and bin ⌊e/Δe⌋ of the energy curve.
+- **Opportunity curves:** for each counted type k (jobs in total and by sector, population for social access), add the count O_k(d) to bin ⌊t/Δt⌋ of the time curve, bin ⌊x/Δx⌋ of the distance curve and bin ⌊e/Δe⌋ of the energy curve. Unlike the other two products, the curves take every settled cell that holds a count, flagged or not, so no job or resident is lost to the flag thresholds of section 7.6.
 - **Nearest destinations:** for each service group, nature class and stop class held by d, record (d, t, x, e) until the number required by the group (one to five, section 7.3) plus two have been found; for a set of types (specialists), record the time at which the last type is first reached.
 
 Accessibility measures are then computed afterwards, in DuckDB, from the curves: the opportunities within τ minutes, A, and the radiative accessibility, R:

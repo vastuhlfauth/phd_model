@@ -6,6 +6,8 @@ _Literature review and methodological proposal_
 
 _Working document · version 10 · 16 October 2026_
 
+> **Changes of 10 December 2026 (sections 7.4, 7.6 and 10.2).** A nature destination is a cell crossed by the boundary of a polygon of the class, by an exact test. A cell is a job destination from one job: the O-D table records about a fifth of the 200 m cells holding jobs in Gironde, while the opportunity curves still count every job and resident.
+
 > **Changes of 10 December 2026 (section 7.2).** Farm land counts OSM relations by their polygon parts, which adds 131 km² of vineyards in Gironde in 2022 and 48 km² in 2024. The fitted AZ key stays the choice and improves (D 27.9% against 30.0%); 6% of AZ jobs change cell. Other groups are unchanged.
 
 > **Changes of 9 December 2026 (section 7.4).** Nature destinations are forests and woods of at least 0.5 ha, parks of at least 2,500 m², sea beaches within 500 m of the coastline, and rivers. Protected areas are dropped as a class: in OSM they mix nature reserves with heritage sites and with regional natural parks covering whole communes.
