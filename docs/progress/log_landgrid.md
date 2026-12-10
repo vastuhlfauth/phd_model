@@ -1,5 +1,19 @@
 # Landgrid origins
 
+## 2026-12-10 - Step 5 S5e social and destination flags
+
+- Add social tables and configured 23-bit destination tables, with input,
+  nested-count, flag-decoding and 2026 Gironde centre checks.
+- Both states passed the checks: 97.56 s for 2021, 103.19 s for 2023;
+  the two-state report took 95.64 s. Six synthetic tests pass; Ruff clean.
+- Expected social references match the inclusive source-cell counts, not
+  Gironde-centre counts. Some pilot job and population centres lie outside
+  Gironde; the sources do not cover the full halo.
+- Cell IDs alone cannot independently establish an input's absolute CRS;
+  the checks validate cross-resolution nesting and per-type child sums.
+- Report: `docs/data/step05_destinations_pilot.md`. No per-cell products
+  from restricted sources are committed.
+
 ## 2026-12-10 - Step 5 S5d nature destination cells
 
 - Add separately fingerprinted cells stage, exact segmented ring intersections,

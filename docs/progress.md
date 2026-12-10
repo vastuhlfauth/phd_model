@@ -31,6 +31,7 @@ This file holds the current state only. Search the history for your step; don't 
   - Mode-cell report: CLI and synthetic integration (2026-11-20)
   - Mode-cell report: reference energy calculations (2026-11-20)
 - `docs/progress/log_landgrid.md`: steps 3 and 4. Latest entries:
+  - Step 5 S5e social and destination flags (2026-12-10)
   - Step 5 S5d nature destination cells (2026-12-10)
   - Step 5 S5c3 nature corrections and bounded profiling (2026-12-09)
   - Step 5 S5c land-mask build repair (2026-12-09)
@@ -103,7 +104,7 @@ decisions in `decisions.md`, and the step row, assumptions and open points below
 | 2e | Acquisition robustness, own GTFS archives, offline feed checks, Filosofi 2019 | merged | `fix/acquire-robustness` | Per-file atomic manifest persistence; Windows replacement retries and short-lived readers; strict latest-own-archive fallback; offline GTFS inventory command; covered-resource exclusions; both Filosofi 2019 archives acquired. Tests first; Ruff clean; 108 tests pass. Offline check: 551 downloaded, 536 passing feeds, 47 expired, 15 invalid/unusable, 18 flex indicators; no files deleted. |
 | 3 | `landgrid/origins` | merged | `step/landgrid-origins` | Proportional wins within tolerance of the best regression; otherwise the lower-error regression wins. Configured section 6.6 1 km aliases, FF stocks and derived ratios are implemented; run the 2021/2023 commands. Eurostat mapping is an approved exception pending a spec update. |
 | 4 | `landgrid/jobs` | merged | `step/landgrid-jobs` | Gironde jobs 2021 and 2023 at 200 m and 1 km; keys chosen per group (section 7.2) |
-| 5 | `landgrid/services`, `nature`, `social`, `destinations` | in progress | `step/landgrid-services` | S5d cell stage and report tested synthetically; run both states and report. Full-halo timings remain unverified. Social and combined destinations remain. |
+| 5 | `landgrid/services`, `nature`, `social`, `destinations` | in progress | `step/landgrid-services` | S5e social and destination tables built for both states; checks pass and aggregate report generated. S5d full-halo rebuild remains unverified. |
 | 6 | `mobgrid/osm` | merged | `step/mobgrid-speed-fit` | Merged on 2026-12-08; pilot rematching, refitting, edge-feature and cost/report rebuilds remain to be run. |
 | 7 | `mobgrid/energy` | review | `step/mobgrid-energy` | Notes moved to `docs/progress/log_networks.md` (Step 7: notes from the steps table) |
 | 8 | `mobgrid/graph` | merged | `step/mobgrid-osm` | Compact CSR, bounded heap/Dial searches and three products tested synthetically; pilot benchmark favours Dial for all modes |
@@ -133,6 +134,10 @@ Status values: not started, in progress, review, merged.
 
 ## Assumptions to check
 
+- 2026-12-10, step 5 S5e: input ID nesting is validated at both resolutions,
+  but IDs without coordinates cannot independently prove absolute CRS. Some
+  jobs and population cells have centres outside Gironde; coverage beyond
+  the pilot's Gironde-scoped sources is incomplete.
 - 2026-12-10, step 5 S5d: a 5 km forest window passed; actual halo
   preparation exceeded 120 s and was stopped. Full-state performance and
   both-state destination/population reports remain unverified.
