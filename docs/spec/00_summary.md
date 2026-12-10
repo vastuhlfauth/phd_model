@@ -6,6 +6,8 @@ _Literature review and methodological proposal_
 
 _Working document · version 10 · 16 October 2026_
 
+> **Changes of 10 December 2026 (sections 7.3 and 7.6, close of step 5).** BPE 2025 equipment without stated precision keeps its coordinates; equipment relocated beyond the halo is dropped. A cell belongs to an area by its centre. In the pilot, jobs and population cover Gironde only, services and nature 50 km beyond.
+
 > **Changes of 10 December 2026 (sections 7.4, 7.6 and 10.2).** A nature destination is a cell crossed by the boundary of a polygon of the class, by an exact test. A cell is a job destination from one job: the O-D table records about a fifth of the 200 m cells holding jobs in Gironde, while the opportunity curves still count every job and resident.
 
 > **Changes of 10 December 2026 (section 7.2).** Farm land counts OSM relations by their polygon parts, which adds 131 km² of vineyards in Gironde in 2022 and 48 km² in 2024. The fitted AZ key stays the choice and improves (D 27.9% against 30.0%); 6% of AZ jobs change cell. Other groups are unchanged.
