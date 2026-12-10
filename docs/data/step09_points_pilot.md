@@ -25,20 +25,28 @@ Motorroad exclusions therefore include any motorways tagged motorroad.
 | track | 265.636 | 562 |
 | other non-whitelisted classes | 170.330 | 353 |
 
-Of 302,201 contracted car nodes touching whitelisted edges, 1,038 are outside
-the largest whitelisted strongly connected component, leaving 301,163.
+The largest whitelisted car strongly connected component has 379,920
+uncontracted nodes. The largest uncontracted foot connected component has
+658,414 nodes. All local-car candidates belong to the full car component;
+173 candidate nodes are absent from the uncontracted bike component. This is
+a node count, not the number of selected cell points needing a bike fallback.
 
-## Loss from contraction
+## Cells with no or one candidate
 
 The inspected cell universe combines both states' destination flags, positive
-population and positive jobs. Counts cover the full pilot including Gironde.
-The uncontracted comparison uses the relevant largest strongly connected
-component before intersecting with the contracted graph.
+population and positive jobs. Counts cover the full pilot including Gironde;
+the Gironde-only breakdown remains to be computed.
 
-| Resolution | Cells considered | Lost their sole candidate | Lost all candidates |
+| Resolution | Cells considered | No candidate | One candidate |
 |---|---:|---:|---:|
-| 1 km | 27,904 | 837 | 1,744 |
-| 200 m | 384,114 | 421 | 566 |
+| 1 km | 27,904 | 4,804 | 2,095 |
+| 200 m | 384,114 | 254,271 | 62,600 |
 
-The second loss column also includes cells that had multiple candidates before
-contraction. These counts do not measure where final representative points land.
+## Rebuild with point nodes
+
+The graph builder accepts optional `--points-200m` and `--points-1000m` Parquet
+paths. It preserves `node_id` for foot and car respectively, and `bike_node_id`
+for bike. It checks every supplied ID against the mode's main component and
+the rebuilt graph. A failed validation does not replace existing graphs.
+The points CLI and the two point files are not implemented yet; do not run the
+point-preserving build until they have been produced and validated.

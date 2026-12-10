@@ -3,6 +3,23 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Step 9 G9a: uncontracted candidate rule (2026-12-10)
+
+- Candidate helpers now select the largest uncontracted local-car SCC and
+  uncontracted foot connected component; bike mapping preserves common nodes
+  and snaps car-only nodes to the nearest bike-network node.
+- Graph builds can optionally retain point IDs from 200 m and 1 km Parquet;
+  mode-specific IDs are validated before and after contraction. Point-enabled
+  builds stage all graphs before replacing existing graphs.
+- Whole-pilot cells lacking an uncontracted candidate: 4,804 of 27,904 at
+  1 km and 254,271 of 384,114 at 200 m. See the preliminary step 9 report.
+- All 379,920 local-car candidates are in the full car SCC; 173 are absent
+  from the uncontracted bike SCC. The eventual point fallback count is unknown.
+- Targeted candidate and graph-build tests: 19 passed; Ruff clean.
+- A Gironde geometry inspection was stopped at 110 seconds without results.
+  Point CLI, bike-point output, checkpointed orchestration, final report and
+  its timings remain unimplemented; no points or pilot graphs were written.
+
 ### Step 9 G9a: contracted candidates groundwork (2026-12-10)
 
 - The user rebuilt all 2021 pilot graphs after the current network inputs.

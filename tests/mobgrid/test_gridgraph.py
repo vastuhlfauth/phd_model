@@ -8,7 +8,9 @@ from mobgrid.layers.gridgraph import (
     check_graph_freshness,
     checkpoint_matches,
     choose_weight_source,
+    foot_candidates,
     local_car_candidates,
+    nearest_bike_nodes,
     point_fingerprint,
     prepare_premises_weights,
     reconcile_premises,
@@ -70,7 +72,7 @@ def test_weight_fallback_uses_first_nonempty_positive_source():
     assert choose_weight_source({}) == "centre"
 
 
-def test_local_candidates_use_filtered_scc_and_contracted_nodes():
+def test_local_candidates_use_uncontracted_filtered_scc():
     sources = np.array([1, 2, 2, 3, 10, 11, 3, 4, 3, 5, 3, 6])
     targets = np.array([2, 1, 3, 2, 11, 10, 4, 3, 5, 3, 6, 3])
     highways = np.array(
@@ -95,10 +97,24 @@ def test_local_candidates_use_filtered_scc_and_contracted_nodes():
         targets,
         highways,
         motorroad,
-        np.array([1, 3, 4, 5, 6, 10, 11]),
         allowed_classes={"residential", "primary", "trunk"},
     )
-    np.testing.assert_array_equal(result, [1, 3])
+    np.testing.assert_array_equal(result, [1, 2, 3])
+
+
+def test_foot_candidates_use_largest_weak_component():
+    result = foot_candidates(np.array([1, 2, 4]), np.array([2, 3, 5]))
+    np.testing.assert_array_equal(result, [1, 2, 3])
+
+
+def test_bike_points_keep_common_nodes_and_snap_car_only_nodes():
+    result = nearest_bike_nodes(
+        np.array([10, 20, 30]),
+        np.array([[0.0, 0.0], [10.0, 10.0], [5.0, 0.0]]),
+        np.array([10, 40, 50]),
+        np.array([[0.0, 0.0], [9.0, 10.0], [10.0, 0.0]]),
+    )
+    np.testing.assert_array_equal(result, [10, 40, 10])
 
 
 def test_graph_freshness_rejects_graph_older_than_any_input(tmp_path):

@@ -1,8 +1,9 @@
 ## Decisions taken while coding
 
-- 2026-12-10, step 9 G9a: representative candidates must be nodes retained by
-  the contracted graphs: car for 1 km and foot for 200 m. Car candidates
-  must also be in the largest whitelisted local-road strong component.
+- 2026-12-10, step 9 G9a: representative candidates are uncontracted nodes:
+  the largest whitelisted local-road car SCC for 1 km and the largest foot
+  connected component for 200 m. Rebuild graphs retaining selected nodes;
+  map car-only nodes to the nearest bike node in a separate column.
 - 2026-12-10, step 9 G9a: use the configured section-6.3 FF dwelling
   classification. Reuse FF premises staging for both vintages and require
   cell-commune-sector surface totals to match the existing premises outputs.

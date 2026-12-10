@@ -27,6 +27,14 @@
   Car costs are stored in the one-to-one `car_costs.parquet` keyed by
   `edge_key`.
 
+## Point-preserving graph build
+
+The graph build accepts optional `--points-200m` and `--points-1000m` Parquet
+paths. It keeps `node_id` for foot and car respectively, and `bike_node_id`
+for bike, rejecting IDs absent from the corresponding main component. All
+three graphs are staged and checked before replacing the existing graphs.
+Omitting both options preserves the previous graph-build behavior.
+
 ## Resumable edge-cost stage
 
 After the edge build, `python -m mobgrid.osm.costs --state 2021 --area pilot`

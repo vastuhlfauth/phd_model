@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import argparse
+import tempfile
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 import duckdb
 import numpy as np
 import numpy.typing as npt
+import pyarrow as pa
+import pyarrow.parquet as pq
 from common.config import load_pilot_config
 
 from mobgrid.energy.rates import activity_rate_kj_per_min, load_energy_config
@@ -116,8 +119,83 @@ def build_graphs(
     reference_mass_kg: float,
     bike_mass_kg: float,
     car_energy_kj_per_s: float,
+    points_200m: str | Path | None = None,
+    points_1000m: str | Path | None = None,
 ) -> GraphBuildResult:
-    """Build and atomically write SCC-filtered, contracted graphs for all modes."""
+    """Build contracted graphs, optionally preserving section 4.2 point nodes."""
+    point_nodes: dict[Mode, npt.NDArray[np.int64]] = {}
+    if points_200m is not None:
+        point_nodes["foot"] = _read_point_nodes(points_200m, "node_id")
+    if points_1000m is not None:
+        point_nodes["car"] = _read_point_nodes(points_1000m, "node_id")
+        point_nodes["bike"] = _read_point_nodes(points_1000m, "bike_node_id")
+    destination = Path(output_directory)
+    if not point_nodes:
+        return _build_graphs(
+            connection,
+            edges_path,
+            edge_costs_path,
+            nodes_path,
+            destination,
+            reference_mass_kg=reference_mass_kg,
+            bike_mass_kg=bike_mass_kg,
+            car_energy_kj_per_s=car_energy_kj_per_s,
+            point_nodes=point_nodes,
+        )
+    destination.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".points-build-", dir=destination) as tmp:
+        stage = Path(tmp)
+        result = _build_graphs(
+            connection,
+            edges_path,
+            edge_costs_path,
+            nodes_path,
+            stage,
+            reference_mass_kg=reference_mass_kg,
+            bike_mass_kg=bike_mass_kg,
+            car_energy_kj_per_s=car_energy_kj_per_s,
+            point_nodes=point_nodes,
+        )
+        for mode, selected in point_nodes.items():
+            with np.load(stage / f"{mode}.npz", allow_pickle=False) as archive:
+                missing = np.setdiff1d(
+                    selected, archive["node_ids"], assume_unique=True
+                )
+            if len(missing):
+                raise ValueError(f"{mode} saved graph is missing {len(missing)} points")
+        for mode in MODES:
+            (stage / f"{mode}.npz").replace(destination / f"{mode}.npz")
+    return GraphBuildResult(
+        result.validation_seconds,
+        tuple(
+            replace(summary, output_path=destination / f"{summary.mode}.npz")
+            for summary in result.modes
+        ),
+    )
+
+
+def _read_point_nodes(path: str | Path, column: str) -> npt.NDArray[np.int64]:
+    """Read distinct, non-null int64 point-node identifiers (section 4.2)."""
+    table = pq.read_table(path, columns=[column])
+    values = table.column(column)
+    if not pa.types.is_int64(values.type) or values.null_count or not len(values):
+        raise ValueError(f"{path}: {column} must contain non-null int64 node ids")
+    return np.unique(values.to_numpy(zero_copy_only=False))
+
+
+def _build_graphs(
+    connection: duckdb.DuckDBPyConnection,
+    edges_path: str | Path,
+    edge_costs_path: str | Path,
+    nodes_path: str | Path,
+    output_directory: str | Path,
+    *,
+    reference_mass_kg: float,
+    bike_mass_kg: float,
+    car_energy_kj_per_s: float,
+    point_nodes: dict[Mode, npt.NDArray[np.int64]],
+) -> GraphBuildResult:
+    """Build SCC-filtered graphs, preserving validated point IDs when supplied."""
     started = time.perf_counter()
     validate_edge_cost_join(connection, edges_path, edge_costs_path)
     validation_seconds = time.perf_counter() - started
@@ -142,6 +220,14 @@ def build_graphs(
         stage_started = time.perf_counter()
         component = largest_strong_component(graph)
         stages.append(("largest SCC", time.perf_counter() - stage_started))
+        selected = point_nodes.get(mode)
+        if selected is not None:
+            missing = np.setdiff1d(selected, component.node_ids, assume_unique=True)
+            if len(missing):
+                raise ValueError(
+                    f"{mode} graph is missing {len(missing)} point node(s) in its "
+                    "largest component"
+                )
         nodes_before = len(component.node_ids)
         edges_before = len(component.indices)
 
@@ -153,10 +239,18 @@ def build_graphs(
             mode,
             component,
         )
+        if selected is not None:
+            kept_nodes |= np.isin(component.node_ids, selected)
         stages.append(("kept-node flags", time.perf_counter() - stage_started))
 
         stage_started = time.perf_counter()
         contracted = contract_degree_two(component, kept_nodes)
+        if selected is not None:
+            missing = np.setdiff1d(selected, contracted.node_ids, assume_unique=True)
+            if len(missing):
+                raise ValueError(
+                    f"{mode} graph contraction lost {len(missing)} point node(s)"
+                )
         stages.append(("contraction", time.perf_counter() - stage_started))
 
         output_path = destination / f"{mode}.npz"
@@ -273,6 +367,8 @@ def _parser() -> argparse.ArgumentParser:
         "--energy-config", type=Path, default=Path("config/energy.yaml")
     )
     parser.add_argument("--report", type=Path)
+    parser.add_argument("--points-200m", type=Path)
+    parser.add_argument("--points-1000m", type=Path)
     return parser
 
 
@@ -318,6 +414,8 @@ def main(argv: list[str] | None = None) -> int:
             reference_mass_kg=energy.reference_mass_kg,
             bike_mass_kg=energy.bike.bike_mass_kg,
             car_energy_kj_per_s=car_rate / 60.0,
+            points_200m=args.points_200m,
+            points_1000m=args.points_1000m,
         )
     finally:
         connection.close()

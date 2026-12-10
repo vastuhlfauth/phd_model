@@ -11,6 +11,7 @@ from typing import Collection, Mapping
 import duckdb
 import numpy as np
 import numpy.typing as npt
+import shapely
 from landgrid.jobs.controls import PremisesConfig
 from landgrid.jobs.ff_premises import stage_premises
 from numba import njit
@@ -205,32 +206,76 @@ def _csr_adjacency(
     return indptr, target[order]
 
 
-def local_car_candidates(
+def _largest_component(
     from_ids: npt.NDArray[np.int64],
     to_ids: npt.NDArray[np.int64],
-    highways: np.ndarray,
-    motorroad: npt.NDArray[np.bool_],
-    contracted_node_ids: npt.NDArray[np.int64],
     *,
-    allowed_classes: Collection[str],
+    weak: bool,
 ) -> npt.NDArray[np.int64]:
-    """Return contracted nodes in the largest local-road SCC (section 4.2)."""
-    if not (len(from_ids) == len(to_ids) == len(highways) == len(motorroad)):
-        raise ValueError("local car edge arrays must have equal lengths")
-    keep = np.isin(highways, list(allowed_classes)) & ~motorroad
-    start = from_ids[keep]
-    end = to_ids[keep]
-    if not len(start):
-        raise ValueError("local car subgraph has no edges")
-    node_ids = np.unique(np.concatenate((start, end)))
-    source = np.searchsorted(node_ids, start)
-    target = np.searchsorted(node_ids, end)
+    if len(from_ids) != len(to_ids) or not len(from_ids):
+        raise ValueError("network must contain aligned nonempty edge arrays")
+    node_ids = np.unique(np.concatenate((from_ids, to_ids)))
+    source = np.searchsorted(node_ids, from_ids)
+    target = np.searchsorted(node_ids, to_ids)
+    if weak:
+        source, target = np.concatenate((source, target)), np.concatenate(
+            (target, source)
+        )
     indptr, indices = _csr_adjacency(source, target, len(node_ids))
     reverse_indptr, reverse_indices = _csr_adjacency(target, source, len(node_ids))
     labels, sizes, count = _strongly_connected_components(
         indptr, indices, reverse_indptr, reverse_indices
     )
     if count == 0:
-        raise ValueError("local car subgraph has no connected component")
-    component = node_ids[labels == np.argmax(sizes[:count])]
-    return np.intersect1d(component, contracted_node_ids)
+        raise ValueError("network has no connected component")
+    return node_ids[labels == np.argmax(sizes[:count])]
+
+
+def local_car_candidates(
+    from_ids: npt.NDArray[np.int64],
+    to_ids: npt.NDArray[np.int64],
+    highways: np.ndarray,
+    motorroad: npt.NDArray[np.bool_],
+    *,
+    allowed_classes: Collection[str],
+) -> npt.NDArray[np.int64]:
+    """Return uncontracted nodes in the largest local-road SCC (section 4.2)."""
+    if not (len(from_ids) == len(to_ids) == len(highways) == len(motorroad)):
+        raise ValueError("local car edge arrays must have equal lengths")
+    keep = np.isin(highways, list(allowed_classes)) & ~motorroad
+    return _largest_component(from_ids[keep], to_ids[keep], weak=False)
+
+
+def foot_candidates(
+    from_ids: npt.NDArray[np.int64], to_ids: npt.NDArray[np.int64]
+) -> npt.NDArray[np.int64]:
+    """Return nodes in the largest uncontracted foot component (section 4.2)."""
+    return _largest_component(from_ids, to_ids, weak=True)
+
+
+def nearest_bike_nodes(
+    car_node_ids: npt.NDArray[np.int64],
+    car_xy: npt.NDArray[np.float64],
+    bike_node_ids: npt.NDArray[np.int64],
+    bike_xy: npt.NDArray[np.float64],
+) -> npt.NDArray[np.int64]:
+    """Map car nodes to bike-network nodes using EPSG:3035 metres (section 4.2)."""
+    if (
+        car_xy.shape != (len(car_node_ids), 2)
+        or bike_xy.shape != (len(bike_node_ids), 2)
+        or len(bike_node_ids) == 0
+        or len(np.unique(bike_node_ids)) != len(bike_node_ids)
+        or not np.isfinite(car_xy).all()
+        or not np.isfinite(bike_xy).all()
+    ):
+        raise ValueError("invalid car or bike node coordinates")
+    result = car_node_ids.copy()
+    missing = np.flatnonzero(~np.isin(car_node_ids, bike_node_ids))
+    if len(missing):
+        tree = shapely.STRtree(shapely.points(bike_xy))
+        pairs = tree.query_nearest(shapely.points(car_xy[missing]), all_matches=True)
+        order = np.lexsort((bike_node_ids[pairs[1]], pairs[0]))
+        queries = pairs[0, order]
+        first = np.r_[True, queries[1:] != queries[:-1]]
+        result[missing[queries[first]]] = bike_node_ids[pairs[1, order[first]]]
+    return result
