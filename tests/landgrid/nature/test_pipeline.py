@@ -10,6 +10,7 @@ from landgrid.nature.__main__ import main as nature_cli_main
 from landgrid.nature.config import load_nature_config
 from landgrid.nature.pipeline import (
     _build_outputs,
+    _cells_outputs,
     _clear_extract_pass_checkpoints,
     _create_services_geometry,
     _fingerprint,
@@ -31,6 +32,67 @@ def _build_v1() -> None:
 
 def _build_v2() -> None:
     return None
+
+
+def _cells_v1() -> None:
+    return None
+
+
+def _cells_v2() -> None:
+    return None
+
+
+def test_cell_code_change_reuses_upstream_stages(tmp_path: Path) -> None:
+    counts = {"extract": 0, "build": 0, "cells": 0}
+    outputs = {stage: tmp_path / f"{stage}.parquet" for stage in counts}
+    markers = {stage: tmp_path / f"{stage}.json" for stage in counts}
+
+    def produce(stage: str) -> None:
+        counts[stage] += 1
+        outputs[stage].write_text(stage, encoding="utf-8")
+
+    for cell_function in (_cells_v1, _cells_v2):
+        for stage, function in (
+            ("extract", _extract_v1), ("build", _build_v1), ("cells", cell_function)
+        ):
+            _run_stage(
+                [outputs[stage]], markers[stage], _fingerprint((function,), {}, {}),
+                lambda stage=stage: produce(stage),
+            )
+    assert counts == {"extract": 1, "build": 1, "cells": 2}
+
+
+def test_cell_stage_writes_both_outputs_and_clip_losses(tmp_path: Path) -> None:
+    config = load_nature_config(ROOT / "config" / "nature.yaml")
+    connection = duckdb.connect()
+    connection.execute("LOAD spatial")
+    connection.execute("""
+        CREATE TABLE pilot_halo AS
+        SELECT ST_MakeEnvelope(0, 0, 2000, 2000) AS geom;
+        CREATE TABLE polygons AS
+        SELECT 'forest' AS class, ST_MakeEnvelope(0, 0, 2000, 2000) AS geom
+    """)
+    polygons = tmp_path / "polygons.parquet"
+    child = tmp_path / "200.parquet"
+    parent = tmp_path / "1000.parquet"
+    report = tmp_path / "cells.json"
+    connection.execute("COPY polygons TO ? (FORMAT PARQUET)", [str(polygons)])
+    _cells_outputs(
+        connection, polygons_path=polygons, child_path=child, parent_path=parent,
+        report_path=report, config=config, year=2021, scenario="baseline",
+        resolution_m=200, parent_resolution_m=1000,
+    )
+    assert [
+        row[0] for row in connection.execute(
+            "DESCRIBE SELECT * FROM read_parquet(?)", [str(child)]
+        ).fetchall()
+    ] == ["year", "scenario", "cell_id", "class", "access_points", "boundary_m"]
+    assert connection.execute(
+        "SELECT count(*) FROM read_parquet(?)", [str(parent)]
+    ).fetchone()[0] == 0
+    data = json.loads(report.read_text(encoding="utf-8"))
+    assert data["clip_line_lost"]["forest"] > 0
+    connection.close()
 
 
 def test_nature_halo_matches_services_halo(tmp_path: Path) -> None:
@@ -146,9 +208,8 @@ def test_report_cli_exits_clearly_when_a_state_is_missing(
 ) -> None:
     config_directory = tmp_path / "config"
     config_directory.mkdir()
-    (config_directory / "nature.yaml").write_bytes(
-        (ROOT / "config" / "nature.yaml").read_bytes()
-    )
+    for name in ("nature.yaml", "services.yaml"):
+        (config_directory / name).write_bytes((ROOT / "config" / name).read_bytes())
     monkeypatch.setattr(
         sys,
         "argv",
@@ -163,8 +224,9 @@ def test_report_cli_exits_clearly_when_a_state_is_missing(
 
 
 def test_report_includes_beach_bands_limitation_and_attribution(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setattr("landgrid.nature.report._destination_section", lambda *args: [])
     config = load_nature_config(ROOT / "config" / "nature.yaml")
     for year in config.snapshots:
         polygons = tmp_path / config.polygons_pattern.format(year=year)

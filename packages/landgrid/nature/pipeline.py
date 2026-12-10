@@ -15,11 +15,13 @@ from acquire.manifest import SourceFile, load_manifest
 from common.config import load_pilot_config
 from common.duckdb_io import open_connection
 
+from landgrid.nature import access_points as cells_logic
 from landgrid.nature import polygons as polygon_logic
 from landgrid.nature.config import NatureConfig, load_nature_config
 from landgrid.nature.polygons import build_polygons, report_aggregates
 from landgrid.origins.job import logged_job
 from landgrid.osm import extract
+from landgrid.services.code_list import load_config as load_services_config
 from landgrid.services.shared import _build_pilot_halo
 
 logger = logging.getLogger(__name__)
@@ -284,8 +286,48 @@ def _build_stage(
     )
 
 
+def _cells_outputs(
+    connection: duckdb.DuckDBPyConnection,
+    *,
+    polygons_path: Path,
+    child_path: Path,
+    parent_path: Path,
+    report_path: Path,
+    config: NatureConfig,
+    year: int,
+    scenario: str,
+    resolution_m: int,
+    parent_resolution_m: int,
+) -> None:
+    """Write destination cells and clip-line losses for section 7.4."""
+    connection.execute(
+        "CREATE OR REPLACE TEMP TABLE nature_polygons AS "
+        "SELECT class, geom FROM read_parquet(?)", [str(polygons_path)]
+    )
+    cells_logic.build_cells(
+        connection, year=year, scenario=scenario, resolution_m=resolution_m,
+        parent_resolution_m=parent_resolution_m,
+        access_spacing_m=config.access_spacing_m,
+        clip_tolerance_m=config.clip_tolerance_m,
+    )
+    extract._write_parquet_stage(
+        connection, "SELECT * FROM nature_cells_200", child_path
+    )
+    extract._write_parquet_stage(
+        connection, "SELECT * FROM nature_cells_1000", parent_path
+    )
+    losses = connection.execute("""
+        SELECT class, count(*) AS lost FROM _nature_cell_lengths
+        WHERE boundary_m = 0 GROUP BY class ORDER BY class
+    """).fetchall()
+    _write_json(report_path, {
+        "year": year,
+        "clip_line_lost": {class_name: count for class_name, count in losses},
+    })
+
+
 def run_polygons(root: Path, year: int, *, force: bool = False) -> None:
-    """Run the checkpointed extraction and polygon stages for one state."""
+    """Run the checkpointed extraction, polygon and cell stages for one state."""
     root = root.resolve()
     config_path = root / "config" / "nature.yaml"
     config = load_nature_config(config_path)
@@ -308,15 +350,28 @@ def run_polygons(root: Path, year: int, *, force: bool = False) -> None:
             raise FileNotFoundError(f"Missing nature {label}: {path}")
 
     pilot = load_pilot_config(root / "config" / "pilot.yaml")
+    services = load_services_config(root / "config" / "services.yaml")
     features_path = root / config.features_pattern.format(year=year)
     polygons_path = root / config.polygons_pattern.format(year=year)
     report_data_path = root / config.report_data_pattern.format(year=year)
+    child_resolution, parent_resolution = services.resolutions_m
+    child_path = root / config.cells_pattern.format(
+        year=year, resolution=child_resolution
+    )
+    parent_path = root / config.cells_pattern.format(
+        year=year, resolution=parent_resolution
+    )
+    cells_report_path = root / config.cells_report_data_pattern.format(year=year)
+    cells_marker = child_path.with_suffix(".json")
     checkpoint_directory = root / config.checkpoint_directory_pattern.format(
         year=year
     )
     feature_marker = features_path.with_suffix(".json")
     polygon_marker = polygons_path.with_suffix(".json")
-    inputs = [pbf_path, contours_path, config_path, root / "config" / "pilot.yaml"]
+    inputs = [
+        pbf_path, contours_path, config_path, root / "config" / "pilot.yaml",
+        root / "config" / "services.yaml",
+    ]
 
     with logged_job(
         root / config.log_directory,
@@ -451,6 +506,35 @@ def run_polygons(root: Path, year: int, *, force: bool = False) -> None:
                 ),
                 force=force,
             )
+            cells_signature = _fingerprint(
+                (
+                    _cells_outputs, cells_logic._step, cells_logic.build_cells,
+                    extract._write_parquet_stage, extract._sql_path, _write_json,
+                ),
+                {
+                    "year": year, "scenario": services.scenario,
+                    "resolutions": services.resolutions_m,
+                    "access_spacing_m": config.access_spacing_m,
+                    "clip_tolerance_m": config.clip_tolerance_m,
+                    "cell_id_base": cells_logic._CELL_ID_BASE,
+                },
+                {
+                    "polygons": _file_signature(polygons_path),
+                    "area_wkb_sha256": hashlib.sha256(area_wkb).hexdigest(),
+                },
+            )
+            cells_elapsed, cells_reused = _run_stage(
+                [child_path, parent_path, cells_report_path], cells_marker,
+                cells_signature,
+                lambda: _cells_outputs(
+                    connection, polygons_path=polygons_path, child_path=child_path,
+                    parent_path=parent_path, report_path=cells_report_path,
+                    config=config, year=year, scenario=services.scenario,
+                    resolution_m=child_resolution,
+                    parent_resolution_m=parent_resolution,
+                ),
+                force=force,
+            )
             summary.counts["features"] = connection.execute(
                 "SELECT count(*) FROM read_parquet(?)", [str(features_path)]
             ).fetchone()[0]
@@ -465,14 +549,21 @@ def run_polygons(root: Path, year: int, *, force: bool = False) -> None:
                     polygons_path,
                     polygon_marker,
                     report_data_path,
+                    child_path,
+                    parent_path,
+                    cells_marker,
+                    cells_report_path,
                 )
             )
             logger.info(
-                "nature stages: extract %.1f seconds%s; build %.1f seconds%s",
+                "nature stages: extract %.1f seconds%s; build %.1f seconds%s; "
+                "cells %.1f seconds%s",
                 extract_elapsed,
                 " (reused)" if extract_reused else "",
                 build_elapsed,
                 " (reused)" if build_reused else "",
+                cells_elapsed,
+                " (reused)" if cells_reused else "",
             )
         finally:
             connection.close()
@@ -484,4 +575,19 @@ def write_nature_report(root: Path) -> Path:
 
     root = root.resolve()
     config = load_nature_config(root / "config" / "nature.yaml")
-    return write_report(root, config)
+    services = load_services_config(root / "config" / "services.yaml")
+    inputs = [
+        str(root / config.cells_pattern.format(year=year, resolution=resolution))
+        for year in sorted(config.snapshots)
+        for resolution in services.resolutions_m
+    ]
+    inputs.extend(
+        str(root / services.origin_pattern.format(year=year))
+        for year in sorted(config.snapshots)
+    )
+    with logged_job(
+        root / config.log_directory, "nature_report", inputs, threshold=0
+    ) as summary:
+        destination = write_report(root, config)
+        summary.outputs.append(str(destination))
+    return destination

@@ -1,5 +1,21 @@
 # Landgrid origins
 
+## 2026-12-10 - Step 5 S5d nature destination cells
+
+- Add separately fingerprinted cells stage, exact segmented ring intersections,
+  halo-boundary exclusion, nested aggregation and population-distance report.
+- 5 km square window from the largest 2021 forest, with a square test halo:
+  preparation 0.056 s; rings, segments, halo segments, halo matches and clip
+  exclusion each <0.01 s; cell intersections 0.05 s; 200 m and 1 km aggregation
+  0.01 s each; 226 cells; total 0.142 s. This is not a full-halo benchmark.
+- Attempted to prepare the actual halo for the window; stopped after 120 s
+  before geometry preparation finished. Full-state and report timings remain
+  unknown; the few-minute target is not verified.
+- Run `python -m landgrid.nature polygons --year 2021`, then the same command
+  for 2023, then `python -m landgrid.nature report`; expect over two minutes
+  for halo preparation and an unknown total per command on this machine.
+- Synthetic nature tests: 17 passed; changed-file Ruff clean.
+
 ## 2026-12-10 - Step 4 J4fix jobs geometry collections
 
 - Extract polygon components in farm, construction, FF and public consumers;

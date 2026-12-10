@@ -31,6 +31,7 @@ This file holds the current state only. Search the history for your step; don't 
   - Mode-cell report: CLI and synthetic integration (2026-11-20)
   - Mode-cell report: reference energy calculations (2026-11-20)
 - `docs/progress/log_landgrid.md`: steps 3 and 4. Latest entries:
+  - Step 5 S5d nature destination cells (2026-12-10)
   - Step 5 S5c3 nature corrections and bounded profiling (2026-12-09)
   - Step 5 S5c land-mask build repair (2026-12-09)
   - Step 5 S5c nature polygon stages, real runs pending (2026-12-09)
@@ -102,7 +103,7 @@ decisions in `decisions.md`, and the step row, assumptions and open points below
 | 2e | Acquisition robustness, own GTFS archives, offline feed checks, Filosofi 2019 | merged | `fix/acquire-robustness` | Per-file atomic manifest persistence; Windows replacement retries and short-lived readers; strict latest-own-archive fallback; offline GTFS inventory command; covered-resource exclusions; both Filosofi 2019 archives acquired. Tests first; Ruff clean; 108 tests pass. Offline check: 551 downloaded, 536 passing feeds, 47 expired, 15 invalid/unusable, 18 flex indicators; no files deleted. |
 | 3 | `landgrid/origins` | merged | `step/landgrid-origins` | Proportional wins within tolerance of the best regression; otherwise the lower-error regression wins. Configured section 6.6 1 km aliases, FF stocks and derived ratios are implemented; run the 2021/2023 commands. Eurostat mapping is an approved exception pending a spec update. |
 | 4 | `landgrid/jobs` | merged | `step/landgrid-jobs` | Gironde jobs 2021 and 2023 at 200 m and 1 km; keys chosen per group (section 7.2) |
-| 5 | `landgrid/services`, `nature`, `social`, `destinations` | in progress | `step/landgrid-services` | S5c3 nature fixes tested on synthetic data and bounded 2023 windows; re-extract/build both states and regenerate report. Full-state runtime remains unverified. Social and destinations remain. |
+| 5 | `landgrid/services`, `nature`, `social`, `destinations` | in progress | `step/landgrid-services` | S5d cell stage and report tested synthetically; run both states and report. Full-halo timings remain unverified. Social and combined destinations remain. |
 | 6 | `mobgrid/osm` | merged | `step/mobgrid-speed-fit` | Merged on 2026-12-08; pilot rematching, refitting, edge-feature and cost/report rebuilds remain to be run. |
 | 7 | `mobgrid/energy` | review | `step/mobgrid-energy` | Notes moved to `docs/progress/log_networks.md` (Step 7: notes from the steps table) |
 | 8 | `mobgrid/graph` | merged | `step/mobgrid-osm` | Compact CSR, bounded heap/Dial searches and three products tested synthetically; pilot benchmark favours Dial for all modes |
@@ -132,6 +133,9 @@ Status values: not started, in progress, review, merged.
 
 ## Assumptions to check
 
+- 2026-12-10, step 5 S5d: a 5 km forest window passed; actual halo
+  preparation exceeded 120 s and was stopped. Full-state performance and
+  both-state destination/population reports remain unverified.
 - 2026-12-10, step 4 J4fix: capture existing AZ and farm products before the
   ordered rebuild in `docs/data/osm_jobs.md`; refitted rates, errors, Gironde
   areas and cell-movement shares remain pending the user's runs.
@@ -143,7 +147,7 @@ Status values: not started, in progress, review, merged.
   cell centre in the 2026 contours; boundary cells can overlap communes.
   Final-point area counts reconcile against the checker scopes. Run both
   services commands to obtain pilot counts, placement methods and runtimes.
-  S5d will define a separate cell-level Gironde flag by cell centroid.
+  S5d counts cell-level Gironde membership by cell centroid.
 - 2026-12-08, step 5 S5a: BPE 2025 is a 2025-01-01 snapshot used as the
   specified 2023 proxy. No code crosswalk was found for the selected groups.
   The point-in-commune output was produced once; its refresh exceeded two
@@ -408,6 +412,8 @@ Status values: not started, in progress, review, merged.
 
 Each item stays open until a value is decided; the value goes into `config/`.
 
+- [ ] Step 5: run S5d for both states and regenerate the destination report;
+  verify the full-halo runtime and population checks.
 - [x] Step 6: implement the selected intersection-density context rule,
   preserve tagged contexts and road-density selection, and update dependent
   car-cost checkpoint signatures.

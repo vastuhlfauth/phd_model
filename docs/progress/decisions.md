@@ -1,5 +1,7 @@
 ## Decisions taken while coding
 
+- 2026-12-10, step 5 S5d: use the revised section 7.4 exact outer/inner
+  boundary rule; exclude the halo cut within 1 m and sum 200 m cells to 1 km.
 - 2026-12-10, step 4 J4fix: retain polygon components of jobs geometry
   collections without changing the shared extract or extraction checkpoints.
 - 2026-12-09, step 5 S5c3: exclude protected areas, retain contours only for

@@ -17,6 +17,8 @@ class NatureConfig(BaseModel):
     contours_source: str = Field(min_length=1)
     features_pattern: str
     polygons_pattern: str
+    cells_pattern: str
+    cells_report_data_pattern: str
     report_data_pattern: str
     checkpoint_directory_pattern: str
     report: str
@@ -24,6 +26,9 @@ class NatureConfig(BaseModel):
     park_min_area_m2: float = Field(gt=0)
     forest_min_area_m2: float = Field(gt=0)
     beach_distance_m: float = Field(gt=0)
+    access_spacing_m: float = Field(gt=0)
+    clip_tolerance_m: float = Field(gt=0)
+    population_distance_bands_m: list[float] = Field(min_length=1)
     beach_distance_bands_m: list[float] = Field(min_length=1)
     size_bands_ha: list[float] = Field(min_length=1)
     class_tags: dict[str, list[dict[str, str]]]
@@ -53,6 +58,14 @@ class NatureConfig(BaseModel):
             raise ValueError("beach distance bands must be strictly increasing")
         if self.beach_distance_m not in self.beach_distance_bands_m:
             raise ValueError("beach distance threshold must be a distance band")
+        if (
+            any(value <= 0 for value in self.population_distance_bands_m)
+            or self.population_distance_bands_m
+            != sorted(set(self.population_distance_bands_m))
+        ):
+            raise ValueError(
+                "population distance bands must be positive and increasing"
+            )
         if any(value <= 0 for value in self.size_bands_ha):
             raise ValueError("nature size bands must be positive")
         if self.size_bands_ha != sorted(set(self.size_bands_ha)):
