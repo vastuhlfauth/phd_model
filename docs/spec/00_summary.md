@@ -6,6 +6,8 @@ _Literature review and methodological proposal_
 
 _Working document · version 10 · 16 October 2026_
 
+> **Changes of 10 December 2026 (section 7.2).** Farm land counts OSM relations by their polygon parts, which adds 131 km² of vineyards in Gironde in 2022 and 48 km² in 2024. The fitted AZ key stays the choice and improves (D 27.9% against 30.0%); 6% of AZ jobs change cell. Other groups are unchanged.
+
 > **Changes of 9 December 2026 (section 7.4).** Nature destinations are forests and woods of at least 0.5 ha, parks of at least 2,500 m², sea beaches within 500 m of the coastline, and rivers. Protected areas are dropped as a class: in OSM they mix nature reserves with heritage sites and with regional natural parks covering whole communes.
 
 > **Changes of 8 December 2026 (section 7.3).** The service destinations are seventeen groups of 36 BPE equipment types chosen by the user: schools by level (upper secondary merging general, vocational and agricultural lycées), university, childcare (with micro-crèches), large food stores, convenience stores, employment and public-service desks (France Travail and France services), town hall, bank, post office (without relay points in shops), hospitals (short, medium and long stay, emergency), general practitioners, ophthalmologists, dentists, sports and restaurants. The specialists set is replaced by separate ophthalmologist and dentist groups.
