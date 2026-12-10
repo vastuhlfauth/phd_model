@@ -3,6 +3,14 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Step 9 G9a: point pipeline status (2026-12-10)
+
+- Committed the graph-rebuild report written by the user.
+- Reviewed the existing point helpers and upstream staging interfaces without
+  inspecting real data. The points command, end-to-end synthetic test and
+  final pilot report remain unimplemented.
+- No point generation, graph rebuild or membership check was run.
+
 ### Step 9 G9a: point-in-graph check (2026-12-10)
 
 - Added a standalone check for foot, car and bike point-node membership in
