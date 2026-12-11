@@ -110,6 +110,30 @@ def test_workspace_reuse_and_dial_match_rounded_heap():
         np.testing.assert_array_equal(heap.time_s, expected_float)
 
 
+def test_heap_can_stop_after_all_distinct_targets_are_settled():
+    graph = csr_from_indexed_edges(
+        "car_local",
+        np.arange(5, dtype=np.int64),
+        np.array([0, 0, 1, 2, 3]),
+        np.array([1, 2, 3, 3, 4]),
+        {"time_s": np.array([1, 4, 1, 1, 1], dtype=np.float32)},
+        reference_mass_kg=74,
+        bike_mass_kg=15,
+    )
+    workspace = SearchWorkspace(graph, ())
+    result = search(
+        graph, workspace, np.array([0]), np.array([0.0]), 30,
+        queue="heap", target_nodes=np.array([0, 3, 3]),
+    )
+    assert set(result.settled) == {0, 1, 3}
+    assert result.time_s[3] == 2
+    with pytest.raises(ValueError, match="heap"):
+        search(
+            graph, workspace, np.array([0]), np.array([0.0]), 30,
+            queue="dial", resolution_s=1, target_nodes=np.array([3]),
+        )
+
+
 def test_splits_follow_predecessors_only_when_requested():
     graph = csr_from_indexed_edges(
         "car",

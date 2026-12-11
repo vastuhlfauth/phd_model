@@ -9,6 +9,7 @@ import pyarrow.parquet as pq
 import pytest
 import shapely
 from landgrid.jobs.controls import load_jobs_config
+from mobgrid.graph.csr import csr_from_indexed_edges
 from mobgrid.layers import gridgraph
 from mobgrid.layers.gridgraph import (
     check_graph_freshness,
@@ -59,6 +60,58 @@ def test_stray_supercover_includes_cells_touching_a_corner():
     segment = shapely.LineString([(500, 500), (1500, 1500)])
     path = shapely.LineString([(1100, 900), (1900, 900)])
     assert gridgraph.grid_stray_share(segment, [path], [800.0], 1000) == 0
+
+
+def test_car_grid_searches_are_directed_exact_and_handle_shared_and_unreached(tmp_path):
+    graph = csr_from_indexed_edges(
+        "car_local",
+        np.array([10, 11, 12], dtype=np.int64),
+        np.array([0, 1, 1, 2]),
+        np.array([1, 0, 2, 1]),
+        {"time_s": np.array([2.5, 4.0, 700.0, 700.0]),
+         "distance_m": np.array([10.0, 12.0, 900.0, 900.0])},
+        reference_mass_kg=74, bike_mass_kg=15,
+        road_classes=("residential",), speed_buckets=("30",),
+    )
+    points = pa.table({
+        "cell_id": pa.array([0, 1, 2, 100000], type=pa.int64()),
+        "node_id": pa.array([10, 11, 11, 12], type=pa.int64()),
+        "x": [500.0, 1500.0, 1500.0, 500.0],
+        "y": [500.0, 500.0, 500.0, 1500.0],
+    })
+    results = list(gridgraph.iter_car_grid_paths(
+        graph, points, 600, np.array([2.5, 0.0, 700.0, 700.0])
+    ))
+    edges = [row for result in results for row in result.edges]
+    missing = [row for result in results for row in result.unreached]
+    splits = [row for result in results for row in result.splits]
+    by_pair = {(row["from_cell"], row["to_cell"]): row for row in edges}
+    assert by_pair[(0, 1)]["time_ff_s"] == 2.5
+    assert by_pair[(1, 0)]["time_ff_s"] == 4.0
+    assert by_pair[(1, 2)]["time_ff_s"] == 0
+    assert by_pair[(1, 2)]["shared_node"] is True
+    assert by_pair[(0, 1)]["n_edges"] == 1
+    assert (0, 100000) not in by_pair
+    assert any(row["from_cell"] == 0 and row["to_cell"] == 100000
+               and row["reason"] == "unreached" for row in missing)
+    for pair, row in by_pair.items():
+        for kind in ("road_class", "speed_limit_bucket", "urban_rural"):
+            assert sum(s["time_s"] for s in splits if (
+                s["from_cell"], s["to_cell"]
+            ) == pair and s["kind"] == kind) == row["time_ff_s"]
+    output = tmp_path / "edges.parquet"
+    split_output = tmp_path / "splits.parquet"
+    unreached_output = tmp_path / "unreached.parquet"
+    gridgraph.write_car_grid_paths(
+        graph, points, 600, np.array([2.5, 0.0, 700.0, 700.0]),
+        output, split_output, unreached_output, batch_origins=2,
+    )
+    saved = pq.read_table(output)
+    assert saved.num_rows == len(edges)
+    assert saved.column("capacity_bottleneck_vph").null_count == len(edges)
+    assert saved.column("capacity_screenline_vph").null_count == len(edges)
+    assert pq.read_table(split_output).num_rows == len(splits)
+    assert pq.read_table(unreached_output).num_rows == len(missing)
 
 
 def test_weighted_median_is_not_cell_centre_snap():

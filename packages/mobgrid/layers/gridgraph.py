@@ -8,7 +8,8 @@ import inspect
 import json
 import tempfile
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
@@ -22,7 +23,7 @@ import pyarrow.parquet as pq
 import shapely
 from acquire.manifest import SourceFile, load_manifest
 from common.config import load_pilot_config
-from common.grid import _CELL_ID_BASE
+from common.grid import _CELL_ID_BASE, NEIGHBOUR_OFFSETS
 from landgrid.jobs.controls import (
     PremisesConfig,
     _read_epci_members,
@@ -43,7 +44,8 @@ from numba import njit
 from scipy.spatial import cKDTree
 
 from mobgrid.graph.build import _read_point_nodes
-from mobgrid.graph.csr import GRAPH_BUILD_VERSION
+from mobgrid.graph.csr import GRAPH_BUILD_VERSION, CSRGraph
+from mobgrid.graph.dijkstra import SearchWorkspace, path_time_splits, search
 from mobgrid.osm.config import load_network_config
 from mobgrid.osm.edges import _strongly_connected_components
 
@@ -75,6 +77,54 @@ class CandidatePointData:
     bike_tree: cKDTree
 
 
+@dataclass(frozen=True)
+class CarGridOrigin:
+    """One origin's reached edges, time splits and unreached targets (8.3–8.4)."""
+
+    edges: list[dict[str, object]]
+    splits: list[dict[str, object]]
+    unreached: list[dict[str, object]]
+
+
+_CAR_GRID_PERIODS = (
+    "am_school_term_weekday", "am_school_holiday_weekday",
+    "interpeak_school_term_weekday", "interpeak_school_holiday_weekday",
+    "pm_school_term_weekday", "pm_school_holiday_weekday",
+)
+
+
+def car_grid_edge_schema() -> pa.Schema:
+    """Grid-edge costs in seconds/metres; capacities are vehicles per hour (8.4)."""
+    return pa.schema([
+        ("from_cell", pa.int64()), ("to_cell", pa.int64()),
+        ("d_north", pa.int8()), ("d_east", pa.int8()), ("ring", pa.string()),
+        ("time_ff_s", pa.float64()), ("distance_m", pa.float64()),
+        ("straight_m", pa.float64()), ("n_edges", pa.int32()),
+        ("shared_node", pa.bool_()),
+        *((f"time_{period}_s", pa.float64()) for period in _CAR_GRID_PERIODS),
+        ("stray_share", pa.float64()), ("stray_flag", pa.bool_()),
+        pa.field("capacity_bottleneck_vph", pa.float64(),
+                 metadata={b"unit": b"vehicles per hour"}),
+        pa.field("capacity_screenline_vph", pa.float64(),
+                 metadata={b"unit": b"vehicles per hour"}),
+    ])
+
+
+def car_grid_split_schema() -> pa.Schema:
+    """Long-form grid-edge path-time components in seconds (8.4)."""
+    return pa.schema([
+        ("from_cell", pa.int64()), ("to_cell", pa.int64()),
+        ("kind", pa.string()), ("value", pa.string()), ("time_s", pa.float64()),
+    ])
+
+
+def car_grid_unreached_schema() -> pa.Schema:
+    """Directed 1 km pairs without a settled path within the cutoff (8.3)."""
+    return pa.schema([
+        ("from_cell", pa.int64()), ("to_cell", pa.int64()), ("reason", pa.string()),
+    ])
+
+
 _StageResult = TypeVar("_StageResult")
 
 
@@ -88,6 +138,188 @@ def grid_edge_ring(d_north: int, d_east: int) -> str:
     if min(north, east) == 1:
         return "knight"
     return "outer"
+
+
+def iter_car_grid_paths(
+    graph: CSRGraph,
+    points: pa.Table,
+    cutoff_s: float,
+    urban_time_s: npt.NDArray[np.floating],
+) -> Iterator[CarGridOrigin]:
+    """Search directed 1 km neighbours on exact free-flow heap paths (8.3–8.4)."""
+    if graph.mode != "car_local":
+        raise ValueError("car grid searches require a car_local graph")
+    urban = np.asarray(urban_time_s, dtype=np.float64)
+    if (
+        urban.shape != (len(graph.indices),)
+        or np.any(~np.isfinite(urban))
+        or np.any(urban < 0)
+        or np.any(urban > graph.weights["time_s"] + 1e-5)
+        or not np.isfinite(cutoff_s)
+        or cutoff_s <= 0
+    ):
+        raise ValueError("invalid urban edge seconds or search cutoff")
+    for column in ("cell_id", "node_id", "x", "y"):
+        if column not in points.column_names or points.column(column).null_count:
+            raise ValueError(f"point column {column} must be present and non-null")
+    cells = points.column("cell_id").to_numpy(zero_copy_only=False)
+    nodes = points.column("node_id").to_numpy(zero_copy_only=False)
+    x = points.column("x").to_numpy(zero_copy_only=False)
+    y = points.column("y").to_numpy(zero_copy_only=False)
+    if (
+        cells.dtype != np.int64
+        or nodes.dtype != np.int64
+        or len(np.unique(cells)) != len(cells)
+        or np.any(cells < 0)
+        or not np.isfinite(x).all()
+        or not np.isfinite(y).all()
+    ):
+        raise ValueError("invalid point cell ids, node ids or coordinates")
+    positions = np.searchsorted(graph.node_ids, nodes)
+    if (len(nodes) and not len(graph.node_ids)) or np.any(
+        positions >= len(graph.node_ids)
+    ) or np.any(
+        graph.node_ids[np.minimum(positions, len(graph.node_ids) - 1)] != nodes
+    ):
+        raise ValueError("car_local graph is missing point nodes")
+    by_cell = {int(cell): index for index, cell in enumerate(cells)}
+    workspace = SearchWorkspace(graph, ("distance_m",))
+    for origin, cell_value in enumerate(cells):
+        north, east = divmod(int(cell_value), _CELL_ID_BASE)
+        targets = []
+        for dn, de in NEIGHBOUR_OFFSETS:
+            if north + dn < 0 or not 0 <= east + de < _CELL_ID_BASE:
+                continue
+            target = by_cell.get((north + dn) * _CELL_ID_BASE + east + de)
+            if target is not None:
+                targets.append((target, dn, de))
+        if not targets:
+            yield CarGridOrigin([], [], [])
+            continue
+        result = search(
+            graph, workspace, np.array([positions[origin]]), np.array([0.0]),
+            cutoff_s, queue="heap",
+            target_nodes=np.array([positions[target] for target, _, _ in targets]),
+        )
+        reached = [
+            item for item in targets
+            if workspace.settled_stamps[positions[item[0]]] == result.generation
+        ]
+        destinations = np.array(
+            [positions[item[0]] for item in reached], dtype=np.int64
+        )
+        class_times, bucket_times = path_time_splits(graph, result, destinations)
+        rows: list[dict[str, object]] = []
+        splits: list[dict[str, object]] = []
+        unreached: list[dict[str, object]] = []
+        for target, dn, de in targets:
+            if workspace.settled_stamps[positions[target]] != result.generation:
+                unreached.append({
+                    "from_cell": int(cell_value), "to_cell": int(cells[target]),
+                    "reason": "unreached",
+                })
+        for index, (target, dn, de) in enumerate(reached):
+            node = int(positions[target])
+            path = []
+            while workspace.predecessor_node[node] >= 0:
+                path.append(int(workspace.predecessor_edge[node]))
+                node = int(workspace.predecessor_node[node])
+            path.reverse()
+            time_s = float(workspace.times[positions[target]])
+            urban_s = sum(float(urban[edge]) for edge in path)
+            row: dict[str, object] = {
+                "from_cell": int(cell_value),
+                "to_cell": int(cells[target]),
+                "d_north": dn, "d_east": de, "ring": grid_edge_ring(dn, de),
+                "time_ff_s": time_s,
+                "distance_m": float(workspace.secondary[positions[target], 0]),
+                "straight_m": float(
+                    np.hypot(x[target] - x[origin], y[target] - y[origin])
+                ),
+                "n_edges": sum(int(graph.member_offsets[edge + 1]
+                                   - graph.member_offsets[edge]) for edge in path),
+                "shared_node": bool(positions[target] == positions[origin]),
+                "capacity_bottleneck_vph": None, "capacity_screenline_vph": None,
+                "_path_edges": path,
+            }
+            rows.append(row)
+            for kind, labels, values in (
+                ("road_class", graph.road_classes, class_times[index]),
+                ("speed_limit_bucket", graph.speed_buckets, bucket_times[index]),
+                ("urban_rural", ("urban", "rural"), (urban_s, time_s - urban_s)),
+            ):
+                entries = [(label, float(value)) for label, value in zip(labels, values)
+                           if value != 0]
+                if not entries:
+                    entries = [(labels[0], 0.0)]
+                previous = sum(value for _, value in entries[:-1])
+                entries[-1] = (entries[-1][0], time_s - previous)
+                for label, value in entries:
+                    splits.append({
+                        "from_cell": int(cell_value), "to_cell": int(cells[target]),
+                        "kind": kind, "value": label, "time_s": value,
+                    })
+        yield CarGridOrigin(rows, splits, unreached)
+
+
+def write_car_grid_paths(
+    graph: CSRGraph,
+    points: pa.Table,
+    cutoff_s: float,
+    urban_time_s: npt.NDArray[np.floating],
+    edges_path: Path,
+    splits_path: Path,
+    unreached_path: Path,
+    *,
+    batch_origins: int,
+) -> tuple[int, int, int]:
+    """Stream directed grid paths and seconds to three Parquet files (8.3–8.4)."""
+    if batch_origins <= 0:
+        raise ValueError("batch_origins must be positive")
+    outputs = (edges_path, splits_path, unreached_path)
+    if len(set(outputs)) != len(outputs) or len({p.parent for p in outputs}) != 1:
+        raise ValueError("grid outputs must be distinct files in one directory")
+    output_directory = edges_path.parent
+    output_directory.mkdir(parents=True, exist_ok=True)
+    schemas = (
+        car_grid_edge_schema(), car_grid_split_schema(), car_grid_unreached_schema()
+    )
+    counts = [0, 0, 0]
+    with tempfile.TemporaryDirectory(prefix=".grid-car-", dir=output_directory) as tmp:
+        staged = [Path(tmp) / path.name for path in outputs]
+        with ExitStack() as stack:
+            writers = [
+                stack.enter_context(pq.ParquetWriter(path, schema))
+                for path, schema in zip(staged, schemas, strict=True)
+            ]
+            batches: tuple[list[dict[str, object]], ...] = ([], [], [])
+            for index, origin in enumerate(
+                iter_car_grid_paths(graph, points, cutoff_s, urban_time_s), start=1
+            ):
+                for batch, rows in zip(
+                    batches, (origin.edges, origin.splits, origin.unreached),
+                    strict=True,
+                ):
+                    batch.extend(rows)
+                if index % batch_origins == 0:
+                    for writer, schema, batch, position in zip(
+                        writers, schemas, batches, range(3), strict=True
+                    ):
+                        if batch:
+                            writer.write_table(
+                                pa.Table.from_pylist(batch, schema=schema)
+                            )
+                            counts[position] += len(batch)
+                            batch.clear()
+            for writer, schema, batch, position in zip(
+                writers, schemas, batches, range(3), strict=True
+            ):
+                if batch:
+                    writer.write_table(pa.Table.from_pylist(batch, schema=schema))
+                    counts[position] += len(batch)
+        for source, destination in zip(staged, outputs, strict=True):
+            source.replace(destination)
+    return counts[0], counts[1], counts[2]
 
 
 def grid_stray_share(

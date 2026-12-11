@@ -84,6 +84,8 @@ def _run(
     predecessor_node,
     predecessor_edge,
     settled,
+    target_stamps,
+    target_count,
     heap_keys,
     heap_nodes,
     heap_sequences,
@@ -167,6 +169,10 @@ def _run(
                 secondary[node, energy_index],
                 product_arrays,
             )
+        if target_count and target_stamps[node] == generation:
+            target_count -= 1
+            if target_count == 0:
+                break
         for position in range(indptr[node], indptr[node + 1]):
             target = indices[position]
             edge = reverse_edge_indices[position] if reverse else position
@@ -243,6 +249,7 @@ class SearchWorkspace:
         self.stamps = np.zeros(n, dtype=np.int64)
         self.settled_stamps = np.zeros(n, dtype=np.int64)
         self.source_stamps = np.zeros(n, dtype=np.int64)
+        self.target_stamps = np.zeros(n, dtype=np.int64)
         self.times = np.empty(n, dtype=np.float64)
         self.secondary = np.empty((n, len(secondary_names)), dtype=np.float64)
         self.predecessor_node = np.empty(n, dtype=np.int32)
@@ -274,7 +281,7 @@ class SearchResult:
     def time_s(self) -> npt.NDArray[np.float64]:
         self._check_current()
         return np.where(
-            self.workspace.stamps == self.generation,
+            self.workspace.settled_stamps == self.generation,
             self.workspace.times * self.scale,
             np.inf,
         )
@@ -288,7 +295,7 @@ class SearchResult:
     def predecessor_node(self) -> npt.NDArray[np.int32]:
         self._check_current()
         return np.where(
-            self.workspace.stamps == self.generation,
+            self.workspace.settled_stamps == self.generation,
             self.workspace.predecessor_node,
             np.int32(-1),
         )
@@ -297,7 +304,7 @@ class SearchResult:
     def predecessor_edge(self) -> npt.NDArray[np.int32]:
         self._check_current()
         return np.where(
-            self.workspace.stamps == self.generation,
+            self.workspace.settled_stamps == self.generation,
             self.workspace.predecessor_edge,
             np.int32(-1),
         )
@@ -306,7 +313,7 @@ class SearchResult:
     def secondary(self) -> npt.NDArray[np.float64]:
         self._check_current()
         return np.where(
-            (self.workspace.stamps == self.generation)[:, None],
+            (self.workspace.settled_stamps == self.generation)[:, None],
             self.workspace.secondary,
             np.nan,
         )
@@ -324,8 +331,9 @@ def search(
     source_secondary: npt.NDArray[np.floating] | None = None,
     products: SearchProducts | None = None,
     reverse: bool = False,
+    target_nodes: npt.NDArray[np.integer] | None = None,
 ) -> SearchResult:
-    """Minimise seconds up to cutoff; reverse predecessors use forward edge ids."""
+    """Minimise seconds up to cutoff; optionally stop when heap targets settle."""
     sources = np.asarray(sources)
     offsets_s = np.asarray(offsets_s, dtype=np.float64)
     if workspace.graph is not graph:
@@ -345,6 +353,21 @@ def search(
     times = graph.weights["time_s"]
     if queue not in ("heap", "dial"):
         raise ValueError("queue must be heap or dial")
+    if target_nodes is not None:
+        target_nodes = np.asarray(target_nodes)
+        if queue != "heap":
+            raise ValueError("target-limited search requires the heap queue")
+        if products is not None:
+            raise ValueError("target-limited search cannot produce complete curves")
+        if (
+            target_nodes.ndim != 1
+            or not np.issubdtype(target_nodes.dtype, np.integer)
+            or not len(target_nodes)
+            or np.any(target_nodes < 0)
+            or np.any(target_nodes >= len(graph.node_ids))
+        ):
+            raise ValueError("invalid target nodes")
+        target_nodes = np.unique(target_nodes)
     if source_secondary is None:
         source_secondary = workspace.zero_source_secondary
     else:
@@ -393,8 +416,11 @@ def search(
         workspace.stamps.fill(0)
         workspace.settled_stamps.fill(0)
         workspace.source_stamps.fill(0)
+        workspace.target_stamps.fill(0)
         workspace.generation = 0
     workspace.generation += 1
+    if target_nodes is not None:
+        workspace.target_stamps[target_nodes] = workspace.generation
     count = _run(
         graph.reverse_indptr if reverse else graph.indptr,
         graph.reverse_indices if reverse else graph.indices,
@@ -417,6 +443,8 @@ def search(
         workspace.predecessor_node,
         workspace.predecessor_edge,
         workspace.settle_order,
+        workspace.target_stamps,
+        0 if target_nodes is None else len(target_nodes),
         workspace.heap_keys,
         workspace.heap_nodes,
         workspace.heap_sequences,
@@ -433,18 +461,19 @@ def search(
 
 
 @njit(cache=True)
-def _split_times(order, parents, edges, times, class_ids, bucket_ids, classes, buckets):
-    for node in order:
-        parent = parents[node]
-        if parent < 0:
-            continue
-        for i in range(classes.shape[1]):
-            classes[node, i] = classes[parent, i]
-        for i in range(buckets.shape[1]):
-            buckets[node, i] = buckets[parent, i]
-        edge = edges[node]
-        classes[node, class_ids[edge]] += times[edge]
-        buckets[node, bucket_ids[edge]] += times[edge]
+def _split_times(destinations, parents, edges, times, class_ids, bucket_ids,
+                 classes, buckets, path):
+    for index in range(len(destinations)):
+        node = destinations[index]
+        count = 0
+        while parents[node] >= 0:
+            path[count] = edges[node]
+            count += 1
+            node = parents[node]
+        for position in range(count - 1, -1, -1):
+            edge = path[position]
+            classes[index, class_ids[edge]] += times[edge]
+            buckets[index, bucket_ids[edge]] += times[edge]
 
 
 def path_time_splits(
@@ -463,12 +492,12 @@ def path_time_splits(
         or np.any(workspace.settled_stamps[destinations] != result.generation)
     ):
         raise ValueError("destinations must be settled in the current search")
-    classes = np.zeros((len(graph.node_ids), len(graph.road_classes)), dtype=np.float64)
+    classes = np.zeros((len(destinations), len(graph.road_classes)), dtype=np.float64)
     buckets = np.zeros(
-        (len(graph.node_ids), len(graph.speed_buckets)), dtype=np.float64
+        (len(destinations), len(graph.speed_buckets)), dtype=np.float64
     )
     _split_times(
-        result.settled,
+        destinations,
         workspace.predecessor_node,
         workspace.predecessor_edge,
         graph.weights["time_s"],
@@ -476,5 +505,6 @@ def path_time_splits(
         graph.speed_bucket_ids,
         classes,
         buckets,
+        np.empty(result.count, dtype=np.int32),
     )
-    return classes[destinations], buckets[destinations]
+    return classes, buckets
