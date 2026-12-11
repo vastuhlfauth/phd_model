@@ -44,7 +44,7 @@ from numba import njit
 from scipy.spatial import cKDTree
 
 from mobgrid.graph.build import _read_point_nodes
-from mobgrid.graph.csr import GRAPH_BUILD_VERSION, CSRGraph, _sql_path
+from mobgrid.graph.csr import GRAPH_BUILD_VERSION, CSRGraph, _sql_path, load_graph
 from mobgrid.graph.dijkstra import SearchWorkspace, path_time_splits, search
 from mobgrid.osm.config import load_network_config
 from mobgrid.osm.edges import _strongly_connected_components
@@ -265,6 +265,7 @@ def iter_car_grid_paths(
     urban_time_s: npt.NDArray[np.floating],
     *,
     attributes: CarGridAttributes | None = None,
+    origin_indices: npt.NDArray[np.integer] | None = None,
 ) -> Iterator[CarGridOrigin]:
     """Search directed 1 km neighbours on exact free-flow heap paths (8.3–8.4)."""
     if graph.mode != "car_local":
@@ -319,8 +320,21 @@ def iter_car_grid_paths(
     ):
         raise ValueError("car_local graph is missing point nodes")
     by_cell = {int(cell): index for index, cell in enumerate(cells)}
+    if origin_indices is None:
+        origin_indices = np.arange(len(cells), dtype=np.int64)
+    else:
+        origin_indices = np.asarray(origin_indices)
+        if (
+            origin_indices.ndim != 1
+            or not np.issubdtype(origin_indices.dtype, np.integer)
+            or np.any(origin_indices < 0)
+            or np.any(origin_indices >= len(cells))
+            or len(np.unique(origin_indices)) != len(origin_indices)
+        ):
+            raise ValueError("invalid origin indices")
     workspace = SearchWorkspace(graph, ("distance_m",))
-    for origin, cell_value in enumerate(cells):
+    for origin in origin_indices:
+        cell_value = cells[origin]
         north, east = divmod(int(cell_value), _CELL_ID_BASE)
         targets = []
         for dn, de in NEIGHBOUR_OFFSETS:
@@ -429,6 +443,7 @@ def write_car_grid_paths(
     *,
     batch_origins: int,
     attributes: CarGridAttributes,
+    origin_indices: npt.NDArray[np.integer] | None = None,
 ) -> tuple[int, int, int]:
     """Stream directed grid paths and seconds to three Parquet files (8.3–8.4)."""
     if batch_origins <= 0:
@@ -452,7 +467,8 @@ def write_car_grid_paths(
             batches: tuple[list[dict[str, object]], ...] = ([], [], [])
             for index, origin in enumerate(
                 iter_car_grid_paths(
-                    graph, points, cutoff_s, urban_time_s, attributes=attributes
+                    graph, points, cutoff_s, urban_time_s, attributes=attributes,
+                    origin_indices=origin_indices,
                 ),
                 start=1,
             ):
@@ -477,6 +493,72 @@ def write_car_grid_paths(
                 if batch:
                     writer.write_table(pa.Table.from_pylist(batch, schema=schema))
                     counts[position] += len(batch)
+        for source, destination in zip(staged, outputs, strict=True):
+            source.replace(destination)
+    return counts[0], counts[1], counts[2]
+
+
+def write_car_grid_batches(
+    graph: CSRGraph,
+    points: pa.Table,
+    cutoff_s: float,
+    urban_time_s: npt.NDArray[np.floating],
+    attributes: CarGridAttributes,
+    outputs: tuple[Path, Path, Path],
+    parts_directory: Path,
+    fingerprint: str,
+    batch_origins: int,
+    log_path: Path,
+    *,
+    force: bool = False,
+) -> tuple[int, int, int]:
+    """Resume fingerprinted origin batches and merge their Parquet outputs (8.4)."""
+    if batch_origins <= 0 or len({p.parent for p in outputs}) != 1:
+        raise ValueError("invalid grid batch size or output directories")
+    parts_directory.mkdir(parents=True, exist_ok=True)
+    parts: list[tuple[Path, Path, Path]] = []
+    for start in range(0, len(points), batch_origins):
+        end = min(start + batch_origins, len(points))
+        names = tuple(
+            parts_directory / f"{start:09d}_{end:09d}_{kind}.parquet"
+            for kind in ("edges", "splits", "unreached")
+        )
+        part = (names[0], names[1], names[2])
+        marker = parts_directory / f"{start:09d}_{end:09d}.json"
+        part_fingerprint = f"{fingerprint}:{start}:{end}"
+        if not force and checkpoint_matches(marker, part_fingerprint, part):
+            _append_point_stage_log(
+                log_path, f"origins {start}:{end}: checkpoint skipped"
+            )
+        else:
+            started = time.perf_counter()
+            write_car_grid_paths(
+                graph, points, cutoff_s, urban_time_s, *part,
+                batch_origins=batch_origins, attributes=attributes,
+                origin_indices=np.arange(start, end, dtype=np.int64),
+            )
+            write_point_checkpoint(marker, part_fingerprint, part)
+            elapsed = time.perf_counter() - started
+            _append_point_stage_log(log_path, f"origins {start}:{end}: {elapsed:.3f} s")
+        parts.append(part)
+    schemas = (
+        car_grid_edge_schema(), car_grid_split_schema(), car_grid_unreached_schema()
+    )
+    counts = [0, 0, 0]
+    outputs[0].parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(
+        prefix=".grid-car-merge-", dir=outputs[0].parent
+    ) as tmp:
+        staged = [Path(tmp) / path.name for path in outputs]
+        for index, (destination, schema) in enumerate(
+            zip(staged, schemas, strict=True)
+        ):
+            with pq.ParquetWriter(destination, schema) as writer:
+                for part in parts:
+                    source = pq.ParquetFile(part[index])
+                    counts[index] += source.metadata.num_rows
+                    for batch in source.iter_batches():
+                        writer.write_batch(batch)
         for source, destination in zip(staged, outputs, strict=True):
             source.replace(destination)
     return counts[0], counts[1], counts[2]
@@ -3134,6 +3216,118 @@ def run_report(state: int, area: str, *, root: Path = Path(".")) -> Path:
     return report_path
 
 
+def run_car_edges(
+    state: int, area: str, *, force: bool = False, root: Path = Path(".")
+) -> dict[str, object]:
+    """Write checkpointed 1 km car-local grid costs in seconds/metres (8.3–8.4)."""
+    root = root.resolve()
+    if Path(area).name != area or area in {"", ".", ".."}:
+        raise ValueError(f"invalid network area: {area!r}")
+    pilot_config = root / "config" / "pilot.yaml"
+    network_config = root / "config" / "network.yaml"
+    pilot = load_pilot_config(pilot_config)
+    network = load_network_config(network_config)
+    if state not in pilot.years or state not in network.states:
+        raise ValueError(f"unsupported network state: {state}")
+    settings = network.gridgraph
+    base = _rooted_path(root, pilot.paths["base"]) / "network" / str(state) / area
+    interim = _rooted_path(root, pilot.paths["interim"]) / "network" / str(state) / area
+    graph_path = base / "graph" / "car_local.npz"
+    points_path = base / settings.points_1000m_pattern
+    split_edges = base / "_split" / "edges.parquet"
+    split_costs = base / "_split" / "edge_costs.parquet"
+    original_costs = base / "edge_costs.parquet"
+    periods = {name: base / filename for name, filename in
+               settings.car_grid_period_files.items()}
+    outputs = (
+        base / settings.car_grid_edges_pattern,
+        base / settings.car_grid_splits_pattern,
+        base / settings.car_grid_unreached_pattern,
+    )
+    marker = interim / settings.car_grid_checkpoint_pattern
+    log_dir = _rooted_path(root, settings.car_grid_log_directory)
+    run_date = date.today().isoformat()
+    log_path = log_dir / f"{run_date}_grid_car_edges.log"
+    summary_path = log_dir / f"{run_date}_grid_car_edges_summary.md"
+    inputs = [
+        pilot_config, network_config, graph_path, points_path, split_edges,
+        split_costs, original_costs, *periods.values(),
+    ]
+    code = [
+        Path(__file__), Path(inspect.getfile(search)), Path(inspect.getfile(CSRGraph))
+    ]
+    timings: dict[str, float] = {}
+    counts: tuple[int, int, int] | None = None
+    status = "failed"
+    warning = ""
+    _append_point_stage_log(log_path, f"Started car-edges {state} {area} force={force}")
+    try:
+        started = time.perf_counter()
+        check_graph_freshness([graph_path], [points_path, split_edges, split_costs])
+        fingerprint = point_fingerprint([*inputs, *code], b"car-grid-edges")
+        timings["preflight"] = time.perf_counter() - started
+        _append_point_stage_log(log_path, f"preflight: {timings['preflight']:.3f} s")
+        if not force and checkpoint_matches(marker, fingerprint, outputs):
+            counts = tuple(pq.ParquetFile(path).metadata.num_rows for path in outputs)
+            status = "skipped"
+            _append_point_stage_log(log_path, "Checkpoint matched; skipped")
+        else:
+            started = time.perf_counter()
+            graph = load_graph(graph_path)
+            points = pq.read_table(
+                points_path, columns=["cell_id", "node_id", "x", "y"]
+            )
+            timings["load graph and points"] = time.perf_counter() - started
+            elapsed = timings["load graph and points"]
+            _append_point_stage_log(log_path, f"load graph and points: {elapsed:.3f} s")
+            started = time.perf_counter()
+            with duckdb.connect() as connection:
+                urban, attributes = load_car_grid_attributes(
+                    connection, graph, split_edges, split_costs,
+                    original_costs, periods,
+                    resolution_m=settings.car_grid_resolution_m,
+                    stray_threshold=settings.car_grid_stray_threshold,
+                )
+            timings["load edge attributes"] = time.perf_counter() - started
+            elapsed = timings["load edge attributes"]
+            _append_point_stage_log(log_path, f"load edge attributes: {elapsed:.3f} s")
+            started = time.perf_counter()
+            counts = write_car_grid_batches(
+                graph, points, settings.car_grid_cutoff_s, urban, attributes, outputs,
+                interim / settings.car_grid_parts_directory / fingerprint[:12],
+                fingerprint, settings.cell_block_size, log_path, force=force,
+            )
+            timings["search and write"] = time.perf_counter() - started
+            _append_point_stage_log(
+                log_path, f"search and write: {timings['search and write']:.3f} s"
+            )
+            write_point_checkpoint(marker, fingerprint, outputs)
+            status = "written"
+    except Exception as exc:
+        warning = f"{type(exc).__name__}: {exc}"
+        _append_point_stage_log(log_path, f"ERROR: {warning}")
+        raise
+    finally:
+        lines = [
+            "# Car-local grid edges", "",
+            f"- State / area: {state} / {area}",
+            f"- Status: {status}",
+            f"- Cutoff: {settings.car_grid_cutoff_s} s",
+            "- Period costs use the free-flow path; capacities are null until G9b2.",
+            f"- Counts (edges / splits / unreached): {counts}",
+            f"- Warning: {warning or 'none'}",
+            "", "## Inputs", "",
+            *(f"- `{path}`" for path in inputs),
+            "", "## Outputs", "",
+            *(f"- `{path}`" for path in outputs),
+            "", "## Stage timings (seconds)", "",
+            *(f"- {name}: {seconds:.3f}" for name, seconds in timings.items()),
+        ]
+        summary_path.parent.mkdir(parents=True, exist_ok=True)
+        summary_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return {"status": status, "counts": counts, "summary": summary_path}
+
+
 def main(argv: list[str] | None = None, *, root: Path | None = None) -> int:
     """Build section 4.2 point files or check their graph membership."""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -3146,10 +3340,20 @@ def main(argv: list[str] | None = None, *, root: Path | None = None) -> int:
     points.add_argument("--state", type=int, required=True)
     points.add_argument("--area", required=True)
     points.add_argument("--force", action="store_true")
+    car_edges = commands.add_parser("car-edges", help="build car-local grid edges")
+    car_edges.add_argument("--state", type=int, required=True)
+    car_edges.add_argument("--area", required=True)
+    car_edges.add_argument("--force", action="store_true")
     report = commands.add_parser("report", help="write point comparison tables")
     report.add_argument("--state", type=int, required=True)
     report.add_argument("--area", required=True)
     args = parser.parse_args(argv)
+    if args.command == "car-edges":
+        result = run_car_edges(
+            args.state, args.area, force=args.force, root=root or Path.cwd()
+        )
+        print(f"car-edges: {result['status']}; summary: {result['summary']}")
+        return 0
     if args.command == "report":
         print(f"report: {run_report(args.state, args.area, root=root or Path.cwd())}")
         return 0

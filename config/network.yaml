@@ -590,6 +590,22 @@ avatar:
     radial_check_excluded_roads: [N230]
     route_distance_bands_km: [10.0, 20.0, 50.0]
 gridgraph:
+  car_grid_cutoff_s: 600
+  car_grid_resolution_m: 1000
+  car_grid_stray_threshold: 0.5
+  car_grid_edges_pattern: grid_car_1000m.parquet
+  car_grid_splits_pattern: grid_car_1000m_splits.parquet
+  car_grid_unreached_pattern: grid_car_1000m_unreached.parquet
+  car_grid_checkpoint_pattern: .grid_car_1000m.checkpoint.json
+  car_grid_parts_directory: grid_car_1000m.parts
+  car_grid_log_directory: logs
+  car_grid_period_files:
+    am_school_term_weekday: car_costs_am_school-term-weekday.parquet
+    am_school_holiday_weekday: car_costs_am_school-holiday-weekday.parquet
+    interpeak_school_term_weekday: car_costs_interpeak_school-term-weekday.parquet
+    interpeak_school_holiday_weekday: car_costs_interpeak_school-holiday-weekday.parquet
+    pm_school_term_weekday: car_costs_pm_school-term-weekday.parquet
+    pm_school_holiday_weekday: car_costs_pm_school-holiday-weekday.parquet
   local_car_candidate_classes:
     - residential
     - living_street

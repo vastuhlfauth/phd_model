@@ -326,10 +326,20 @@ class AvatarConfig(BaseModel):
 
 
 class GridGraphConfig(BaseModel):
-    """Representative-point pipeline settings for section 4.2."""
+    """Point and car-grid settings for sections 4.2, 8.3 and 8.4."""
 
     model_config = ConfigDict(extra="forbid")
 
+    car_grid_cutoff_s: float = Field(gt=0, allow_inf_nan=False)
+    car_grid_resolution_m: int = Field(gt=0)
+    car_grid_stray_threshold: float = Field(ge=0, le=1, allow_inf_nan=False)
+    car_grid_edges_pattern: str
+    car_grid_splits_pattern: str
+    car_grid_unreached_pattern: str
+    car_grid_checkpoint_pattern: str
+    car_grid_parts_directory: str
+    car_grid_log_directory: Path
+    car_grid_period_files: dict[str, str]
     local_car_candidate_classes: tuple[str, ...]
     cell_block_size: int = Field(gt=0)
     nearest_node_max_distance_200m_m: float = Field(gt=0)
@@ -357,6 +367,12 @@ class GridGraphConfig(BaseModel):
             self.points_1000m_dropped_pattern,
             self.checkpoint_pattern,
             self.pilot_halo_cache_pattern,
+            self.car_grid_edges_pattern,
+            self.car_grid_splits_pattern,
+            self.car_grid_unreached_pattern,
+            self.car_grid_checkpoint_pattern,
+            self.car_grid_parts_directory,
+            *self.car_grid_period_files.values(),
         ):
             if Path(pattern).name != pattern:
                 raise ValueError("gridgraph point patterns must be local filenames")

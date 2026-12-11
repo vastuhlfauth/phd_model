@@ -3,17 +3,18 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
-### Step 9 G9b1: exact grid-path groundwork (2026-12-11)
+### Step 9 G9b1: grid-path CLI and checkpoints (2026-12-11)
 
 - Added the car-local graph filter, SCC/contraction with retained points, and
   membership checks. Synthetic tests compare the other graph archives byte for
   byte and cover exclusions and split points.
 - Added exact target-limited heap searches, streamed grid-edge/split/unreached
-  Parquet writers, period costs apportioned to split edges, and geometry-based
-  stray shares. The CLI and checkpoint are not implemented yet.
+  Parquet writers, period costs apportioned to split edges, geometry-based
+  stray shares, and the CLI with resumable fingerprinted origin batches.
 - Exact heap searches and deferred capacities are recorded in `decisions.md`;
   Dial is unchanged. No real-data graph build or profiling was run.
-- Graph/gridgraph synthetic tests: 72 passed, 1 deselected.
+- Graph/gridgraph synthetic tests: 74 passed, 1 deselected. A real-window
+  timing and full-run estimate are still pending.
 
 ### Step 9 G9a5c: point-report comparisons (2026-12-11)
 

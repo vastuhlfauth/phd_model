@@ -9,7 +9,7 @@ import pyarrow.parquet as pq
 import pytest
 import shapely
 from landgrid.jobs.controls import load_jobs_config
-from mobgrid.graph.csr import csr_from_indexed_edges
+from mobgrid.graph.csr import csr_from_indexed_edges, save_graph
 from mobgrid.layers import gridgraph
 from mobgrid.layers.gridgraph import (
     check_graph_freshness,
@@ -200,6 +200,136 @@ def test_car_grid_attribute_loader_apportions_split_edges(tmp_path):
     np.testing.assert_allclose(urban, [4.0])
     np.testing.assert_allclose(attributes.period_time_s[0], np.arange(20, 26))
     np.testing.assert_allclose(attributes.member_lengths_m, [40, 60])
+
+
+def test_car_edges_cli_checkpoints_and_rebuilds_on_period_change(tmp_path, monkeypatch):
+    root = tmp_path
+    config_dir = root / "config"
+    config_dir.mkdir()
+    (config_dir / "pilot.yaml").write_text("synthetic: true", encoding="utf-8")
+    (config_dir / "network.yaml").write_text("synthetic: true", encoding="utf-8")
+    base = root / "data" / "base" / "network" / "2021" / "pilot"
+    split = base / "_split"
+    graph_dir = base / "graph"
+    split.mkdir(parents=True)
+    graph_dir.mkdir()
+    pq.write_table(pa.table({
+        "edge_key": ["a", "b"],
+        "geometry_wkb": [
+            shapely.to_wkb(shapely.LineString([(500, 500), (1500, 500)])),
+            shapely.to_wkb(shapely.LineString([(1500, 500), (500, 500)])),
+        ],
+    }), split / "edges.parquet")
+    costs = pa.table({
+        "edge_key": ["a", "b"], "car_time_s": [10.0, 20.0],
+        "length_m": [1000.0, 1000.0], "is_urban": [True, False],
+    })
+    pq.write_table(costs, split / "edge_costs.parquet")
+    pq.write_table(costs, base / "edge_costs.parquet")
+    points = pa.table({
+        "cell_id": pa.array([0, 1], type=pa.int64()),
+        "node_id": pa.array([10, 11], type=pa.int64()),
+        "x": [500.0, 1500.0], "y": [500.0, 500.0],
+    })
+    pq.write_table(points, base / "points_1000m.parquet")
+    period_files = {}
+    for period in gridgraph._CAR_GRID_PERIODS:
+        period_files[period] = f"{period}.parquet"
+        pq.write_table(pa.table({
+            "edge_key": ["a", "b"], "time_s": [12.0, 24.0],
+        }), base / period_files[period])
+    graph = csr_from_indexed_edges(
+        "car_local", np.array([10, 11], dtype=np.int64),
+        np.array([0, 1]), np.array([1, 0]),
+        {"time_s": np.array([10, 20]), "distance_m": np.array([1000, 1000])},
+        reference_mass_kg=74, bike_mass_kg=15,
+    )
+    save_graph(graph, graph_dir / "car_local.npz")
+    pilot = SimpleNamespace(years=(2021,), paths={
+        "base": "data/base", "interim": "data/interim",
+    })
+    settings = SimpleNamespace(
+        points_1000m_pattern="points_1000m.parquet",
+        car_grid_edges_pattern="grid_car_1000m.parquet",
+        car_grid_splits_pattern="grid_car_1000m_splits.parquet",
+        car_grid_unreached_pattern="grid_car_1000m_unreached.parquet",
+        car_grid_checkpoint_pattern=".grid_car_1000m.checkpoint.json",
+        car_grid_period_files=period_files,
+        car_grid_cutoff_s=600.0, car_grid_resolution_m=1000,
+        car_grid_stray_threshold=0.5, car_grid_log_directory="logs",
+        cell_block_size=1, car_grid_parts_directory="grid_car_1000m.parts",
+    )
+    monkeypatch.setattr(gridgraph, "load_pilot_config", lambda _: pilot)
+    monkeypatch.setattr(gridgraph, "load_network_config", lambda _: SimpleNamespace(
+        states={2021: "osm-2022"}, gridgraph=settings,
+    ))
+    args = ["car-edges", "--state", "2021", "--area", "pilot"]
+    assert main(args, root=root) == 0
+    output = base / settings.car_grid_edges_pattern
+    assert pq.read_table(output).column("time_am_school_term_weekday_s").to_pylist() \
+        == [12.0, 24.0]
+    checkpoint = root / "data" / "interim" / "network" / "2021" / "pilot" / \
+        settings.car_grid_checkpoint_pattern
+    assert checkpoint.is_file()
+    first = output.stat().st_mtime_ns
+    assert main(args, root=root) == 0
+    assert output.stat().st_mtime_ns == first
+    pq.write_table(pa.table({
+        "edge_key": ["a", "b"], "time_s": [13.0, 26.0],
+    }), base / period_files["am_school_term_weekday"])
+    assert main(args, root=root) == 0
+    assert pq.read_table(output).column("time_am_school_term_weekday_s").to_pylist() \
+        == [13.0, 26.0]
+    assert list((root / "logs").glob("*_grid_car_edges_summary.md"))
+
+
+def test_car_grid_batches_resume_only_completed_parts(tmp_path, monkeypatch):
+    graph = csr_from_indexed_edges(
+        "car_local", np.array([10, 11], dtype=np.int64),
+        np.array([0, 1]), np.array([1, 0]),
+        {"time_s": np.array([10, 20]), "distance_m": np.array([1000, 1000])},
+        reference_mass_kg=74, bike_mass_kg=15,
+    )
+    points = pa.table({
+        "cell_id": pa.array([0, 1], type=pa.int64()),
+        "node_id": pa.array([10, 11], type=pa.int64()),
+        "x": [500.0, 1500.0], "y": [500.0, 500.0],
+    })
+    attributes = gridgraph.CarGridAttributes(
+        np.tile(graph.weights["time_s"][:, None], (1, 6)),
+        np.array([
+            shapely.LineString([(500, 500), (1500, 500)]),
+            shapely.LineString([(1500, 500), (500, 500)]),
+        ], dtype=object),
+        np.array([1000.0, 1000.0]), 1000, 0.5,
+    )
+    outputs = tuple(tmp_path / name for name in ("edges", "splits", "unreached"))
+    build = gridgraph.write_car_grid_paths
+    calls = []
+
+    def fail_second(*args, **kwargs):
+        calls.append(tuple(kwargs["origin_indices"]))
+        if len(calls) == 2:
+            raise RuntimeError("interrupted")
+        return build(*args, **kwargs)
+
+    monkeypatch.setattr(gridgraph, "write_car_grid_paths", fail_second)
+    with pytest.raises(RuntimeError, match="interrupted"):
+        gridgraph.write_car_grid_batches(
+            graph, points, 600, np.array([10.0, 0.0]), attributes, outputs,
+            tmp_path / "parts", "fingerprint", 1, tmp_path / "run.log",
+        )
+    calls.clear()
+    monkeypatch.setattr(gridgraph, "write_car_grid_paths", lambda *args, **kwargs: (
+        calls.append(tuple(kwargs["origin_indices"])) or build(*args, **kwargs)
+    ))
+    counts = gridgraph.write_car_grid_batches(
+        graph, points, 600, np.array([10.0, 0.0]), attributes, outputs,
+        tmp_path / "parts", "fingerprint", 1, tmp_path / "run.log",
+    )
+    assert calls == [(1,)]
+    assert counts[0] == 2
+    assert pq.read_table(outputs[0]).num_rows == 2
 
 
 def test_weighted_median_is_not_cell_centre_snap():
