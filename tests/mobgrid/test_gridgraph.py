@@ -14,7 +14,8 @@ from mobgrid.graph.csr import (
     csr_from_indexed_edges,
     save_graph,
 )
-from mobgrid.layers import gridgraph
+from mobgrid.graph.dijkstra import SearchWorkspace, search
+from mobgrid.layers import gridgraph, gridgraph_compare
 from mobgrid.layers.gridgraph import (
     check_graph_freshness,
     check_point_graph_membership,
@@ -145,6 +146,105 @@ def test_stray_threshold_is_strict_and_invalid_geometry_is_rejected():
     assert gridgraph.grid_stray_share(segment, [boundary_path], [1000], 1000) == 0.5
     with pytest.raises(ValueError, match="geometry"):
         gridgraph.grid_stray_share(segment, [None], [1000], 1000)
+
+
+def _comparison_fixture():
+    points = pa.table({"cell_id": [0, 1, 2, 3]})
+    edges = pa.table({
+        "from_cell": [0, 0, 1, 1, 2],
+        "to_cell": [1, 2, 2, 3, 3],
+        "ring": ["adjacent", "outer", "adjacent", "outer", "adjacent"],
+        "stray_share": [0.7, 0.5001, 0.1, 0.8, 0.5],
+        "time_ff_s": [4.0, 8.0, 4.0, 8.0, 4.0],
+        "time_s": [4.0, 8.0, 4.0, 8.0, 4.0],
+        "distance_m": [1000.0, 2000.0, 1000.0, 2000.0, 1000.0],
+    })
+    return points, edges
+
+
+def test_24_neighbour_grid_matches_neighbor_reference_and_overestimates_beyond():
+    points, edges = _comparison_fixture()
+    full_graph = csr_from_indexed_edges(
+        "bike",
+        np.array([10, 11, 12, 13], dtype=np.int64),
+        np.array([0, 1, 2, 0]),
+        np.array([1, 2, 3, 3]),
+        {
+            "time_s": np.array([4.0, 4.0, 4.0, 5.0]),
+            "distance_m": np.full(4, 1000.0),
+            "energy_kj": np.zeros(4),
+            "climb_m": np.zeros(4),
+            "separated_length_m": np.zeros(4),
+            "bike_energy_per_kg_kj_per_kg": np.zeros(4),
+            "bike_energy_drag_kj": np.zeros(4),
+            "bike_pedalling_energy_kj": np.zeros(4),
+            "bike_energy_step_kj": np.zeros(4),
+        },
+        reference_mass_kg=74,
+        bike_mass_kg=15,
+    )
+    full_result = search(
+        full_graph,
+        SearchWorkspace(full_graph, ()),
+        np.array([0]),
+        np.array([0.0]),
+        60,
+        queue="heap",
+    )
+    grid_graph = gridgraph_compare.build_grid_graph(
+        points,
+        edges,
+        "bike",
+        gridgraph_compare.GridVariant(24, "keep_all"),
+        reference_mass_kg=74,
+        bike_mass_kg=15,
+    )
+    grid_result = gridgraph_compare.search_grid_graph(
+        grid_graph,
+        SearchWorkspace(grid_graph, ("distance_m", "grid_edges")),
+        0,
+        60,
+    )
+    grid_times = dict(zip(grid_result.cells, grid_result.time_s, strict=True))
+    assert grid_times[1] == full_result.time_s[1]
+    assert grid_times[2] == full_result.time_s[2]
+    assert grid_times[3] > full_result.time_s[3]
+    assert grid_result.grid_edges[grid_result.cells == 3][0] == 2
+
+
+@pytest.mark.parametrize(
+    ("neighbours", "expected_edges"),
+    [(8, 3), (16, 3), (24, 5)],
+)
+def test_grid_neighbourhood_selects_configured_rings(neighbours, expected_edges):
+    points, edges = _comparison_fixture()
+    graph = gridgraph_compare.build_grid_graph(
+        points,
+        edges,
+        "car",
+        gridgraph_compare.GridVariant(neighbours, "keep_all"),
+        reference_mass_kg=74,
+        bike_mass_kg=15,
+    )
+    assert len(graph.indices) == expected_edges
+
+
+def test_grid_stray_rules_drop_only_shares_above_their_threshold():
+    points, edges = _comparison_fixture()
+    edge_counts = {
+        rule: len(
+            gridgraph_compare.build_grid_graph(
+                points,
+                edges,
+                "car",
+                gridgraph_compare.GridVariant(24, rule),
+                reference_mass_kg=74,
+                bike_mass_kg=15,
+            ).indices
+        )
+        for rule in ("keep_all", "drop_gt_0.7", "drop_gt_0.5")
+    }
+    assert edge_counts == {"keep_all": 5, "drop_gt_0.7": 4, "drop_gt_0.5": 2}
 
 
 def test_car_grid_searches_are_directed_exact_and_handle_shared_and_unreached(tmp_path):
