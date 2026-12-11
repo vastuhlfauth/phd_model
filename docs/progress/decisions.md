@@ -1,5 +1,17 @@
 ## Decisions taken while coding
 
+- 2026-12-11, step 9 G9b1 search: use exact heap Dijkstra for stored grid
+  edges. Leave Dial unchanged; its rounding is acceptable for the one-minute
+  curves of step 10, where that choice will be assessed.
+- 2026-12-11, step 9 G9b1: start with a 600 s local search cutoff; period
+  times follow the free-flow path, with period-specific re-search reserved for
+  G9d. These choices are not yet implemented.
+- 2026-12-11, step 9 G9b1 capacity staging: keep nullable
+  `capacity_bottleneck_vph` and `capacity_screenline_vph` columns in the
+  initial grid-edge schema, in vehicles per hour. G9b2 fills them before
+  any congestion or scenario consumer uses the edges; it also adds the
+  per-group scale-factor placeholders. This is the user's clarification of
+  "from the start" in section 12.
 - 2026-12-11, step 9 G9a5c: sample polygon boundaries at 20 m and use the
   2021 pilot point files for both nature states. Halo excludes polygons flagged
   inside Gironde. Compare dwelling-weighted means within the original candidate

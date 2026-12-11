@@ -33,6 +33,7 @@ def _pilot_inputs(tmp_path):
                     "to_node_id": target,
                     "way_id": 1,
                     "highway": "residential",
+                    "motorroad": False,
                     "length_m": 10.0,
                     "climb_m": 1.0,
                 }
@@ -90,7 +91,9 @@ def test_build_graphs_saves_each_mode_and_kept_nodes(tmp_path):
             car_energy_kj_per_s=0.1,
         )
 
-    assert [summary.mode for summary in result.modes] == ["car", "bike", "foot"]
+    assert [summary.mode for summary in result.modes] == [
+        "car", "bike", "foot", "car_local"
+    ]
     for summary in result.modes:
         assert (output / f"{summary.mode}.npz").is_file()
         assert (summary.nodes_before_contraction, summary.edges_before_contraction) == (
@@ -118,6 +121,52 @@ def test_build_graphs_saves_each_mode_and_kept_nodes(tmp_path):
     assert set(car.road_classes) == {"residential"}
     assert set(car.speed_buckets) == {"30-50"}
     assert car.weights["time_s"].sum() == 6.0
+
+
+def test_car_local_build_keeps_points_without_changing_other_graph_bytes(
+    tmp_path, monkeypatch
+):
+    edges, costs, nodes = _pilot_inputs(tmp_path)
+    points = tmp_path / "points_1000m.parquet"
+    pq.write_table(pa.table({"node_id": [2], "bike_node_id": [1]}), points)
+    kwargs: GraphWeights = {
+        "reference_mass_kg": 74.0,
+        "bike_mass_kg": 15.0,
+        "car_energy_kj_per_s": 0.1,
+    }
+    with duckdb.connect() as connection:
+        original_modes = graph_build.GRAPH_MODES
+        monkeypatch.setattr(graph_build, "GRAPH_MODES", ("car", "bike", "foot"))
+        build_graphs(connection, edges, costs, nodes, tmp_path / "before",
+                     points_1000m=points, **kwargs)
+        monkeypatch.setattr(graph_build, "GRAPH_MODES", original_modes)
+        build_graphs(connection, edges, costs, nodes, tmp_path / "after",
+                     points_1000m=points, **kwargs)
+    for mode in ("car", "bike", "foot"):
+        assert (tmp_path / "before" / f"{mode}.npz").read_bytes() == (
+            tmp_path / "after" / f"{mode}.npz"
+        ).read_bytes()
+    local = load_graph(tmp_path / "after" / "car_local.npz")
+    assert 2 in local.node_ids
+
+
+def test_car_local_rejects_points_outside_its_largest_component(tmp_path):
+    edges, costs, nodes = _pilot_inputs(tmp_path)
+    rows = pq.read_table(edges).to_pylist()
+    for row in rows:
+        if row["mode"] == "car" and 2 in (row["from_node_id"], row["to_node_id"]):
+            row["motorroad"] = True
+    pq.write_table(pa.Table.from_pylist(rows), edges)
+    points = tmp_path / "points_1000m.parquet"
+    pq.write_table(pa.table({"node_id": [2], "bike_node_id": [1]}), points)
+    with duckdb.connect() as connection:
+        with pytest.raises(ValueError, match="car_local graph is missing"):
+            build_graphs(
+                connection, edges, costs, nodes, tmp_path / "graph",
+                reference_mass_kg=74.0, bike_mass_kg=15.0,
+                car_energy_kj_per_s=0.1, points_1000m=points,
+            )
+    assert not list((tmp_path / "graph").glob("*.npz"))
 
 
 def test_contraction_stops_at_class_and_bucket_changes(tmp_path):

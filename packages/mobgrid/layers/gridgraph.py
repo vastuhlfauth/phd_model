@@ -78,6 +78,62 @@ class CandidatePointData:
 _StageResult = TypeVar("_StageResult")
 
 
+def grid_edge_ring(d_north: int, d_east: int) -> str:
+    """Classify a 1 km cell offset into the section 8.3 neighbourhood rings."""
+    north, east = abs(d_north), abs(d_east)
+    if max(north, east) > 2 or (north == 0 and east == 0):
+        raise ValueError("grid offset must be one of the 24 neighbouring cells")
+    if max(north, east) == 1:
+        return "adjacent"
+    if min(north, east) == 1:
+        return "knight"
+    return "outer"
+
+
+def grid_stray_share(
+    segment: shapely.LineString,
+    path: Collection[shapely.LineString],
+    lengths_m: Collection[float],
+    resolution_m: int,
+) -> float:
+    """Return path-length share outside the segment's grid supercover (8.3)."""
+    if resolution_m <= 0 or segment.is_empty or segment.geom_type != "LineString":
+        raise ValueError("a non-empty line and positive resolution are required")
+    geometries = np.asarray(list(path), dtype=object)
+    lengths = np.asarray(list(lengths_m), dtype=np.float64)
+    if len(geometries) != len(lengths) or np.any(~np.isfinite(lengths)):
+        raise ValueError("path geometry and finite lengths must be aligned")
+    if np.any(lengths < 0):
+        raise ValueError("path lengths must be non-negative")
+    total = float(lengths.sum())
+    if total == 0:
+        return 0.0
+    bounds = segment.bounds
+    east_min = max(0, int(np.floor(bounds[0] / resolution_m)) - 1)
+    north_min = max(0, int(np.floor(bounds[1] / resolution_m)) - 1)
+    east_max = int(np.floor(bounds[2] / resolution_m))
+    north_max = int(np.floor(bounds[3] / resolution_m))
+    east, north = np.meshgrid(
+        np.arange(east_min, east_max + 1), np.arange(north_min, north_max + 1)
+    )
+    cells = shapely.box(
+        east.ravel() * resolution_m,
+        north.ravel() * resolution_m,
+        (east.ravel() + 1) * resolution_m,
+        (north.ravel() + 1) * resolution_m,
+    )
+    cover = shapely.union_all(cells[shapely.intersects(cells, segment)])
+    geometry_lengths = shapely.length(geometries)
+    if np.any((geometry_lengths <= 0) & (lengths > 0)):
+        raise ValueError("positive-length path edges need non-empty geometry")
+    covered = shapely.length(shapely.intersection(geometries, cover))
+    fractions = np.divide(
+        covered, geometry_lengths, out=np.zeros_like(covered),
+        where=geometry_lengths > 0,
+    )
+    return float(np.clip(1 - np.dot(lengths, fractions) / total, 0, 1))
+
+
 def check_graph_freshness(graphs: Collection[Path], inputs: Collection[Path]) -> None:
     """Reject graphs older than their network inputs (section 4.2)."""
     if not graphs or not inputs:
@@ -397,6 +453,7 @@ def check_point_graph_membership(
         "car": (points_1000m, "node_id"),
         "bike": (points_1000m, "bike_node_id"),
         "foot": (points_200m, "node_id"),
+        "car_local": (points_1000m, "node_id"),
     }
     for mode, (points, _) in paths.items():
         check_graph_freshness([graph_directory / f"{mode}.npz"], [points])

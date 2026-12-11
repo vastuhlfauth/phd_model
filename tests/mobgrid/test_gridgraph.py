@@ -27,6 +27,40 @@ from mobgrid.layers.gridgraph import (
 )
 
 
+def test_grid_car_rings_cover_all_24_offsets():
+    rings = [
+        gridgraph.grid_edge_ring(north, east)
+        for north in range(-2, 3)
+        for east in range(-2, 3)
+        if (north, east) != (0, 0)
+    ]
+    assert {ring: rings.count(ring) for ring in set(rings)} == {
+        "adjacent": 8, "knight": 8, "outer": 8,
+    }
+    with pytest.raises(ValueError):
+        gridgraph.grid_edge_ring(0, 0)
+    with pytest.raises(ValueError):
+        gridgraph.grid_edge_ring(3, 0)
+
+
+def test_stray_share_uses_edge_geometry_and_supercover():
+    segment = shapely.LineString([(500, 500), (1500, 500)])
+    direct = shapely.LineString([(500, 500), (1500, 500)])
+    bridge_detour = shapely.LineString(
+        [(500, 500), (500, 4500), (1500, 4500), (1500, 500)]
+    )
+    assert gridgraph.grid_stray_share(segment, [direct], [1000.0], 1000) == 0
+    assert gridgraph.grid_stray_share(segment, [bridge_detour], [9000.0], 1000) \
+        == pytest.approx(8 / 9)
+    assert gridgraph.grid_stray_share(segment, [], [], 1000) == 0
+
+
+def test_stray_supercover_includes_cells_touching_a_corner():
+    segment = shapely.LineString([(500, 500), (1500, 1500)])
+    path = shapely.LineString([(1100, 900), (1900, 900)])
+    assert gridgraph.grid_stray_share(segment, [path], [800.0], 1000) == 0
+
+
 def test_weighted_median_is_not_cell_centre_snap():
     result = select_representative_point(
         node_ids=np.array([1, 2]),
@@ -444,7 +478,9 @@ def test_point_graph_check_accepts_mode_specific_nodes_and_cli(tmp_path, capsys)
     p1000 = tmp_path / "points_1000m.parquet"
     pq.write_table(pa.table({"node_id": [3, 3]}), p200)
     pq.write_table(pa.table({"node_id": [1, 2], "bike_node_id": [1, 4]}), p1000)
-    for mode, ids in (("car", [1, 2]), ("bike", [1, 4]), ("foot", [3])):
+    for mode, ids in (
+        ("car", [1, 2]), ("bike", [1, 4]), ("foot", [3]), ("car_local", [1, 2])
+    ):
         np.savez(
             tmp_path / f"{mode}.npz",
             mode=np.array(mode),
@@ -452,7 +488,7 @@ def test_point_graph_check_accepts_mode_specific_nodes_and_cli(tmp_path, capsys)
             node_ids=np.array(ids, dtype=np.int64),
         )
     counts = check_point_graph_membership(p200, p1000, tmp_path)
-    assert counts == {"car": 2, "bike": 2, "foot": 1}
+    assert counts == {"car": 2, "bike": 2, "foot": 1, "car_local": 2}
     assert main(
         [
             "check",
@@ -467,13 +503,15 @@ def test_point_graph_check_accepts_mode_specific_nodes_and_cli(tmp_path, capsys)
     assert "car" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize("missing_mode", [None, "car", "bike", "foot"])
+@pytest.mark.parametrize("missing_mode", [None, "car", "bike", "foot", "car_local"])
 def test_point_graph_check_includes_split_nodes(tmp_path, missing_mode):
     p200 = tmp_path / "points_200m.parquet"
     p1000 = tmp_path / "points_1000m.parquet"
     pq.write_table(pa.table({"node_id": [-10]}), p200)
     pq.write_table(pa.table({"node_id": [-20], "bike_node_id": [-20]}), p1000)
-    for mode, node_id in (("car", -20), ("bike", -20), ("foot", -10)):
+    for mode, node_id in (
+        ("car", -20), ("bike", -20), ("foot", -10), ("car_local", -20)
+    ):
         ids = [node_id] if mode != missing_mode else [1]
         np.savez(
             tmp_path / f"{mode}.npz",
@@ -486,6 +524,7 @@ def test_point_graph_check_includes_split_nodes(tmp_path, missing_mode):
             "car": 1,
             "bike": 1,
             "foot": 1,
+            "car_local": 1,
         }
     else:
         with pytest.raises(ValueError, match=rf"{missing_mode}.*missing"):
@@ -497,7 +536,9 @@ def test_point_graph_check_rejects_missing_stale_or_wrong_mode(tmp_path):
     p1000 = tmp_path / "points_1000m.parquet"
     pq.write_table(pa.table({"node_id": [3]}), p200)
     pq.write_table(pa.table({"node_id": [1], "bike_node_id": [2]}), p1000)
-    for mode, ids in (("car", [1]), ("bike", [9]), ("foot", [3])):
+    for mode, ids in (
+        ("car", [1]), ("bike", [9]), ("foot", [3]), ("car_local", [1])
+    ):
         np.savez(
             tmp_path / f"{mode}.npz",
             mode=np.array(mode),

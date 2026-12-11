@@ -142,6 +142,46 @@ def test_car_csr_uses_compact_categories_and_forward_edge_transpose(edge_files):
     connection.close()
 
 
+def test_car_local_excludes_access_controlled_roads_but_keeps_service_and_track(
+    edge_files,
+):
+    edges_path, costs_path = edge_files
+    edges = pq.read_table(edges_path).to_pylist()
+    costs = pq.read_table(costs_path).to_pylist()
+    for row in edges:
+        row["motorroad"] = False
+    for index, (highway, motorroad) in enumerate(
+        [
+            ("motorway", False),
+            ("motorway_link", False),
+            ("trunk_link", False),
+            ("trunk", True),
+            ("primary", True),
+            ("trunk", False),
+            ("service", False),
+            ("track", False),
+        ]
+    ):
+        edge = {**edges[0], "edge_key": f"local-{index}", "highway": highway,
+                "motorroad": motorroad, "from_node_id": 200 + index,
+                "to_node_id": 300 + index}
+        cost = {**costs[0], "edge_key": edge["edge_key"]}
+        edges.append(edge)
+        costs.append(cost)
+    pq.write_table(pa.Table.from_pylist(edges), edges_path)
+    pq.write_table(pa.Table.from_pylist(costs), costs_path)
+    with duckdb.connect() as connection:
+        graph = build_csr_graph(
+            connection, edges_path, costs_path, "car_local",
+            reference_mass_kg=74.0, bike_mass_kg=15.0, car_energy_kj_per_s=0.1,
+        )
+    assert set(graph.node_ids) == {12, 50, 101, 205, 206, 207, 305, 306, 307}
+    assert graph.mode == "car_local"
+    assert set(graph.road_classes[category] for category in graph.road_class_ids) == {
+        "residential", "primary", "trunk", "service", "track",
+    }
+
+
 def test_bike_components_and_mass_sensitive_energy_are_preserved(edge_files):
     edges_path, costs_path = edge_files
     connection = duckdb.connect()

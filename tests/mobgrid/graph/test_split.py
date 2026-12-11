@@ -56,6 +56,7 @@ def _input_rows():
                     "node_elevations_m": elevations,
                     "length_m": 10.0,
                     "highway": "residential",
+                    "motorroad": False,
                     "climb_m": 20.0 if is_forward else 0.0,
                     "descent_m": 0.0 if is_forward else 20.0,
                     "mean_grade": 2.0 if is_forward else -2.0,
@@ -368,7 +369,7 @@ def test_split_nodes_survive_contraction_and_existing_point_check(tmp_path):
     counts = check_point_graph_membership(
         points_200m, points_1000m, tmp_path / "graph"
     )
-    assert counts == {"car": 2, "bike": 2, "foot": 1}
+    assert counts == {"car": 2, "bike": 2, "foot": 1, "car_local": 2}
     for mode, expected in (
         ("car", {-200}),
         ("bike", {-301, -302}),

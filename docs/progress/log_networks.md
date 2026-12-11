@@ -3,6 +3,18 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Step 9 G9b1: partial groundwork (2026-12-11)
+
+- Added the car-local graph filter, SCC/contraction with retained points, and
+  membership checks. Synthetic tests compare the other graph archives byte for
+  byte and cover exclusions and split points.
+- Added tested 24-offset ring classification and geometry-based stray-share
+  helpers. The grid-edge search, period costs, output schema, checkpoint and
+  CLI are not implemented; no grid-edge outputs were produced.
+- Exact heap searches and deferred capacities are recorded in `decisions.md`;
+  Dial is unchanged. No real-data graph build or profiling was run.
+- Graph/gridgraph synthetic tests: 68 passed, 1 deselected.
+
 ### Step 9 G9a5c: point-report comparisons (2026-12-11)
 
 - Added boundary-sample polygon reachability and dwelling-weighted node
