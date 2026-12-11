@@ -8,7 +8,6 @@ import inspect
 import json
 import tempfile
 import time
-from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import date
@@ -32,7 +31,7 @@ from landgrid.jobs.controls import (
 )
 from landgrid.jobs.ff_premises import stage_premises
 from landgrid.nature.config import load_nature_config
-from landgrid.nature.pipeline import _create_services_geometry, _find_source
+from landgrid.nature.pipeline import _find_source
 from landgrid.origins.fichiers_fonciers import (
     OriginsConfig,
     classify_dwelling,
@@ -41,6 +40,7 @@ from landgrid.origins.fichiers_fonciers import (
 from landgrid.origins.job import open_restricted_connection
 from landgrid.services.code_list import load_config as load_services_config
 from numba import njit
+from scipy.spatial import cKDTree
 
 from mobgrid.graph.build import _read_point_nodes
 from mobgrid.graph.csr import GRAPH_BUILD_VERSION
@@ -67,7 +67,12 @@ class CandidatePointData:
     car_xy: npt.NDArray[np.float64]
     foot_ids: npt.NDArray[np.int64]
     foot_xy: npt.NDArray[np.float64]
+    bike_ids: npt.NDArray[np.int64]
+    bike_xy: npt.NDArray[np.float64]
     bike_for_car: npt.NDArray[np.int64]
+    car_tree: cKDTree
+    foot_tree: cKDTree
+    bike_tree: cKDTree
 
 
 _StageResult = TypeVar("_StageResult")
@@ -195,6 +200,67 @@ def _weighted_distances(
     return scores
 
 
+@njit(cache=True)
+def _select_weighted_medians(
+    cell_ids: np.ndarray,
+    candidate_cell_ids: np.ndarray,
+    candidate_ids: np.ndarray,
+    candidate_xy: np.ndarray,
+    weight_cell_ids: np.ndarray,
+    weight_xy: np.ndarray,
+    weight_values: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    selected = np.full(len(cell_ids), -1, dtype=np.int64)
+    candidate_counts = np.zeros(len(cell_ids), dtype=np.int32)
+    totals = np.zeros(len(cell_ids), dtype=np.float64)
+    centres = np.zeros((len(cell_ids), 2), dtype=np.float64)
+    distances = np.zeros(len(cell_ids), dtype=np.float64)
+    for cell_index in range(len(cell_ids)):
+        cell_id = cell_ids[cell_index]
+        candidate_start = np.searchsorted(candidate_cell_ids, cell_id)
+        candidate_end = np.searchsorted(
+            candidate_cell_ids, cell_id, side="right"
+        )
+        weight_start = np.searchsorted(weight_cell_ids, cell_id)
+        weight_end = np.searchsorted(weight_cell_ids, cell_id, side="right")
+        total = 0.0
+        centre_x = 0.0
+        centre_y = 0.0
+        for weight_index in range(weight_start, weight_end):
+            weight = weight_values[weight_index]
+            total += weight
+            centre_x += weight * weight_xy[weight_index, 0]
+            centre_y += weight * weight_xy[weight_index, 1]
+        if total <= 0.0:
+            raise ValueError("point cell has no positive selected weights")
+        centre_x /= total
+        centre_y /= total
+        totals[cell_index] = total
+        centres[cell_index, 0] = centre_x
+        centres[cell_index, 1] = centre_y
+        candidate_counts[cell_index] = candidate_end - candidate_start
+        best_score = np.inf
+        best_id = np.iinfo(np.int64).max
+        best_index = -1
+        for candidate_index in range(candidate_start, candidate_end):
+            score = 0.0
+            for weight_index in range(weight_start, weight_end):
+                dx = candidate_xy[candidate_index, 0] - weight_xy[weight_index, 0]
+                dy = candidate_xy[candidate_index, 1] - weight_xy[weight_index, 1]
+                score += weight_values[weight_index] * np.sqrt(dx * dx + dy * dy)
+            candidate_id = candidate_ids[candidate_index]
+            if score < best_score or (score == best_score and candidate_id < best_id):
+                best_score = score
+                best_id = candidate_id
+                best_index = candidate_index
+        selected[cell_index] = best_index
+        if best_index >= 0:
+            dx = candidate_xy[best_index, 0] - centre_x
+            dy = candidate_xy[best_index, 1] - centre_y
+            distances[cell_index] = np.sqrt(dx * dx + dy * dy)
+    return selected, candidate_counts, totals, centres, distances
+
+
 def select_representative_point(
     *,
     node_ids: npt.NDArray[np.int64],
@@ -315,12 +381,11 @@ def nearest_bike_nodes(
     result = car_node_ids.copy()
     missing = np.flatnonzero(~np.isin(car_node_ids, bike_node_ids))
     if len(missing):
-        tree = shapely.STRtree(shapely.points(bike_xy))
-        pairs = tree.query_nearest(shapely.points(car_xy[missing]), all_matches=True)
-        order = np.lexsort((bike_node_ids[pairs[1]], pairs[0]))
-        queries = pairs[0, order]
-        first = np.r_[True, queries[1:] != queries[:-1]]
-        result[missing[queries[first]]] = bike_node_ids[pairs[1, order[first]]]
+        tree = cKDTree(bike_xy)
+        _, indices = _nearest_candidate_indices(
+            tree, bike_node_ids, car_xy[missing]
+        )
+        result[missing] = bike_node_ids[indices]
     return result
 
 
@@ -612,7 +677,7 @@ def _create_candidate_edge_lines(
     allowed_classes: tuple[str, ...] = (),
 ) -> None:
     filters = "e.mode = ?"
-    parameters: list[object] = [str(edges_path), str(nodes_path), str(nodes_path), mode]
+    parameters: list[object] = [str(edges_path), mode]
     if mode == "car":
         filters += " AND e.highway IN (" + ", ".join(
             "?" for _ in allowed_classes
@@ -621,45 +686,188 @@ def _create_candidate_edge_lines(
     connection.execute(
         f"""
         CREATE OR REPLACE TEMP TABLE _candidate_edges_{mode} AS
-        SELECT DISTINCT e.from_node_id, e.to_node_id,
-               a.x::DOUBLE AS x1, a.y::DOUBLE AS y1,
-               b.x::DOUBLE AS x2, b.y::DOUBLE AS y2
+        SELECT DISTINCT e.edge_key, e.way_id,
+               try_cast(split_part(e.edge_key, ':', 2) AS BIGINT)
+                   AS segment_index,
+               e.is_forward, e.from_node_id, e.to_node_id,
+               e.node_ids, e.geometry_wkb
         FROM read_parquet(?) e
         JOIN _candidate_nodes_{mode} src ON e.from_node_id = src.node_id
         JOIN _candidate_nodes_{mode} dst ON e.to_node_id = dst.node_id
-        JOIN read_parquet(?) a ON e.from_node_id = a.node_id
-        JOIN read_parquet(?) b ON e.to_node_id = b.node_id
         WHERE {filters}
+          AND e.geometry_wkb IS NOT NULL
         """,
         parameters,
     )
 
 
 def _candidate_edge_crossings(
-    connection: duckdb.DuckDBPyConnection, resolution: int, mode: str
+    connection: duckdb.DuckDBPyConnection,
+    nodes_path: Path,
+    resolution: int,
+    mode: str,
 ) -> set[int]:
     connection.execute(
         f"""
-        CREATE OR REPLACE TEMP TABLE _candidate_lines_{resolution} AS
-        SELECT ST_MakeLine(ST_Point(x1, y1), ST_Point(x2, y2)) AS geom,
-               (floor(y1 / {resolution})::BIGINT * {_CELL_ID_BASE}
-                    + floor(x1 / {resolution})::BIGINT) AS from_cell_id,
-               (floor(y2 / {resolution})::BIGINT * {_CELL_ID_BASE}
-                    + floor(x2 / {resolution})::BIGINT) AS to_cell_id
-        FROM _candidate_edges_{mode}
-        """
+        CREATE OR REPLACE TEMP TABLE _candidate_crossings_{resolution} AS
+        WITH edges AS (
+            SELECT e.*,
+                   ST_GeomFromWKB(e.geometry_wkb) AS geom,
+                   (floor(a.y / {resolution})::BIGINT * {_CELL_ID_BASE}
+                        + floor(a.x / {resolution})::BIGINT) AS from_cell_id,
+                   (floor(b.y / {resolution})::BIGINT * {_CELL_ID_BASE}
+                        + floor(b.x / {resolution})::BIGINT) AS to_cell_id
+            FROM _candidate_edges_{mode} e
+            JOIN read_parquet(?) a ON e.from_node_id = a.node_id
+            JOIN read_parquet(?) b ON e.to_node_id = b.node_id
+        ), intersections AS (
+            SELECT e.*, c.cell_id,
+                   ST_Intersection(e.geom, c.geom) AS clipped_geom
+            FROM edges e
+            JOIN _point_cells_geom_{resolution} c
+              ON ST_Intersects(e.geom, c.geom)
+            WHERE (e.from_cell_id <> c.cell_id OR e.to_cell_id <> c.cell_id)
+        )
+        SELECT i.cell_id, i.edge_key, i.way_id, i.segment_index,
+               i.is_forward, i.node_ids, i.geometry_wkb,
+               ST_AsWKB(i.clipped_geom) AS clipped_wkb,
+               r.edge_key AS reverse_edge_key,
+               b.edge_key AS bike_edge_key,
+               br.edge_key AS bike_reverse_edge_key
+        FROM intersections i
+        LEFT JOIN _candidate_edges_{mode} r
+          ON r.way_id = i.way_id AND r.segment_index = i.segment_index
+         AND r.is_forward <> i.is_forward
+        LEFT JOIN _candidate_edges_bike b
+          ON b.way_id = i.way_id AND b.segment_index = i.segment_index
+         AND b.is_forward = i.is_forward
+        LEFT JOIN _candidate_edges_bike br
+          ON br.way_id = i.way_id AND br.segment_index = i.segment_index
+         AND br.is_forward <> i.is_forward
+        WHERE ST_Length(i.clipped_geom) > 0
+        """,
+        [str(nodes_path), str(nodes_path)],
     )
     rows = connection.execute(
-        f"""
-        SELECT DISTINCT c.cell_id
-        FROM _candidate_lines_{resolution} e
-        JOIN _point_cells_geom_{resolution} c
-          ON ST_Intersects(e.geom, c.geom)
-        WHERE (e.from_cell_id <> c.cell_id OR e.to_cell_id <> c.cell_id)
-          AND ST_Length(ST_Intersection(e.geom, c.geom)) > 0
-        """
+        f"SELECT DISTINCT cell_id FROM _candidate_crossings_{resolution}"
     ).fetchall()
     return {int(row[0]) for row in rows}
+
+
+def _create_candidate_vertex_crossings(
+    connection: duckdb.DuckDBPyConnection,
+    nodes_path: Path,
+    resolution: int,
+) -> None:
+    connection.execute(
+        f"""
+        CREATE OR REPLACE TEMP TABLE _candidate_vertices_{resolution} AS
+        SELECT c.cell_id, n.node_id, n.x::DOUBLE AS x, n.y::DOUBLE AS y,
+               (v.vertex_index - 1)::INTEGER AS vertex_index,
+               c.edge_key, c.reverse_edge_key, c.bike_edge_key,
+               c.bike_reverse_edge_key, c.geometry_wkb
+        FROM _candidate_crossings_{resolution} c
+        CROSS JOIN UNNEST(c.node_ids) WITH ORDINALITY
+            AS v(node_id, vertex_index)
+        JOIN read_parquet(?) n USING (node_id)
+        WHERE (floor(n.y / {resolution})::BIGINT * {_CELL_ID_BASE}
+                   + floor(n.x / {resolution})::BIGINT) = c.cell_id
+        QUALIFY row_number() OVER (
+            PARTITION BY c.cell_id, n.node_id
+            ORDER BY c.edge_key
+        ) = 1
+        """,
+        [str(nodes_path)],
+    )
+
+
+def _build_point_pilot_halo(
+    connection: duckdb.DuckDBPyConnection,
+    contours_path: Path,
+    department: str,
+    halo_km: float,
+) -> None:
+    """Build the shared EPSG:3035 pilot halo from one contour scan."""
+    connection.execute("""
+        CREATE OR REPLACE TEMP TABLE _point_department_communes AS
+        SELECT ST_Transform(ST_MakeValid(geom), 'EPSG:4326', 'EPSG:3035',
+                            always_xy := true) AS geom
+        FROM ST_Read(?)
+        WHERE departement = ?
+    """, [str(contours_path), department])
+    connection.execute(
+        """
+        CREATE OR REPLACE TEMP TABLE pilot_halo AS
+        SELECT ST_Buffer(ST_Union_Agg(geom), ?) AS geom
+        FROM _point_department_communes
+        """,
+        [halo_km * 1000],
+    )
+    row = connection.execute(
+        "SELECT geom IS NOT NULL AND NOT ST_IsEmpty(geom) FROM pilot_halo"
+    ).fetchone()
+    if row is None or not row[0]:
+        raise ValueError(f"no commune contours found for department {department!r}")
+
+
+def _pilot_halo_fingerprint(
+    contours_path: Path, department: str, halo_km: float
+) -> str:
+    logic = inspect.getsource(_build_point_pilot_halo).encode("utf-8")
+    logic += json.dumps([department, halo_km], ensure_ascii=True).encode("utf-8")
+    return point_fingerprint([contours_path], logic)
+
+
+def _load_or_build_point_pilot_halo(
+    connection: duckdb.DuckDBPyConnection,
+    contours_path: Path,
+    department: str,
+    halo_km: float,
+    cache_path: Path,
+) -> None:
+    """Reuse the pilot halo cache, rebuilding it when inputs or logic change."""
+    fingerprint = _pilot_halo_fingerprint(contours_path, department, halo_km)
+    marker = cache_path.with_suffix(".json")
+    if cache_path.is_file() and marker.is_file():
+        cached = json.loads(marker.read_text(encoding="utf-8"))
+        if cached.get("fingerprint") == fingerprint:
+            connection.execute(
+                """
+                CREATE OR REPLACE TEMP TABLE pilot_halo AS
+                SELECT ST_GeomFromWKB(geometry_wkb) AS geom
+                FROM read_parquet(?)
+                """,
+                [str(cache_path)],
+            )
+            row = connection.execute(
+                "SELECT geom IS NOT NULL AND NOT ST_IsEmpty(geom) FROM pilot_halo"
+            ).fetchone()
+            if row is None or not row[0]:
+                raise ValueError(f"invalid pilot halo cache: {cache_path}")
+            return
+
+    _build_point_pilot_halo(connection, contours_path, department, halo_km)
+    cache_path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = cache_path.with_name(cache_path.name + ".tmp")
+    marker_temporary = marker.with_name(marker.name + ".tmp")
+    try:
+        connection.execute(
+            """
+            COPY (
+                SELECT ST_AsWKB(geom) AS geometry_wkb FROM pilot_halo
+            ) TO ? (FORMAT PARQUET)
+            """,
+            [str(temporary)],
+        )
+        temporary.replace(cache_path)
+        marker_temporary.write_text(
+            json.dumps({"fingerprint": fingerprint}, sort_keys=True),
+            encoding="utf-8",
+        )
+        marker_temporary.replace(marker)
+    finally:
+        temporary.unlink(missing_ok=True)
+        marker_temporary.unlink(missing_ok=True)
 
 
 def _load_nature_boundaries(
@@ -670,9 +878,12 @@ def _load_nature_boundaries(
     department: str,
     halo_km: float,
     clip_tolerance_m: float,
+    halo_cache_path: Path,
 ) -> None:
     connection.execute("LOAD spatial")
-    _create_services_geometry(connection, contours_path, department, halo_km)
+    _load_or_build_point_pilot_halo(
+        connection, contours_path, department, halo_km, halo_cache_path
+    )
     parts = []
     parameters: list[object] = []
     for year in years:
@@ -705,39 +916,86 @@ def _load_nature_boundaries(
 def _append_nature_weights(
     connection: duckdb.DuckDBPyConnection,
     resolution: int,
-    cell_ids: np.ndarray,
     spacing_m: float,
 ) -> None:
-    connection.register(
-        "_point_block_transfer",
-        pa.table({"cell_id": pa.array(cell_ids, type=pa.int64())}),
-    )
-    try:
-        connection.execute(
-            f"""
-            CREATE OR REPLACE TEMP TABLE _point_cells_block AS
-            SELECT c.* FROM _point_cells_geom_{resolution} c
-            JOIN _point_block_transfer b USING (cell_id)
-            """
-        )
-    finally:
-        connection.unregister("_point_block_transfer")
+    """Append midpoint samples on clipped nature boundaries (metres; section 4.2)."""
     connection.execute(
         f"""
         INSERT INTO _point_weights_{resolution}
-        WITH intersections AS (
-            SELECT c.cell_id, c.source_year, p.class,
-                   ST_Intersection(p.geom, c.geom) AS geom,
-                   c.lower_x, c.lower_y
-            FROM _point_cells_block c
-            JOIN _point_nature_boundaries p ON p.year = c.source_year
-              AND ST_Intersects(p.geom, c.geom)
+        WITH boundary_parts AS (
+            SELECT year, class, unnest(ST_Dump(geom)) AS part
+            FROM _point_nature_boundaries
+        ), boundary_rings AS (
+            SELECT row_number() OVER () AS ring_id, year, class,
+                   part.geom AS line
+            FROM boundary_parts
+            WHERE ST_Length(part.geom) > 0
+        ), vertices AS (
+            SELECT ring_id, year, class,
+                   vertex.path[1] AS ordinal, vertex.geom AS point
+            FROM (
+                SELECT ring_id, year, class,
+                       unnest(ST_Dump(ST_Points(line))) AS vertex
+                FROM boundary_rings
+            )
+        ), ordered_vertices AS (
+            SELECT ring_id, year, class, ordinal, point,
+                   lag(point) OVER (
+                       PARTITION BY ring_id ORDER BY ordinal
+                   ) AS previous
+            FROM vertices
+        ), segments AS (
+            SELECT ring_id, year, class,
+                   ST_MakeLine(previous, point) AS line
+            FROM ordered_vertices
+            WHERE previous IS NOT NULL AND NOT ST_Equals(previous, point)
+        ), segment_bounds AS (
+            SELECT ring_id, year, class, line,
+                   floor(ST_XMin(line) / {resolution})::BIGINT AS min_x,
+                   floor(ST_XMax(line) / {resolution})::BIGINT AS max_x,
+                   floor(ST_YMin(line) / {resolution})::BIGINT AS min_y,
+                   floor(ST_YMax(line) / {resolution})::BIGINT AS max_y
+            FROM segments
+        ), eligible_cells AS (
+            SELECT c.cell_id, c.source_year
+            FROM _point_cells_{resolution} c
+            WHERE c.nature
+              AND NOT EXISTS (
+                  SELECT 1 FROM _point_weights_{resolution} w
+                  WHERE w.cell_id = c.cell_id AND w.weight > 0
+                    AND w.source IN ('dwellings', 'premises', 'services')
+              )
+        ), candidate_cells AS (
+            SELECT DISTINCT s.ring_id, s.year, s.class, cells.cell_id,
+                   xs.x * {resolution}::DOUBLE AS lower_x,
+                   ys.y * {resolution}::DOUBLE AS lower_y
+            FROM segment_bounds s
+            CROSS JOIN LATERAL generate_series(s.min_x, s.max_x) AS xs(x)
+            CROSS JOIN LATERAL generate_series(s.min_y, s.max_y) AS ys(y)
+            JOIN eligible_cells cells
+              ON cells.cell_id = (ys.y * {_CELL_ID_BASE} + xs.x)::BIGINT
+             AND cells.source_year = s.year
+        ), intersections AS (
+            SELECT c.cell_id, c.year, c.class, c.ring_id,
+                   c.lower_x, c.lower_y,
+                   ST_Intersection(
+                       r.line,
+                       ST_MakeEnvelope(
+                           c.lower_x, c.lower_y,
+                           c.lower_x + {resolution},
+                           c.lower_y + {resolution}
+                       )
+                   ) AS geom
+            FROM candidate_cells c
+            JOIN boundary_rings r USING (ring_id)
         ), parts AS (
-            SELECT cell_id, source_year, class, lower_x, lower_y,
+            SELECT cell_id, year AS source_year, class, ring_id,
+                   lower_x, lower_y,
                    unnest(ST_Dump(geom)) AS part
             FROM intersections
-        ), lines AS (
-            SELECT cell_id, part.geom AS line,
+        ), cell_lines AS (
+            SELECT cell_id, source_year, class, lower_x, lower_y,
+                   part.geom AS line,
                    ST_Length(part.geom)::DOUBLE AS length_m
             FROM parts
             WHERE ST_Length(part.geom) > 0
@@ -748,7 +1006,7 @@ def _append_nature_weights(
                 line,
                 (i * ? + least(?, length_m - i * ?) / 2.0) / length_m
             ) AS point
-            FROM lines
+            FROM cell_lines
             CROSS JOIN LATERAL generate_series(
                 0, ceil(length_m / ?)::BIGINT - 1
             ) AS steps(i)
@@ -803,7 +1061,6 @@ def _stage_occupied_dwelling_locations(
     resolutions: tuple[int, int],
 ) -> None:
     vintage_config = origins_config.vintages[vintage]
-    recent_code = origins_config.recent_transfer[vintage]
     second_home_column = vintage_config.second_home_column
     source_paths = [str(path) for path in paths_2022]
     later_paths = [str(path) for path in paths_2024]
@@ -818,67 +1075,46 @@ def _stage_occupied_dwelling_locations(
     ).fetchone()
     if duplicate_later_ids is None or duplicate_later_ids[0]:
         raise ValueError("duplicate 2024 FF idlocal values in point inputs")
-    connection.execute("""
-        CREATE OR REPLACE TEMP TABLE _point_dwelling_locations (
-            x DOUBLE, y DOUBLE
-        )
-    """)
-    cursor = connection.sql(
+    effective_second_home = (
+        "CASE WHEN ? = 'hybrid_2024' "
+        "AND later.rppo_rs IN ('RS', 'RPPO') "
+        f"THEN later.rppo_rs ELSE f.{second_home_column} END"
+    )
+    connection.execute(
         f"""
-        SELECT try_cast(f.X AS DOUBLE) AS x, try_cast(f.Y AS DOUBLE) AS y,
-               f.logh, f.ccthp,
-               f.{second_home_column} AS second_home_value,
-               later.rppo_rs AS rppo_rs_2024
+        CREATE OR REPLACE TEMP TABLE _point_dwelling_locations AS
+        SELECT try_cast(f.X AS DOUBLE) AS x, try_cast(f.Y AS DOUBLE) AS y
         FROM read_parquet(?) f
         LEFT JOIN read_parquet(?) later ON f.idlocal = later.idlocal
-        WHERE f.logh = ? AND f.X IS NOT NULL AND f.Y IS NOT NULL
+        WHERE f.logh = ? AND f.ccthp IS DISTINCT FROM ?
+          AND {effective_second_home} IS DISTINCT FROM ?
+          AND f.X IS NOT NULL AND f.Y IS NOT NULL
           AND isfinite(try_cast(f.X AS DOUBLE))
           AND isfinite(try_cast(f.Y AS DOUBLE))
           AND try_cast(f.X AS DOUBLE) >= 0 AND try_cast(f.Y AS DOUBLE) >= 0
           AND (
-              (floor(try_cast(f.Y AS DOUBLE) / {resolutions[0]})::BIGINT
-                   * {_CELL_ID_BASE}
-               + floor(try_cast(f.X AS DOUBLE) / {resolutions[0]})::BIGINT)
+              (try_cast(floor(try_cast(f.Y AS DOUBLE) / {resolutions[0]})
+                        AS BIGINT) * {_CELL_ID_BASE}
+               + try_cast(floor(try_cast(f.X AS DOUBLE) / {resolutions[0]})
+                          AS BIGINT))
                   IN (SELECT cell_id FROM _point_cells_{resolutions[0]})
               OR
-              (floor(try_cast(f.Y AS DOUBLE) / {resolutions[1]})::BIGINT
-                   * {_CELL_ID_BASE}
-               + floor(try_cast(f.X AS DOUBLE) / {resolutions[1]})::BIGINT)
+              (try_cast(floor(try_cast(f.Y AS DOUBLE) / {resolutions[1]})
+                        AS BIGINT) * {_CELL_ID_BASE}
+               + try_cast(floor(try_cast(f.X AS DOUBLE) / {resolutions[1]})
+                          AS BIGINT))
                   IN (SELECT cell_id FROM _point_cells_{resolutions[1]})
           )
         """,
-        params=[source_paths, later_paths, origins_config.logh],
-    ).execute()
-    while True:
-        batch = cursor.fetchmany(8192)
-        if not batch:
-            break
-        selected = []
-        for x, y, logh, ccthp, second_home_value, later_status in batch:
-            row = {
-                "logh": logh,
-                "ccthp": ccthp,
-                second_home_column: second_home_value,
-                "rppo_rs_2024": later_status,
-            }
-            classification = classify_dwelling(
-                row,
-                second_home_column,
-                vintage_config.second_home_code,
-                recent_code,
-                logh=origins_config.logh,
-                vacant_code=origins_config.vacant_code,
-                owner_code=origins_config.owner_code,
-                let_code=origins_config.let_code,
-                social_code=origins_config.social_code,
-                second_home_source=vintage_config.second_home_source,
-            )
-            if classification["main_residence"]:
-                selected.append((float(x), float(y)))
-        if selected:
-            connection.executemany(
-                "INSERT INTO _point_dwelling_locations VALUES (?, ?)", selected
-            )
+        [
+            source_paths,
+            later_paths,
+            origins_config.logh,
+            origins_config.vacant_code,
+            vintage_config.second_home_source,
+            vintage_config.second_home_code,
+        ],
+    )
 
 
 def _build_point_weights(
@@ -976,11 +1212,26 @@ def _point_output_schema(include_bike: bool) -> pa.Schema:
             ("x", pa.float64()),
             ("y", pa.float64()),
             ("weight_source", pa.string()),
+            ("method", pa.string()),
             ("in_cell", pa.bool_()),
             ("n_candidates", pa.int32()),
             ("total_weight", pa.float64()),
             ("distance_to_weighted_centre_m", pa.float64()),
             ("crossed_by_candidate_edge", pa.bool_()),
+            ("split_edge_key", pa.string()),
+            ("split_reverse_edge_key", pa.string()),
+            ("split_fraction", pa.float64()),
+            ("split_vertex_index", pa.int32()),
+            *(
+                [
+                    ("bike_split_edge_key", pa.string()),
+                    ("bike_split_reverse_edge_key", pa.string()),
+                    ("bike_split_fraction", pa.float64()),
+                    ("bike_split_vertex_index", pa.int32()),
+                ]
+                if include_bike
+                else []
+            ),
             ("residents", pa.bool_()),
             ("jobs_ge1", pa.bool_()),
             ("jobs_lt1_only", pa.bool_()),
@@ -991,6 +1242,192 @@ def _point_output_schema(include_bike: bool) -> pa.Schema:
     return pa.schema(columns)
 
 
+def _dropped_point_schema() -> pa.Schema:
+    return pa.schema(
+        [
+            ("cell_id", pa.int64()),
+            ("reason", pa.string()),
+            ("residents", pa.bool_()),
+            ("jobs_ge1", pa.bool_()),
+            ("jobs_lt1_only", pa.bool_()),
+            ("services", pa.bool_()),
+            ("nature", pa.bool_()),
+        ]
+    )
+
+
+def _candidate_cell_groups(
+    candidate_ids: np.ndarray, candidate_xy: np.ndarray, resolution: int
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    cell_ids = (
+        np.floor(candidate_xy[:, 1] / resolution).astype(np.int64)
+        * _CELL_ID_BASE
+        + np.floor(candidate_xy[:, 0] / resolution).astype(np.int64)
+    )
+    order = np.lexsort((candidate_ids, cell_ids))
+    return cell_ids[order], candidate_ids[order], candidate_xy[order]
+
+
+def _nearest_candidate_indices(
+    tree: cKDTree,
+    candidate_ids: np.ndarray,
+    points_xy: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    distances, indices = tree.query(points_xy, k=1)
+    distances = np.asarray(distances, dtype=np.float64)
+    indices = np.asarray(indices, dtype=np.int64)
+    if len(candidate_ids) > 1 and len(indices):
+        second_distances = np.asarray(
+            tree.query(points_xy, k=2)[0][:, 1], dtype=np.float64
+        )
+        tied = np.flatnonzero(
+            np.isclose(distances, second_distances, rtol=0.0, atol=1e-9)
+        )
+        for position in tied:
+            matches = tree.query_ball_point(
+                points_xy[position], distances[position] + 1e-9
+            )
+            indices[position] = min(matches, key=lambda index: candidate_ids[index])
+            distances[position] = np.hypot(
+                *(points_xy[position] - tree.data[indices[position]])
+            )
+    return distances, indices
+
+
+def _selected_weights(
+    connection: duckdb.DuckDBPyConnection,
+    resolution: int,
+    cell_ids: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    connection.register(
+        "_point_block_transfer",
+        pa.table({"cell_id": pa.array(cell_ids, type=pa.int64())}),
+    )
+    try:
+        table = connection.execute(
+            f"""
+            WITH totals AS (
+                SELECT w.cell_id, w.source, sum(w.weight) AS total_weight
+                FROM _point_weights_{resolution} w
+                JOIN _point_block_transfer b USING (cell_id)
+                GROUP BY w.cell_id, w.source
+                HAVING sum(w.weight) > 0
+            ), choices AS (
+                SELECT cell_id, source
+                FROM (
+                    SELECT cell_id, source,
+                           row_number() OVER (
+                               PARTITION BY cell_id
+                               ORDER BY CASE source
+                                   WHEN 'dwellings' THEN 1
+                                   WHEN 'premises' THEN 2
+                                   WHEN 'services' THEN 3
+                                   WHEN 'nature' THEN 4
+                                   ELSE 5
+                               END
+                           ) AS priority
+                    FROM totals
+                )
+                WHERE priority = 1
+            )
+            SELECT w.cell_id, w.source, w.x, w.y, w.weight
+            FROM _point_weights_{resolution} w
+            JOIN choices c USING (cell_id, source)
+            ORDER BY w.cell_id, w.x, w.y
+            """
+        ).to_arrow_table()
+    finally:
+        connection.unregister("_point_block_transfer")
+    weight_cell_ids = np.asarray(
+        table.column("cell_id").to_numpy(zero_copy_only=False), dtype=np.int64
+    )
+    weight_xy = np.column_stack(
+        (
+            table.column("x").to_numpy(zero_copy_only=False),
+            table.column("y").to_numpy(zero_copy_only=False),
+        )
+    ).astype(np.float64, copy=False)
+    weight_values = np.asarray(
+        table.column("weight").to_numpy(zero_copy_only=False), dtype=np.float64
+    )
+    source_by_cell = np.full(len(cell_ids), "centre", dtype=object)
+    if len(weight_cell_ids):
+        starts = np.r_[True, weight_cell_ids[1:] != weight_cell_ids[:-1]]
+        first_rows = np.flatnonzero(starts)
+        source_by_cell[np.searchsorted(cell_ids, weight_cell_ids[starts])] = (
+            np.asarray(
+                table.column("source")
+                .take(pa.array(first_rows, type=pa.int64()))
+                .to_pylist(),
+                dtype=object,
+            )
+        )
+    return weight_cell_ids, weight_xy, weight_values, source_by_cell
+
+
+def _point_projection_rows(
+    connection: duckdb.DuckDBPyConnection,
+    resolution: int,
+    cell_ids: np.ndarray,
+    centres: np.ndarray,
+) -> pa.Table:
+    if not len(cell_ids):
+        return pa.table(
+            {
+                "cell_id": pa.array([], type=pa.int64()),
+                "edge_key": pa.array([], type=pa.string()),
+                "reverse_edge_key": pa.array([], type=pa.string()),
+                "bike_edge_key": pa.array([], type=pa.string()),
+                "bike_reverse_edge_key": pa.array([], type=pa.string()),
+                "x": pa.array([], type=pa.float64()),
+                "y": pa.array([], type=pa.float64()),
+                "fraction": pa.array([], type=pa.float64()),
+            }
+        )
+    connection.register(
+        "_point_projection_transfer",
+        pa.table(
+            {
+                "cell_id": pa.array(cell_ids, type=pa.int64()),
+                "x": pa.array(centres[:, 0], type=pa.float64()),
+                "y": pa.array(centres[:, 1], type=pa.float64()),
+            }
+        ),
+    )
+    try:
+        return connection.execute(
+            f"""
+            WITH projected AS (
+                SELECT c.cell_id, c.edge_key, c.reverse_edge_key,
+                       c.bike_edge_key, c.bike_reverse_edge_key,
+                       ST_GeomFromWKB(c.clipped_wkb) AS clipped_geom,
+                       ST_GeomFromWKB(c.geometry_wkb) AS edge_geom,
+                       ST_Point(p.x, p.y) AS weighted_centre,
+                       ST_ClosestPoint(
+                           ST_GeomFromWKB(c.clipped_wkb),
+                           ST_Point(p.x, p.y)
+                       ) AS point
+                FROM _candidate_crossings_{resolution} c
+                JOIN _point_projection_transfer p USING (cell_id)
+            ), ranked AS (
+                SELECT *, row_number() OVER (
+                    PARTITION BY cell_id
+                    ORDER BY ST_Distance(weighted_centre, point), edge_key
+                ) AS rank
+                FROM projected
+            )
+            SELECT cell_id, edge_key, reverse_edge_key,
+                   bike_edge_key, bike_reverse_edge_key,
+                   ST_X(point) AS x, ST_Y(point) AS y,
+                   ST_LineLocatePoint(edge_geom, point) AS fraction
+            FROM ranked
+            WHERE rank = 1
+            """
+        ).to_arrow_table()
+    finally:
+        connection.unregister("_point_projection_transfer")
+
+
 def _write_point_resolution(
     connection: duckdb.DuckDBPyConnection,
     *,
@@ -998,20 +1435,35 @@ def _write_point_resolution(
     block_size: int,
     candidates: np.ndarray,
     candidate_xy: np.ndarray,
+    candidate_tree: cKDTree,
     crossed_cells: set[int],
-    nature_spacing_m: float,
     output_path: Path,
-    bike_node_by_car: dict[int, int] | None = None,
-) -> tuple[int, int]:
-    include_bike = bike_node_by_car is not None
+    dropped_path: Path,
+    nearest_node_max_distance_m: float,
+    candidate_bike_node_ids: np.ndarray | None = None,
+    bike_node_ids: np.ndarray | None = None,
+    bike_xy: np.ndarray | None = None,
+    bike_tree: cKDTree | None = None,
+) -> tuple[int, int, int]:
+    include_bike = candidate_bike_node_ids is not None
+    if include_bike != (bike_node_ids is not None and bike_tree is not None):
+        raise ValueError("car and bike candidate arrays must be supplied together")
     schema = _point_output_schema(include_bike)
     writer = pq.ParquetWriter(output_path, schema, compression="zstd")
+    dropped_writer = pq.ParquetWriter(
+        dropped_path, _dropped_point_schema(), compression="zstd"
+    )
+    candidate_cell_ids, grouped_ids, grouped_xy = _candidate_cell_groups(
+        candidates, candidate_xy, resolution
+    )
+    crossed_sorted = np.asarray(sorted(crossed_cells), dtype=np.int64)
     row_count = 0
     out_of_cell_count = 0
+    dropped_count = 0
     last_cell_id = -1
     try:
         while True:
-            cells = connection.execute(
+            cell_table = connection.execute(
                 f"""
                 SELECT cell_id, residents, jobs_ge1, jobs_lt1_only,
                        services, nature
@@ -1019,98 +1471,383 @@ def _write_point_resolution(
                 WHERE cell_id > ? ORDER BY cell_id LIMIT ?
                 """,
                 [last_cell_id, block_size],
-            ).fetchall()
-            if not cells:
+            ).to_arrow_table()
+            if not cell_table.num_rows:
                 break
-            cell_ids = np.asarray([row[0] for row in cells], dtype=np.int64)
-            _append_nature_weights(
-                connection, resolution, cell_ids, nature_spacing_m
+            cell_ids = np.asarray(
+                cell_table.column("cell_id").to_numpy(zero_copy_only=False),
+                dtype=np.int64,
             )
-            connection.register(
-                "_point_block_transfer",
-                pa.table({"cell_id": pa.array(cell_ids, type=pa.int64())}),
+            (
+                weight_cell_ids,
+                weight_xy,
+                weight_values,
+                weight_sources,
+            ) = _selected_weights(connection, resolution, cell_ids)
+            (
+                selected_indices,
+                candidate_counts,
+                total_weights,
+                centres,
+                _,
+            ) = _select_weighted_medians(
+                cell_ids,
+                candidate_cell_ids,
+                grouped_ids,
+                grouped_xy,
+                weight_cell_ids,
+                weight_xy,
+                weight_values,
             )
-            try:
-                weights = connection.execute(
-                    f"""
-                    SELECT w.cell_id, w.source, w.x, w.y, w.weight
-                    FROM _point_weights_{resolution} w
-                    JOIN _point_block_transfer b USING (cell_id)
-                    ORDER BY w.cell_id, w.source, w.x, w.y
-                    """
-                ).fetchall()
-            finally:
-                connection.unregister("_point_block_transfer")
-            grouped: dict[int, dict[str, list[tuple[float, float, float]]]] = (
-                defaultdict(lambda: defaultdict(list))
+            crossed_positions = np.searchsorted(crossed_sorted, cell_ids)
+            crossed = crossed_positions < len(crossed_sorted)
+            crossed[crossed] &= (
+                crossed_sorted[crossed_positions[crossed]]
+                == cell_ids[crossed]
             )
-            for cell_id, source, x, y, weight in weights:
-                grouped[int(cell_id)][str(source)].append(
-                    (float(x), float(y), float(weight))
-                )
-            output_rows = []
-            for cell in cells:
-                cell_id = int(cell[0])
-                by_source = grouped[cell_id]
-                weight_arrays = {
-                    source: np.asarray(
-                        [value[2] for value in by_source.get(source, [])],
-                        dtype=np.float64,
-                    )
-                    for source in ("dwellings", "premises", "services", "nature")
-                }
-                source = choose_weight_source(weight_arrays)
-                selected_weights = by_source[source]
-                weights_xy = np.asarray(
-                    [(value[0], value[1]) for value in selected_weights],
-                    dtype=np.float64,
-                ).reshape((-1, 2))
-                weights_value = np.asarray(
-                    [value[2] for value in selected_weights], dtype=np.float64
-                )
-                point = select_representative_point(
-                    node_ids=candidates,
-                    node_xy=candidate_xy,
-                    weights_xy=weights_xy,
-                    weights=weights_value,
-                    lower_xy=np.asarray(
-                        [
-                            (cell_id % _CELL_ID_BASE) * resolution,
-                            (cell_id // _CELL_ID_BASE) * resolution,
-                        ],
-                        dtype=np.float64,
+            has_node = selected_indices >= 0
+            split_cells = cell_ids[(~has_node) & crossed]
+            if len(split_cells):
+                connection.register(
+                    "_point_vertex_transfer",
+                    pa.table(
+                        {"cell_id": pa.array(split_cells, type=pa.int64())}
                     ),
-                    resolution=resolution,
                 )
-                node_index = int(np.searchsorted(candidates, point.node_id))
-                row = {
-                    "cell_id": cell_id,
-                    "node_id": point.node_id,
-                    "x": float(candidate_xy[node_index, 0]),
-                    "y": float(candidate_xy[node_index, 1]),
-                    "weight_source": source,
-                    "in_cell": point.in_cell,
-                    "n_candidates": point.n_candidates,
-                    "total_weight": point.total_weight,
-                    "distance_to_weighted_centre_m":
-                        point.distance_to_weighted_centre_m,
-                    "crossed_by_candidate_edge": cell_id in crossed_cells,
-                    "residents": bool(cell[1]),
-                    "jobs_ge1": bool(cell[2]),
-                    "jobs_lt1_only": bool(cell[3]),
-                    "services": bool(cell[4]),
-                    "nature": bool(cell[5]),
+                try:
+                    vertex_table = connection.execute(
+                        f"""
+                        SELECT v.cell_id, v.node_id, v.x, v.y,
+                               v.vertex_index, v.edge_key, v.reverse_edge_key,
+                               v.bike_edge_key, v.bike_reverse_edge_key,
+                               v.geometry_wkb
+                        FROM _candidate_vertices_{resolution} v
+                        JOIN _point_vertex_transfer b USING (cell_id)
+                        ORDER BY v.cell_id, v.node_id, v.edge_key
+                        """
+                    ).to_arrow_table()
+                finally:
+                    connection.unregister("_point_vertex_transfer")
+            else:
+                vertex_table = pa.table(
+                    {
+                        "cell_id": pa.array([], type=pa.int64()),
+                        "node_id": pa.array([], type=pa.int64()),
+                        "x": pa.array([], type=pa.float64()),
+                        "y": pa.array([], type=pa.float64()),
+                        "vertex_index": pa.array([], type=pa.int32()),
+                        "edge_key": pa.array([], type=pa.string()),
+                        "reverse_edge_key": pa.array([], type=pa.string()),
+                        "bike_edge_key": pa.array([], type=pa.string()),
+                        "bike_reverse_edge_key": pa.array([], type=pa.string()),
+                        "geometry_wkb": pa.array([], type=pa.binary()),
+                    }
+                )
+            vertex_cell_ids = np.asarray(
+                vertex_table.column("cell_id").to_numpy(zero_copy_only=False),
+                dtype=np.int64,
+            )
+            vertex_node_ids = np.asarray(
+                vertex_table.column("node_id").to_numpy(zero_copy_only=False),
+                dtype=np.int64,
+            )
+            vertex_xy = np.column_stack(
+                (
+                    vertex_table.column("x").to_numpy(zero_copy_only=False),
+                    vertex_table.column("y").to_numpy(zero_copy_only=False),
+                )
+            ).astype(np.float64, copy=False)
+            if len(vertex_cell_ids):
+                vertex_order = np.lexsort((vertex_node_ids, vertex_cell_ids))
+                vertex_cell_ids = vertex_cell_ids[vertex_order]
+                vertex_node_ids = vertex_node_ids[vertex_order]
+                vertex_xy = vertex_xy[vertex_order]
+                vertex_table = vertex_table.take(
+                    pa.array(vertex_order, type=pa.int64())
+                )
+                split_cell_ids = np.unique(vertex_cell_ids)
+                (
+                    split_indices,
+                    split_candidate_counts,
+                    _,
+                    _,
+                    _,
+                ) = _select_weighted_medians(
+                    split_cell_ids,
+                    vertex_cell_ids,
+                    vertex_node_ids,
+                    vertex_xy,
+                    weight_cell_ids,
+                    weight_xy,
+                    weight_values,
+                )
+                split_cell_positions = np.searchsorted(cell_ids, split_cell_ids)
+                selected_indices[split_cell_positions] = -2 - split_indices
+                candidate_counts[split_cell_positions] = split_candidate_counts
+
+            methods = np.full(len(cell_ids), "nearest_node", dtype=object)
+            methods[has_node] = "node_in_cell"
+            is_vertex_split = selected_indices <= -2
+            methods[is_vertex_split] = "split_vertex"
+            no_candidate_crossing = (~has_node) & crossed & ~is_vertex_split
+            is_split = is_vertex_split | no_candidate_crossing
+            methods[no_candidate_crossing] = "split_projection"
+
+            point_ids = np.empty(len(cell_ids), dtype=np.int64)
+            point_xy = np.empty((len(cell_ids), 2), dtype=np.float64)
+            point_distances = np.empty(len(cell_ids), dtype=np.float64)
+            point_ids[has_node] = grouped_ids[selected_indices[has_node]]
+            point_xy[has_node] = grouped_xy[selected_indices[has_node]]
+            point_distances[has_node] = np.hypot(
+                point_xy[has_node, 0] - centres[has_node, 0],
+                point_xy[has_node, 1] - centres[has_node, 1],
+            )
+            in_cell = has_node.copy()
+            split_edge_keys = np.full(len(cell_ids), None, dtype=object)
+            split_reverse_keys = np.full(len(cell_ids), None, dtype=object)
+            split_bike_keys = np.full(len(cell_ids), None, dtype=object)
+            split_bike_reverse_keys = np.full(len(cell_ids), None, dtype=object)
+            has_bike_split_edge = np.zeros(len(cell_ids), dtype=np.bool_)
+            split_fractions = np.full(len(cell_ids), np.nan, dtype=np.float64)
+            split_vertex_indices = np.full(len(cell_ids), -1, dtype=np.int32)
+            split_bike_fractions = np.full(len(cell_ids), np.nan, dtype=np.float64)
+            split_bike_vertex_indices = np.full(len(cell_ids), -1, dtype=np.int32)
+
+            vertex_positions = np.flatnonzero(is_vertex_split)
+            selected_vertex_indices = -2 - selected_indices[vertex_positions]
+            point_ids[vertex_positions] = -(cell_ids[vertex_positions] + 1)
+            point_xy[vertex_positions] = vertex_xy[selected_vertex_indices]
+            in_cell[vertex_positions] = True
+            point_distances[vertex_positions] = np.hypot(
+                point_xy[vertex_positions, 0] - centres[vertex_positions, 0],
+                point_xy[vertex_positions, 1] - centres[vertex_positions, 1],
+            )
+            for column, target in (
+                ("edge_key", split_edge_keys),
+                ("reverse_edge_key", split_reverse_keys),
+                ("bike_edge_key", split_bike_keys),
+                ("bike_reverse_edge_key", split_bike_reverse_keys),
+            ):
+                target[vertex_positions] = np.asarray(
+                    vertex_table.column(column).to_pylist(), dtype=object
+                )[selected_vertex_indices]
+            split_vertex_indices[vertex_positions] = np.asarray(
+                vertex_table.column("vertex_index").to_numpy(
+                    zero_copy_only=False
+                ),
+                dtype=np.int32,
+            )[selected_vertex_indices]
+            split_bike_vertex_indices[vertex_positions] = split_vertex_indices[
+                vertex_positions
+            ]
+            has_bike_split_edge[vertex_positions] = vertex_table.column(
+                "bike_edge_key"
+            ).is_valid().to_numpy(zero_copy_only=False)[selected_vertex_indices]
+            if len(vertex_positions):
+                vertex_geometries = shapely.from_wkb(
+                    np.asarray(
+                        vertex_table.column("geometry_wkb").to_pylist(),
+                        dtype=object,
+                    )[selected_vertex_indices]
+                )
+                vertex_points = shapely.points(
+                    point_xy[vertex_positions, 0], point_xy[vertex_positions, 1]
+                )
+                split_fractions[vertex_positions] = (
+                    shapely.line_locate_point(vertex_geometries, vertex_points)
+                    / shapely.length(vertex_geometries)
+                )
+                split_bike_fractions[vertex_positions] = split_fractions[
+                    vertex_positions
+                ]
+
+            projection_positions = np.flatnonzero(no_candidate_crossing)
+            projection_rows = _point_projection_rows(
+                connection,
+                resolution,
+                cell_ids[projection_positions],
+                centres[projection_positions],
+            )
+            projection_cell_ids = np.asarray(
+                projection_rows.column("cell_id").to_numpy(zero_copy_only=False),
+                dtype=np.int64,
+            )
+            projection_index = np.searchsorted(cell_ids, projection_cell_ids)
+            if len(projection_index) != len(projection_positions):
+                raise ValueError("candidate crossing has no in-cell projection")
+            point_ids[projection_index] = -(projection_cell_ids + 1)
+            point_xy[projection_index, 0] = projection_rows.column(
+                "x"
+            ).to_numpy(zero_copy_only=False)
+            point_xy[projection_index, 1] = projection_rows.column(
+                "y"
+            ).to_numpy(zero_copy_only=False)
+            point_distances[projection_index] = np.hypot(
+                point_xy[projection_index, 0] - centres[projection_index, 0],
+                point_xy[projection_index, 1] - centres[projection_index, 1],
+            )
+            in_cell[projection_index] = True
+            for column, target in (
+                ("edge_key", split_edge_keys),
+                ("reverse_edge_key", split_reverse_keys),
+                ("bike_edge_key", split_bike_keys),
+                ("bike_reverse_edge_key", split_bike_reverse_keys),
+            ):
+                target[projection_index] = np.asarray(
+                    projection_rows.column(column).to_pylist(), dtype=object
+                )
+            split_fractions[projection_index] = projection_rows.column(
+                "fraction"
+            ).to_numpy(zero_copy_only=False)
+            split_bike_fractions[projection_index] = split_fractions[
+                projection_index
+            ]
+            has_bike_split_edge[projection_index] = projection_rows.column(
+                "bike_edge_key"
+            ).is_valid().to_numpy(zero_copy_only=False)
+
+            nearest_positions = np.flatnonzero(~has_node & ~crossed)
+            if len(nearest_positions):
+                nearest_distances, nearest_indices = _nearest_candidate_indices(
+                    candidate_tree, candidates, centres[nearest_positions]
+                )
+                point_ids[nearest_positions] = candidates[nearest_indices]
+                point_xy[nearest_positions] = candidate_xy[nearest_indices]
+                point_distances[nearest_positions] = nearest_distances
+            in_cell[has_node] = True
+            too_far = (~has_node) & (~crossed) & (
+                point_distances > nearest_node_max_distance_m
+            )
+            nature_only = (
+                ~has_node
+                & ~crossed
+                & cell_table.column("nature").to_numpy(zero_copy_only=False)
+                & ~cell_table.column("residents").to_numpy(zero_copy_only=False)
+                & ~cell_table.column("jobs_ge1").to_numpy(zero_copy_only=False)
+                & ~cell_table.column("jobs_lt1_only").to_numpy(zero_copy_only=False)
+                & ~cell_table.column("services").to_numpy(zero_copy_only=False)
+            )
+            dropped = nature_only | too_far
+            kept = ~dropped
+            methods[nature_only] = "dropped_nature"
+            methods[too_far] = "dropped_far"
+            if np.any(kept):
+                selected_points = {
+                    "cell_id": cell_ids[kept],
+                    "node_id": point_ids[kept],
+                    "x": point_xy[kept, 0],
+                    "y": point_xy[kept, 1],
+                    "weight_source": weight_sources[kept],
+                    "method": methods[kept],
+                    "in_cell": in_cell[kept],
+                    "n_candidates": candidate_counts[kept],
+                    "total_weight": total_weights[kept],
+                    "distance_to_weighted_centre_m": point_distances[kept],
+                    "crossed_by_candidate_edge": crossed[kept],
+                    "split_edge_key": split_edge_keys[kept],
+                    "split_reverse_edge_key": split_reverse_keys[kept],
+                    "split_fraction": split_fractions[kept],
+                    "split_vertex_index": np.where(
+                        split_vertex_indices[kept] < 0,
+                        None,
+                        split_vertex_indices[kept],
+                    ),
+                    "residents": cell_table.column("residents").to_numpy(
+                        zero_copy_only=False
+                    )[kept],
+                    "jobs_ge1": cell_table.column("jobs_ge1").to_numpy(
+                        zero_copy_only=False
+                    )[kept],
+                    "jobs_lt1_only": cell_table.column("jobs_lt1_only").to_numpy(
+                        zero_copy_only=False
+                    )[kept],
+                    "services": cell_table.column("services").to_numpy(
+                        zero_copy_only=False
+                    )[kept],
+                    "nature": cell_table.column("nature").to_numpy(
+                        zero_copy_only=False
+                    )[kept],
                 }
                 if include_bike:
-                    row["bike_node_id"] = bike_node_by_car[point.node_id]
-                output_rows.append(row)
-                row_count += 1
-                out_of_cell_count += int(not point.in_cell)
-            writer.write_table(pa.Table.from_pylist(output_rows, schema=schema))
-            last_cell_id = int(cells[-1][0])
+                    if bike_xy is None or bike_tree is None or bike_node_ids is None:
+                        raise ValueError("bike candidates are missing")
+                    bike_point_ids = np.empty(len(cell_ids), dtype=np.int64)
+                    regular_positions = np.flatnonzero(~is_split)
+                    car_indices = np.searchsorted(
+                        candidates, point_ids[regular_positions]
+                    )
+                    bike_point_ids[regular_positions] = candidate_bike_node_ids[
+                        car_indices
+                    ]
+                    shared_bike_positions = np.flatnonzero(
+                        is_split & has_bike_split_edge
+                    )
+                    bike_point_ids[shared_bike_positions] = point_ids[
+                        shared_bike_positions
+                    ]
+                    fallback_bike_positions = np.flatnonzero(
+                        is_split & ~has_bike_split_edge
+                    )
+                    if len(fallback_bike_positions):
+                        _, bike_indices = _nearest_candidate_indices(
+                            bike_tree, bike_node_ids, point_xy[fallback_bike_positions]
+                        )
+                        bike_point_ids[fallback_bike_positions] = bike_node_ids[
+                            bike_indices
+                        ]
+                    selected_points.update(
+                        {
+                            "bike_node_id": bike_point_ids[kept],
+                            "bike_split_edge_key": split_bike_keys[kept],
+                            "bike_split_reverse_edge_key":
+                                split_bike_reverse_keys[kept],
+                            "bike_split_fraction": split_bike_fractions[kept],
+                            "bike_split_vertex_index": np.where(
+                                split_bike_vertex_indices[kept] < 0,
+                                None,
+                                split_bike_vertex_indices[kept],
+                            ),
+                        }
+                    )
+                writer.write_table(
+                    pa.Table.from_pydict(selected_points, schema=schema)
+                )
+                row_count += int(np.count_nonzero(kept))
+                out_of_cell_count += int(np.count_nonzero(kept & ~in_cell))
+            if np.any(dropped):
+                reasons = np.where(
+                    nature_only, "dropped_nature", "dropped_far"
+                )
+                dropped_rows = {
+                    "cell_id": cell_ids[dropped],
+                    "reason": reasons[dropped],
+                    "residents": cell_table.column("residents").to_numpy(
+                        zero_copy_only=False
+                    )[dropped],
+                    "jobs_ge1": cell_table.column("jobs_ge1").to_numpy(
+                        zero_copy_only=False
+                    )[dropped],
+                    "jobs_lt1_only": cell_table.column("jobs_lt1_only").to_numpy(
+                        zero_copy_only=False
+                    )[dropped],
+                    "services": cell_table.column("services").to_numpy(
+                        zero_copy_only=False
+                    )[dropped],
+                    "nature": cell_table.column("nature").to_numpy(
+                        zero_copy_only=False
+                    )[dropped],
+                }
+                dropped_writer.write_table(
+                    pa.Table.from_pydict(
+                        dropped_rows, schema=_dropped_point_schema()
+                    )
+                )
+                dropped_count += int(np.count_nonzero(dropped))
+            last_cell_id = int(cell_ids[-1])
     finally:
         writer.close()
-    return row_count, out_of_cell_count
+        dropped_writer.close()
+    return row_count, out_of_cell_count, dropped_count
 
 
 def _write_points_summary(
@@ -1120,7 +1857,7 @@ def _write_points_summary(
     area: str,
     fingerprint: str,
     status: str,
-    counts: dict[int, tuple[int, int]],
+    counts: dict[int, tuple[int, int, int]],
     timings: dict[str, float],
 ) -> None:
     lines = [
@@ -1131,11 +1868,13 @@ def _write_points_summary(
         f"- Status: {status}",
         f"- Fingerprint: `{fingerprint}`",
         "",
-        "| Resolution | Points | `in_cell = false` |",
-        "|---:|---:|---:|",
+        "| Resolution | Points | `in_cell = false` | Dropped |",
+        "|---:|---:|---:|---:|",
     ]
-    for resolution, (total, out_of_cell) in sorted(counts.items()):
-        lines.append(f"| {resolution} m | {total} | {out_of_cell} |")
+    for resolution, (total, out_of_cell, dropped) in sorted(counts.items()):
+        lines.append(
+            f"| {resolution} m | {total} | {out_of_cell} | {dropped} |"
+        )
     lines.extend(["", "## Stage timings", ""])
     lines.extend(
         f"- {name}: {elapsed:.3f} s" for name, elapsed in timings.items()
@@ -1144,8 +1883,10 @@ def _write_points_summary(
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
 
-def _read_point_counts(outputs: dict[int, Path]) -> dict[int, tuple[int, int]]:
-    result: dict[int, tuple[int, int]] = {}
+def _read_point_counts(
+    outputs: dict[int, Path], dropped_outputs: dict[int, Path]
+) -> dict[int, tuple[int, int, int]]:
+    result: dict[int, tuple[int, int, int]] = {}
     with duckdb.connect() as connection:
         for resolution, path in outputs.items():
             row = connection.execute(
@@ -1157,7 +1898,20 @@ def _read_point_counts(outputs: dict[int, Path]) -> dict[int, tuple[int, int]]:
             ).fetchone()
             if row is None:
                 raise ValueError(f"cannot count output point rows in {path}")
-            result[resolution] = (int(row[0]), int(row[1]))
+            dropped_row = connection.execute(
+                "SELECT count(*) FROM read_parquet(?)",
+                [str(dropped_outputs[resolution])],
+            ).fetchone()
+            if dropped_row is None:
+                raise ValueError(
+                    "cannot count dropped output rows in "
+                    f"{dropped_outputs[resolution]}"
+                )
+            result[resolution] = (
+                int(row[0]),
+                int(row[1]),
+                int(dropped_row[0]),
+            )
     return result
 
 
@@ -1259,6 +2013,12 @@ def run_points(
         parent_resolution: network_directory
         / network.gridgraph.points_1000m_pattern,
     }
+    dropped_outputs = {
+        child_resolution: network_directory
+        / network.gridgraph.points_200m_dropped_pattern,
+        parent_resolution: network_directory
+        / network.gridgraph.points_1000m_dropped_pattern,
+    }
     marker = network_directory / network.gridgraph.checkpoint_pattern
     config_paths = [
         root / "config" / name
@@ -1312,12 +2072,22 @@ def run_points(
         _candidate_coordinates,
         _create_candidate_edge_lines,
         _candidate_edge_crossings,
+        _create_candidate_vertex_crossings,
+        _candidate_cell_groups,
+        _nearest_candidate_indices,
+        _select_weighted_medians,
+        _selected_weights,
+        _point_projection_rows,
+        _build_point_pilot_halo,
+        _pilot_halo_fingerprint,
+        _load_or_build_point_pilot_halo,
         _append_nature_weights,
         _load_nature_boundaries,
         _stage_premises_weights,
         _stage_occupied_dwelling_locations,
         _build_point_weights,
         _point_output_schema,
+        _dropped_point_schema,
         _write_point_resolution,
         _write_points_summary,
         run_points,
@@ -1334,8 +2104,9 @@ def run_points(
     _append_point_stage_log(
         log_path, f"Started points state={state} area={area} force={force}"
     )
-    if not force and checkpoint_matches(marker, fingerprint, outputs.values()):
-        counts = _read_point_counts(outputs)
+    all_outputs = [*outputs.values(), *dropped_outputs.values()]
+    if not force and checkpoint_matches(marker, fingerprint, all_outputs):
+        counts = _read_point_counts(outputs, dropped_outputs)
         _append_point_stage_log(log_path, "Checkpoint matched; skipped")
         _write_points_summary(
             summary_path,
@@ -1349,6 +2120,7 @@ def run_points(
         return {
             "skipped": True,
             "outputs": outputs,
+            "dropped_outputs": dropped_outputs,
             "counts": counts,
             "fingerprint": fingerprint,
             "summary": summary_path,
@@ -1358,7 +2130,7 @@ def run_points(
     interim_directory.mkdir(parents=True, exist_ok=True)
     network_directory.mkdir(parents=True, exist_ok=True)
     timings: dict[str, float] = {}
-    counts: dict[int, tuple[int, int]] = {}
+    counts: dict[int, tuple[int, int, int]] = {}
     with tempfile.TemporaryDirectory(
         prefix="gridgraph_points_", dir=interim_directory
     ) as working_directory:
@@ -1431,6 +2203,9 @@ def run_points(
                 _create_candidate_edge_lines(
                     connection, edges_path, nodes_path, "foot"
                 )
+                _create_candidate_edge_lines(
+                    connection, edges_path, nodes_path, "bike"
+                )
                 bike_for_car = nearest_bike_nodes(
                     car_nodes, car_xy, bike_nodes, bike_xy
                 )
@@ -1439,7 +2214,12 @@ def run_points(
                     car_xy=car_xy,
                     foot_ids=foot_nodes,
                     foot_xy=foot_xy,
+                    bike_ids=bike_nodes,
+                    bike_xy=bike_xy,
                     bike_for_car=bike_for_car,
+                    car_tree=cKDTree(car_xy),
+                    foot_tree=cKDTree(foot_xy),
+                    bike_tree=cKDTree(bike_xy),
                 )
 
             candidates, elapsed = _run_point_stage(
@@ -1466,30 +2246,60 @@ def run_points(
                         ),
                     )
                     timings[f"premises weights {year}"] = premise_elapsed
-                _stage_occupied_dwelling_locations(
-                    connection,
-                    dwelling_paths,
-                    hybrid_paths,
-                    origins,
-                    dwelling_vintage,
-                    resolutions,
+                _, dwellings_elapsed = _run_point_stage(
+                    log_path,
+                    "occupied dwelling locations",
+                    lambda: _stage_occupied_dwelling_locations(
+                        connection,
+                        dwelling_paths,
+                        hybrid_paths,
+                        origins,
+                        dwelling_vintage,
+                        resolutions,
+                    ),
                 )
-                _build_point_weights(
-                    connection,
-                    years,
-                    resolutions,
-                    service_points,
-                    staged_premises,
+                timings["occupied dwelling locations"] = dwellings_elapsed
+                _, weights_elapsed = _run_point_stage(
+                    log_path,
+                    "cell-assigned dwelling, premises and service weights",
+                    lambda: _build_point_weights(
+                        connection,
+                        years,
+                        resolutions,
+                        service_points,
+                        staged_premises,
+                    ),
                 )
-                _load_nature_boundaries(
-                    connection,
-                    years,
-                    nature_polygons,
-                    contours_path,
-                    pilot.department,
-                    pilot.halo_km,
-                    nature.clip_tolerance_m,
+                timings["cell-assigned dwelling, premises and service weights"] = (
+                    weights_elapsed
                 )
+                _, nature_elapsed = _run_point_stage(
+                    log_path,
+                    "nature boundary preparation",
+                    lambda: _load_nature_boundaries(
+                        connection,
+                        years,
+                        nature_polygons,
+                        contours_path,
+                        pilot.department,
+                        pilot.halo_km,
+                        nature.clip_tolerance_m,
+                        interim_directory
+                        / network.gridgraph.pilot_halo_cache_pattern,
+                    ),
+                )
+                timings["nature boundary preparation"] = nature_elapsed
+                for resolution in resolutions:
+                    _, nature_samples_elapsed = _run_point_stage(
+                        log_path,
+                        f"nature samples {resolution}",
+                        lambda resolution=resolution: _append_nature_weights(
+                            connection, resolution, nature.access_spacing_m
+                        ),
+                    )
+                    timings[f"nature samples {resolution}"] = (
+                        nature_samples_elapsed
+                    )
 
             _, elapsed = _run_point_stage(
                 log_path, "dwellings, premises and service weights", prepare_weights
@@ -1503,10 +2313,17 @@ def run_points(
                     (parent_resolution, "car"),
                 ):
                     crossed[resolution] = _candidate_edge_crossings(
-                        connection, resolution, mode
+                        connection, nodes_path, resolution, mode
+                    )
+                    _create_candidate_vertex_crossings(
+                        connection, nodes_path, resolution
                     )
                 temporary_outputs = {
                     resolution: working / outputs[resolution].name
+                    for resolution in resolutions
+                }
+                temporary_dropped = {
+                    resolution: working / dropped_outputs[resolution].name
                     for resolution in resolutions
                 }
                 counts[child_resolution] = _write_point_resolution(
@@ -1515,16 +2332,13 @@ def run_points(
                     block_size=network.gridgraph.cell_block_size,
                     candidates=candidate_data.foot_ids,
                     candidate_xy=candidate_data.foot_xy,
+                    candidate_tree=candidate_data.foot_tree,
                     crossed_cells=crossed[child_resolution],
-                    nature_spacing_m=nature.access_spacing_m,
                     output_path=temporary_outputs[child_resolution],
-                )
-                bike_map = dict(
-                    zip(
-                        candidate_data.car_ids.tolist(),
-                        candidate_data.bike_for_car.tolist(),
-                        strict=True,
-                    )
+                    dropped_path=temporary_dropped[child_resolution],
+                    nearest_node_max_distance_m=(
+                        network.gridgraph.nearest_node_max_distance_200m_m
+                    ),
                 )
                 counts[parent_resolution] = _write_point_resolution(
                     connection,
@@ -1532,13 +2346,23 @@ def run_points(
                     block_size=network.gridgraph.cell_block_size,
                     candidates=candidate_data.car_ids,
                     candidate_xy=candidate_data.car_xy,
+                    candidate_tree=candidate_data.car_tree,
                     crossed_cells=crossed[parent_resolution],
-                    nature_spacing_m=nature.access_spacing_m,
                     output_path=temporary_outputs[parent_resolution],
-                    bike_node_by_car=bike_map,
+                    dropped_path=temporary_dropped[parent_resolution],
+                    nearest_node_max_distance_m=(
+                        network.gridgraph.nearest_node_max_distance_1000m_m
+                    ),
+                    candidate_bike_node_ids=candidate_data.bike_for_car,
+                    bike_node_ids=candidate_data.bike_ids,
+                    bike_xy=candidate_data.bike_xy,
+                    bike_tree=candidate_data.bike_tree,
                 )
                 for resolution in resolutions:
                     temporary_outputs[resolution].replace(outputs[resolution])
+                    temporary_dropped[resolution].replace(
+                        dropped_outputs[resolution]
+                    )
 
             _, elapsed = _run_point_stage(
                 log_path, "point selection and writes", write_outputs
@@ -1549,7 +2373,7 @@ def run_points(
     _, elapsed = _run_point_stage(
         log_path,
         "checkpoint",
-        lambda: write_point_checkpoint(marker, fingerprint, outputs.values()),
+        lambda: write_point_checkpoint(marker, fingerprint, all_outputs),
     )
     timings["checkpoint"] = elapsed
     _write_points_summary(
@@ -1589,10 +2413,12 @@ def main(argv: list[str] | None = None, *, root: Path | None = None) -> int:
             args.state, args.area, force=args.force, root=root or Path.cwd()
         )
         status = "skipped" if result["skipped"] else "written"
-        for resolution, (count, outside) in sorted(result["counts"].items()):
+        for resolution, (count, outside, dropped) in sorted(
+            result["counts"].items()
+        ):
             print(
                 f"{resolution} m: {count} points, "
-                f"{outside} with in_cell=false"
+                f"{outside} with in_cell=false, {dropped} dropped"
             )
         print(f"points: {status}; summary: {result.get('summary', 'checkpoint')}")
         return 0

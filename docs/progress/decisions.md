@@ -1,5 +1,14 @@
 ## Decisions taken while coding
 
+- 2026-12-11, step 9 G9a4: follow section 4.2 in order: in-cell candidate
+  1-median; otherwise split on a crossing edge (median vertex, then projection);
+  otherwise nearest candidate within configured distance, except nature-only
+  cells and farther cells are dropped with reason/content flags. Reuse 1 km
+  splits for bike only on bike-accessible edges.
+- 2026-12-11, step 9 G9a4 performance: discover nature cells from each boundary
+  segment's integer grid bounds, deduplicate ring/cell pairs, and intersect the
+  original ring once per cell. This keeps the existing 50 m midpoint geometry
+  while avoiding full-ring bounding-box candidate scans.
 - 2026-12-10, step 9 G9a3 repair: keep the dwelling SELECT result on its own
   DuckDB relation while writing classified batches through the connection.
   Do not materialize the full FF input or change origins classification.

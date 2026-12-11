@@ -3,6 +3,25 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Step 9 G9a4: points placement and runtime (2026-12-11)
+
+- Implemented in-cell weighted 1-medians, crossing-edge split points, bounded
+  nearest-node fallback, nature/far drops, bike split reuse and dropped-cell
+  outputs. Synthetic tests cover projection fractions, two-way/bike edges,
+  both snap limits and checkpoint reuse.
+- Nature sampling now assigns cells from boundary-vertex segments, deduplicates
+  ring/cell pairs, then intersects the original ring to preserve midpoint
+  positions. Bounded real nature-cell window (without pilot-halo clipping):
+  0.50 s / 8,192 200 m cells and 0.46 s / 2,048 1 km cells.
+- Earlier real-window timings: 10,240-cell candidate preparation 24.05 s,
+  edge crossings 7.27 s, writes 3.18 s; occupied-dwelling staging 0.45 s on
+  128/32 cells; premise staging 32.44/32.25 s by vintage.
+- Baseline pilot stages were 35,524.8 s (selection/writes) and 1,536.8 s
+  (weights). Full pilot not run; cold halo preparation exceeded 100 s before
+  stopping. Warm-cache full-run estimate is 6–10 min, unverified.
+- Gridgraph tests: 21 passed; Ruff clean. Rerun:
+  `python -m mobgrid.layers.gridgraph points --state 2021 --area pilot --force`.
+
 ### Step 9 G9a3: dwelling batch cursor repair (2026-12-10)
 
 - Reproduced the reported six-column unpacking failure using synthetic FF.

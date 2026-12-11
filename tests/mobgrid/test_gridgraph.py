@@ -1,3 +1,4 @@
+import json
 import os
 from types import SimpleNamespace
 
@@ -6,6 +7,7 @@ import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
+import shapely
 from landgrid.jobs.controls import load_jobs_config
 from mobgrid.layers import gridgraph
 from mobgrid.layers.gridgraph import (
@@ -65,6 +67,168 @@ def test_equal_objective_breaks_ties_by_node_id():
         resolution=200,
     )
     assert result.node_id == 3
+
+
+def test_split_projection_chooses_edge_nearest_weighted_centre():
+    connection = duckdb.connect()
+    try:
+        connection.execute("LOAD spatial")
+        connection.execute("""
+            CREATE TEMP TABLE _candidate_crossings_200 AS
+            SELECT 0::BIGINT AS cell_id, 'a' AS edge_key,
+                   NULL::VARCHAR AS reverse_edge_key,
+                   NULL::VARCHAR AS bike_edge_key,
+                   NULL::VARCHAR AS bike_reverse_edge_key,
+                   ST_AsWKB(ST_GeomFromText('LINESTRING (10 20, 100 20)'))
+                       AS clipped_wkb,
+                   ST_AsWKB(ST_GeomFromText('LINESTRING (10 20, 100 20)'))
+                       AS geometry_wkb
+            UNION ALL
+            SELECT 0::BIGINT, 'b', NULL, NULL, NULL,
+                   ST_AsWKB(ST_GeomFromText('LINESTRING (50 60, 50 120)')),
+                   ST_AsWKB(ST_GeomFromText('LINESTRING (50 60, 50 120)'))
+        """)
+
+        rows = gridgraph._point_projection_rows(
+            connection,
+            200,
+            np.array([0], dtype=np.int64),
+            np.array([[50.0, 80.0]]),
+        )
+    finally:
+        connection.close()
+
+    assert rows.column("edge_key").to_pylist() == ["b"]
+    assert rows.column("x").to_pylist() == pytest.approx([50.0])
+    assert rows.column("y").to_pylist() == pytest.approx([80.0])
+    assert rows.column("fraction").to_pylist() == pytest.approx([1 / 3])
+
+
+def test_nature_sampling_discovers_cells_from_boundary_segments():
+    connection = duckdb.connect()
+    try:
+        connection.execute("LOAD spatial")
+        connection.execute("""
+            CREATE TEMP TABLE _point_weights_200 (
+                cell_id BIGINT, source VARCHAR, x DOUBLE, y DOUBLE, weight DOUBLE
+            )
+        """)
+        connection.execute("""
+            CREATE TEMP TABLE _point_cells_200 AS
+            SELECT cell_id, 2021::INTEGER AS source_year, true AS nature
+            FROM (VALUES (0::BIGINT), (1), (100000), (100001)) AS cells(cell_id)
+        """)
+        connection.execute("""
+            CREATE TEMP TABLE _point_nature_boundaries AS
+            SELECT 2021::INTEGER AS year, 'park' AS class,
+                   ST_GeomFromText(
+                       'LINESTRING (50 50, 350 50, 350 350, 50 350, 50 50)'
+                   ) AS geom
+        """)
+
+        gridgraph._append_nature_weights(connection, 200, 50.0)
+        samples = connection.execute("""
+            SELECT cell_id, count(*) AS sample_count,
+                   max(ST_Distance(ST_Point(x, y), boundary.geom)) AS max_distance
+            FROM _point_weights_200
+            CROSS JOIN _point_nature_boundaries AS boundary
+            GROUP BY cell_id ORDER BY cell_id
+        """).fetchall()
+    finally:
+        connection.close()
+
+    assert samples == [
+        (0, 6, pytest.approx(0.0)),
+        (1, 6, pytest.approx(0.0)),
+        (100000, 6, pytest.approx(0.0)),
+        (100001, 6, pytest.approx(0.0)),
+    ]
+
+    connection = duckdb.connect()
+    try:
+        connection.execute("LOAD spatial")
+        connection.execute("""
+            CREATE TEMP TABLE _point_weights_200 (
+                cell_id BIGINT, source VARCHAR, x DOUBLE, y DOUBLE, weight DOUBLE
+            )
+        """)
+        connection.execute("""
+            CREATE TEMP TABLE _point_cells_200 AS
+            SELECT 0::BIGINT AS cell_id, 2021::INTEGER AS source_year,
+                   true AS nature
+        """)
+        connection.execute("""
+            CREATE TEMP TABLE _point_nature_boundaries AS
+            SELECT 2021::INTEGER AS year, 'park' AS class,
+                   ST_GeomFromText('LINESTRING (10 10, 100 10, 100 60)') AS geom
+        """)
+        gridgraph._append_nature_weights(connection, 200, 50.0)
+        coordinates = connection.execute(
+            "SELECT x, y FROM _point_weights_200"
+        ).fetchall()
+    finally:
+        connection.close()
+
+    assert sorted(coordinates) == [
+        (35.0, 10.0),
+        (85.0, 10.0),
+        (100.0, 40.0),
+    ]
+
+
+def test_pilot_halo_cache_is_reused_and_rebuilt_when_stale(tmp_path, monkeypatch):
+    contours = tmp_path / "contours.geojson"
+    contours.write_text(
+        """
+        {"type":"FeatureCollection","features":[
+          {"type":"Feature","properties":{"departement":"01"},
+           "geometry":{"type":"Polygon","coordinates":[[
+             [1,46],[1.01,46],[1.01,46.01],[1,46.01],[1,46]
+           ]]}}
+        ]}
+        """,
+        encoding="utf-8",
+    )
+    cache = tmp_path / "pilot_halo.parquet"
+    connection = duckdb.connect()
+    builder = gridgraph._build_point_pilot_halo
+    try:
+        connection.execute("LOAD spatial")
+        fingerprint = gridgraph._pilot_halo_fingerprint(contours, "01", 0.1)
+        gridgraph._load_or_build_point_pilot_halo(
+            connection, contours, "01", 0.1, cache
+        )
+        assert cache.is_file()
+        marker = cache.with_suffix(".json")
+        assert json.loads(marker.read_text(encoding="utf-8")) == {
+            "fingerprint": fingerprint
+        }
+
+        def unexpected_rebuild(*_args):
+            raise AssertionError("matching halo cache should be reused")
+
+        monkeypatch.setattr(
+            gridgraph, "_pilot_halo_fingerprint", lambda *_args: fingerprint
+        )
+        monkeypatch.setattr(
+            gridgraph, "_build_point_pilot_halo", unexpected_rebuild
+        )
+        gridgraph._load_or_build_point_pilot_halo(
+            connection, contours, "01", 0.1, cache
+        )
+
+        monkeypatch.setattr(
+            gridgraph, "_pilot_halo_fingerprint", lambda *_args: "stale"
+        )
+        monkeypatch.setattr(gridgraph, "_build_point_pilot_halo", builder)
+        gridgraph._load_or_build_point_pilot_halo(
+            connection, contours, "01", 0.1, cache
+        )
+        assert json.loads(marker.read_text(encoding="utf-8")) == {
+            "fingerprint": "stale"
+        }
+    finally:
+        connection.close()
 
 
 def test_weight_fallback_uses_first_nonempty_positive_source():
@@ -327,8 +491,9 @@ def test_dwelling_staging_preserves_read_batches_during_inserts(
     )
 
 
+@pytest.mark.parametrize("bike_accessible", [True, False])
 def test_points_command_builds_outputs_and_honours_checkpoint(
-    tmp_path, monkeypatch, capsys
+    tmp_path, monkeypatch, capsys, bike_accessible
 ):
     root = tmp_path
 
@@ -360,16 +525,24 @@ def test_points_command_builds_outputs_and_honours_checkpoint(
             is_200m = resolution == 200
             origins_rows = [(ids(0), 100.0)] if year == 2021 else []
             jobs_rows = (
-                [(ids(1), 0.5), (ids(4), 2.0), (ids(5), 1.0)]
+                [
+                    (ids(1), 0.5),
+                    (ids(4), 2.0),
+                    (ids(5), 1.0),
+                    (ids(7), 2.0),
+                    (ids(10), 2.0),
+                ]
                 if year == 2021
                 else []
             )
             services_rows = (
-                [(ids(2), 1.0, "baseline")]
+                [(ids(2), 1.0, "baseline"), (2, 1.0, "baseline")]
                 if year == 2021
                 else [(ids(6), 1.0, "baseline")]
             )
-            nature_rows = [(ids(3), 1.0)] if year == 2021 else []
+            nature_rows = (
+                [(ids(3), 1.0), (ids(60), 1.0)] if year == 2021 else []
+            )
             origins_name = "ind" if is_200m else "individuals"
             inputs[year][resolution] = {
                 "origins": write_parquet(
@@ -435,10 +608,10 @@ def test_points_command_builds_outputs_and_honours_checkpoint(
             "data/interim/services/2021_points.parquet",
             pa.table(
                 {
-                    "x": [2100.0],
-                    "y": [100.0],
-                    "cell_id_200m": [10],
-                    "cell_id_1km": [2],
+                    "x": [500.0, 2100.0],
+                    "y": [100.0, 100.0],
+                    "cell_id_200m": [2, 10],
+                    "cell_id_1km": [0, 2],
                 }
             ),
         ),
@@ -481,6 +654,14 @@ def test_points_command_builds_outputs_and_honours_checkpoint(
         ("bike", 201, 10.0),
     ):
         node_ids = [start_id + index for index in range(len(car_positions))]
+        middle_id = start_id + 1000
+        nodes.append(
+            {
+                "node_id": middle_id,
+                "x": 500.0 + offset,
+                "y": 100.0,
+            }
+        )
         nodes.extend(
             {
                 "node_id": node_id,
@@ -489,13 +670,48 @@ def test_points_command_builds_outputs_and_honours_checkpoint(
             }
             for node_id, x in zip(node_ids, car_positions, strict=True)
         )
-        for source, target in zip(node_ids, node_ids[1:], strict=False):
-            for start, end in ((source, target), (target, source)):
+        for segment, (source, target) in enumerate(
+            zip(node_ids, node_ids[1:], strict=False)
+        ):
+            if mode == "bike" and segment == 4 and not bike_accessible:
+                continue
+            way_id = 1000 + segment
+            segment_ids = (
+                [source, middle_id, target] if segment == 0 else [source, target]
+            )
+            segment_x = (
+                [car_positions[segment] + offset, 500.0 + offset,
+                 car_positions[segment + 1] + offset]
+                if segment == 0
+                else [
+                    car_positions[segment] + offset,
+                    car_positions[segment + 1] + offset,
+                ]
+            )
+            for is_forward, ordered_ids, ordered_x, direction in (
+                (True, segment_ids, segment_x, "f"),
+                (False, list(reversed(segment_ids)), list(reversed(segment_x)), "r"),
+            ):
+                start = ordered_ids[0]
+                end = ordered_ids[-1]
                 edges.append(
                     {
+                        "edge_key": f"{way_id}:0:{mode}:{direction}",
+                        "way_id": way_id,
                         "from_node_id": start,
                         "to_node_id": end,
+                        "is_forward": is_forward,
                         "mode": mode,
+                        "node_ids": ordered_ids,
+                        "length_m": abs(ordered_x[-1] - ordered_x[0]),
+                        "geometry_wkb": shapely.to_wkb(
+                            shapely.LineString(
+                                [
+                                    (x, 100.0)
+                                    for x in ordered_x
+                                ]
+                            )
+                        ),
                         "highway": "residential" if mode == "car" else None,
                         "motorroad": False if mode == "car" else None,
                     }
@@ -552,7 +768,12 @@ def test_points_command_builds_outputs_and_honours_checkpoint(
             cell_block_size=2,
             points_200m_pattern="points_200m.parquet",
             points_1000m_pattern="points_1000m.parquet",
+            points_200m_dropped_pattern="points_200m_dropped.parquet",
+            points_1000m_dropped_pattern="points_1000m_dropped.parquet",
+            nearest_node_max_distance_200m_m=1000.0,
+            nearest_node_max_distance_1000m_m=2000.0,
             checkpoint_pattern=".gridgraph_points.checkpoint.json",
+            pilot_halo_cache_pattern="gridgraph_points_pilot_halo.parquet",
         ),
     )
     monkeypatch.setattr(gridgraph, "load_pilot_config", lambda _: pilot)
@@ -645,18 +866,29 @@ def test_points_command_builds_outputs_and_honours_checkpoint(
         "x",
         "y",
         "weight_source",
+        "method",
         "in_cell",
         "n_candidates",
         "total_weight",
         "distance_to_weighted_centre_m",
         "crossed_by_candidate_edge",
+        "split_edge_key",
+        "split_reverse_edge_key",
+        "split_fraction",
+        "split_vertex_index",
         "residents",
         "jobs_ge1",
         "jobs_lt1_only",
         "services",
         "nature",
     }
-    assert set(output_1000) == set(output_200) | {"bike_node_id"}
+    assert set(output_1000) == set(output_200) | {
+        "bike_node_id",
+        "bike_split_edge_key",
+        "bike_split_reverse_edge_key",
+        "bike_split_fraction",
+        "bike_split_vertex_index",
+    }
     row_200 = dict(zip(output_200["cell_id"], range(len(output_200["cell_id"]))))
     assert output_200["weight_source"][row_200[0]] == "dwellings"
     assert output_200["weight_source"][row_200[5]] == "premises"
@@ -669,17 +901,57 @@ def test_points_command_builds_outputs_and_honours_checkpoint(
     assert output_200["jobs_ge1"][row_200[20]]
     assert output_200["jobs_lt1_only"][row_200[5]]
     assert output_200["total_weight"][row_200[5]] == 25.0
+    split_vertex = row_200[2]
+    assert output_200["method"][split_vertex] == "split_vertex"
+    assert output_200["node_id"][split_vertex] < 0
+    assert output_200["split_edge_key"][split_vertex] == "1000:0:foot:f"
+    assert output_200["split_reverse_edge_key"][split_vertex] == "1000:0:foot:r"
+    assert output_200["split_vertex_index"][split_vertex] == 1
+    assert output_200["split_fraction"][split_vertex] == pytest.approx(0.4)
     fallback = row_200[25]
-    assert not output_200["in_cell"][fallback]
+    assert output_200["in_cell"][fallback]
+    assert output_200["method"][fallback] == "split_projection"
+    assert output_200["node_id"][fallback] < 0
     assert output_200["n_candidates"][fallback] == 0
     assert output_200["crossed_by_candidate_edge"][fallback]
+    assert output_200["method"][row_200[35]] == "nearest_node"
+    assert not output_200["in_cell"][row_200[35]]
     row_1000 = dict(
         zip(output_1000["cell_id"], range(len(output_1000["cell_id"])))
     )
     new_cell = row_1000[6]
     assert output_1000["weight_source"][new_cell] == "services"
-    assert output_1000["bike_node_id"][new_cell] == 206
-    assert output_1000["bike_node_id"][new_cell] != output_1000["node_id"][new_cell]
+    if bike_accessible:
+        assert output_1000["bike_node_id"][new_cell] == 206
+        assert output_1000["bike_node_id"][new_cell] != output_1000["node_id"][new_cell]
+    else:
+        assert output_1000["bike_node_id"][new_cell] == 205
+
+    split_projection = row_1000[5]
+    assert output_1000["method"][split_projection] == "split_projection"
+    assert output_1000["split_edge_key"][split_projection] == "1004:0:car:f"
+    assert output_1000["split_reverse_edge_key"][split_projection] == "1004:0:car:r"
+    assert output_1000["split_fraction"][split_projection] == pytest.approx(0.7)
+    if bike_accessible:
+        assert output_1000["bike_node_id"][split_projection] < 0
+        assert output_1000["bike_split_edge_key"][split_projection] == (
+            "1004:0:bike:f"
+        )
+    else:
+        assert output_1000["bike_node_id"][split_projection] == 205
+    assert output_1000["method"][row_1000[7]] == "nearest_node"
+    assert not output_1000["in_cell"][row_1000[7]]
+
+    dropped_200 = pq.read_table(
+        root / "data/base/network/2021/pilot/points_200m_dropped.parquet"
+    ).to_pydict()
+    dropped_1000 = pq.read_table(
+        root / "data/base/network/2021/pilot/points_1000m_dropped.parquet"
+    ).to_pydict()
+    assert "dropped_nature" in dropped_200["reason"]
+    assert "dropped_nature" in dropped_1000["reason"]
+    assert "dropped_far" in dropped_200["reason"]
+    assert "dropped_far" in dropped_1000["reason"]
 
     assert main(["points", "--state", "2021", "--area", "pilot"], root=root) == 0
     assert "skipped" in capsys.readouterr().out

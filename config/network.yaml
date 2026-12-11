@@ -602,7 +602,12 @@ gridgraph:
     - primary_link
     - secondary_link
     - tertiary_link
-  cell_block_size: 512
+  cell_block_size: 4096
+  nearest_node_max_distance_200m_m: 1000
+  nearest_node_max_distance_1000m_m: 2000
   points_200m_pattern: points_200m.parquet
   points_1000m_pattern: points_1000m.parquet
+  points_200m_dropped_pattern: points_200m_dropped.parquet
+  points_1000m_dropped_pattern: points_1000m_dropped.parquet
   checkpoint_pattern: .gridgraph_points.checkpoint.json
+  pilot_halo_cache_pattern: gridgraph_points_pilot_halo.parquet

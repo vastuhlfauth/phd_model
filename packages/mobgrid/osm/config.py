@@ -332,9 +332,14 @@ class GridGraphConfig(BaseModel):
 
     local_car_candidate_classes: tuple[str, ...]
     cell_block_size: int = Field(gt=0)
+    nearest_node_max_distance_200m_m: float = Field(gt=0)
+    nearest_node_max_distance_1000m_m: float = Field(gt=0)
     points_200m_pattern: str
     points_1000m_pattern: str
+    points_200m_dropped_pattern: str
+    points_1000m_dropped_pattern: str
     checkpoint_pattern: str
+    pilot_halo_cache_pattern: str
 
     @model_validator(mode="after")
     def validate_point_patterns(self) -> "GridGraphConfig":
@@ -345,7 +350,10 @@ class GridGraphConfig(BaseModel):
         for pattern in (
             self.points_200m_pattern,
             self.points_1000m_pattern,
+            self.points_200m_dropped_pattern,
+            self.points_1000m_dropped_pattern,
             self.checkpoint_pattern,
+            self.pilot_halo_cache_pattern,
         ):
             if Path(pattern).name != pattern:
                 raise ValueError("gridgraph point patterns must be local filenames")
