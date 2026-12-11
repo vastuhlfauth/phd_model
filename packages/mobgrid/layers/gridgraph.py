@@ -44,7 +44,7 @@ from numba import njit
 from scipy.spatial import cKDTree
 
 from mobgrid.graph.build import _read_point_nodes
-from mobgrid.graph.csr import GRAPH_BUILD_VERSION, CSRGraph
+from mobgrid.graph.csr import GRAPH_BUILD_VERSION, CSRGraph, _sql_path
 from mobgrid.graph.dijkstra import SearchWorkspace, path_time_splits, search
 from mobgrid.osm.config import load_network_config
 from mobgrid.osm.edges import _strongly_connected_components
@@ -86,6 +86,17 @@ class CarGridOrigin:
     unreached: list[dict[str, object]]
 
 
+@dataclass(frozen=True)
+class CarGridAttributes:
+    """Period seconds per graph edge and original-member geometries/lengths (8.4)."""
+
+    period_time_s: np.ndarray
+    member_geometries: np.ndarray
+    member_lengths_m: np.ndarray
+    resolution_m: int
+    stray_threshold: float
+
+
 _CAR_GRID_PERIODS = (
     "am_school_term_weekday", "am_school_holiday_weekday",
     "interpeak_school_term_weekday", "interpeak_school_holiday_weekday",
@@ -125,6 +136,113 @@ def car_grid_unreached_schema() -> pa.Schema:
     ])
 
 
+def load_car_grid_attributes(
+    connection: duckdb.DuckDBPyConnection,
+    graph: CSRGraph,
+    split_edges_path: Path,
+    split_costs_path: Path,
+    original_costs_path: Path,
+    period_paths: Mapping[str, Path],
+    *,
+    resolution_m: int,
+    stray_threshold: float,
+) -> tuple[np.ndarray, CarGridAttributes]:
+    """Load member geometry and apportion period seconds to split edges (8.4)."""
+    if graph.mode != "car_local" or not len(graph.indices):
+        raise ValueError("a nonempty car_local graph is required")
+    if set(period_paths) != set(_CAR_GRID_PERIODS):
+        raise ValueError("all six distinct car-cost periods are required")
+    members = np.unique(graph.member_edge_rows)
+    connection.register("_grid_car_members", pa.table({"row_id": members}))
+    try:
+        period_columns = ", ".join(
+            f"p{i}.time_s AS period_{i}" for i in range(len(_CAR_GRID_PERIODS))
+        )
+        joins = "\n".join(
+            f"LEFT JOIN read_parquet('{_sql_path(period_paths[name])}') p{i} "
+            f"ON p{i}.edge_key = split_part(e.edge_key, '#', 1)"
+            for i, name in enumerate(_CAR_GRID_PERIODS)
+        )
+        table = connection.execute(f"""
+            WITH numbered AS (
+                SELECT row_number() OVER () - 1 AS row_id, edge_key, geometry_wkb
+                FROM read_parquet('{_sql_path(split_edges_path)}')
+            )
+            SELECT m.row_id, e.geometry_wkb, c.car_time_s AS split_time_s,
+                   c.length_m AS split_length_m, c.is_urban,
+                   o.car_time_s AS original_time_s, o.length_m AS original_length_m,
+                   {period_columns}
+            FROM _grid_car_members m
+            LEFT JOIN numbered e USING (row_id)
+            LEFT JOIN read_parquet('{_sql_path(split_costs_path)}') c
+                ON c.edge_key = e.edge_key
+            LEFT JOIN read_parquet('{_sql_path(original_costs_path)}') o
+                ON o.edge_key = split_part(e.edge_key, '#', 1)
+            {joins}
+            ORDER BY m.row_id
+        """).to_arrow_table()
+    finally:
+        connection.unregister("_grid_car_members")
+    if len(table) != len(members) or any(
+        table.column(name).null_count for name in table.column_names
+    ):
+        raise ValueError("graph member edges must have unique complete cost joins")
+    row_ids = table.column("row_id").to_numpy(zero_copy_only=False)
+    if not np.array_equal(row_ids, members):
+        raise ValueError("graph member edge rows are duplicated or missing")
+    split_time = table.column("split_time_s").to_numpy(zero_copy_only=False)
+    split_length = table.column("split_length_m").to_numpy(zero_copy_only=False)
+    original_time = table.column("original_time_s").to_numpy(zero_copy_only=False)
+    original_length = table.column("original_length_m").to_numpy(zero_copy_only=False)
+    periods = np.column_stack([
+        table.column(f"period_{index}").to_numpy(zero_copy_only=False)
+        for index in range(len(_CAR_GRID_PERIODS))
+    ])
+    if (
+        not all(np.isfinite(values).all() for values in (
+            split_time, split_length, original_time, original_length, periods
+        ))
+        or any(np.any(values < 0) for values in (
+            split_time, split_length, original_time, original_length, periods
+        ))
+    ):
+        raise ValueError(
+            "graph member times and lengths must be finite and non-negative"
+        )
+    fraction = np.zeros(len(members), dtype=np.float64)
+    has_time = original_time > 0
+    fraction[has_time] = split_time[has_time] / original_time[has_time]
+    has_length = ~has_time & (original_length > 0)
+    fraction[has_length] = split_length[has_length] / original_length[has_length]
+    ambiguous = ~has_time & ~has_length
+    if np.any(ambiguous & ((split_time != 0) | np.any(periods != 0, axis=1))):
+        raise ValueError("cannot apportion period time to a zero-length edge")
+    positions = np.searchsorted(members, graph.member_edge_rows)
+    member_times = split_time[positions]
+    total = np.add.reduceat(member_times, graph.member_offsets[:-1])
+    urban_flags = table.column("is_urban").to_numpy(zero_copy_only=False)
+    urban = np.add.reduceat(
+        member_times * urban_flags[positions], graph.member_offsets[:-1]
+    )
+    urban = np.divide(
+        urban * graph.weights["time_s"], total,
+        out=np.zeros_like(urban, dtype=np.float64), where=total > 0,
+    )
+    period_edges = np.add.reduceat(
+        (periods * fraction[:, None])[positions], graph.member_offsets[:-1], axis=0
+    )
+    geometry = np.empty(int(members[-1]) + 1, dtype=object)
+    geometry[:] = None
+    geometry[members] = shapely.from_wkb(
+        table.column("geometry_wkb").to_numpy(zero_copy_only=False)
+    )
+    lengths = np.zeros(len(geometry), dtype=np.float64)
+    lengths[members] = split_length
+    return urban, CarGridAttributes(
+        period_edges, geometry, lengths, resolution_m, stray_threshold
+    )
+
+
 _StageResult = TypeVar("_StageResult")
 
 
@@ -145,6 +263,8 @@ def iter_car_grid_paths(
     points: pa.Table,
     cutoff_s: float,
     urban_time_s: npt.NDArray[np.floating],
+    *,
+    attributes: CarGridAttributes | None = None,
 ) -> Iterator[CarGridOrigin]:
     """Search directed 1 km neighbours on exact free-flow heap paths (8.3–8.4)."""
     if graph.mode != "car_local":
@@ -159,6 +279,22 @@ def iter_car_grid_paths(
         or cutoff_s <= 0
     ):
         raise ValueError("invalid urban edge seconds or search cutoff")
+    if attributes is not None:
+        if (
+            attributes.period_time_s.shape
+            != (len(graph.indices), len(_CAR_GRID_PERIODS))
+            or not np.isfinite(attributes.period_time_s).all()
+            or np.any(attributes.period_time_s < 0)
+            or len(attributes.member_geometries) != len(attributes.member_lengths_m)
+            or (len(graph.member_edge_rows) and (
+                np.max(graph.member_edge_rows) >= len(attributes.member_geometries)
+            ))
+            or not np.isfinite(attributes.member_lengths_m).all()
+            or np.any(attributes.member_lengths_m < 0)
+            or attributes.resolution_m <= 0
+            or not 0 <= attributes.stray_threshold <= 1
+        ):
+            raise ValueError("invalid period costs or original-edge geometry")
     for column in ("cell_id", "node_id", "x", "y"):
         if column not in points.column_names or points.column(column).null_count:
             raise ValueError(f"point column {column} must be present and non-null")
@@ -242,6 +378,26 @@ def iter_car_grid_paths(
                 "capacity_bottleneck_vph": None, "capacity_screenline_vph": None,
                 "_path_edges": path,
             }
+            if attributes is not None:
+                period_times = np.sum(attributes.period_time_s[path], axis=0)
+                for period, value in zip(_CAR_GRID_PERIODS, period_times, strict=True):
+                    row[f"time_{period}_s"] = float(value)
+                member_rows = np.concatenate([
+                    graph.member_edge_rows[
+                        graph.member_offsets[edge]:graph.member_offsets[edge + 1]
+                    ]
+                    for edge in path
+                ]) if path else np.array([], dtype=np.int64)
+                segment = shapely.LineString([
+                    (float(x[origin]), float(y[origin])),
+                    (float(x[target]), float(y[target])),
+                ])
+                stray = grid_stray_share(
+                    segment, attributes.member_geometries[member_rows],
+                    attributes.member_lengths_m[member_rows], attributes.resolution_m,
+                )
+                row["stray_share"] = stray
+                row["stray_flag"] = stray > attributes.stray_threshold
             rows.append(row)
             for kind, labels, values in (
                 ("road_class", graph.road_classes, class_times[index]),
@@ -272,6 +428,7 @@ def write_car_grid_paths(
     unreached_path: Path,
     *,
     batch_origins: int,
+    attributes: CarGridAttributes,
 ) -> tuple[int, int, int]:
     """Stream directed grid paths and seconds to three Parquet files (8.3–8.4)."""
     if batch_origins <= 0:
@@ -294,7 +451,10 @@ def write_car_grid_paths(
             ]
             batches: tuple[list[dict[str, object]], ...] = ([], [], [])
             for index, origin in enumerate(
-                iter_car_grid_paths(graph, points, cutoff_s, urban_time_s), start=1
+                iter_car_grid_paths(
+                    graph, points, cutoff_s, urban_time_s, attributes=attributes
+                ),
+                start=1,
             ):
                 for batch, rows in zip(
                     batches, (origin.edges, origin.splits, origin.unreached),

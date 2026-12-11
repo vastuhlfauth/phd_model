@@ -102,16 +102,104 @@ def test_car_grid_searches_are_directed_exact_and_handle_shared_and_unreached(tm
     output = tmp_path / "edges.parquet"
     split_output = tmp_path / "splits.parquet"
     unreached_output = tmp_path / "unreached.parquet"
+    attributes = gridgraph.CarGridAttributes(
+        np.tile(graph.weights["time_s"][:, None], (1, 6)),
+        np.array([
+            shapely.LineString([(500, 500), (1500, 500)]),
+            shapely.LineString([(1500, 500), (500, 500)]),
+            shapely.LineString([(1500, 500), (500, 1500)]),
+            shapely.LineString([(500, 1500), (1500, 500)]),
+        ], dtype=object),
+        np.array([10.0, 12.0, 900.0, 900.0]), 1000, 0.5,
+    )
     gridgraph.write_car_grid_paths(
         graph, points, 600, np.array([2.5, 0.0, 700.0, 700.0]),
         output, split_output, unreached_output, batch_origins=2,
+        attributes=attributes,
     )
     saved = pq.read_table(output)
     assert saved.num_rows == len(edges)
     assert saved.column("capacity_bottleneck_vph").null_count == len(edges)
     assert saved.column("capacity_screenline_vph").null_count == len(edges)
+    assert saved.column("stray_share").null_count == 0
+    assert saved.column("time_am_school_term_weekday_s").null_count == 0
     assert pq.read_table(split_output).num_rows == len(splits)
     assert pq.read_table(unreached_output).num_rows == len(missing)
+
+
+def test_car_grid_path_attributes_use_period_costs_and_detour_geometry():
+    graph = csr_from_indexed_edges(
+        "car_local", np.array([10, 11], dtype=np.int64),
+        np.array([0, 1]), np.array([1, 0]),
+        {"time_s": np.array([20.0, 30.0]), "distance_m": np.array([9000, 1000])},
+        reference_mass_kg=74, bike_mass_kg=15,
+    )
+    points = pa.table({
+        "cell_id": pa.array([0, 1], type=pa.int64()),
+        "node_id": pa.array([10, 11], type=pa.int64()),
+        "x": [500.0, 1500.0], "y": [500.0, 500.0],
+    })
+    periods = np.array([[22, 24, 26, 28, 30, 32], [31, 32, 33, 34, 35, 36]])
+    geometries = np.array([
+        shapely.LineString([(500, 500), (500, 4500), (1500, 4500), (1500, 500)]),
+        shapely.LineString([(1500, 500), (500, 500)]),
+    ], dtype=object)
+    attributes = gridgraph.CarGridAttributes(
+        periods, geometries, np.array([9000.0, 1000.0]), 1000, 0.5
+    )
+    results = list(gridgraph.iter_car_grid_paths(
+        graph, points, 600, np.array([20.0, 0.0]), attributes=attributes,
+    ))
+    forward, reverse = results[0].edges[0], results[1].edges[0]
+    assert [forward[f"time_{period}_s"] for period in gridgraph._CAR_GRID_PERIODS] \
+        == [22, 24, 26, 28, 30, 32]
+    assert reverse["time_am_school_term_weekday_s"] == 31
+    assert forward["stray_share"] == pytest.approx(8 / 9)
+    assert forward["stray_flag"] is True
+    assert reverse["stray_share"] == 0
+    assert reverse["stray_flag"] is False
+
+
+def test_car_grid_attribute_loader_apportions_split_edges(tmp_path):
+    graph = csr_from_indexed_edges(
+        "car_local", np.array([10, 11], dtype=np.int64),
+        np.array([0]), np.array([1]),
+        {"time_s": np.array([10.0]), "distance_m": np.array([100.0])},
+        reference_mass_kg=74, bike_mass_kg=15,
+        member_offsets=np.array([0, 2], dtype=np.int64),
+        member_edge_rows=np.array([0, 1], dtype=np.int64),
+    )
+    edge_file = tmp_path / "split-edges.parquet"
+    split_cost_file = tmp_path / "split-costs.parquet"
+    source_cost_file = tmp_path / "costs.parquet"
+    pq.write_table(pa.table({
+        "edge_key": ["a#1", "a#2"],
+        "geometry_wkb": [
+            shapely.to_wkb(shapely.LineString([(0, 0), (40, 0)])),
+            shapely.to_wkb(shapely.LineString([(40, 0), (100, 0)])),
+        ],
+    }), edge_file)
+    pq.write_table(pa.table({
+        "edge_key": ["a#1", "a#2"], "car_time_s": [4.0, 6.0],
+        "length_m": [40.0, 60.0], "is_urban": [True, False],
+    }), split_cost_file)
+    pq.write_table(pa.table({
+        "edge_key": ["a"], "car_time_s": [10.0], "length_m": [100.0],
+    }), source_cost_file)
+    periods = {}
+    for index, name in enumerate(gridgraph._CAR_GRID_PERIODS):
+        periods[name] = tmp_path / f"{name}.parquet"
+        pq.write_table(pa.table({
+            "edge_key": ["a"], "time_s": [20.0 + index],
+        }), periods[name])
+    with duckdb.connect() as connection:
+        urban, attributes = gridgraph.load_car_grid_attributes(
+            connection, graph, edge_file, split_cost_file, source_cost_file,
+            periods, resolution_m=1000, stray_threshold=0.5,
+        )
+    np.testing.assert_allclose(urban, [4.0])
+    np.testing.assert_allclose(attributes.period_time_s[0], np.arange(20, 26))
+    np.testing.assert_allclose(attributes.member_lengths_m, [40, 60])
 
 
 def test_weighted_median_is_not_cell_centre_snap():

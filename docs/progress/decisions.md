@@ -5,7 +5,8 @@
   curves of step 10, where that choice will be assessed.
 - 2026-12-11, step 9 G9b1: start with a 600 s local search cutoff; period
   times follow the free-flow path, with period-specific re-search reserved for
-  G9d. These choices are not yet implemented.
+  G9d. Split-edge period times are apportioned by their free-flow time share
+  (or length share for zero-time parent edges).
 - 2026-12-11, step 9 G9b1 capacity staging: keep nullable
   `capacity_bottleneck_vph` and `capacity_screenline_vph` columns in the
   initial grid-edge schema, in vehicles per hour. G9b2 fills them before

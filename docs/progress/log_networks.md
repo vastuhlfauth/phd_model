@@ -9,11 +9,11 @@ Newest entry first. Add yours at the top.
   membership checks. Synthetic tests compare the other graph archives byte for
   byte and cover exclusions and split points.
 - Added exact target-limited heap searches, streamed grid-edge/split/unreached
-  Parquet writers, and 24-offset ring and stray-share helpers. Period and
-  stray fields are still null, and no CLI or checkpoint exists yet.
+  Parquet writers, period costs apportioned to split edges, and geometry-based
+  stray shares. The CLI and checkpoint are not implemented yet.
 - Exact heap searches and deferred capacities are recorded in `decisions.md`;
   Dial is unchanged. No real-data graph build or profiling was run.
-- Graph/gridgraph synthetic tests: 70 passed, 1 deselected.
+- Graph/gridgraph synthetic tests: 72 passed, 1 deselected.
 
 ### Step 9 G9a5c: point-report comparisons (2026-12-11)
 
