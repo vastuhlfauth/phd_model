@@ -231,20 +231,86 @@ def test_grid_neighbourhood_selects_configured_rings(neighbours, expected_edges)
 
 def test_grid_stray_rules_drop_only_shares_above_their_threshold():
     points, edges = _comparison_fixture()
+    variants = {
+        "keep_all": gridgraph_compare.GridVariant(24, "keep_all"),
+        "drop_gt_0.7": gridgraph_compare.GridVariant(24, "drop_threshold", 0.7),
+        "drop_gt_0.5": gridgraph_compare.GridVariant(24, "drop_threshold", 0.5),
+    }
     edge_counts = {
-        rule: len(
+        name: len(
             gridgraph_compare.build_grid_graph(
                 points,
                 edges,
                 "car",
-                gridgraph_compare.GridVariant(24, rule),
+                variant,
                 reference_mass_kg=74,
                 bike_mass_kg=15,
             ).indices
         )
-        for rule in ("keep_all", "drop_gt_0.7", "drop_gt_0.5")
+        for name, variant in variants.items()
     }
     assert edge_counts == {"keep_all": 5, "drop_gt_0.7": 4, "drop_gt_0.5": 2}
+
+
+def test_origin_sample_is_reproducible_and_balanced_by_population_third():
+    candidates = pa.table({
+        "cell_id": np.arange(12, dtype=np.int64),
+        "individuals": np.arange(1, 13, dtype=np.float64),
+    })
+    first = gridgraph_compare.sample_origin_cells(
+        candidates, sample_per_third=2, seed=17
+    )
+    second = gridgraph_compare.sample_origin_cells(
+        candidates, sample_per_third=2, seed=17
+    )
+    assert first.equals(second)
+    rows = first.to_pylist()
+    populations = {
+        label: [row["individuals"] for row in rows
+                if row["density_third"] == label]
+        for label in ("sparse", "intermediate", "dense")
+    }
+    assert {label: len(values) for label, values in populations.items()} == {
+        "sparse": 2, "intermediate": 2, "dense": 2,
+    }
+    assert max(populations["sparse"]) <= 4
+    assert min(populations["intermediate"]) >= 5
+    assert max(populations["intermediate"]) <= 8
+    assert min(populations["dense"]) >= 9
+
+
+def test_full_reference_search_returns_only_reached_point_cells():
+    full_graph = csr_from_indexed_edges(
+        "bike",
+        np.array([10, 11, 12, 13], dtype=np.int64),
+        np.array([0, 1, 2, 0]),
+        np.array([1, 2, 3, 3]),
+        {
+            "time_s": np.array([4.0, 4.0, 4.0, 5.0]),
+            "distance_m": np.ones(4),
+            "energy_kj": np.zeros(4),
+            "climb_m": np.zeros(4),
+            "separated_length_m": np.zeros(4),
+            "bike_energy_per_kg_kj_per_kg": np.zeros(4),
+            "bike_energy_drag_kj": np.zeros(4),
+            "bike_pedalling_energy_kj": np.zeros(4),
+            "bike_energy_step_kj": np.zeros(4),
+        },
+        reference_mass_kg=74,
+        bike_mass_kg=15,
+    )
+    result = gridgraph_compare.search_full_network(
+        full_graph,
+        SearchWorkspace(full_graph, ()),
+        origin_cell=0,
+        origin_node_index=0,
+        point_cells=np.array([0, 1, 2, 3], dtype=np.int64),
+        point_node_indices=np.array([0, 1, 2, 3], dtype=np.int32),
+        cutoff_s=5,
+    )
+    assert result.cells.tolist() == [1, 3]
+    assert result.time_s.tolist() == [4, 5]
+    assert result.settled_nodes == 3
 
 
 def test_car_grid_searches_are_directed_exact_and_handle_shared_and_unreached(tmp_path):

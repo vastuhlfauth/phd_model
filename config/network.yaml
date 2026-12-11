@@ -615,6 +615,23 @@ gridgraph:
   bike_grid_parts_directory: grid_bike_1000m.parts
   bike_grid_report_path: docs/data/step09_grid_bike_pilot.md
   bike_report_distance_tolerance_m: 1
+  compare_car_cutoff_s: 2700
+  compare_bike_cutoff_s: 2400
+  compare_sample_per_tertile: 200
+  compare_seed: 20261211
+  compare_neighbourhoods: [8, 16, 24]
+  compare_stray_thresholds: [0.7, 0.5]
+  compare_distance_band_edges_km: [1.0, 2.0, 5.0, 10.0, 20.0, 40.0]
+  compare_error_tolerances_min: [2.0, 5.0]
+  compare_batch_size: 25
+  compare_interim_directory: data/interim/gridgraph
+  compare_parts_directory: compare.parts
+  compare_reference_pattern: reference_{mode}.parquet
+  compare_origin_stats_pattern: compare_{mode}_origins.parquet
+  compare_checkpoint_pattern: .compare_{mode}.checkpoint.json
+  compare_output_pattern: compare_{mode}.parquet
+  compare_log_directory: logs
+  compare_report_path: docs/data/step09_grid_comparison_pilot.md
   # TODO(confirm): provisional order-of-magnitude capacities; step 12 calibrates
   # a scale factor per edge group.
   capacity_per_lane_vph:

@@ -349,6 +349,23 @@ class GridGraphConfig(BaseModel):
     bike_grid_parts_directory: str
     bike_grid_report_path: str
     bike_report_distance_tolerance_m: float = Field(ge=0, allow_inf_nan=False)
+    compare_car_cutoff_s: float = Field(gt=0, allow_inf_nan=False)
+    compare_bike_cutoff_s: float = Field(gt=0, allow_inf_nan=False)
+    compare_sample_per_tertile: int = Field(gt=0)
+    compare_seed: int = Field(ge=0)
+    compare_neighbourhoods: tuple[int, ...]
+    compare_stray_thresholds: tuple[float, ...]
+    compare_distance_band_edges_km: tuple[float, ...]
+    compare_error_tolerances_min: tuple[float, ...]
+    compare_batch_size: int = Field(gt=0)
+    compare_interim_directory: Path
+    compare_parts_directory: str
+    compare_reference_pattern: str
+    compare_origin_stats_pattern: str
+    compare_checkpoint_pattern: str
+    compare_output_pattern: str
+    compare_log_directory: Path
+    compare_report_path: str
     capacity_per_lane_vph: dict[
         str, dict[Literal["urban", "rural"], PositiveSpeed]
     ]
@@ -369,6 +386,30 @@ class GridGraphConfig(BaseModel):
 
     @model_validator(mode="after")
     def validate_point_patterns(self) -> "GridGraphConfig":
+        if self.compare_neighbourhoods != (8, 16, 24):
+            raise ValueError("comparison neighbourhoods must be 8, 16 and 24")
+        if (
+            not self.compare_stray_thresholds
+            or any(not 0 <= threshold <= 1
+                   for threshold in self.compare_stray_thresholds)
+            or len(set(self.compare_stray_thresholds))
+            != len(self.compare_stray_thresholds)
+        ):
+            raise ValueError("comparison stray thresholds must be unique probabilities")
+        if (
+            len(self.compare_distance_band_edges_km) < 2
+            or any(bound <= 0 for bound in self.compare_distance_band_edges_km)
+            or tuple(sorted(set(self.compare_distance_band_edges_km)))
+            != self.compare_distance_band_edges_km
+        ):
+            raise ValueError("comparison distance bands must increase strictly")
+        if (
+            not self.compare_error_tolerances_min
+            or any(value <= 0 for value in self.compare_error_tolerances_min)
+            or len(set(self.compare_error_tolerances_min))
+            != len(self.compare_error_tolerances_min)
+        ):
+            raise ValueError("comparison time tolerances must be unique and positive")
         required_capacity_classes = {
             "trunk", "primary", "secondary", "tertiary", "unclassified",
             "road", "residential", "living_street", "service", "track",
@@ -398,6 +439,11 @@ class GridGraphConfig(BaseModel):
             self.bike_grid_unreached_pattern,
             self.bike_grid_checkpoint_pattern,
             self.bike_grid_parts_directory,
+            self.compare_parts_directory,
+            self.compare_reference_pattern,
+            self.compare_origin_stats_pattern,
+            self.compare_checkpoint_pattern,
+            self.compare_output_pattern,
             *self.car_grid_period_files.values(),
         ):
             if Path(pattern).name != pattern:
