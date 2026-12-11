@@ -153,6 +153,122 @@ def _keyed(path: Path):
     return {row["edge_key"]: row for row in pq.read_table(path).to_pylist()}
 
 
+def test_split_one_way_car_and_bike_without_creating_reverse_edges(tmp_path):
+    edges, costs, nodes, points_200m, points_1000m = _write_inputs(tmp_path)
+    for path in (edges, costs):
+        table = pq.read_table(path)
+        rows = [
+            row for row in table.to_pylist()
+            if row["edge_key"] not in {"car:r", "bike:r"}
+        ]
+        pq.write_table(pa.Table.from_pylist(rows, schema=table.schema), path)
+
+    table = pq.read_table(points_1000m)
+    rows = table.to_pylist()
+    for row in rows:
+        row["split_reverse_edge_key"] = None
+        row["bike_split_reverse_edge_key"] = None
+    pq.write_table(pa.Table.from_pylist(rows, schema=table.schema), points_1000m)
+
+    with duckdb.connect() as connection:
+        split = split_graph_inputs(
+            connection, edges, costs, nodes,
+            points_200m=points_200m, points_1000m=points_1000m,
+        )
+        validate_edge_cost_join(connection, split.edges_path, split.edge_costs_path)
+
+    split_edges = _keyed(split.edges_path)
+    split_costs = _keyed(split.edge_costs_path)
+    assert not any(key.startswith(("car:r", "bike:r")) for key in split_edges)
+    for mode, node_ids in (
+        ("car", [1, -200, 3]),
+        ("bike", [1, -301, -302, 3]),
+    ):
+        parts = [
+            split_edges[f"{mode}:f#{index}"]
+            for index in range(1, len(node_ids))
+        ]
+        assert [part["from_node_id"] for part in parts] == node_ids[:-1]
+        assert [part["to_node_id"] for part in parts] == node_ids[1:]
+        assert sum(part["climb_m"] for part in parts) == pytest.approx(20)
+        for field in ADDITIVE_COSTS:
+            assert sum(split_costs[part["edge_key"]][field] for part in parts) \
+                == pytest.approx(10)
+
+
+def test_split_rejects_nonexistent_explicit_reverse_edge(tmp_path):
+    edges, costs, nodes, points_200m, points_1000m = _write_inputs(tmp_path)
+    table = pq.read_table(points_1000m)
+    rows = table.to_pylist()
+    rows[0]["split_reverse_edge_key"] = "car:missing"
+    pq.write_table(pa.Table.from_pylist(rows, schema=table.schema), points_1000m)
+    with duckdb.connect() as connection:
+        with pytest.raises(ValueError, match="matching reverse edge"):
+            split_graph_inputs(
+                connection, edges, costs, nodes,
+                points_200m=points_200m, points_1000m=points_1000m,
+            )
+
+
+@pytest.mark.parametrize("one_way", [False, True])
+def test_coincident_split_points_are_distinct_zero_cost_nodes(tmp_path, one_way):
+    edges, costs, nodes, points_200m, points_1000m = _write_inputs(tmp_path)
+    if one_way:
+        for path in (edges, costs):
+            table = pq.read_table(path)
+            rows = table.to_pylist()
+            detour = next(row for row in rows if row["edge_key"] == "foot:r")
+            detour["edge_key"] = "foot:detour"
+            if path == edges:
+                detour["way_id"] = 2
+                detour["node_ids"] = [3, 1]
+                detour["node_elevations_m"] = [20.0, 0.0]
+                detour["geometry_wkb"] = to_wkb(
+                    LineString([(10.0, 0.0), (0.0, 0.0)])
+                )
+            pq.write_table(pa.Table.from_pylist(rows, schema=table.schema), path)
+    table = pq.read_table(points_200m)
+    first = table.to_pylist()[0]
+    if one_way:
+        first["split_reverse_edge_key"] = None
+    second = dict(first, node_id=-101)
+    pq.write_table(
+        pa.Table.from_pylist([first, second], schema=table.schema), points_200m
+    )
+
+    with duckdb.connect() as connection:
+        split = split_graph_inputs(
+            connection, edges, costs, nodes,
+            points_200m=points_200m, points_1000m=points_1000m,
+        )
+        validate_edge_cost_join(connection, split.edges_path, split.edge_costs_path)
+        build_graphs(
+            connection, edges, costs, nodes, tmp_path / "graph",
+            reference_mass_kg=74.0, bike_mass_kg=15.0,
+            car_energy_kj_per_s=0.1,
+            points_200m=points_200m, points_1000m=points_1000m,
+        )
+
+    edge_rows = _keyed(split.edges_path)
+    cost_rows = _keyed(split.edge_costs_path)
+    zero_edges = [
+        row for key, row in edge_rows.items()
+        if key.startswith("foot:") and row["length_m"] == 0
+    ]
+    assert {(row["from_node_id"], row["to_node_id"]) for row in zero_edges} == {
+        (-100, -101), (-101, -100)
+    }
+    for row in zero_edges:
+        assert row["climb_m"] == 0
+        assert all(row[field] == 0 for field in CONTROL_COUNTS)
+        assert cost_rows[row["edge_key"]]["bike_zero_speed_segments"] == 0
+        assert all(cost_rows[row["edge_key"]][field] == 0 for field in ADDITIVE_COSTS)
+        assert from_wkb(row["geometry_wkb"]).length == 0
+    assert check_point_graph_membership(
+        points_200m, points_1000m, tmp_path / "graph"
+    )["foot"] == 2
+
+
 def test_split_edges_preserves_costs_counts_and_profile_on_two_way_edges(tmp_path):
     edges_path, costs_path, nodes_path, points_200m, points_1000m = _write_inputs(
         tmp_path

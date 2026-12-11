@@ -1,5 +1,9 @@
 ## Decisions taken while coding
 
+- 2026-12-11, step 9 G9a5a repair: split one-way edges only in their
+  existing direction. Coincident points retain distinct IDs joined by
+  zero-cost edges in both directions, without creating reverse travel along
+  the rest of a one-way edge.
 - 2026-12-11, step 9 G9a5a: make representative points explicit on-network
   nodes by splitting both directed edge rows and their cost rows. Car time is
   exact under constant speed; walk and bike time/energy are prorated by length

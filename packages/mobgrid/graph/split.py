@@ -181,8 +181,7 @@ def _split_points(
 
     invalid = connection.execute("""
         SELECT count(*) FROM _graph_split_points
-        WHERE edge_key IS NULL OR reverse_edge_key IS NULL
-           OR node_id IS NULL OR node_id >= 0
+        WHERE edge_key IS NULL OR node_id IS NULL OR node_id >= 0
            OR fraction IS NULL OR NOT isfinite(fraction)
            OR fraction <= 0 OR fraction >= 1
            OR x IS NULL OR y IS NULL OR NOT isfinite(x) OR NOT isfinite(y)
@@ -210,6 +209,7 @@ def _split_points(
                1 - fraction AS fraction, vertex_index, node_id, x, y,
                TRUE AS is_reverse
         FROM _graph_split_points
+        WHERE reverse_edge_key IS NOT NULL
     """)
 
 
@@ -310,8 +310,8 @@ def _part_profiles(
     for start, end in zip(boundaries, boundaries[1:]):
         start_distance, start_id, start_elevation, _ = start
         end_distance, end_id, end_elevation, _ = end
-        if end_distance <= start_distance:
-            raise ValueError(f"{edge['edge_key']}: split positions are not increasing")
+        if end_distance < start_distance:
+            raise ValueError(f"{edge['edge_key']}: split positions are not ordered")
         internal = [
             index
             for index, distance in enumerate(distances)
@@ -350,8 +350,9 @@ def _count_part_allocations(
         return [None] * len(allocation)
     if count <= 0:
         return allocation
+    fallback = _fallback_part(splits)
     if field not in _CONTROL_COUNTS:
-        allocation[min(1, len(allocation) - 1)] = count
+        allocation[fallback] = count
         return allocation
 
     is_forward_value = edge.get("is_forward")
@@ -369,8 +370,17 @@ def _count_part_allocations(
         fraction = distances[index] / geometry_length
         allocation[bisect_left(cut_fractions, fraction - _FRACTION_TOLERANCE)] += 1
     remainder = count - located
-    allocation[min(1, len(allocation) - 1)] += remainder
+    allocation[fallback] += remainder
     return allocation
+
+
+def _fallback_part(splits: list[_Split]) -> int:
+    """First nonzero part after the first cut, for unlocated counts."""
+    fractions = [0.0, *(split.fraction for split in splits), 1.0]
+    return next(
+        index for index in range(1, len(fractions) - 1)
+        if fractions[index + 1] > fractions[index]
+    )
 
 
 def _split_rows(
@@ -391,14 +401,16 @@ def _split_rows(
         edge = edges_by_key[key]
         if edge["mode"] != event["mode"]:
             raise ValueError(f"split edge {key!r} has an incorrect mode")
-        reverse = edges_by_key.get(str(event["reverse_edge_key"]))
-        if (
-            reverse is None
-            or reverse["mode"] != event["mode"]
-            or edge["from_node_id"] != reverse["to_node_id"]
-            or edge["to_node_id"] != reverse["from_node_id"]
-        ):
-            raise ValueError(f"split edge {key!r} has no matching reverse edge")
+        reverse_key = event["reverse_edge_key"]
+        if reverse_key is not None:
+            reverse = edges_by_key.get(str(reverse_key))
+            if (
+                reverse is None
+                or reverse["mode"] != event["mode"]
+                or edge["from_node_id"] != reverse["to_node_id"]
+                or edge["to_node_id"] != reverse["from_node_id"]
+            ):
+                raise ValueError(f"split edge {key!r} has no matching reverse edge")
         events_by_key.setdefault(key, []).append(event)
 
     split_edges: list[dict[str, Any]] = []
@@ -426,7 +438,15 @@ def _split_rows(
         if len(distances) != len(edge["node_ids"]):
             raise ValueError(f"{key}: geometry and node sequence lengths differ")
 
-        edge_splits.sort(key=lambda event: float(event["fraction"]))
+        edge_splits.sort(
+            key=lambda event: (
+                float(event["fraction"]),
+                -int(event["node_id"])
+                if event["reverse_edge_key"] is not None
+                and key > str(event["reverse_edge_key"])
+                else int(event["node_id"]),
+            )
+        )
         resolved_splits = []
         for event in edge_splits:
             vertex_index = event["vertex_index"]
@@ -441,11 +461,6 @@ def _split_rows(
                     vertex_index=vertex_index,
                 )
             )
-        if any(
-            right.fraction - left.fraction <= _FRACTION_TOLERANCE
-            for left, right in zip(resolved_splits, resolved_splits[1:])
-        ):
-            raise ValueError(f"{key}: split fractions are duplicated or unordered")
         if len({split.node_id for split in resolved_splits}) != len(resolved_splits):
             raise ValueError(f"{key}: split node IDs are duplicated")
 
@@ -464,10 +479,10 @@ def _split_rows(
             geometry.length,
         ]
         if any(
-            right - left <= _FRACTION_TOLERANCE
+            right < left
             for left, right in zip(distances_at_cuts, distances_at_cuts[1:])
         ):
-            raise ValueError(f"{key}: split positions are duplicated or unordered")
+            raise ValueError(f"{key}: split positions are unordered")
         costs = costs_by_key[key]
         count_allocations = {
             field: _count_part_allocations(
@@ -494,7 +509,7 @@ def _split_rows(
         }
         for field in _COST_COUNTS:
             if costs.get(field) is not None:
-                cost_count_allocations[field][min(1, len(node_parts) - 1)] = int(
+                cost_count_allocations[field][_fallback_part(resolved_splits)] = int(
                     costs[field]
                 )
 
@@ -513,13 +528,22 @@ def _split_rows(
             part_edge["node_ids"] = node_parts[part_index]
             if "node_elevations_m" in part_edge:
                 part_edge["node_elevations_m"] = elevation_parts[part_index]
-            part_edge["geometry_wkb"] = to_wkb(
-                substring(
-                    geometry,
-                    distances_at_cuts[part_index],
+            part_length = (
+                distances_at_cuts[part_index + 1] - distances_at_cuts[part_index]
+            )
+            if part_length == 0:
+                if end_fraction != start_fraction:
+                    raise ValueError(
+                        f"{key}: coincident positions have unequal fractions"
+                    )
+                point = geometry.interpolate(distances_at_cuts[part_index])
+                part_geometry = LineString([point.coords[0], point.coords[0]])
+            else:
+                part_geometry = substring(
+                    geometry, distances_at_cuts[part_index],
                     distances_at_cuts[part_index + 1],
                 )
-            )
+            part_edge["geometry_wkb"] = to_wkb(part_geometry)
             for field in _ADDITIVE_COST_FIELDS:
                 if field in part_edge and part_edge[field] is not None:
                     part_edge[field] *= end_fraction - start_fraction
@@ -540,6 +564,7 @@ def _split_rows(
                     )
                     if (
                         edge.get("mean_grade") is not None
+                        and part_length > 0
                         and start_elevation is not None
                         and end_elevation is not None
                     )
@@ -555,6 +580,21 @@ def _split_rows(
                     part_cost[field] = allocation[part_index]
             split_edges.append(part_edge)
             split_costs.append(part_cost)
+            if part_length == 0 and not edge_splits[0]["reverse_edge_key"]:
+                reverse_edge = dict(part_edge)
+                reverse_cost = dict(part_cost)
+                reverse_key = f"{part_edge['edge_key']}~reverse"
+                reverse_edge["edge_key"] = reverse_key
+                reverse_cost["edge_key"] = reverse_key
+                reverse_edge["from_node_id"] = part_edge["to_node_id"]
+                reverse_edge["to_node_id"] = part_edge["from_node_id"]
+                reverse_edge["node_ids"] = list(reversed(part_edge["node_ids"]))
+                if "node_elevations_m" in reverse_edge:
+                    reverse_edge["node_elevations_m"] = list(
+                        reversed(part_edge["node_elevations_m"])
+                    )
+                split_edges.append(reverse_edge)
+                split_costs.append(reverse_cost)
 
     return (
         pa.Table.from_pylist(split_edges, schema=edge_schema),

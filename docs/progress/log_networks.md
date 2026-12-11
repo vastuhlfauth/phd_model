@@ -3,6 +3,17 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Step 9 G9a5a: one-way split repair (2026-12-11)
+
+- The user's build failed on eight car/bike split rows with no reverse key;
+  the subsequent membership check used stale graphs.
+- Split one-way edges without inventing reverse travel. Distinct points at a
+  coincident position remain connected by zero-cost edges in both directions.
+- Point-file preflight also found 34 directed coincident-position groups.
+  Synthetic tests cover one-way edges, coincident points and missing named
+  reverse edges. Graph/gridgraph tests: 59 passed, 1 deselected; Ruff clean.
+- The real-data rebuild remains to be rerun by the user.
+
 ### Step 9 G9a5a: split-edge graph build (2026-12-11)
 
 - Added the point-driven split copies for edges and costs, with reverse-edge
