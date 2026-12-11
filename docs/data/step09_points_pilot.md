@@ -1,8 +1,10 @@
 # Step 9 G9a pilot: preliminary candidate inspection
 
-This report is incomplete: no representative points have been generated.
-Weight-source, location, snapped-centroid comparison and per-stage point-run
-statistics are not available.
+This preliminary report is incomplete. The 2021 pilot point run completed on
+11 December: it wrote 295,135 points at 200 m and 25,189 at 1 km, dropping
+88,979 and 2,715 cells respectively. The detailed Gironde/halo aggregates,
+snapped-centroid comparison and point-enabled graph build are still pending.
+Point-run stage timings are in `logs/2026-12-11_gridgraph_points_summary.md`.
 
 The 2021 pilot graphs were rebuilt on 10 December after the current edge, node
 and cost files. Cost-checkpoint input and output file signatures match. Graph
@@ -48,8 +50,8 @@ The graph builder accepts optional `--points-200m` and `--points-1000m` Parquet
 paths. It preserves `node_id` for foot and car respectively, and `bike_node_id`
 for bike. It checks every supplied ID against the mode's main component and
 the rebuilt graph. A failed validation does not replace existing graphs.
-The points CLI and the two point files are not implemented yet; do not run the
-point-preserving build until they have been produced and validated.
+The point files now include split nodes, but the graph builder does not yet
+split edges. Do not run the point-preserving build until that is implemented.
 
 After generation and rebuild, the standalone check is:
 

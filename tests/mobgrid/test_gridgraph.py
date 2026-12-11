@@ -411,6 +411,31 @@ def test_point_graph_check_accepts_mode_specific_nodes_and_cli(tmp_path, capsys)
     assert "car" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("missing_mode", [None, "car", "bike", "foot"])
+def test_point_graph_check_includes_split_nodes(tmp_path, missing_mode):
+    p200 = tmp_path / "points_200m.parquet"
+    p1000 = tmp_path / "points_1000m.parquet"
+    pq.write_table(pa.table({"node_id": [-10]}), p200)
+    pq.write_table(pa.table({"node_id": [-20], "bike_node_id": [-20]}), p1000)
+    for mode, node_id in (("car", -20), ("bike", -20), ("foot", -10)):
+        ids = [node_id] if mode != missing_mode else [1]
+        np.savez(
+            tmp_path / f"{mode}.npz",
+            mode=np.array(mode),
+            build_version=np.array(2),
+            node_ids=np.array(ids, dtype=np.int64),
+        )
+    if missing_mode is None:
+        assert check_point_graph_membership(p200, p1000, tmp_path) == {
+            "car": 1,
+            "bike": 1,
+            "foot": 1,
+        }
+    else:
+        with pytest.raises(ValueError, match=rf"{missing_mode}.*missing"):
+            check_point_graph_membership(p200, p1000, tmp_path)
+
+
 def test_point_graph_check_rejects_missing_stale_or_wrong_mode(tmp_path):
     p200 = tmp_path / "points_200m.parquet"
     p1000 = tmp_path / "points_1000m.parquet"

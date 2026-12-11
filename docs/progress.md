@@ -7,6 +7,7 @@ Read this file at the start of every task and update it at the end.
 This file holds the current state only. Search the history for your step; don't read it whole.
 
 - `docs/progress/log_networks.md`: steps 6, 8, 9 and 10. Latest entries:
+  - Step 9 G9a5: split-node check (2026-12-11)
   - Step 9 G9a4: points placement and runtime (2026-12-11)
   - Step 9 G9a3: dwelling batch cursor repair (2026-12-10)
   - Step 9 G9a: foot candidate SCC (2026-12-10)
@@ -111,7 +112,7 @@ decisions in `decisions.md`, and the step row, assumptions and open points below
 | 6 | `mobgrid/osm` | merged | `step/mobgrid-speed-fit` | Merged on 2026-12-08; pilot rematching, refitting, edge-feature and cost/report rebuilds remain to be run. |
 | 7 | `mobgrid/energy` | review | `step/mobgrid-energy` | Notes moved to `docs/progress/log_networks.md` (Step 7: notes from the steps table) |
 | 8 | `mobgrid/graph` | merged | `step/mobgrid-osm` | Compact CSR, bounded heap/Dial searches and three products tested synthetically; pilot benchmark favours Dial for all modes |
-| 9 | `mobgrid/layers/gridgraph.py` | in progress | `step/mobgrid-gridgraph` | `points` placement/drop rules and bounded optimizations implemented; 21 synthetic tests pass. Full pilot remains unrun; see G9a4 timings and halo-cache limitation in `docs/progress/log_networks.md`. |
+| 9 | `mobgrid/layers/gridgraph.py` | in progress | `step/mobgrid-gridgraph` | G9a4 pilot points generated. Split-node membership is tested, but split-edge graph construction and the full points report remain outstanding; do not rebuild with points yet. |
 | 10 | `mobgrid/od` | not started | | |
 | 11 | `mobgrid/budget` | review | `step/mobgrid-budget-entd2008` | Notes moved to `docs/progress/log_time_budget.md` (Step 11: notes from the tables); budget test repairs preserve deliberate labels, scope, roster-key and fixture changes; real EMP 2019 remains pilot. |
 | 12 | `mobgrid/congestion` P4 | merged | `step/mobgrid-peak-factors` | Merged on 2026-12-08 in `0d35359`; refit and reapply are still needed for smeared results. Route runtime exceeds the two-minute target. |
@@ -137,12 +138,9 @@ Status values: not started, in progress, review, merged.
 
 ## Assumptions to check
 
-- 2026-12-11, step 9 G9a4: bounded real-window profiling and synthetic tests
-  pass, but the full pilot was not run. Its cold halo build exceeded 100 s
-  before stopping; the full-run estimate assumes a warm halo cache. Pilot
-  output counts, Gironde-only candidate counts, weak-versus-strong foot
-  differences, premise reconciliation and point-enabled graph rebuild remain
-  unverified.
+- 2026-12-11, step 9 G9a5: the G9a4 full pilot points run completed, but
+  Gironde-only candidate counts, weak-versus-strong foot differences,
+  premise reconciliation and the point-enabled graph rebuild remain unverified.
 - 2026-12-10, step 5 S5e: input ID nesting is validated at both resolutions,
   but IDs without coordinates cannot independently prove absolute CRS. Some
   jobs and population cells have centres outside Gironde; coverage beyond

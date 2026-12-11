@@ -3,6 +3,16 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Step 9 G9a5: split-node check (2026-12-11)
+
+- The user's G9a4 pilot rerun completed: 295,135 200 m points and 25,189
+  1 km points, with 88,979 and 2,715 dropped cells respectively.
+- Synthetic checks verify negative split-node membership in foot, car and
+  bike graphs, including rejection when any mode's split node is absent.
+- Gridgraph tests: 25 passed; Ruff clean.
+- Split-edge graph construction, the complete Gironde/halo report, and the
+  point-enabled rebuild remain outstanding. Do not run that rebuild yet.
+
 ### Step 9 G9a4: points placement and runtime (2026-12-11)
 
 - Implemented in-cell weighted 1-medians, crossing-edge split points, bounded
