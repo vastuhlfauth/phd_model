@@ -63,6 +63,117 @@ class ReferenceSearchResult:
     search_seconds: float
 
 
+@dataclass(frozen=True)
+class PairMetrics:
+    """Time-error and reach metrics for one distance band."""
+
+    reference_pairs: int
+    grid_reached_pairs: int
+    common_pairs: int
+    bias: float | None
+    median_abs_relative_error: float | None
+    median_abs_error_min: float | None
+    within_tolerance_share: dict[float, float | None]
+    reference_missed_share: float | None
+    grid_extra_share: float | None
+    calibration_factor: float | None
+    calibrated_median_abs_relative_error: float | None
+
+
+def pair_metrics(
+    reference_time_s: npt.NDArray[np.float64],
+    grid_time_s: npt.NDArray[np.float64],
+    *,
+    time_tolerances_min: tuple[float, ...],
+    calibration_factor: float | None = None,
+) -> PairMetrics:
+    """Compute time errors and reach shares from union-pair time arrays."""
+    reference = np.asarray(reference_time_s, dtype=np.float64)
+    grid = np.asarray(grid_time_s, dtype=np.float64)
+    if (
+        reference.ndim != 1
+        or grid.shape != reference.shape
+        or np.any(np.isinf(reference))
+        or np.any(np.isinf(grid))
+        or np.any(reference[np.isfinite(reference)] < 0)
+        or np.any(grid[np.isfinite(grid)] < 0)
+        or any(not np.isfinite(value) or value <= 0
+               for value in time_tolerances_min)
+        or (calibration_factor is not None
+            and (not np.isfinite(calibration_factor) or calibration_factor <= 0))
+    ):
+        raise ValueError("invalid pair times, tolerances or calibration factor")
+    reference_reached = np.isfinite(reference)
+    grid_reached = np.isfinite(grid)
+    common = reference_reached & grid_reached
+    positive_reference = common & (reference > 0)
+    reference_pairs = int(np.count_nonzero(reference_reached))
+    grid_reached_pairs = int(np.count_nonzero(grid_reached))
+    common_pairs = int(np.count_nonzero(common))
+    reference_missed = reference_reached & ~grid_reached
+    grid_extra = grid_reached & ~reference_reached
+    absolute_error_min = np.abs(grid[common] - reference[common]) / 60.0
+    ratios = grid[positive_reference] / reference[positive_reference]
+    factor = (
+        float(np.mean(ratios)) if len(ratios) and calibration_factor is None
+        else calibration_factor
+    )
+    if factor is None or not len(ratios):
+        calibrated_error = None
+    else:
+        calibrated_error = float(np.median(np.abs(ratios / factor - 1.0)))
+    return PairMetrics(
+        reference_pairs=reference_pairs,
+        grid_reached_pairs=grid_reached_pairs,
+        common_pairs=common_pairs,
+        bias=float(np.mean(ratios - 1.0)) if len(ratios) else None,
+        median_abs_relative_error=(
+            float(np.median(np.abs(ratios - 1.0))) if len(ratios) else None
+        ),
+        median_abs_error_min=(
+            float(np.median(absolute_error_min))
+            if len(absolute_error_min) else None
+        ),
+        within_tolerance_share={
+            tolerance: (
+                float(np.mean(absolute_error_min <= tolerance))
+                if len(absolute_error_min) else None
+            )
+            for tolerance in time_tolerances_min
+        },
+        reference_missed_share=(
+            float(np.count_nonzero(reference_missed) / reference_pairs)
+            if reference_pairs else None
+        ),
+        grid_extra_share=(
+            float(np.count_nonzero(grid_extra) / grid_reached_pairs)
+            if grid_reached_pairs else None
+        ),
+        calibration_factor=factor,
+        calibrated_median_abs_relative_error=calibrated_error,
+    )
+
+
+def distance_band_mask(
+    straight_distance_m: npt.NDArray[np.float64],
+    lower_km: float,
+    upper_km: float,
+) -> npt.NDArray[np.bool_]:
+    """Select a half-open straight-distance band in kilometres."""
+    distance = np.asarray(straight_distance_m, dtype=np.float64)
+    if (
+        distance.ndim != 1
+        or np.any(~np.isfinite(distance))
+        or np.any(distance < 0)
+        or not np.isfinite(lower_km)
+        or not np.isfinite(upper_km)
+        or lower_km < 0
+        or upper_km <= lower_km
+    ):
+        raise ValueError("invalid straight distances or band limits")
+    return (distance >= lower_km * 1000) & (distance < upper_km * 1000)
+
+
 def sample_origin_cells(
     candidates: pa.Table,
     *,

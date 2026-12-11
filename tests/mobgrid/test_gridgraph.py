@@ -313,6 +313,38 @@ def test_full_reference_search_returns_only_reached_point_cells():
     assert result.settled_nodes == 3
 
 
+def test_comparison_metrics_match_hand_calculated_pairs():
+    metrics = gridgraph_compare.pair_metrics(
+        np.array([100.0, 200.0, 300.0, 400.0, np.nan]),
+        np.array([110.0, np.nan, 450.0, 400.0, 50.0]),
+        time_tolerances_min=(2.0, 5.0),
+    )
+    assert metrics.reference_pairs == 4
+    assert metrics.grid_reached_pairs == 4
+    assert metrics.common_pairs == 3
+    assert metrics.bias == pytest.approx(0.2)
+    assert metrics.median_abs_relative_error == pytest.approx(0.1)
+    assert metrics.median_abs_error_min == pytest.approx(10 / 60)
+    assert metrics.within_tolerance_share == {2.0: pytest.approx(2 / 3), 5.0: 1.0}
+    assert metrics.reference_missed_share == pytest.approx(0.25)
+    assert metrics.grid_extra_share == pytest.approx(0.25)
+    assert metrics.calibration_factor == pytest.approx(1.2)
+    assert metrics.calibrated_median_abs_relative_error == pytest.approx(1 / 6)
+
+
+def test_straight_distance_bands_use_half_open_boundaries():
+    distances = np.array([1000.0, 1999.9, 2000.0, 5000.0, 40000.0, 40000.1])
+    assert gridgraph_compare.distance_band_mask(distances, 1, 2).tolist() == [
+        True, True, False, False, False, False,
+    ]
+    assert gridgraph_compare.distance_band_mask(distances, 2, 5).tolist() == [
+        False, False, True, False, False, False,
+    ]
+    assert gridgraph_compare.distance_band_mask(distances, 20, 40).tolist() == [
+        False, False, False, False, False, False,
+    ]
+
+
 def test_car_grid_searches_are_directed_exact_and_handle_shared_and_unreached(tmp_path):
     graph = csr_from_indexed_edges(
         "car_local",
