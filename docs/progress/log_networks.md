@@ -3,6 +3,25 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Step 9 G9c: bike grid edges and report (2026-12-11)
+
+- Generalised the exact heap grid search by mode. Bike paths use `bike.npz`,
+  each point's `bike_node_id`, the configured 900 s cutoff and all 24 targets
+  in the 5 × 5 block; edge and unreached outputs are checkpointed in batches.
+- Added reference-mass bike energy parts (including the separate step-energy
+  term), climb, separated length, zero-speed segments and the shared stray
+  check. `bike-report` aggregates Gironde/halo diagnostics and matched car
+  comparisons.
+- Selected the 24-neighbour option in section 8.3; see `decisions.md`.
+- A bounded real 25-origin 5 × 5 pilot window took 0.183 s to load graph and
+  points, 3.434 s to load attributes, and 0.357 s to search/write (3.974 s
+  total; 282 reached edges, 228 unreached pairs). The linear projection to
+  25,189 origins is about 6.1 min, optimistic and excluding merge overhead.
+- Graph and gridgraph tests: 94 passed, 1 deselected; Ruff clean.
+- The full bike edge run and data-backed report were not run; see
+  `docs/data/grid_bike_1000m.md` for the bounded-window details.
+- Run `bike-edges --state 2021 --area pilot`, then `bike-report`.
+
 ### Step 9 G9b2: grid-edge capacities and car report (2026-12-11)
 
 - Added direction-aware lane counts, configured capacity per lane, path

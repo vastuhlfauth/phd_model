@@ -1,5 +1,11 @@
 ## Decisions taken while coding
 
+- 2026-12-11, step 9 G9c: select 24 bike neighbours, the full 5 × 5 block,
+  because it meets section 8.3's exact 2 km edge requirement. Search exact
+  heap time with the configured 900 s cutoff; report only pairs within the
+  same Gironde/halo scope and compare bike and car on their matching directed
+  pairs. Keep step energy as a separate output component so mass rescaling
+  follows the graph formula.
 - 2026-12-11, step 9 G9b2: identify a one-way car edge by the presence of only
   one directed row for its source segment, which also handles implicit OSM
   one-way rules. Use the section 12 capacity values provisionally; links use

@@ -7,6 +7,8 @@ Read this file at the start of every task and update it at the end.
 This file holds the current state only. Search the history for your step; don't read it whole.
 
 - `docs/progress/log_networks.md`: steps 6, 8, 9 and 10. Latest entries:
+  - Step 9 G9c: bike grid edges and report (2026-12-11)
+  - Step 9 G9b2: grid-edge capacities and car report (2026-12-11)
   - Step 9 G9b1: grid-path CLI and checkpoints (2026-12-11)
   - Step 9 G9a5c: point-report comparisons (2026-12-11)
   - Step 9 G9a5b: report input audit (2026-12-11)
@@ -117,7 +119,7 @@ decisions in `decisions.md`, and the step row, assumptions and open points below
 | 6 | `mobgrid/osm` | merged | `step/mobgrid-speed-fit` | Merged on 2026-12-08; pilot rematching, refitting, edge-feature and cost/report rebuilds remain to be run. |
 | 7 | `mobgrid/energy` | review | `step/mobgrid-energy` | Notes moved to `docs/progress/log_networks.md` (Step 7: notes from the steps table) |
 | 8 | `mobgrid/graph` | merged | `step/mobgrid-osm` | Compact CSR, bounded heap/Dial searches and three products tested synthetically; pilot benchmark favours Dial for all modes |
-| 9 | `mobgrid/layers/gridgraph.py` | in progress | `step/mobgrid-gridgraph` | G9b2 directed lane capacities, path bottleneck, screenline capacity, edge groups and aggregate `car-report` are implemented and synthetically tested. Forced pilot `car-edges` and the generated report remain for the user run. |
+| 9 | `mobgrid/layers/gridgraph.py` | in progress | `step/mobgrid-gridgraph` | G9c mode-generalised heap search, checkpointed `bike-edges`, bike energy/climb/infrastructure metrics and matched-pair `bike-report` are implemented and synthetically tested. A bounded real window is measured; full outputs/report await user run. |
 | 10 | `mobgrid/od` | not started | | |
 | 11 | `mobgrid/budget` | review | `step/mobgrid-budget-entd2008` | Notes moved to `docs/progress/log_time_budget.md` (Step 11: notes from the tables); budget test repairs preserve deliberate labels, scope, roster-key and fixture changes; real EMP 2019 remains pilot. |
 | 12 | `mobgrid/congestion` P4 | merged | `step/mobgrid-peak-factors` | Merged on 2026-12-08 in `0d35359`; refit and reapply are still needed for smeared results. Route runtime exceeds the two-minute target. |
@@ -143,6 +145,10 @@ Status values: not started, in progress, review, merged.
 
 ## Assumptions to check
 
+- 2026-12-11, step 9 G9c: select the 24-neighbour 5 × 5 bike block and use
+  the configured 900 s cutoff. A 25-origin real window took 3.974 s total;
+  its 6.1 min linear full-run projection is optimistic and excludes merge
+  overhead. The full bike run and report remain unverified.
 - 2026-12-11, step 9 G9b2: provisional capacity per lane (rural/urban,
   vehicles per hour; all `TODO(confirm)`): trunk 1800/1000; primary 1600/900;
   secondary 1400/800; tertiary 1200/700; unclassified and road 900/600;
@@ -440,6 +446,8 @@ Status values: not started, in progress, review, merged.
 
 Each item stays open until a value is decided; the value goes into `config/`.
 
+- [ ] Step 9: run full `bike-edges` and `bike-report`; compare actual full-run
+  timing with the 6.1 min window projection.
 - [ ] Step 5: run S5d for both states and regenerate the destination report;
   verify the full-halo runtime and population checks.
 - [x] Step 6: implement the selected intersection-density context rule,
