@@ -6,6 +6,8 @@ _Literature review and methodological proposal_
 
 _Working document · version 10 · 16 October 2026_
 
+> **Changes of 11 December 2026 (section 4.2).** A cell without a network node takes its point on the road crossing it, the road being split there; a cell crossed by no road takes the nearest node within 1 or 2 km, and a cell holding only nature then gets no point. 98.8% of the pilot's residents start on a road of their own 200 m cell.
+
 > **Changes of 10 December 2026 (sections 7.3 and 7.6, close of step 5).** BPE 2025 equipment without stated precision keeps its coordinates; equipment relocated beyond the halo is dropped. A cell belongs to an area by its centre. In the pilot, jobs and population cover Gironde only, services and nature 50 km beyond.
 
 > **Changes of 10 December 2026 (sections 7.4, 7.6 and 10.2).** A nature destination is a cell crossed by the boundary of a polygon of the class, by an exact test. A cell is a job destination from one job: the O-D table records about a fifth of the 200 m cells holding jobs in Gironde, while the opportunity curves still count every job and resident.
