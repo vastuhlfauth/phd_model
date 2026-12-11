@@ -340,6 +340,10 @@ class GridGraphConfig(BaseModel):
     car_grid_parts_directory: str
     car_grid_log_directory: Path
     car_grid_period_files: dict[str, str]
+    capacity_per_lane_vph: dict[
+        str, dict[Literal["urban", "rural"], PositiveSpeed]
+    ]
+    capacity_scale: dict[str, PositiveSpeed]
     local_car_candidate_classes: tuple[str, ...]
     cell_block_size: int = Field(gt=0)
     nearest_node_max_distance_200m_m: float = Field(gt=0)
@@ -356,6 +360,15 @@ class GridGraphConfig(BaseModel):
 
     @model_validator(mode="after")
     def validate_point_patterns(self) -> "GridGraphConfig":
+        required_capacity_classes = {
+            "trunk", "primary", "secondary", "tertiary", "unclassified",
+            "road", "residential", "living_street", "service", "track",
+        }
+        if not required_capacity_classes.issubset(self.capacity_per_lane_vph):
+            raise ValueError("capacity per lane must define every section 12 class")
+        if any(set(contexts) != {"urban", "rural"}
+               for contexts in self.capacity_per_lane_vph.values()):
+            raise ValueError("capacity per lane needs urban and rural values")
         if not self.local_car_candidate_classes or len(
             self.local_car_candidate_classes
         ) != len(set(self.local_car_candidate_classes)):

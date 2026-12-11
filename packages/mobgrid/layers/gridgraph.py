@@ -102,6 +102,85 @@ _CAR_GRID_PERIODS = (
     "interpeak_school_term_weekday", "interpeak_school_holiday_weekday",
     "pm_school_term_weekday", "pm_school_holiday_weekday",
 )
+_CAPACITY_CLASSES = {
+    "trunk", "primary", "secondary", "tertiary", "unclassified",
+    "road", "residential", "living_street", "service", "track",
+}
+
+
+def _capacity_class(highway: str) -> str:
+    """Map a road link to its parent class (section 12)."""
+    road_class = highway.lower()
+    if road_class.endswith("_link"):
+        road_class = road_class[:-5]
+    if road_class not in _CAPACITY_CLASSES:
+        raise ValueError(f"no configured capacity class for highway {highway!r}")
+    return road_class
+
+
+def lanes_per_direction(
+    highway: str,
+    lanes: str | None,
+    one_way: bool,
+    lanes_bus: str | None = None,
+    lanes_psv: str | None = None,
+) -> int:
+    """Return usable lanes in this directed edge's direction (section 12)."""
+    road_class = _capacity_class(highway)
+
+    def parse(value: str | None, label: str) -> int | None:
+        if value is None or not value.strip():
+            return None
+        try:
+            count = float(value)
+        except ValueError as exc:
+            raise ValueError(f"invalid {label} lane count: {value!r}") from exc
+        if not np.isfinite(count) or count < 0:
+            raise ValueError(f"invalid {label} lane count: {value!r}")
+        return int(np.floor(count))
+
+    total = parse(lanes, "total")
+    if total is None:
+        directional = 2 if one_way and road_class in {"trunk", "primary"} else 1
+    elif one_way:
+        directional = max(1, total)
+    else:
+        directional = max(1, total // 2)
+    reserved = sum(
+        count or 0
+        for count in (parse(lanes_bus, "bus"), parse(lanes_psv, "PSV"))
+    )
+    return max(1, directional - reserved)
+
+
+def capacity_per_lane_vph(
+    highway: str,
+    is_urban: bool,
+    capacities: Mapping[str, Mapping[str, float]],
+) -> float:
+    """Look up configured capacity in vehicles per hour (section 12)."""
+    road_class = _capacity_class(highway)
+    try:
+        return float(capacities[road_class]["urban" if is_urban else "rural"])
+    except KeyError as exc:
+        raise ValueError(
+            f"missing capacity configuration for {road_class!r}"
+        ) from exc
+
+
+def edge_capacity_vph(
+    highway: str,
+    lanes: str | None,
+    one_way: bool,
+    is_urban: bool,
+    capacities: Mapping[str, Mapping[str, float]],
+    lanes_bus: str | None = None,
+    lanes_psv: str | None = None,
+) -> float:
+    """Compute directed edge capacity in vehicles per hour (section 12)."""
+    return lanes_per_direction(
+        highway, lanes, one_way, lanes_bus, lanes_psv
+    ) * capacity_per_lane_vph(highway, is_urban, capacities)
 
 
 def car_grid_edge_schema() -> pa.Schema:

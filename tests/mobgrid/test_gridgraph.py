@@ -46,6 +46,45 @@ def test_grid_car_rings_cover_all_24_offsets():
         gridgraph.grid_edge_ring(3, 0)
 
 
+@pytest.mark.parametrize(
+    ("highway", "lanes", "one_way", "bus", "psv", "expected"),
+    [
+        ("residential", "4", True, None, None, 4),
+        ("residential", "4", False, None, None, 2),
+        ("residential", "3", False, None, None, 1),
+        ("residential", None, False, None, None, 1),
+        ("trunk", None, True, None, None, 2),
+        ("primary", None, True, None, None, 2),
+        ("secondary", None, True, None, None, 1),
+        ("primary", "4", True, "1", "1", 2),
+        ("primary", "2", True, "1", "1", 1),
+    ],
+)
+def test_lanes_per_direction(
+    highway, lanes, one_way, bus, psv, expected
+):
+    assert gridgraph.lanes_per_direction(
+        highway, lanes, one_way, bus, psv
+    ) == expected
+
+
+def test_capacity_lookup_maps_links_and_urban_context():
+    capacities = {
+        "primary": {"urban": 900.0, "rural": 1600.0},
+    }
+    assert gridgraph.capacity_per_lane_vph(
+        "primary_link", True, capacities
+    ) == 900
+    assert gridgraph.capacity_per_lane_vph(
+        "primary", False, capacities
+    ) == 1600
+    assert gridgraph.edge_capacity_vph(
+        "primary_link", "4", False, True, capacities
+    ) == 1800
+    with pytest.raises(ValueError, match="no configured capacity class"):
+        gridgraph.capacity_per_lane_vph("motorway", True, capacities)
+
+
 def test_stray_share_uses_edge_geometry_and_supercover():
     segment = shapely.LineString([(500, 500), (1500, 500)])
     direct = shapely.LineString([(500, 500), (1500, 500)])
