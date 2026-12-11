@@ -32,7 +32,9 @@ segment's 1 km cell supercover; `stray_flag` uses the configured threshold.
 settled path within the cutoff. Fingerprinted batches, checkpoints, logs and
 stage summaries follow the car-grid workflow. `bike-report` compares the
 results with car edges on the same directed pairs and writes the configured
-pilot report.
+pilot report. Its distance comparison excludes shared-node edges for both
+modes, reports shorter and longer shares using the configured 1 m tolerance,
+and gives the median bike/car distance ratio (excluding zero car distances).
 
 ## Bounded pilot window (2026-12-11)
 

@@ -8,6 +8,10 @@ Newest entry first. Add yours at the top.
 - Raised the configured bike cutoff to 2400 s; car remains at 600 s.
 - The previous 900 s full run took 160.343 s in recorded stages and left
   222,490 pairs unreached. Runtime and reach at 2400 s remain unmeasured.
+- Corrected the matched-pair distance comparison, with a 1 m tolerance,
+  shared-node exclusion, longer share and median bike/car distance ratio.
+- Synthetic tests cover a bike shortcut, tolerance boundaries and shared nodes.
+- Gridgraph tests: 56 passed; Ruff clean.
 - Rebuild the bike edges and report with the commands in the final report.
 
 ### Step 9 G9c: bike grid edges and report (2026-12-11)

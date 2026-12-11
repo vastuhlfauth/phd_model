@@ -120,7 +120,7 @@ decisions in `decisions.md`, and the step row, assumptions and open points below
 | 6 | `mobgrid/osm` | merged | `step/mobgrid-speed-fit` | Merged on 2026-12-08; pilot rematching, refitting, edge-feature and cost/report rebuilds remain to be run. |
 | 7 | `mobgrid/energy` | review | `step/mobgrid-energy` | Notes moved to `docs/progress/log_networks.md` (Step 7: notes from the steps table) |
 | 8 | `mobgrid/graph` | merged | `step/mobgrid-osm` | Compact CSR, bounded heap/Dial searches and three products tested synthetically; pilot benchmark favours Dial for all modes |
-| 9 | `mobgrid/layers/gridgraph.py` | in progress | `step/mobgrid-gridgraph` | G9c bike edges and report are implemented; rebuild at the G9c2 2400 s bike cutoff and regenerate the report. |
+| 9 | `mobgrid/layers/gridgraph.py` | in progress | `step/mobgrid-gridgraph` | G9c2 uses a 2400 s bike cutoff and corrects matched-pair distance comparisons; rebuild bike edges and regenerate the report. |
 | 10 | `mobgrid/od` | not started | | |
 | 11 | `mobgrid/budget` | review | `step/mobgrid-budget-entd2008` | Notes moved to `docs/progress/log_time_budget.md` (Step 11: notes from the tables); budget test repairs preserve deliberate labels, scope, roster-key and fixture changes; real EMP 2019 remains pilot. |
 | 12 | `mobgrid/congestion` P4 | merged | `step/mobgrid-peak-factors` | Merged on 2026-12-08 in `0d35359`; refit and reapply are still needed for smeared results. Route runtime exceeds the two-minute target. |
@@ -447,7 +447,7 @@ Status values: not started, in progress, review, merged.
 Each item stays open until a value is decided; the value goes into `config/`.
 
 - [ ] Step 9: run full `bike-edges` and `bike-report`; compare actual full-run
-  timing with the 6.1 min window projection.
+  timing at 2400 s with the measured 160.343 s at 900 s.
 - [ ] Step 5: run S5d for both states and regenerate the destination report;
   verify the full-halo runtime and population checks.
 - [x] Step 6: implement the selected intersection-density context rule,

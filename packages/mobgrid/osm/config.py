@@ -348,6 +348,7 @@ class GridGraphConfig(BaseModel):
     bike_grid_checkpoint_pattern: str
     bike_grid_parts_directory: str
     bike_grid_report_path: str
+    bike_report_distance_tolerance_m: float = Field(ge=0, allow_inf_nan=False)
     capacity_per_lane_vph: dict[
         str, dict[Literal["urban", "rural"], PositiveSpeed]
     ]

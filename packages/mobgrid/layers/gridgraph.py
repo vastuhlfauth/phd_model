@@ -4312,9 +4312,8 @@ def run_bike_report(
             "grid bike unreached file is missing columns: "
             f"{', '.join(sorted(missing_unreached))}"
         )
-    missing_car = {"from_cell", "to_cell", "time_ff_s"} - set(
-        pq.read_schema(car_edges).names
-    )
+    required_car = {"from_cell", "to_cell", "time_ff_s", "distance_m", "shared_node"}
+    missing_car = required_car - set(pq.read_schema(car_edges).names)
     if missing_car:
         raise ValueError(
             "grid car edges are missing comparison columns: "
@@ -4471,15 +4470,28 @@ def run_bike_report(
                    count(*) FILTER (WHERE c.time_ff_s > 0),
                    quantile_cont(b.time_s / NULLIF(c.time_ff_s, 0), 0.1),
                    quantile_cont(b.time_s / NULLIF(c.time_ff_s, 0), 0.5),
-                   quantile_cont(b.time_s / NULLIF(c.time_ff_s, 0), 0.9),
-                   count(*) FILTER (
-                       WHERE c.time_ff_s > 0 AND b.time_s < c.time_ff_s
-                   ) * 1.0 / NULLIF(
-                       count(*) FILTER (WHERE c.time_ff_s > 0), 0
-                   )
+                   quantile_cont(b.time_s / NULLIF(c.time_ff_s, 0), 0.9)
             FROM _bike_report_edges b
             JOIN read_parquet('{_sql_path(car_edges)}') c
               USING (from_cell, to_cell)
+            GROUP BY b.scope, b.ring
+            ORDER BY b.scope, b.ring
+        """).fetchall()
+        distance_comparison = connection.execute(f"""
+            SELECT b.scope, b.ring, count(*),
+                   count(*) FILTER (
+                       WHERE b.distance_m < c.distance_m
+                             - {settings.bike_report_distance_tolerance_m}
+                   ) * 1.0 / count(*),
+                   count(*) FILTER (
+                       WHERE b.distance_m > c.distance_m
+                             + {settings.bike_report_distance_tolerance_m}
+                   ) * 1.0 / count(*),
+                   quantile_cont(b.distance_m / NULLIF(c.distance_m, 0), 0.5)
+            FROM _bike_report_edges b
+            JOIN read_parquet('{_sql_path(car_edges)}') c
+              USING (from_cell, to_cell)
+            WHERE NOT b.shared_node AND NOT c.shared_node
             GROUP BY b.scope, b.ring
             ORDER BY b.scope, b.ring
         """).fetchall()
@@ -4599,14 +4611,29 @@ def run_bike_report(
         "",
         "## Bike against car on the same pairs",
         "",
-        "| Scope | Ring | Pairs (car time >0) | Time ratio P10 | Median | P90 | "
-        "Bike path shorter |",
-        "|---|---|---:|---:|---:|---:|---:|",
+        "| Scope | Ring | Pairs (car time >0) | Time ratio P10 | Median | P90 |",
+        "|---|---|---:|---:|---:|---:|",
         *(
             f"| {scope} | {ring} | {count:,} | {_report_number(p10)} | "
-            f"{_report_number(median)} | {_report_number(p90)} | "
-            f"{_report_percent(shorter)} |"
-            for scope, ring, count, p10, median, p90, shorter in car_comparison
+            f"{_report_number(median)} | {_report_number(p90)} |"
+            for scope, ring, count, p10, median, p90 in car_comparison
+        ),
+        "",
+        "### Path distance comparison",
+        "",
+        "- Same directed pairs, excluding shared-node edges for both modes; "
+        f"shorter/longer requires a difference greater than "
+        f"{settings.bike_report_distance_tolerance_m:g} m. "
+        "The median is bike distance / car distance; zero car distances "
+        "are excluded from the ratio.",
+        "",
+        "| Scope | Ring | Pairs | Bike path shorter | Bike path longer | "
+        "Median distance ratio |",
+        "|---|---|---:|---:|---:|---:|",
+        *(
+            f"| {scope} | {ring} | {count:,} | {_report_percent(shorter)} | "
+            f"{_report_percent(longer)} | {_report_number(median)} |"
+            for scope, ring, count, shorter, longer, median in distance_comparison
         ),
     ])
     report_seconds = time.perf_counter() - started

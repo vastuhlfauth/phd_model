@@ -858,12 +858,41 @@ def test_bike_report_compares_same_pairs_and_reports_bike_distributions(
     root = tmp_path
     base = root / "data" / "base" / "network" / "2021" / "pilot"
     base.mkdir(parents=True)
+    zeros = np.zeros(1)
+    bike_graph = csr_from_indexed_edges(
+        "bike", np.array([20, 21], dtype=np.int64),
+        np.array([0]), np.array([1]),
+        {
+            "time_s": np.array([10.0]), "distance_m": np.array([1000.0]),
+            "energy_kj": zeros, "climb_m": zeros, "separated_length_m": zeros,
+            "bike_energy_per_kg_kj_per_kg": zeros,
+            "bike_energy_drag_kj": zeros, "bike_pedalling_energy_kj": zeros,
+            "bike_energy_step_kj": zeros,
+        },
+        reference_mass_kg=74, bike_mass_kg=15,
+    )
+    car_graph = csr_from_indexed_edges(
+        "car_local", np.array([10, 11, 12], dtype=np.int64),
+        np.array([0, 2]), np.array([2, 1]),
+        {"time_s": np.array([4.0, 4.0]), "distance_m": np.array([750.0, 750.0])},
+        reference_mass_kg=74, bike_mass_kg=15,
+    )
+    route_points = pa.table({
+        "cell_id": pa.array([0, 1], type=pa.int64()),
+        "node_id": pa.array([10, 11], type=pa.int64()),
+        "bike_node_id": pa.array([20, 21], type=pa.int64()),
+        "x": [500.0, 1500.0], "y": [500.0, 500.0],
+    })
+    bike_shortcut = next(gridgraph.iter_bike_grid_paths(bike_graph, route_points, 100))
+    car_detour = next(gridgraph.iter_car_grid_paths(
+        car_graph, route_points, 100, np.zeros(2),
+    ))
+    bike_path, car_path = bike_shortcut.edges[0], car_detour.edges[0]
+    assert bike_path["distance_m"] == 1000
+    assert car_path["distance_m"] == 1500
+    assert bike_path["time_s"] > car_path["time_ff_s"]
     pq.write_table(pa.table({
-        "cell_id": pa.array([0, 1, 200000, 200001], type=pa.int64()),
-        "node_id": pa.array([10, 11, 12, 13], type=pa.int64()),
-        "bike_node_id": pa.array([20, 21, 22, 23], type=pa.int64()),
-        "x": [500.0, 1500.0, 500.0, 1500.0],
-        "y": [500.0, 500.0, 2500.0, 2500.0],
+        "cell_id": pa.array([0, 1, 2, 3, 200000, 200001], type=pa.int64()),
     }), base / "points_1000m.parquet")
     edge_rows = []
     for from_cell, to_cell, d_east, time_s, energy, stray in (
@@ -877,7 +906,7 @@ def test_bike_report_compares_same_pairs_and_reports_bike_distributions(
             "d_east": d_east,
             "ring": "adjacent",
             "time_s": time_s,
-            "distance_m": 1000.0,
+            "distance_m": bike_path["distance_m"],
             "straight_m": 900.0,
             "n_edges": 2,
             "shared_node": False,
@@ -892,25 +921,41 @@ def test_bike_report_compares_same_pairs_and_reports_bike_distributions(
             "stray_share": stray,
             "stray_flag": stray > 0.5,
         })
+    for from_cell, to_cell, distance, shared in (
+        (1, 0, 1600.0, False),
+        (1, 2, 1000.0, False),
+        (2, 1, 1000.0, False),
+        (2, 3, 0.0, True),
+        (3, 2, 1000.0, False),
+    ):
+        edge_rows.append({
+            **edge_rows[0], "from_cell": from_cell, "to_cell": to_cell,
+            "distance_m": distance, "shared_node": shared,
+        })
     pq.write_table(
         pa.Table.from_pylist(edge_rows, schema=gridgraph.bike_grid_edge_schema()),
         base / "grid_bike_1000m.parquet",
     )
     pq.write_table(pa.table({
-        "from_cell": [1, 200001],
-        "to_cell": [0, 200000],
+        "from_cell": [0, 200001],
+        "to_cell": [2, 200000],
         "reason": ["unreached", "unreached"],
     }), base / "grid_bike_1000m_unreached.parquet")
     pq.write_table(pa.table({
-        "from_cell": [0, 200000],
-        "to_cell": [1, 200001],
-        "time_ff_s": [20.0, 25.0],
+        "from_cell": [0, 1, 1, 2, 2, 3, 200000, 0],
+        "to_cell": [1, 0, 2, 1, 3, 2, 200001, 2],
+        "time_ff_s": [car_path["time_ff_s"], 20.0, 20.0, 20.0, 20.0, 20.0, 25.0, 10.0],
+        "distance_m": [
+            car_path["distance_m"], 1200.0, 1001.0, 999.0,
+            500.0, 0.0, 1200.0, 3000.0,
+        ],
+        "shared_node": [False, False, False, False, False, True, False, False],
     }), base / "grid_car_1000m.parquet")
     boundary = root / "data" / "interim" / "landgrid" / \
         "osm_jobs_gironde_2026_boundary.parquet"
     boundary.parent.mkdir(parents=True)
     pq.write_table(pa.table({
-        "geometry_wkb": [shapely.to_wkb(shapely.box(0, 0, 2000, 2000))],
+        "geometry_wkb": [shapely.to_wkb(shapely.box(0, 0, 4000, 2000))],
     }), boundary)
     logs = root / "logs"
     logs.mkdir()
@@ -923,6 +968,7 @@ def test_bike_report_compares_same_pairs_and_reports_bike_distributions(
         bike_grid_edges_pattern="grid_bike_1000m.parquet",
         bike_grid_unreached_pattern="grid_bike_1000m_unreached.parquet",
         bike_grid_report_path="docs/data/step09_grid_bike_pilot.md",
+        bike_report_distance_tolerance_m=1.0,
         car_grid_edges_pattern="grid_car_1000m.parquet",
         points_1000m_pattern="points_1000m.parquet",
         car_grid_resolution_m=1000,
@@ -941,10 +987,12 @@ def test_bike_report_compares_same_pairs_and_reports_bike_distributions(
     ) == 0
     content = (root / settings.bike_grid_report_path).read_text(encoding="utf-8")
     assert "# Bike grid pilot report" in content
-    assert "Gironde | adjacent | 2 | 16 | 1 | 0 | 1" in content
+    assert "Gironde | adjacent | 4 | 32 | 6 | 1 | 0" in content
+    assert "Gironde | outer | 4 | 32 | 0 | 0 | 1" in content
     assert "Halo | adjacent | 2 | 16 | 1 | 0 | 1" in content
     assert "Bike against car on the same pairs" in content
-    assert "| Gironde | adjacent | 1 | 0.50 | 0.50 | 0.50 | 100.0% |" in content
+    assert "| Gironde | adjacent | 6 | 0.50 | 0.50 | 0.88 |" in content
+    assert "| Gironde | adjacent | 4 | 25.0% | 25.0% | 1.00 |" in content
     assert "Climb, separated infrastructure and energy" in content
     assert "`bike-edges` total stage time: 3.000 s" in content
     assert "bike-report: " in capsys.readouterr().out
