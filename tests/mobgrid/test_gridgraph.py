@@ -50,6 +50,38 @@ def test_grid_car_rings_cover_all_24_offsets():
         gridgraph.grid_edge_ring(3, 0)
 
 
+def test_configured_bike_cutoff_reaches_longer_detour():
+    settings = gridgraph.load_network_config("config/network.yaml").gridgraph
+    zeros = np.zeros(2)
+    graph = csr_from_indexed_edges(
+        "bike",
+        np.array([10, 11, 12], dtype=np.int64),
+        np.array([0, 0]), np.array([1, 2]),
+        {
+            "time_s": np.array([1000.0, 2401.0]),
+            "distance_m": np.array([3500.0, 7000.0]),
+            "energy_kj": zeros, "climb_m": zeros, "separated_length_m": zeros,
+            "bike_energy_per_kg_kj_per_kg": zeros,
+            "bike_energy_drag_kj": zeros, "bike_pedalling_energy_kj": zeros,
+            "bike_energy_step_kj": zeros,
+        },
+        reference_mass_kg=74, bike_mass_kg=15,
+    )
+    points = pa.table({
+        "cell_id": pa.array([0, 1, 2], type=pa.int64()),
+        "bike_node_id": pa.array([10, 11, 12], type=pa.int64()),
+        "x": [500.0, 1500.0, 2500.0],
+        "y": [500.0, 500.0, 500.0],
+    })
+    origin = next(gridgraph.iter_bike_grid_paths(
+        graph, points, settings.bike_grid_cutoff_s,
+    ))
+    assert settings.car_grid_cutoff_s == 600
+    assert settings.bike_grid_cutoff_s == 2400
+    assert [row["to_cell"] for row in origin.edges] == [1]
+    assert [row["to_cell"] for row in origin.unreached] == [2]
+
+
 @pytest.mark.parametrize(
     ("highway", "lanes", "one_way", "bus", "psv", "expected"),
     [

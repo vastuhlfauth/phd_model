@@ -1,8 +1,11 @@
 ## Decisions taken while coding
 
+- 2026-12-11, step 9 G9c2: increase the configured bike grid cutoff from
+  900 to 2400 s to accommodate detours to outer neighbours; retain the
+  configured 600 s car cutoff and target-limited search.
 - 2026-12-11, step 9 G9c: select 24 bike neighbours, the full 5 × 5 block,
   because it meets section 8.3's exact 2 km edge requirement. Search exact
-  heap time with the configured 900 s cutoff; report only pairs within the
+  heap time with the configured cutoff; report only pairs within the
   same Gironde/halo scope and compare bike and car on their matching directed
   pairs. Keep step energy as a separate output component so mass rescaling
   follows the graph formula.

@@ -3,6 +3,13 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Step 9 G9c2: bike cutoff and report (2026-12-11)
+
+- Raised the configured bike cutoff to 2400 s; car remains at 600 s.
+- The previous 900 s full run took 160.343 s in recorded stages and left
+  222,490 pairs unreached. Runtime and reach at 2400 s remain unmeasured.
+- Rebuild the bike edges and report with the commands in the final report.
+
 ### Step 9 G9c: bike grid edges and report (2026-12-11)
 
 - Generalised the exact heap grid search by mode. Bike paths use `bike.npz`,

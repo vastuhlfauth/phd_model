@@ -608,7 +608,7 @@ gridgraph:
     interpeak_school_holiday_weekday: car_costs_interpeak_school-holiday-weekday.parquet
     pm_school_term_weekday: car_costs_pm_school-term-weekday.parquet
     pm_school_holiday_weekday: car_costs_pm_school-holiday-weekday.parquet
-  bike_grid_cutoff_s: 900
+  bike_grid_cutoff_s: 2400
   bike_grid_edges_pattern: grid_bike_1000m.parquet
   bike_grid_unreached_pattern: grid_bike_1000m_unreached.parquet
   bike_grid_checkpoint_pattern: .grid_bike_1000m.checkpoint.json

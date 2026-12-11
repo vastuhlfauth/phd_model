@@ -3,7 +3,8 @@
 Sections 4.2 and 8.3. The graph and points use EPSG:3035. `bike-edges`
 searches the directed bike graph by exact heap time from each point's
 `bike_node_id`, to the points in the 5 × 5 cell block, within the configured
-900 s cutoff.
+2400 s cutoff. Car uses its separately configured 600 s cutoff. Searches
+stop early when all existing target nodes have been settled.
 
 `grid_bike_1000m.parquet` contains one row per reached directed pair.
 `from_cell` and `to_cell` are 1 km cell IDs; `d_north`, `d_east` and `ring`
@@ -40,5 +41,5 @@ and points, 3.434 s to load edge attributes, and 0.357 s to search and write
 temporary Parquet outputs (3.974 s total). It produced 282 reached edges and
 228 unreached pairs. A linear projection to 25,189 origins is about 6.1 min,
 optimistic because it excludes final merge overhead and assumes the measured
-window represents the full pilot. The full `bike-edges` output and report
-remain to be generated.
+window represents the full pilot. The later full run at 900 s took 160.343 s
+in recorded stages; a full run at 2400 s remains to be measured.
