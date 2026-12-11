@@ -7,6 +7,8 @@ Read this file at the start of every task and update it at the end.
 This file holds the current state only. Search the history for your step; don't read it whole.
 
 - `docs/progress/log_networks.md`: steps 6, 8, 9 and 10. Latest entries:
+  - Step 9 G9a5c: point-report comparisons (2026-12-11)
+  - Step 9 G9a5b: report input audit (2026-12-11)
   - Step 9 G9a5a: one-way split repair (2026-12-11)
   - Step 9 G9a5a: split-edge graph build (2026-12-11)
   - Step 9 G9a5: split-node check (2026-12-11)
@@ -114,7 +116,7 @@ decisions in `decisions.md`, and the step row, assumptions and open points below
 | 6 | `mobgrid/osm` | merged | `step/mobgrid-speed-fit` | Merged on 2026-12-08; pilot rematching, refitting, edge-feature and cost/report rebuilds remain to be run. |
 | 7 | `mobgrid/energy` | review | `step/mobgrid-energy` | Notes moved to `docs/progress/log_networks.md` (Step 7: notes from the steps table) |
 | 8 | `mobgrid/graph` | merged | `step/mobgrid-osm` | Compact CSR, bounded heap/Dial searches and three products tested synthetically; pilot benchmark favours Dial for all modes |
-| 9 | `mobgrid/layers/gridgraph.py` | in progress | `step/mobgrid-gridgraph` | G9a4 pilot points generated. The point-enabled graph rebuild failed on one-way splits; handling of one-way and coincident points is repaired and awaits rerun. The full points report remains outstanding. |
+| 9 | `mobgrid/layers/gridgraph.py` | in progress | `step/mobgrid-gridgraph` | Pilot points generated; user reports the point-enabled graph rebuild and membership check passed. Polygon reachability and dwelling-weighted centroid comparisons are reported; detailed Gironde/halo candidate aggregates remain pending. |
 | 10 | `mobgrid/od` | not started | | |
 | 11 | `mobgrid/budget` | review | `step/mobgrid-budget-entd2008` | Notes moved to `docs/progress/log_time_budget.md` (Step 11: notes from the tables); budget test repairs preserve deliberate labels, scope, roster-key and fixture changes; real EMP 2019 remains pilot. |
 | 12 | `mobgrid/congestion` P4 | merged | `step/mobgrid-peak-factors` | Merged on 2026-12-08 in `0d35359`; refit and reapply are still needed for smeared results. Route runtime exceeds the two-minute target. |
@@ -140,9 +142,12 @@ Status values: not started, in progress, review, merged.
 
 ## Assumptions to check
 
+- 2026-12-11, step 9 G9a5c: both nature states use the 2021 pilot point files;
+  boundary-sample reachability is an approximation, not an intersection test.
 - 2026-12-11, step 9 G9a5: the G9a4 full pilot points run completed, but
   Gironde-only candidate counts, weak-versus-strong foot differences,
-  premise reconciliation and the point-enabled graph rebuild remain unverified.
+  and premise reconciliation remain unverified. The user reports a successful
+  point-enabled graph rebuild and membership check.
 - 2026-12-10, step 5 S5e: input ID nesting is validated at both resolutions,
   but IDs without coordinates cannot independently prove absolute CRS. Some
   jobs and population cells have centres outside Gironde; coverage beyond

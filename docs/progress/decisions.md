@@ -1,5 +1,13 @@
 ## Decisions taken while coding
 
+- 2026-12-11, step 9 G9a5c: sample polygon boundaries at 20 m and use the
+  2021 pilot point files for both nature states. Halo excludes polygons flagged
+  inside Gironde. Compare dwelling-weighted means within the original candidate
+  components, breaking equal centre distances by node ID; group cells by their
+  centre and keep dwelling coordinates in memory without DuckDB spilling.
+- 2026-12-11, step 9 G9a5b: do not infer dwelling-weighted gains or
+  polygon-level reachability from cell-level aggregates. The missing
+  comparison and polygon-to-cell evidence must be recovered before reporting.
 - 2026-12-11, step 9 G9a5a repair: split one-way edges only in their
   existing direction. Coincident points retain distinct IDs joined by
   zero-cost edges in both directions, without creating reverse travel along

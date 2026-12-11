@@ -42,6 +42,62 @@ def test_weighted_median_is_not_cell_centre_snap():
     assert result.total_weight == 10
 
 
+def test_report_nature_boundary_reachability():
+    polygons = pa.table({
+        "class": ["forest", "forest", "park"],
+        "inside_gironde": [True, False, True],
+        "area_m2": [10000.0, 40000.0, 2500.0],
+        "geom": [
+            shapely.to_wkb(shapely.box(10, 10, 90, 90)),
+            shapely.to_wkb(shapely.box(210, 10, 290, 90)),
+            shapely.to_wkb(shapely.box(410, 10, 490, 90)),
+        ],
+    })
+    rows = gridgraph._nature_reachability(
+        polygons, np.array([0, 2], dtype=np.int64), 200, 20.0
+    )
+    assert rows[("forest", True)] == (1, 0, 0.0, 0.0)
+    assert rows[("forest", False)] == (1, 1, 4.0, 4.0)
+    assert rows[("park", True)] == (1, 0, 0.0, 0.0)
+
+
+def test_report_dwelling_gain_uses_all_cells_and_different_nodes():
+    points = pa.table({
+        "cell_id": [0, 1],
+        "node_id": [1, 3],
+        "x": [20.0, 300.0],
+        "y": [100.0, 100.0],
+        "inside_gironde": [True, True],
+        "total_weight": [10.0, 10.0],
+    })
+    dwellings = pa.table({
+        "cell_id": [0, 0, 1],
+        "x": [10.0, 180.0, 300.0],
+        "y": [100.0, 100.0, 100.0],
+        "weight": [9.0, 1.0, 10.0],
+    })
+    rows = gridgraph._dwelling_gain(
+        points, dwellings, np.array([1, 2, 3]),
+        np.array([[20.0, 100.0], [100.0, 100.0], [300.0, 100.0]]),
+        200,
+    )
+    count, different, median, p90, weighted = rows[True]
+    assert (count, different) == (2, 1)
+    assert median == pytest.approx(64.0)
+    assert p90 == pytest.approx(64.0)
+    assert weighted == pytest.approx(32.0)
+    mismatched = points.set_column(
+        points.schema.get_field_index("total_weight"), "total_weight",
+        pa.array([9.0, 10.0]),
+    )
+    with pytest.raises(ValueError, match="restaged dwelling totals"):
+        gridgraph._dwelling_gain(
+            mismatched, dwellings, np.array([1, 2, 3]),
+            np.array([[20.0, 100.0], [100.0, 100.0], [300.0, 100.0]]),
+            200,
+        )
+
+
 def test_empty_cell_uses_candidate_nearest_weighted_centre():
     result = select_representative_point(
         node_ids=np.array([4, 5]),

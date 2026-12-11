@@ -340,6 +340,9 @@ class GridGraphConfig(BaseModel):
     points_1000m_dropped_pattern: str
     checkpoint_pattern: str
     pilot_halo_cache_pattern: str
+    nature_report_spacing_m: float = Field(gt=0)
+    points_report_path: str
+    dwelling_hybrid_vintage: int
 
     @model_validator(mode="after")
     def validate_point_patterns(self) -> "GridGraphConfig":

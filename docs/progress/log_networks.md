@@ -3,6 +3,35 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Step 9 G9a5c: point-report comparisons (2026-12-11)
+
+- Added boundary-sample polygon reachability and dwelling-weighted node
+  comparisons to the point report. Dwelling totals are checked against the
+  saved point weights; coordinates remain in memory.
+- The 2021 200 m results match the supplied reference: 15 Gironde forest
+  polygons (34.8 ha), 751 halo forest polygons (5,578.0 ha), and 13 halo
+  beaches (318.8 ha) are unreachable by the sampled-cell method.
+- Both nature years use the baseline 2021 pilot points; areas are whole
+  polygons, and Gironde/halo categories are disjoint.
+- Gridgraph tests: 27 passed; Ruff clean. Detailed Gironde/halo candidate
+  aggregates remain pending.
+
+### Step 9 G9a5b: report input audit (2026-12-11)
+
+- The user reports that the point-enabled rebuild and membership check passed.
+  The updated graph-build table is in `docs/data/step06_osm_pilot.md`.
+- A read-only join of 2021 origins and 200 m points/drops gives Gironde
+  resident shares: in-cell 91.2339%, split vertex 6.6547%, split projection
+  0.9584%, nearest node 1.1523%, dropped far 0.0008%, dropped nature 0%.
+  Gironde membership uses the 200 m cell centre.
+- The requested complete report was not generated: saved points contain no
+  dwelling locations, centroid-snapped candidate or objective scores, and the
+  graph archives have no node coordinates. Step 5 cells aggregate boundary
+  lengths by class and cell, not polygon. The polygon-to-cell relationship
+  would need reconstruction to count unreachable polygons correctly.
+- No report command or synthetic report test was added; the report remains
+  outstanding. No real-data build was run.
+
 ### Step 9 G9a5a: one-way split repair (2026-12-11)
 
 - The user's build failed on eight car/bike split rows with no reverse key;

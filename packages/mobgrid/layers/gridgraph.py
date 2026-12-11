@@ -2395,6 +2395,296 @@ def run_points(
     }
 
 
+def _nature_reachability(
+    polygons: pa.Table, point_cells: np.ndarray, resolution: int, spacing_m: float
+) -> dict[tuple[str, bool], tuple[int, int, float, float]]:
+    """Summarise unreachable polygon areas in hectares (section 4.2)."""
+    geometry = shapely.from_wkb(polygons["geom"].to_numpy())
+    if np.any(shapely.is_missing(geometry)) or np.any(shapely.is_empty(geometry)):
+        raise ValueError("nature polygons contain missing or empty geometry")
+    samples, polygon_index = shapely.get_coordinates(
+        shapely.segmentize(shapely.boundary(geometry), spacing_m),
+        return_index=True,
+    )
+    cells = (
+        np.floor(samples[:, 1] / resolution).astype(np.int64) * _CELL_ID_BASE
+        + np.floor(samples[:, 0] / resolution).astype(np.int64)
+    )
+    reachable = np.zeros(len(geometry), dtype=np.bool_)
+    np.logical_or.at(reachable, polygon_index, np.isin(cells, point_cells))
+    classes = np.asarray(polygons["class"].to_pylist())
+    inside = np.asarray(polygons["inside_gironde"].to_pylist(), dtype=np.bool_)
+    areas = np.asarray(polygons["area_m2"].to_pylist(), dtype=np.float64) / 10000
+    result = {}
+    for name in sorted(set(classes)):
+        for flag in (True, False):
+            group = (classes == name) & (inside == flag)
+            if not np.any(group):
+                continue
+            missing = areas[group & ~reachable]
+            result[(str(name), flag)] = (
+                int(group.sum()), len(missing), float(missing.sum()),
+                float(missing.max()) if len(missing) else 0.0,
+            )
+    return result
+
+
+@njit(cache=True)
+def _dwelling_cell_gains(
+    cell_ids: np.ndarray, selected_ids: np.ndarray, selected_xy: np.ndarray,
+    candidate_cells: np.ndarray, candidate_ids: np.ndarray,
+    candidate_xy: np.ndarray, weight_cells: np.ndarray, weight_xy: np.ndarray,
+    weight_values: np.ndarray, resolution: int,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    gains = np.zeros(len(cell_ids))
+    totals = np.zeros(len(cell_ids))
+    different = np.zeros(len(cell_ids), dtype=np.bool_)
+    for i in range(len(cell_ids)):
+        cell = cell_ids[i]
+        start = np.searchsorted(candidate_cells, cell)
+        end = np.searchsorted(candidate_cells, cell, side="right")
+        if start == end:
+            raise ValueError("selected cell has no candidate nodes")
+        cx = (cell % _CELL_ID_BASE + 0.5) * resolution
+        cy = (cell // _CELL_ID_BASE + 0.5) * resolution
+        best = start
+        best_distance = np.inf
+        selected_found = False
+        for j in range(start, end):
+            d = (candidate_xy[j, 0] - cx) ** 2 + (candidate_xy[j, 1] - cy) ** 2
+            if d < best_distance or (
+                d == best_distance and candidate_ids[j] < candidate_ids[best]
+            ):
+                best, best_distance = j, d
+            if candidate_ids[j] == selected_ids[i]:
+                selected_found = True
+        if not selected_found:
+            raise ValueError("selected node is not a candidate in its cell")
+        different[i] = candidate_ids[best] != selected_ids[i]
+        start_w = np.searchsorted(weight_cells, cell)
+        end_w = np.searchsorted(weight_cells, cell, side="right")
+        for j in range(start_w, end_w):
+            w = weight_values[j]
+            totals[i] += w
+            dx = weight_xy[j, 0] - candidate_xy[best, 0]
+            dy = weight_xy[j, 1] - candidate_xy[best, 1]
+            sx = weight_xy[j, 0] - selected_xy[i, 0]
+            sy = weight_xy[j, 1] - selected_xy[i, 1]
+            gains[i] += w * (np.sqrt(dx * dx + dy * dy) - np.sqrt(sx * sx + sy * sy))
+        if totals[i] <= 0:
+            raise ValueError("selected dwelling cell has no dwelling weights")
+        gains[i] /= totals[i]
+    return gains, totals, different
+
+
+def _dwelling_gain(
+    points: pa.Table, dwellings: pa.Table, candidate_ids: np.ndarray,
+    candidate_xy: np.ndarray, resolution: int,
+) -> dict[bool, tuple[int, int, float, float, float]]:
+    """Compare dwelling-weighted mean distances in metres (section 4.2)."""
+    def array(table: pa.Table, name: str) -> np.ndarray:
+        return table[name].to_numpy(zero_copy_only=False)
+
+    cells = array(points, "cell_id")
+    order = np.argsort(array(dwellings, "cell_id"), kind="stable")
+    candidate_cells, ids, xy = _candidate_cell_groups(
+        candidate_ids, candidate_xy, resolution
+    )
+    gains, totals, different = _dwelling_cell_gains(
+        cells, array(points, "node_id"),
+        np.column_stack((array(points, "x"), array(points, "y"))),
+        candidate_cells, ids, xy, array(dwellings, "cell_id")[order],
+        np.column_stack((array(dwellings, "x"), array(dwellings, "y")))[order],
+        array(dwellings, "weight")[order], resolution,
+    )
+    if not np.allclose(totals, array(points, "total_weight"), rtol=0, atol=1e-8):
+        raise ValueError("restaged dwelling totals do not match point weights")
+    flags = array(points, "inside_gironde")
+    result = {}
+    for flag in (True, False):
+        group = flags == flag
+        if not np.any(group):
+            continue
+        changed = gains[group & different]
+        result[flag] = (
+            int(group.sum()), len(changed),
+            float(np.median(changed)) if len(changed) else float("nan"),
+            float(np.percentile(changed, 90)) if len(changed) else float("nan"),
+            float(np.average(gains[group], weights=totals[group])),
+        )
+    return result
+
+
+def run_report(state: int, area: str, *, root: Path = Path(".")) -> Path:
+    """Write the polygon and dwelling comparison report (section 4.2)."""
+    root = root.resolve()
+    if Path(area).name != area or area in {"", ".", ".."}:
+        raise ValueError(f"invalid network area: {area!r}")
+    pilot = load_pilot_config(root / "config" / "pilot.yaml")
+    network = load_network_config(root / "config" / "network.yaml")
+    origins = load_origins_config(root / "config" / "origins.yaml")
+    jobs = load_jobs_config(root / "config" / "jobs.yaml")
+    services = load_services_config(root / "config" / "services.yaml")
+    nature = load_nature_config(root / "config" / "nature.yaml")
+    if state not in pilot.years or state not in network.states:
+        raise ValueError(f"unsupported point state: {state}")
+    manifest = load_manifest(root / "config" / "sources.yaml")
+    members = _read_epci_members(
+        _manifest_path(root, manifest, jobs.geography.epci_source),
+        pilot.department, jobs.geography,
+    )
+    departments = sorted({commune[:2] for commune in members})
+    vintage = origins.downscale.ff_vintage
+    def paths(year: int) -> list[Path]:
+        return [
+            _rooted_path(
+                root, origins.vintages[year].parquet_pattern.format(department=d)
+            )
+            for d in departments
+        ]
+    network_dir = root / pilot.paths["base"] / "network" / str(state) / area
+    resolutions = tuple(services.resolutions_m)
+    point_paths = {
+        resolutions[0]: network_dir / network.gridgraph.points_200m_pattern,
+        resolutions[1]: network_dir / network.gridgraph.points_1000m_pattern,
+    }
+    contours = _manifest_path(root, manifest, nature.contours_source)
+    connection = duckdb.connect()
+    try:
+        connection.execute("SET temp_directory = ''")
+        connection.execute("LOAD spatial")
+        connection.execute("""
+            CREATE TEMP TABLE report_department AS
+            SELECT ST_Union_Agg(ST_Transform(ST_MakeValid(geom),
+                'EPSG:4326', 'EPSG:3035', always_xy := true)) AS geom
+            FROM ST_Read(?) WHERE departement = ?
+        """, [str(contours), pilot.department])
+        department = connection.execute(
+            "SELECT geom IS NOT NULL AND NOT ST_IsEmpty(geom) FROM report_department"
+        ).fetchone()
+        if department is None or not department[0]:
+            raise ValueError("pilot department geometry is missing")
+        point_tables = {}
+        for resolution, path in point_paths.items():
+            connection.execute(f"""
+                CREATE TEMP TABLE _point_cells_{resolution} AS
+                SELECT cell_id FROM read_parquet(?)
+                WHERE method = 'node_in_cell' AND weight_source = 'dwellings'
+            """, [str(path)])
+            point_tables[resolution] = connection.execute(f"""
+                SELECT p.cell_id, p.node_id, p.x, p.y, p.total_weight,
+                       ST_Contains(d.geom, ST_Point(
+                           ((p.cell_id % {_CELL_ID_BASE}) + 0.5) * {resolution},
+                           ((p.cell_id // {_CELL_ID_BASE}) + 0.5) * {resolution}
+                       )) AS inside_gironde
+                FROM read_parquet(?) p CROSS JOIN report_department d
+                WHERE p.method = 'node_in_cell' AND p.weight_source = 'dwellings'
+            """, [str(path)]).to_arrow_table()
+        _stage_occupied_dwelling_locations(
+            connection,
+            paths(vintage),
+            paths(network.gridgraph.dwelling_hybrid_vintage),
+            origins,
+            vintage,
+            resolutions,
+        )
+        lines = [
+            "<!-- gridgraph-report-start -->",
+            "## Nature polygons without a reachable cell", "",
+            f"Boundary samples every {network.gridgraph.nature_report_spacing_m:g} m; "
+            "area is the full polygon area. Halo excludes Gironde polygons. "
+            f"Both polygon states use the {state} {area} point files.", "",
+            "| State | Resolution | Area | Class | Polygons | Unreachable | "
+            "Unreachable area (ha) | Largest (ha) |",
+            "|---:|---:|---|---|---:|---:|---:|---:|",
+        ]
+        for year in sorted(pilot.years):
+            polygons = connection.execute("""
+                SELECT class, inside_gironde, area_m2, ST_AsWKB(geom) AS geom
+                FROM read_parquet(?)
+            """, [str(_rooted_path(root, nature.polygons_pattern.format(year=year)))]
+            ).to_arrow_table()
+            for resolution, path in point_paths.items():
+                ids = connection.execute(
+                    "SELECT cell_id FROM read_parquet(?)", [str(path)]
+                ).fetchnumpy()["cell_id"]
+                rows = _nature_reachability(
+                    polygons, ids, resolution, network.gridgraph.nature_report_spacing_m
+                )
+                for (name, inside), (count, missing, total, maximum) in rows.items():
+                    scope = "Gironde" if inside else "Halo"
+                    lines.append(
+                        f"| {year} | {resolution} m | {scope} | {name} | {count} | "
+                        f"{missing} | {total:.1f} | {maximum:.1f} |"
+                    )
+        lines.extend([
+            "", "## Dwelling-weighted 1-median versus centre-snapped node", "",
+            "In-cell dwelling-weighted points only. Gironde membership uses the "
+            "cell centre. Gain is centroid-snap distance minus 1-median distance; "
+            "median and P90 cover different nodes, the mean is weighted by "
+            "dwellings across all eligible cells.", "",
+            "| Resolution | Area | Cells | Different nodes | Share | Median gain (m) | "
+            "P90 gain (m) | Dwelling-weighted mean gain (m) |",
+            "|---:|---|---:|---:|---:|---:|---:|---:|",
+        ])
+        for resolution, mode in zip(resolutions, ("foot", "car"), strict=True):
+            from_ids, to_ids, highways, motorroad = _edge_arrays(
+                connection, network_dir / "edges.parquet", mode,
+                network.gridgraph.local_car_candidate_classes if mode == "car" else (),
+            )
+            if mode == "car":
+                if highways is None or motorroad is None:
+                    raise ValueError("car candidate edge columns are missing")
+                ids = local_car_candidates(
+                    from_ids, to_ids, highways, motorroad,
+                    allowed_classes=network.gridgraph.local_car_candidate_classes,
+                )
+            else:
+                ids = foot_candidates(from_ids, to_ids)
+            _register_candidate_nodes(connection, mode, ids)
+            xy = _candidate_coordinates(
+                connection, network_dir / "nodes.parquet", mode, ids
+            )
+            dwellings = connection.execute(f"""
+                SELECT c.cell_id, d.x, d.y, 1.0::DOUBLE AS weight
+                FROM _point_dwelling_locations d
+                JOIN _point_cells_{resolution} c ON c.cell_id =
+                    floor(d.y / {resolution})::BIGINT * {_CELL_ID_BASE}
+                    + floor(d.x / {resolution})::BIGINT
+            """).to_arrow_table()
+            rows = _dwelling_gain(
+                point_tables[resolution], dwellings, ids, xy, resolution
+            )
+            for inside, (count, changed, median, p90, mean) in rows.items():
+                scope = "Gironde" if inside else "Halo"
+                median_text = f"{median:.1f}" if changed else "-"
+                p90_text = f"{p90:.1f}" if changed else "-"
+                lines.append(
+                    f"| {resolution} m | {scope} | {count} | {changed} | "
+                    f"{100 * changed / count:.1f}% | {median_text} | "
+                    f"{p90_text} | {mean:.1f} |"
+                )
+        lines.extend(["", "<!-- gridgraph-report-end -->"])
+    finally:
+        connection.close()
+    report_path = _rooted_path(root, network.gridgraph.points_report_path)
+    content = (
+        report_path.read_text(encoding="utf-8")
+        if report_path.exists() else "# Points report\n"
+    )
+    start, end = "<!-- gridgraph-report-start -->", "<!-- gridgraph-report-end -->"
+    if (start in content) != (end in content):
+        raise ValueError("incomplete gridgraph report markers")
+    if start in content:
+        prefix, rest = content.split(start, 1)
+        _, suffix = rest.split(end, 1)
+        content = prefix + "\n".join(lines) + suffix
+    else:
+        content = content.rstrip() + "\n\n" + "\n".join(lines) + "\n"
+    report_path.write_text(content, encoding="utf-8")
+    return report_path
+
+
 def main(argv: list[str] | None = None, *, root: Path | None = None) -> int:
     """Build section 4.2 point files or check their graph membership."""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -2407,7 +2697,13 @@ def main(argv: list[str] | None = None, *, root: Path | None = None) -> int:
     points.add_argument("--state", type=int, required=True)
     points.add_argument("--area", required=True)
     points.add_argument("--force", action="store_true")
+    report = commands.add_parser("report", help="write point comparison tables")
+    report.add_argument("--state", type=int, required=True)
+    report.add_argument("--area", required=True)
     args = parser.parse_args(argv)
+    if args.command == "report":
+        print(f"report: {run_report(args.state, args.area, root=root or Path.cwd())}")
+        return 0
     if args.command == "points":
         result = run_points(
             args.state, args.area, force=args.force, root=root or Path.cwd()

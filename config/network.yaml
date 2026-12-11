@@ -611,3 +611,6 @@ gridgraph:
   points_1000m_dropped_pattern: points_1000m_dropped.parquet
   checkpoint_pattern: .gridgraph_points.checkpoint.json
   pilot_halo_cache_pattern: gridgraph_points_pilot_halo.parquet
+  nature_report_spacing_m: 20
+  points_report_path: docs/data/step09_points_pilot.md
+  dwelling_hybrid_vintage: 2024
