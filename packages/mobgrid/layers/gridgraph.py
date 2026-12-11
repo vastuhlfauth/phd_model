@@ -3739,6 +3739,466 @@ def run_car_edges(
     return {"status": status, "counts": counts, "summary": summary_path}
 
 
+def _car_edges_timing_summary(
+    log_directory: Path, state: int, area: str
+) -> tuple[Path, dict[str, float]]:
+    """Read the latest successful car-edges stage timings for this network."""
+    for path in sorted(
+        log_directory.glob("*_grid_car_edges_summary.md"),
+        key=lambda item: item.stat().st_mtime_ns,
+        reverse=True,
+    ):
+        content = path.read_text(encoding="utf-8")
+        if f"- State / area: {state} / {area}" not in content:
+            continue
+        if "- Status: failed" in content:
+            raise ValueError(f"latest car-edges run failed: {path}")
+        if "## Stage timings (seconds)" not in content:
+            raise ValueError(f"car-edges summary has no stage timings: {path}")
+        stage_section = content.split("## Stage timings (seconds)", 1)[1]
+        timings: dict[str, float] = {}
+        for line in stage_section.splitlines():
+            if not line.startswith("- ") or ": " not in line:
+                continue
+            name, value = line[2:].rsplit(": ", 1)
+            try:
+                timings[name] = float(value.removesuffix(" s"))
+            except ValueError:
+                continue
+        if not timings:
+            raise ValueError(f"car-edges summary has no parseable timings: {path}")
+        return path, timings
+    raise FileNotFoundError(
+        f"no car-edges timing summary for state={state}, area={area}"
+    )
+
+
+def _report_number(value: object, digits: int = 2) -> str:
+    if value is None:
+        return "n/a"
+    return f"{float(value):,.{digits}f}"
+
+
+def _report_percent(value: float | None) -> str:
+    return "n/a" if value is None else f"{value:.1%}"
+
+
+def run_car_report(
+    state: int, area: str, *, root: Path = Path(".")
+) -> Path:
+    """Write aggregate Gironde/halo car-grid diagnostics (sections 8.4 and 12)."""
+    started = time.perf_counter()
+    root = root.resolve()
+    if Path(area).name != area or area in {"", ".", ".."}:
+        raise ValueError(f"invalid network area: {area!r}")
+    pilot = load_pilot_config(root / "config" / "pilot.yaml")
+    network = load_network_config(root / "config" / "network.yaml")
+    if state not in pilot.years or state not in network.states:
+        raise ValueError(f"unsupported network state: {state}")
+    settings = network.gridgraph
+    base = _rooted_path(root, pilot.paths["base"]) / "network" / str(state) / area
+    edge_path = base / settings.car_grid_edges_pattern
+    split_path = base / settings.car_grid_splits_pattern
+    unreached_path = base / settings.car_grid_unreached_pattern
+    points_path = base / settings.points_1000m_pattern
+    boundary_path = _rooted_path(root, settings.car_grid_gironde_boundary_path)
+    required = (edge_path, split_path, unreached_path, points_path, boundary_path)
+    missing = [path for path in required if not path.is_file()]
+    if missing:
+        raise FileNotFoundError(f"car-report input is missing: {missing[0]}")
+    required_edge_columns = {
+        "from_cell", "to_cell", "d_north", "d_east", "ring", "time_ff_s",
+        "distance_m", "straight_m", "shared_node", "stray_share", "stray_flag",
+        "capacity_group", "capacity_bottleneck_vph", "capacity_screenline_vph",
+        "bottleneck_class",
+    }
+    missing_columns = required_edge_columns - set(pq.read_schema(edge_path).names)
+    if missing_columns:
+        raise ValueError(
+            "grid car edges predate G9b2; rerun car-edges --force "
+            f"(missing {', '.join(sorted(missing_columns))})"
+        )
+    edges_summary_path, edge_timings = _car_edges_timing_summary(
+        root / settings.car_grid_log_directory, state, area
+    )
+    connection = duckdb.connect()
+    try:
+        connection.execute("LOAD spatial")
+        connection.execute(f"""
+            CREATE TEMP TABLE _gironde_boundary AS
+            SELECT ST_Union_Agg(ST_GeomFromWKB(geometry_wkb)) AS geom
+            FROM read_parquet('{_sql_path(boundary_path)}')
+        """)
+        boundary_count = connection.execute(
+            "SELECT count(*) FROM _gironde_boundary WHERE geom IS NOT NULL"
+        ).fetchone()[0]
+        if boundary_count != 1:
+            raise ValueError("Gironde boundary file has no usable geometry")
+        connection.execute(f"""
+            CREATE TEMP TABLE _car_report_cells AS
+            SELECT p.cell_id,
+                   CASE WHEN ST_Covers(
+                            b.geom,
+                            ST_Point(
+                                ((p.cell_id % {_CELL_ID_BASE}) + 0.5)
+                                    * {settings.car_grid_resolution_m},
+                                ((p.cell_id // {_CELL_ID_BASE}) + 0.5)
+                                    * {settings.car_grid_resolution_m}
+                            )
+                        )
+                        THEN 'Gironde' ELSE 'Halo' END AS scope
+            FROM read_parquet('{_sql_path(points_path)}') p
+            CROSS JOIN _gironde_boundary b
+        """)
+        connection.execute(f"""
+            CREATE TEMP TABLE _car_report_edges AS
+            SELECT e.*,
+                   CASE WHEN f.scope = t.scope THEN f.scope END AS scope
+            FROM read_parquet('{_sql_path(edge_path)}') e
+            JOIN _car_report_cells f ON f.cell_id = e.from_cell
+            JOIN _car_report_cells t ON t.cell_id = e.to_cell
+            WHERE f.scope = t.scope
+        """)
+        connection.execute(f"""
+            CREATE TEMP TABLE _car_report_unreached AS
+            SELECT u.from_cell, u.to_cell, u.reason,
+                   CASE
+                     WHEN greatest(
+                         abs((u.from_cell // {_CELL_ID_BASE})
+                             - (u.to_cell // {_CELL_ID_BASE})),
+                         abs((u.from_cell % {_CELL_ID_BASE})
+                             - (u.to_cell % {_CELL_ID_BASE}))
+                     ) = 1 THEN 'adjacent'
+                     WHEN least(
+                         abs((u.from_cell // {_CELL_ID_BASE})
+                             - (u.to_cell // {_CELL_ID_BASE})),
+                         abs((u.from_cell % {_CELL_ID_BASE})
+                             - (u.to_cell % {_CELL_ID_BASE}))
+                     ) = 1 THEN 'knight'
+                     ELSE 'outer'
+                   END AS ring,
+                   f.scope
+            FROM read_parquet('{_sql_path(unreached_path)}') u
+            JOIN _car_report_cells f ON f.cell_id = u.from_cell
+            JOIN _car_report_cells t ON t.cell_id = u.to_cell
+            WHERE f.scope = t.scope
+        """)
+        scope_counts = dict(connection.execute("""
+            SELECT scope, count(*) FROM _car_report_cells GROUP BY scope
+        """).fetchall())
+        edge_counts = {
+            (scope, ring): (int(count), int(shared or 0))
+            for scope, ring, count, shared in connection.execute("""
+                SELECT scope, ring, count(*),
+                       count(*) FILTER (WHERE shared_node)
+                FROM _car_report_edges
+                GROUP BY scope, ring
+            """).fetchall()
+        }
+        unreached_counts = {
+            (scope, ring): int(count)
+            for scope, ring, count in connection.execute("""
+                SELECT scope, ring, count(*)
+                FROM _car_report_unreached
+                GROUP BY scope, ring
+            """).fetchall()
+        }
+        reason_counts = connection.execute("""
+            SELECT scope, ring, reason, count(*)
+            FROM _car_report_unreached
+            GROUP BY scope, ring, reason
+            ORDER BY scope, ring, reason
+        """).fetchall()
+        detour_speed = connection.execute("""
+            SELECT scope, ring,
+                   quantile_cont(distance_m / NULLIF(straight_m, 0), 0.5),
+                   quantile_cont(distance_m / NULLIF(straight_m, 0), 0.1),
+                   quantile_cont(distance_m / NULLIF(straight_m, 0), 0.9),
+                   quantile_cont(distance_m / NULLIF(time_ff_s, 0), 0.5),
+                   quantile_cont(distance_m / NULLIF(time_ff_s, 0), 0.1),
+                   quantile_cont(distance_m / NULLIF(time_ff_s, 0), 0.9)
+            FROM _car_report_edges
+            GROUP BY scope, ring
+            ORDER BY scope, ring
+        """).fetchall()
+        stray_rows = connection.execute("""
+            SELECT scope, ring, count(*),
+                   quantile_cont(stray_share, 0.5),
+                   quantile_cont(stray_share, 0.9),
+                   quantile_cont(stray_share, 0.99),
+                   count(*) FILTER (WHERE stray_share > 0.5) * 1.0 / count(*),
+                   count(*) FILTER (WHERE stray_share > 0.7) * 1.0 / count(*),
+                   count(*) FILTER (WHERE stray_share > 0.9) * 1.0 / count(*)
+            FROM _car_report_edges
+            GROUP BY scope, ring
+            ORDER BY scope, ring
+        """).fetchall()
+        stray_detour = connection.execute("""
+            SELECT scope, ring, detour_class, count(*),
+                   count(*) FILTER (WHERE stray_flag),
+                   count(*) FILTER (WHERE stray_flag) * 1.0 / count(*)
+            FROM (
+                SELECT scope, ring, stray_flag,
+                       CASE WHEN distance_m / NULLIF(straight_m, 0) < 1.5
+                            THEN '<1.5'
+                            WHEN distance_m / NULLIF(straight_m, 0) <= 2.0
+                            THEN '1.5-2'
+                            ELSE '>2'
+                       END AS detour_class
+                FROM _car_report_edges
+            )
+            GROUP BY scope, ring, detour_class
+            ORDER BY scope, ring, detour_class
+        """).fetchall()
+        period_union = " UNION ALL ".join(
+            f"""
+            SELECT scope, ring, '{period}' AS period,
+                   {column} / NULLIF(time_ff_s, 0) AS ratio
+            FROM _car_report_edges
+            """
+            for period, column in (
+                (name, f"time_{name}_s") for name in _CAR_GRID_PERIODS
+            )
+        )
+        period_rows = connection.execute(f"""
+            SELECT scope, ring, period, count(*),
+                   count(*) FILTER (WHERE ratio > 1.01) * 1.0 / count(*),
+                   avg(ratio) FILTER (WHERE ratio > 1.01)
+            FROM ({period_union})
+            WHERE ratio IS NOT NULL
+            GROUP BY scope, ring, period
+            ORDER BY scope, ring, period
+        """).fetchall()
+        time_split_rows = connection.execute(f"""
+            WITH totals AS (
+                SELECT scope, ring, sum(time_ff_s) AS time_s
+                FROM _car_report_edges
+                GROUP BY scope, ring
+            )
+            SELECT e.scope, e.ring, s.kind, s.value, sum(s.time_s),
+                   sum(s.time_s) / NULLIF(t.time_s, 0)
+            FROM read_parquet('{_sql_path(split_path)}') s
+            JOIN _car_report_edges e USING (from_cell, to_cell)
+            JOIN totals t USING (scope, ring)
+            WHERE s.kind IN ('road_class', 'urban_rural')
+            GROUP BY e.scope, e.ring, s.kind, s.value, t.time_s
+            ORDER BY e.scope, e.ring, s.kind, s.value
+        """).fetchall()
+        capacity_rows = connection.execute("""
+            SELECT scope, ring, capacity_group,
+                   count(capacity_bottleneck_vph),
+                   quantile_cont(capacity_bottleneck_vph, 0.1),
+                   quantile_cont(capacity_bottleneck_vph, 0.5),
+                   quantile_cont(capacity_bottleneck_vph, 0.9)
+            FROM _car_report_edges
+            GROUP BY scope, ring, capacity_group
+            ORDER BY scope, ring, capacity_group
+        """).fetchall()
+        capacity_ratio_rows = connection.execute("""
+            SELECT scope, ring, count(*),
+                   quantile_cont(capacity_screenline_vph
+                       / NULLIF(capacity_bottleneck_vph, 0), 0.5),
+                   quantile_cont(capacity_screenline_vph
+                       / NULLIF(capacity_bottleneck_vph, 0), 0.9)
+            FROM _car_report_edges
+            WHERE (d_north = 0 OR d_east = 0)
+              AND (d_north != 0 OR d_east != 0)
+              AND capacity_screenline_vph IS NOT NULL
+              AND capacity_bottleneck_vph IS NOT NULL
+            GROUP BY scope, ring
+            ORDER BY scope, ring
+        """).fetchall()
+        capacity_null_rows = connection.execute("""
+            SELECT scope, ring, count(*) FILTER (
+                WHERE capacity_bottleneck_vph IS NULL
+            )
+            FROM _car_report_edges
+            GROUP BY scope, ring
+            ORDER BY scope, ring
+        """).fetchall()
+    finally:
+        connection.close()
+
+    scopes = ("Gironde", "Halo")
+    rings = ("adjacent", "knight", "outer")
+    lines = [
+        "# Car grid pilot report",
+        "",
+        f"- State / area: {state} / {area}",
+        f"- Generated: {date.today().isoformat()}",
+        "- Gironde and halo pairs require both endpoint centres in their "
+        "respective scope; cross-boundary pairs are excluded.",
+        "- Reach shares use 8 possible neighbours per origin cell per ring "
+        "(24 across all rings); missing target cells count as not reached.",
+        "- Capacity scale factors are placeholders and are not applied.",
+        "",
+        "## Edges and reach",
+        "",
+        "| Scope | Ring | Origin cells | Possible pairs | Directed edges | "
+        "Shared-node edges | Unreached pairs | Ring reach share | "
+        "Share of 24 possible |",
+        "|---|---|---:|---:|---:|---:|---:|---:|---:|",
+    ]
+    for scope in scopes:
+        origins = int(scope_counts.get(scope, 0))
+        for ring in rings:
+            reached, shared = edge_counts.get((scope, ring), (0, 0))
+            unreached = unreached_counts.get((scope, ring), 0)
+            possible_in_ring = origins * 8
+            possible_all_rings = origins * 24
+            ring_share = (
+                reached / possible_in_ring if possible_in_ring else None
+            )
+            total_share = (
+                reached / possible_all_rings if possible_all_rings else None
+            )
+            lines.append(
+                f"| {scope} | {ring} | {origins:,} | "
+                f"{possible_in_ring:,} | "
+                f"{reached:,} | {shared:,} | {unreached:,} | "
+                f"{_report_percent(ring_share)} | "
+                f"{_report_percent(total_share)} |"
+            )
+    lines.extend([
+        "",
+        "### Unreached pairs by reason",
+        "",
+        "| Scope | Ring | Reason | Pairs |",
+        "|---|---|---|---:|",
+    ])
+    lines.extend(
+        f"| {scope} | {ring} | {reason} | {count:,} |"
+        for scope, ring, reason, count in reason_counts
+    )
+    lines.extend([
+        "",
+        "## Detour and speed",
+        "",
+        "| Scope | Ring | Detour P10 | Median | P90 | Speed P10 (m/s) | "
+        "Median | P90 |",
+        "|---|---|---:|---:|---:|---:|---:|---:|",
+    ])
+    lines.extend(
+        f"| {scope} | {ring} | {_report_number(detour_p10)} | "
+        f"{_report_number(detour_median)} | {_report_number(detour_p90)} | "
+        f"{_report_number(speed_p10)} | {_report_number(speed_median)} | "
+        f"{_report_number(speed_p90)} |"
+        for (
+            scope, ring, detour_median, detour_p10, detour_p90,
+            speed_median, speed_p10, speed_p90,
+        ) in detour_speed
+    )
+    lines.extend([
+        "",
+        "## Stray check",
+        "",
+        "| Scope | Ring | Median | P90 | P99 | Share >0.5 | "
+        "Share >0.7 | Share >0.9 |",
+        "|---|---|---:|---:|---:|---:|---:|---:|",
+    ])
+    lines.extend(
+        f"| {scope} | {ring} | {_report_number(median)} | "
+        f"{_report_number(p90)} | {_report_number(p99)} | "
+        f"{_report_percent(share_05)} | {_report_percent(share_07)} | "
+        f"{_report_percent(share_09)} |"
+        for (
+            scope, ring, _count, median, p90, p99,
+            share_05, share_07, share_09,
+        ) in stray_rows
+    )
+    lines.extend([
+        "",
+        "### Flagged share by detour class",
+        "",
+        "| Scope | Ring | Detour class | Edges | Flagged | Share flagged |",
+        "|---|---|---|---:|---:|---:|",
+    ])
+    lines.extend(
+        f"| {scope} | {ring} | {detour_class} | {count:,} | "
+        f"{flagged:,} | {_report_percent(share)} |"
+        for scope, ring, detour_class, count, flagged, share in stray_detour
+    )
+    lines.extend([
+        "",
+        "## Peak periods",
+        "",
+        "| Scope | Ring | Period | Edges | Share >1.01 | "
+        "Mean ratio when >1.01 |",
+        "|---|---|---|---:|---:|---:|",
+    ])
+    lines.extend(
+        f"| {scope} | {ring} | {period} | {count:,} | "
+        f"{_report_percent(share)} | {_report_number(mean_ratio, 3)} |"
+        for scope, ring, period, count, share, mean_ratio in period_rows
+    )
+    lines.extend([
+        "",
+        "## Time shares by road class and urban context",
+        "",
+        "| Scope | Ring | Split | Class / context | Time (s) | Share |",
+        "|---|---|---|---|---:|---:|",
+    ])
+    lines.extend(
+        f"| {scope} | {ring} | {kind} | {value} | {_report_number(seconds)} | "
+        f"{_report_percent(share)} |"
+        for scope, ring, kind, value, seconds, share in time_split_rows
+    )
+    lines.extend([
+        "",
+        "## Capacities",
+        "",
+        "| Scope | Ring | Capacity group | Edges with (a) | P10 (veh/h) | "
+        "Median (veh/h) | P90 (veh/h) |",
+        "|---|---|---|---:|---:|---:|---:|",
+    ])
+    lines.extend(
+        f"| {scope} | {ring} | {group or '(null)'} | {count:,} | "
+        f"{_report_number(p10)} | {_report_number(median)} | "
+        f"{_report_number(p90)} |"
+        for scope, ring, group, count, p10, median, p90 in capacity_rows
+    )
+    lines.extend([
+        "",
+        "### Screenline / bottleneck ratio on orthogonal edges",
+        "",
+        "| Scope | Ring | Edges | Median ratio | P90 ratio |",
+        "|---|---|---:|---:|---:|",
+    ])
+    lines.extend(
+        f"| {scope} | {ring} | {count:,} | {_report_number(median)} | "
+        f"{_report_number(p90)} |"
+        for scope, ring, count, median, p90 in capacity_ratio_rows
+    )
+    lines.extend([
+        "",
+        "### Null bottleneck capacity (a)",
+        "",
+        "| Scope | Ring | Edges with null (a) |",
+        "|---|---|---:|",
+    ])
+    lines.extend(
+        f"| {scope} | {ring} | {count:,} |"
+        for scope, ring, count in capacity_null_rows
+    )
+    report_seconds = time.perf_counter() - started
+    total_car_edges_seconds = sum(edge_timings.values())
+    lines.extend([
+        "",
+        "## Timings",
+        "",
+        f"- `car-edges` summary: `{edges_summary_path}`",
+        *(f"- `car-edges` {name}: {seconds:.3f} s"
+          for name, seconds in edge_timings.items()),
+        f"- `car-edges` total stage time: {total_car_edges_seconds:.3f} s",
+        f"- `car-report` aggregation and rendering: {report_seconds:.3f} s",
+        "",
+    ])
+    report_path = _rooted_path(root, settings.car_grid_report_path)
+    report_path.parent.mkdir(parents=True, exist_ok=True)
+    report_path.write_text("\n".join(lines), encoding="utf-8")
+    return report_path
+
+
 def main(argv: list[str] | None = None, *, root: Path | None = None) -> int:
     """Build section 4.2 point files or check their graph membership."""
     parser = argparse.ArgumentParser(description=__doc__)
@@ -3755,6 +4215,11 @@ def main(argv: list[str] | None = None, *, root: Path | None = None) -> int:
     car_edges.add_argument("--state", type=int, required=True)
     car_edges.add_argument("--area", required=True)
     car_edges.add_argument("--force", action="store_true")
+    car_report = commands.add_parser(
+        "car-report", help="write aggregate car-grid pilot diagnostics"
+    )
+    car_report.add_argument("--state", type=int, required=True)
+    car_report.add_argument("--area", required=True)
     report = commands.add_parser("report", help="write point comparison tables")
     report.add_argument("--state", type=int, required=True)
     report.add_argument("--area", required=True)
@@ -3764,6 +4229,12 @@ def main(argv: list[str] | None = None, *, root: Path | None = None) -> int:
             args.state, args.area, force=args.force, root=root or Path.cwd()
         )
         print(f"car-edges: {result['status']}; summary: {result['summary']}")
+        return 0
+    if args.command == "car-report":
+        report_path = run_car_report(
+            args.state, args.area, root=root or Path.cwd()
+        )
+        print(f"car-report: {report_path}")
         return 0
     if args.command == "report":
         print(f"report: {run_report(args.state, args.area, root=root or Path.cwd())}")

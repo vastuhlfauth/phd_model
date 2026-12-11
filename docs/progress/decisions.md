@@ -1,5 +1,23 @@
 ## Decisions taken while coding
 
+- 2026-12-11, step 9 G9b2: identify a one-way car edge by the presence of only
+  one directed row for its source segment, which also handles implicit OSM
+  one-way rules. Use the section 12 capacity values provisionally; links use
+  their parent class. Unknown capacity classes make path capacity null.
+- 2026-12-11, step 9 G9b2: the bottleneck is the minimum source-edge capacity
+  on the fastest path; an empty path has null capacity. Screenline capacity
+  counts each directed local-car edge once per ordered cell pair, even if its
+  geometry crosses that boundary multiple times, and includes all local-car
+  edges rather than only the graph SCC.
+- 2026-12-11, step 9 G9b2: keep the split's exact dominant class in
+  `capacity_group` (links remain distinct groups), and classify urban when
+  urban time share is strictly above 0.5. Leave every scale factor at 1.0;
+  do not apply it to stored capacities.
+- 2026-12-11, step 9 G9b2 report: classify a pair as Gironde only when both
+  cell centres reconstructed from cell IDs are covered by the department
+  boundary, and as halo only when both are outside; omit cross-boundary pairs.
+  Reach share uses 8 possible targets per ring and reports each ring's
+  contribution to all 24 targets.
 - 2026-12-11, step 9 G9b1 search: use exact heap Dijkstra for stored grid
   edges. Leave Dial unchanged; its rounding is acceptable for the one-minute
   curves of step 10, where that choice will be assessed.

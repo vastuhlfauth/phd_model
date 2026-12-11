@@ -3,6 +3,22 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Step 9 G9b2: grid-edge capacities and car report (2026-12-11)
+
+- Added direction-aware lane counts, configured capacity per lane, path
+  bottlenecks, orthogonal screenlines and dominant-class/urban groups.
+- Screenlines count each directed local-car edge once per ordered cell pair;
+  unknown per-lane classes leave bottleneck capacity null.
+- Added `car-report` aggregates by ring and Gironde/halo scope, including reach,
+  detour, stray, peak-time, split-time and capacity tables plus timings.
+- Capacity values and scale factors are provisional `TODO(confirm)` values;
+  exact values and scope rules are recorded in `docs/progress.md` and
+  `decisions.md`.
+- Gridgraph and graph tests: 89 passed, 1 deselected; Ruff clean.
+- The forced pilot rebuild was not run (previous search/write took 870 s).
+  Run `car-edges --force`, then `car-report`; the output report awaits those
+  results.
+
 ### Step 9 G9b1: grid-path CLI and checkpoints (2026-12-11)
 
 - Added the car-local graph filter, SCC/contraction with retained points, and

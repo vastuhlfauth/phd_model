@@ -339,6 +339,8 @@ class GridGraphConfig(BaseModel):
     car_grid_checkpoint_pattern: str
     car_grid_parts_directory: str
     car_grid_log_directory: Path
+    car_grid_report_path: str
+    car_grid_gironde_boundary_path: str
     car_grid_period_files: dict[str, str]
     capacity_per_lane_vph: dict[
         str, dict[Literal["urban", "rural"], PositiveSpeed]

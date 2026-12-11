@@ -599,6 +599,8 @@ gridgraph:
   car_grid_checkpoint_pattern: .grid_car_1000m.checkpoint.json
   car_grid_parts_directory: grid_car_1000m.parts
   car_grid_log_directory: logs
+  car_grid_report_path: docs/data/step09_grid_car_pilot.md
+  car_grid_gironde_boundary_path: data/interim/landgrid/osm_jobs_gironde_2026_boundary.parquet
   car_grid_period_files:
     am_school_term_weekday: car_costs_am_school-term-weekday.parquet
     am_school_holiday_weekday: car_costs_am_school-holiday-weekday.parquet
@@ -609,16 +611,16 @@ gridgraph:
   # TODO(confirm): provisional order-of-magnitude capacities; step 12 calibrates
   # a scale factor per edge group.
   capacity_per_lane_vph:
-    trunk: {rural: 1800, urban: 1000}
-    primary: {rural: 1600, urban: 900}
-    secondary: {rural: 1400, urban: 800}
-    tertiary: {rural: 1200, urban: 700}
-    unclassified: {rural: 900, urban: 600}
-    road: {rural: 900, urban: 600}
-    residential: {rural: 600, urban: 400}
-    living_street: {rural: 300, urban: 300}
-    service: {rural: 300, urban: 300}
-    track: {rural: 300, urban: 300}
+    trunk: {rural: 1800, urban: 1000} # TODO(confirm)
+    primary: {rural: 1600, urban: 900} # TODO(confirm)
+    secondary: {rural: 1400, urban: 800} # TODO(confirm)
+    tertiary: {rural: 1200, urban: 700} # TODO(confirm)
+    unclassified: {rural: 900, urban: 600} # TODO(confirm)
+    road: {rural: 900, urban: 600} # TODO(confirm)
+    residential: {rural: 600, urban: 400} # TODO(confirm)
+    living_street: {rural: 300, urban: 300} # TODO(confirm)
+    service: {rural: 300, urban: 300} # TODO(confirm)
+    track: {rural: 300, urban: 300} # TODO(confirm)
   # TODO(confirm): placeholders only; these factors are calibrated in step 12.
   capacity_scale:
     trunk_urban: 1.0
@@ -659,6 +661,14 @@ gridgraph:
     path_rural: 1.0
     pedestrian_urban: 1.0
     pedestrian_rural: 1.0
+    steps_urban: 1.0
+    steps_rural: 1.0
+    corridor_urban: 1.0
+    corridor_rural: 1.0
+    platform_urban: 1.0
+    platform_rural: 1.0
+    busway_urban: 1.0
+    busway_rural: 1.0
   local_car_candidate_classes:
     - residential
     - living_street

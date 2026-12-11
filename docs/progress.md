@@ -117,7 +117,7 @@ decisions in `decisions.md`, and the step row, assumptions and open points below
 | 6 | `mobgrid/osm` | merged | `step/mobgrid-speed-fit` | Merged on 2026-12-08; pilot rematching, refitting, edge-feature and cost/report rebuilds remain to be run. |
 | 7 | `mobgrid/energy` | review | `step/mobgrid-energy` | Notes moved to `docs/progress/log_networks.md` (Step 7: notes from the steps table) |
 | 8 | `mobgrid/graph` | merged | `step/mobgrid-osm` | Compact CSR, bounded heap/Dial searches and three products tested synthetically; pilot benchmark favours Dial for all modes |
-| 9 | `mobgrid/layers/gridgraph.py` | in progress | `step/mobgrid-gridgraph` | G9b1 implemented and synthetically tested; 25-origin induced-window projection is 6.6 min, excluding full-graph loading and build. User-run pilot build/check/car-edges remain. Capacity columns stay null until G9b2, before consumption. Detailed Gironde/halo point aggregates remain pending. |
+| 9 | `mobgrid/layers/gridgraph.py` | in progress | `step/mobgrid-gridgraph` | G9b2 directed lane capacities, path bottleneck, screenline capacity, edge groups and aggregate `car-report` are implemented and synthetically tested. Forced pilot `car-edges` and the generated report remain for the user run. |
 | 10 | `mobgrid/od` | not started | | |
 | 11 | `mobgrid/budget` | review | `step/mobgrid-budget-entd2008` | Notes moved to `docs/progress/log_time_budget.md` (Step 11: notes from the tables); budget test repairs preserve deliberate labels, scope, roster-key and fixture changes; real EMP 2019 remains pilot. |
 | 12 | `mobgrid/congestion` P4 | merged | `step/mobgrid-peak-factors` | Merged on 2026-12-08 in `0d35359`; refit and reapply are still needed for smeared results. Route runtime exceeds the two-minute target. |
@@ -143,6 +143,14 @@ Status values: not started, in progress, review, merged.
 
 ## Assumptions to check
 
+- 2026-12-11, step 9 G9b2: provisional capacity per lane (rural/urban,
+  vehicles per hour; all `TODO(confirm)`): trunk 1800/1000; primary 1600/900;
+  secondary 1400/800; tertiary 1200/700; unclassified and road 900/600;
+  residential 600/400; living_street 300/300; service and track 300/300.
+  `capacity_scale` is 1.0 per group (`TODO(confirm)`), calibrated in step 12.
+  Classes without a configured per-lane capacity and empty shared-node paths
+  have null bottleneck capacity; cross-boundary pairs are omitted from the
+  Gironde/halo report.
 - 2026-12-11, step 9 G9a5c: both nature states use the 2021 pilot point files;
   boundary-sample reachability is an approximation, not an intersection test.
 - 2026-12-11, step 9 G9a5: the G9a4 full pilot points run completed, but

@@ -233,6 +233,43 @@ def test_car_grid_path_attributes_use_period_costs_and_detour_geometry():
     assert reverse["capacity_group"] == "primary_rural"
 
 
+def test_bottleneck_capacity_uses_minimum_on_known_path():
+    graph = csr_from_indexed_edges(
+        "car_local", np.array([10, 11, 12], dtype=np.int64),
+        np.array([0, 1]), np.array([1, 2]),
+        {"time_s": np.array([5.0, 5.0]), "distance_m": np.array([1000.0, 1200.0])},
+        reference_mass_kg=74, bike_mass_kg=15,
+        road_classes=("residential", "primary"),
+        road_class_ids=np.array([0, 1]),
+    )
+    points = pa.table({
+        "cell_id": pa.array([0, 1, 100000], type=pa.int64()),
+        "node_id": pa.array([10, 11, 12], type=pa.int64()),
+        "x": [500.0, 1500.0, 500.0],
+        "y": [500.0, 500.0, 1500.0],
+    })
+    attributes = gridgraph.CarGridAttributes(
+        period_time_s=np.full((2, 6), 5.0),
+        member_geometries=np.array([
+            shapely.LineString([(500, 500), (1500, 500)]),
+            shapely.LineString([(1500, 500), (500, 1500)]),
+        ], dtype=object),
+        member_lengths_m=np.array([1000.0, 1200.0]),
+        member_capacity_vph=np.array([700.0, 300.0]),
+        member_classes=np.array(["residential", "primary"], dtype=object),
+        screenline_capacity_vph={},
+        resolution_m=1000,
+        stray_threshold=0.5,
+    )
+    origins = list(gridgraph.iter_car_grid_paths(
+        graph, points, 600, np.array([0.0, 0.0]), attributes=attributes,
+        origin_indices=np.array([0]),
+    ))
+    row = next(edge for edge in origins[0].edges if edge["to_cell"] == 100000)
+    assert row["capacity_bottleneck_vph"] == 300
+    assert row["bottleneck_class"] == "primary"
+
+
 def test_car_grid_matches_plain_dijkstra_for_all_pairs_and_one_way_detour():
     graph = csr_from_indexed_edges(
         "car_local", np.array([10, 11, 12, 13], dtype=np.int64),
@@ -298,6 +335,9 @@ def test_car_grid_matches_plain_dijkstra_for_all_pairs_and_one_way_detour():
     pair = next(row for row in timed.edges if row["to_cell"] == cells[2])
     assert pair["time_ff_s"] == 3
     assert pair["time_am_school_term_weekday_s"] == 300
+    assert pair["dominant_class"] == "residential"
+    assert pair["urban"] is True
+    assert pair["capacity_group"] == "residential_urban"
 
 
 def test_car_grid_attribute_loader_apportions_split_edges(tmp_path):
@@ -416,6 +456,116 @@ def test_screenline_counts_directed_edges_once_per_boundary_pair(tmp_path):
         )
     assert capacities[(0, 1)] == 800
     assert capacities[(1, 0)] == 800
+
+
+def test_car_report_subcommand_writes_scope_and_ring_aggregates(
+    tmp_path, monkeypatch, capsys
+):
+    root = tmp_path
+    base = root / "data" / "base" / "network" / "2021" / "pilot"
+    base.mkdir(parents=True)
+    points = pa.table({
+        "cell_id": pa.array(
+            [0, 1, 100000, 100001, 200000, 200001], type=pa.int64()
+        ),
+        "node_id": pa.array([10, 11, 12, 13, 14, 15], type=pa.int64()),
+        "x": [500.0, 1500.0, 500.0, 2500.0, 500.0, 1500.0],
+        "y": [500.0, 500.0, 1500.0, 2500.0, 2500.0, 1500.0],
+    })
+    pq.write_table(points, base / "points_1000m.parquet")
+    edge_rows = []
+    for from_cell, to_cell, d_north, d_east, time_s, distance_m, urban in (
+        (0, 1, 0, 1, 10.0, 1200.0, True),
+        (1, 0, 0, -1, 20.0, 1300.0, False),
+        (200000, 200001, 0, 1, 10.0, 1400.0, True),
+    ):
+        row = {
+            "from_cell": from_cell,
+            "to_cell": to_cell,
+            "d_north": d_north,
+            "d_east": d_east,
+            "ring": "adjacent",
+            "time_ff_s": time_s,
+            "distance_m": distance_m,
+            "straight_m": 1000.0,
+            "n_edges": 1,
+            "shared_node": False,
+            "dominant_class": "residential",
+            "urban": urban,
+            "capacity_group": f"residential_{'urban' if urban else 'rural'}",
+            "bottleneck_class": "residential",
+            "stray_share": 0.6,
+            "stray_flag": True,
+            "capacity_bottleneck_vph": 500.0,
+            "capacity_screenline_vph": 1000.0,
+        }
+        row.update({
+            f"time_{period}_s": time_s * (1.1 if urban else 1.0)
+            for period in gridgraph._CAR_GRID_PERIODS
+        })
+        edge_rows.append(row)
+    pq.write_table(
+        pa.Table.from_pylist(edge_rows, schema=gridgraph.car_grid_edge_schema()),
+        base / "grid_car_1000m.parquet",
+    )
+    pq.write_table(pa.table({
+        "from_cell": [0, 0, 1, 1, 200000, 200000],
+        "to_cell": [1, 1, 0, 0, 200001, 200001],
+        "kind": [
+            "road_class", "urban_rural", "road_class", "urban_rural",
+            "road_class", "urban_rural",
+        ],
+        "value": [
+            "residential", "urban", "residential", "rural",
+            "residential", "urban",
+        ],
+        "time_s": [10.0, 10.0, 20.0, 20.0, 10.0, 10.0],
+    }), base / "grid_car_1000m_splits.parquet")
+    pq.write_table(pa.table({
+        "from_cell": [0, 200000],
+        "to_cell": [100001, 200001],
+        "reason": ["unreached", "unreached"],
+    }), base / "grid_car_1000m_unreached.parquet")
+    boundary = root / "data" / "interim" / "landgrid" / \
+        "osm_jobs_gironde_2026_boundary.parquet"
+    boundary.parent.mkdir(parents=True)
+    pq.write_table(pa.table({
+        "geometry_wkb": [shapely.to_wkb(shapely.box(0, 0, 2000, 2000))],
+    }), boundary)
+    logs = root / "logs"
+    logs.mkdir()
+    (logs / "2026-12-11_grid_car_edges_summary.md").write_text(
+        "# Car edges\n\n- State / area: 2021 / pilot\n- Status: written\n\n"
+        "## Stage timings (seconds)\n\n- search and write: 2.000\n",
+        encoding="utf-8",
+    )
+    settings = SimpleNamespace(
+        car_grid_edges_pattern="grid_car_1000m.parquet",
+        car_grid_splits_pattern="grid_car_1000m_splits.parquet",
+        car_grid_unreached_pattern="grid_car_1000m_unreached.parquet",
+        points_1000m_pattern="points_1000m.parquet",
+        car_grid_resolution_m=1000,
+        car_grid_report_path="docs/data/step09_grid_car_pilot.md",
+        car_grid_gironde_boundary_path=(
+            "data/interim/landgrid/osm_jobs_gironde_2026_boundary.parquet"
+        ),
+        car_grid_log_directory="logs",
+    )
+    pilot = SimpleNamespace(years=(2021,), paths={"base": "data/base"})
+    monkeypatch.setattr(gridgraph, "load_pilot_config", lambda _: pilot)
+    monkeypatch.setattr(gridgraph, "load_network_config", lambda _: SimpleNamespace(
+        states={2021: "osm-2022"}, gridgraph=settings,
+    ))
+    assert main(
+        ["car-report", "--state", "2021", "--area", "pilot"], root=root
+    ) == 0
+    report = root / settings.car_grid_report_path
+    content = report.read_text(encoding="utf-8")
+    assert "Gironde | adjacent | 4 | 32 | 2 | 0 | 1 | 6.2% | 2.1%" in content
+    assert "Halo | adjacent | 2 | 16 | 1 | 0 | 1 | 6.2% | 2.1%" in content
+    assert "Screenline / bottleneck ratio on orthogonal edges" in content
+    assert "`car-edges` total stage time: 2.000 s" in content
+    assert "car-report: " in capsys.readouterr().out
 
 
 def test_car_edges_cli_checkpoints_and_rebuilds_on_period_change(tmp_path, monkeypatch):
