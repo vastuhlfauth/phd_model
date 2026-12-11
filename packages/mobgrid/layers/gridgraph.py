@@ -579,6 +579,8 @@ def grid_stray_share(
         raise ValueError("path geometry and finite lengths must be aligned")
     if np.any(lengths < 0):
         raise ValueError("path lengths must be non-negative")
+    if np.any(shapely.is_missing(geometries)):
+        raise ValueError("path geometry must not be missing")
     total = float(lengths.sum())
     if total == 0:
         return 0.0
@@ -598,7 +600,9 @@ def grid_stray_share(
     )
     cover = shapely.union_all(cells[shapely.intersects(cells, segment)])
     geometry_lengths = shapely.length(geometries)
-    if np.any((geometry_lengths <= 0) & (lengths > 0)):
+    if np.any(~np.isfinite(geometry_lengths)) or np.any(
+        (geometry_lengths <= 0) & (lengths > 0)
+    ):
         raise ValueError("positive-length path edges need non-empty geometry")
     covered = shapely.length(shapely.intersection(geometries, cover))
     fractions = np.divide(

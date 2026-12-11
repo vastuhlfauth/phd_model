@@ -25,3 +25,16 @@ after the configured 600 s cutoff.
 The `car-edges` command uses fingerprinted origin batches under `data/interim`
 and writes timings to `logs/{date}_grid_car_edges.log` and the matching summary.
 Rebuild the point-enabled mode graphs first; `check` verifies point membership.
+
+## Bounded pilot window (2026-12-11)
+
+The densest 5 × 5 pilot block has 25 points. A 600 s induced local-road window
+from the existing car graph (2,111 nodes and 4,583 arcs after access-control
+filtering and SCC selection) produced 336 edges and 2,099 split rows. Loading
+real period costs and geometries took 2.150 s; routing, attribute calculation
+and Parquet writing took 0.389 s after warm-up.
+
+Scaling the latter to 25,189 origins, plus the measured window load, gives
+about 6.6 minutes. This is an optimistic indicative projection: the induced
+window is clipped, and full-graph attribute loading, varying origin density,
+resumable-batch overhead and the separate graph build are not measured.

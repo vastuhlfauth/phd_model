@@ -26,6 +26,8 @@ from mobgrid.layers.gridgraph import (
     select_representative_point,
     write_point_checkpoint,
 )
+from scipy.sparse import csr_matrix
+from scipy.sparse.csgraph import dijkstra
 
 
 def test_grid_car_rings_cover_all_24_offsets():
@@ -60,6 +62,14 @@ def test_stray_supercover_includes_cells_touching_a_corner():
     segment = shapely.LineString([(500, 500), (1500, 1500)])
     path = shapely.LineString([(1100, 900), (1900, 900)])
     assert gridgraph.grid_stray_share(segment, [path], [800.0], 1000) == 0
+
+
+def test_stray_threshold_is_strict_and_invalid_geometry_is_rejected():
+    segment = shapely.LineString([(500, 500), (1500, 500)])
+    boundary_path = shapely.LineString([(500, 500), (500, 1500)])
+    assert gridgraph.grid_stray_share(segment, [boundary_path], [1000], 1000) == 0.5
+    with pytest.raises(ValueError, match="geometry"):
+        gridgraph.grid_stray_share(segment, [None], [1000], 1000)
 
 
 def test_car_grid_searches_are_directed_exact_and_handle_shared_and_unreached(tmp_path):
@@ -160,6 +170,68 @@ def test_car_grid_path_attributes_use_period_costs_and_detour_geometry():
     assert reverse["stray_flag"] is False
 
 
+def test_car_grid_matches_plain_dijkstra_for_all_pairs_and_one_way_detour():
+    graph = csr_from_indexed_edges(
+        "car_local", np.array([10, 11, 12, 13], dtype=np.int64),
+        np.array([0, 1, 2, 0, 3, 3]),
+        np.array([1, 2, 0, 3, 0, 2]),
+        {"time_s": np.array([2.0, 1.0, 6.0, 5.0, 5.0, 4.0]),
+         "distance_m": np.array([20, 10, 60, 50, 50, 40])},
+        reference_mass_kg=74, bike_mass_kg=15,
+        road_classes=("residential", "primary"),
+        road_class_ids=np.array([0, 1, 1, 0, 0, 1]),
+        speed_buckets=("30", "80"),
+        speed_bucket_ids=np.array([0, 1, 1, 0, 0, 1]),
+    )
+    cells = [100001, 100002, 200002, 200001]
+    points = pa.table({
+        "cell_id": pa.array(cells, type=pa.int64()),
+        "node_id": pa.array([10, 11, 12, 13], type=pa.int64()),
+        "x": [1500.0, 2500.0, 2500.0, 1500.0],
+        "y": [1500.0, 1500.0, 2500.0, 2500.0],
+    })
+    urban = np.where(graph.road_class_ids == 0, graph.weights["time_s"], 0)
+    origins = list(gridgraph.iter_car_grid_paths(graph, points, 600, urban))
+    rows = {(row["from_cell"], row["to_cell"]): row
+            for origin in origins for row in origin.edges}
+    reference = dijkstra(csr_matrix((
+        graph.weights["time_s"].astype(np.float64),
+        graph.indices, graph.indptr.astype(np.int32),
+    )), directed=True)
+    for source, source_cell in enumerate(cells):
+        for target, target_cell in enumerate(cells):
+            if source != target:
+                assert rows[(source_cell, target_cell)]["time_ff_s"] == \
+                    pytest.approx(reference[source, target], abs=1e-12)
+    assert rows[(cells[0], cells[1])]["time_ff_s"] == 2
+    assert rows[(cells[1], cells[0])]["time_ff_s"] == 7
+    split = [row for row in origins[0].splits if row["to_cell"] == cells[2]]
+    for kind in ("road_class", "speed_limit_bucket", "urban_rural"):
+        assert sum(row["time_s"] for row in split if row["kind"] == kind) == 3
+    assert {row["value"] for row in split if row["kind"] == "road_class"} == {
+        "residential", "primary",
+    }
+    coordinates = [
+        (1500, 1500), (2500, 1500), (2500, 2500), (1500, 2500)
+    ]
+    member_geometries = np.array([
+        shapely.LineString([coordinates[start], coordinates[end]])
+        for start, end in ((0, 1), (1, 2), (2, 0), (0, 3), (3, 0), (3, 2))
+    ], dtype=object)
+    periods = np.tile(np.array([100, 1, 200, 7, 3, 1])[:, None], (1, 6))
+    attributes = gridgraph.CarGridAttributes(
+        periods, member_geometries, np.array([20, 10, 60, 50, 50, 40]),
+        1000, 0.5,
+    )
+    timed = next(gridgraph.iter_car_grid_paths(
+        graph, points, 600, urban, attributes=attributes,
+        origin_indices=np.array([0]),
+    ))
+    pair = next(row for row in timed.edges if row["to_cell"] == cells[2])
+    assert pair["time_ff_s"] == 3
+    assert pair["time_am_school_term_weekday_s"] == 300
+
+
 def test_car_grid_attribute_loader_apportions_split_edges(tmp_path):
     graph = csr_from_indexed_edges(
         "car_local", np.array([10, 11], dtype=np.int64),
@@ -200,6 +272,15 @@ def test_car_grid_attribute_loader_apportions_split_edges(tmp_path):
     np.testing.assert_allclose(urban, [4.0])
     np.testing.assert_allclose(attributes.period_time_s[0], np.arange(20, 26))
     np.testing.assert_allclose(attributes.member_lengths_m, [40, 60])
+    pq.write_table(pa.table({
+        "edge_key": ["other"], "time_s": [20.0],
+    }), periods["am_school_term_weekday"])
+    with duckdb.connect() as connection:
+        with pytest.raises(ValueError, match="complete cost joins"):
+            gridgraph.load_car_grid_attributes(
+                connection, graph, edge_file, split_cost_file, source_cost_file,
+                periods, resolution_m=1000, stray_threshold=0.5,
+            )
 
 
 def test_car_edges_cli_checkpoints_and_rebuilds_on_period_change(tmp_path, monkeypatch):
@@ -280,6 +361,16 @@ def test_car_edges_cli_checkpoints_and_rebuilds_on_period_change(tmp_path, monke
     assert main(args, root=root) == 0
     assert pq.read_table(output).column("time_am_school_term_weekday_s").to_pylist() \
         == [13.0, 26.0]
+    writes = []
+    writer = gridgraph.write_car_grid_paths
+
+    def count_write(*args, **kwargs):
+        writes.append(1)
+        return writer(*args, **kwargs)
+
+    monkeypatch.setattr(gridgraph, "write_car_grid_paths", count_write)
+    assert main([*args, "--force"], root=root) == 0
+    assert len(writes) == 2
     assert list((root / "logs").glob("*_grid_car_edges_summary.md"))
 
 

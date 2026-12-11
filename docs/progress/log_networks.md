@@ -12,9 +12,12 @@ Newest entry first. Add yours at the top.
   Parquet writers, period costs apportioned to split edges, geometry-based
   stray shares, and the CLI with resumable fingerprinted origin batches.
 - Exact heap searches and deferred capacities are recorded in `decisions.md`;
-  Dial is unchanged. No real-data graph build or profiling was run.
-- Graph/gridgraph synthetic tests: 74 passed, 1 deselected. A real-window
-  timing and full-run estimate are still pending.
+  Dial is unchanged. No full real-data graph build was run.
+- A 25-origin induced pilot window took 2.150 s to load attributes and 0.389 s
+  for routing, attributes and writing. A naive 25,189-origin projection is
+  6.6 min, optimistic: the window is clipped and full-graph load is unmeasured.
+  Details are in `docs/data/grid_car_1000m.md`.
+- Graph/gridgraph synthetic tests: 76 passed, 1 deselected; Ruff clean.
 
 ### Step 9 G9a5c: point-report comparisons (2026-12-11)
 
