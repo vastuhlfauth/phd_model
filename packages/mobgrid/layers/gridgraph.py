@@ -88,11 +88,14 @@ class CarGridOrigin:
 
 @dataclass(frozen=True)
 class CarGridAttributes:
-    """Period seconds per graph edge and original-member geometries/lengths (8.4)."""
+    """Path costs and member attributes for directed car edges (8.4)."""
 
     period_time_s: np.ndarray
     member_geometries: np.ndarray
     member_lengths_m: np.ndarray
+    member_capacity_vph: np.ndarray
+    member_classes: np.ndarray
+    screenline_capacity_vph: Mapping[tuple[int, int], float | None]
     resolution_m: int
     stray_threshold: float
 
@@ -183,6 +186,253 @@ def edge_capacity_vph(
     ) * capacity_per_lane_vph(highway, is_urban, capacities)
 
 
+def _capacity_sql(
+    highway: str,
+    lanes: str,
+    direction_count: str,
+    lanes_bus: str,
+    lanes_psv: str,
+    is_urban: str,
+    capacities: Mapping[str, Mapping[str, float]],
+) -> str:
+    """Build the DuckDB expression matching the section 12 capacity rules."""
+    class_cases = " ".join(
+        f"WHEN '{name}_link' THEN '{name}'"
+        for name in sorted(_CAPACITY_CLASSES)
+        if name in {"trunk", "primary", "secondary", "tertiary"}
+    )
+    normalized_class = (
+        f"CASE lower({highway}) {class_cases} ELSE lower({highway}) END"
+    )
+    one_way_lanes = (
+        f"CASE WHEN {direction_count} = 1 "
+        f"AND {normalized_class} IN ('trunk', 'primary') THEN 2 ELSE 1 END"
+    )
+    total_lanes = f"try_cast({lanes} AS DOUBLE)"
+    directional_lanes = (
+        f"CASE WHEN {total_lanes} IS NULL THEN {one_way_lanes} "
+        f"WHEN {direction_count} = 1 "
+        f"THEN greatest(1, floor({total_lanes})) "
+        f"ELSE greatest(1, floor(floor({total_lanes}) / 2)) END"
+    )
+    bus_lanes = f"coalesce(floor(try_cast({lanes_bus} AS DOUBLE)), 0)"
+    psv_lanes = f"coalesce(floor(try_cast({lanes_psv} AS DOUBLE)), 0)"
+    usable_lanes = f"greatest(1, {directional_lanes} - {bus_lanes} - {psv_lanes})"
+    lane_capacity_cases = " ".join(
+        f"WHEN '{name}' THEN CASE WHEN {is_urban} "
+        f"THEN {float(values['urban'])} ELSE {float(values['rural'])} END"
+        for name, values in sorted(capacities.items())
+    )
+    capacity_per_lane = (
+        f"CASE {normalized_class} {lane_capacity_cases} ELSE NULL END"
+    )
+    return f"({usable_lanes}) * ({capacity_per_lane})"
+
+
+def _validate_lane_tags(
+    connection: duckdb.DuckDBPyConnection,
+    source_edges_path: Path,
+) -> None:
+    """Reject nonnumeric lane tags rather than silently inventing capacities."""
+    invalid = connection.execute(f"""
+        SELECT count(*)
+        FROM read_parquet('{_sql_path(source_edges_path)}')
+        WHERE mode = 'car' AND (
+            (lanes IS NOT NULL AND (
+                try_cast(lanes AS DOUBLE) IS NULL
+                OR NOT isfinite(try_cast(lanes AS DOUBLE))
+                OR try_cast(lanes AS DOUBLE) < 0
+            ))
+            OR (lanes_bus IS NOT NULL AND (
+                try_cast(lanes_bus AS DOUBLE) IS NULL
+                OR NOT isfinite(try_cast(lanes_bus AS DOUBLE))
+                OR try_cast(lanes_bus AS DOUBLE) < 0
+            ))
+            OR (lanes_psv IS NOT NULL AND (
+                try_cast(lanes_psv AS DOUBLE) IS NULL
+                OR NOT isfinite(try_cast(lanes_psv AS DOUBLE))
+                OR try_cast(lanes_psv AS DOUBLE) < 0
+            ))
+        )
+    """).fetchone()[0]
+    if invalid:
+        raise ValueError(f"{invalid} car edges have nonnumeric lane tags")
+
+
+def compute_screenline_capacities(
+    connection: duckdb.DuckDBPyConnection,
+    points: pa.Table,
+    source_edges_path: Path,
+    original_costs_path: Path,
+    *,
+    resolution_m: int,
+    capacities: Mapping[str, Mapping[str, float]],
+) -> dict[tuple[int, int], float | None]:
+    """Sum directed local-road capacities crossing orthogonal cell boundaries."""
+    connection.execute("LOAD spatial")
+    _validate_lane_tags(connection, source_edges_path)
+    cell_ids = points.column("cell_id").to_numpy(zero_copy_only=False)
+    if cell_ids.dtype != np.int64 or len(np.unique(cell_ids)) != len(cell_ids):
+        raise ValueError("screenline cells must be distinct int64 ids")
+    connection.register("_screenline_cells", pa.table({
+        "cell_id": cell_ids,
+        "north": cell_ids // _CELL_ID_BASE,
+        "east": cell_ids % _CELL_ID_BASE,
+    }))
+    capacity = _capacity_sql(
+        "e.highway", "e.lanes", "e.directions", "e.lanes_bus", "e.lanes_psv",
+        "c.is_urban", capacities,
+    )
+    source = _sql_path(source_edges_path)
+    costs = _sql_path(original_costs_path)
+    try:
+        return {
+            (int(from_cell), int(to_cell)): (
+                None if capacity_vph is None else float(capacity_vph)
+            )
+            for from_cell, to_cell, capacity_vph in connection.execute(f"""
+                WITH offsets(d_north, d_east) AS (
+                    VALUES (-1, 0), (1, 0), (0, -1), (0, 1)
+                ),
+                pairs AS (
+                    SELECT a.cell_id AS from_cell, b.cell_id AS to_cell,
+                           a.north AS from_north, a.east AS from_east,
+                           b.north AS to_north, b.east AS to_east
+                    FROM _screenline_cells a
+                    CROSS JOIN offsets o
+                    JOIN _screenline_cells b
+                      ON b.north = a.north + o.d_north
+                     AND b.east = a.east + o.d_east
+                ),
+                directed AS (
+                    SELECT e.*,
+                           count(*) OVER (
+                               PARTITION BY regexp_replace(e.edge_key, ':car:[fr]$', '')
+                           ) AS directions
+                    FROM read_parquet('{source}') e
+                    WHERE e.mode = 'car'
+                      AND lower(coalesce(e.highway, '')) NOT IN
+                          ('motorway', 'motorway_link', 'trunk_link')
+                      AND NOT coalesce(e.motorroad, false)
+                ),
+                edges AS (
+                    SELECT e.edge_key, ST_GeomFromWKB(e.geometry_wkb) AS geom,
+                           {capacity} AS capacity_vph
+                    FROM directed e
+                    JOIN read_parquet('{costs}') c USING (edge_key)
+                ),
+                points AS (
+                    SELECT e.edge_key, e.geom, e.capacity_vph, i AS point_index,
+                           ST_X(ST_PointN(e.geom, i::INTEGER)) AS x,
+                           ST_Y(ST_PointN(e.geom, i::INTEGER)) AS y
+                    FROM edges e,
+                         unnest(range(1, ST_NPoints(e.geom) + 1)) AS p(i)
+                ),
+                segments AS (
+                    SELECT *,
+                           lead(x) OVER (
+                               PARTITION BY edge_key ORDER BY point_index
+                           ) AS next_x,
+                           lead(y) OVER (
+                               PARTITION BY edge_key ORDER BY point_index
+                           ) AS next_y
+                    FROM points
+                ),
+                vertical AS (
+                    SELECT segments.*,
+                           boundary_index * {resolution_m} AS boundary_x
+                    FROM segments
+                    CROSS JOIN UNNEST(range(
+                        floor(least(x, next_x) / {resolution_m})::BIGINT + 1,
+                        ceil(greatest(x, next_x) / {resolution_m})::BIGINT
+                    )) AS boundaries(boundary_index)
+                    WHERE next_x IS NOT NULL AND next_x != x
+                ),
+                vertical_crossings AS (
+                    SELECT edge_key, capacity_vph,
+                           floor((y + (next_y - y)
+                               * ((boundary_x - x) / (next_x - x)))
+                               / {resolution_m})::BIGINT AS north,
+                           CASE WHEN next_x > x
+                                THEN floor(x / {resolution_m})::BIGINT
+                                ELSE floor(x / {resolution_m})::BIGINT
+                           END AS from_east,
+                           CASE WHEN next_x > x
+                                THEN floor(x / {resolution_m})::BIGINT + 1
+                                ELSE floor(x / {resolution_m})::BIGINT - 1
+                           END AS to_east
+                    FROM vertical
+                    WHERE boundary_x > least(x, next_x)
+                      AND boundary_x < greatest(x, next_x)
+                ),
+                horizontal AS (
+                    SELECT segments.*,
+                           boundary_index * {resolution_m} AS boundary_y
+                    FROM segments
+                    CROSS JOIN UNNEST(range(
+                        floor(least(y, next_y) / {resolution_m})::BIGINT + 1,
+                        ceil(greatest(y, next_y) / {resolution_m})::BIGINT
+                    )) AS boundaries(boundary_index)
+                    WHERE next_y IS NOT NULL AND next_y != y
+                ),
+                horizontal_crossings AS (
+                    SELECT edge_key, capacity_vph,
+                           CASE WHEN next_y > y
+                                THEN floor(y / {resolution_m})::BIGINT
+                                ELSE floor(y / {resolution_m})::BIGINT
+                           END AS from_north,
+                           CASE WHEN next_y > y
+                                THEN floor(y / {resolution_m})::BIGINT + 1
+                                ELSE floor(y / {resolution_m})::BIGINT - 1
+                           END AS to_north,
+                           floor((x + (next_x - x)
+                               * ((boundary_y - y) / (next_y - y)))
+                               / {resolution_m})::BIGINT AS east
+                    FROM horizontal
+                    WHERE boundary_y > least(y, next_y)
+                      AND boundary_y < greatest(y, next_y)
+                ),
+                crossings AS (
+                    SELECT edge_key, capacity_vph, north AS from_north,
+                           north AS to_north, from_east, to_east
+                    FROM vertical_crossings
+                    UNION ALL
+                    SELECT edge_key, capacity_vph, from_north, to_north,
+                           east AS from_east, east AS to_east
+                    FROM horizontal_crossings
+                ),
+                pair_crossings AS (
+                    SELECT DISTINCT p.from_cell, p.to_cell, x.edge_key,
+                                    x.capacity_vph
+                    FROM crossings x
+                    JOIN pairs p
+                      ON p.from_north = x.from_north
+                     AND p.to_north = x.to_north
+                     AND p.from_east = x.from_east
+                     AND p.to_east = x.to_east
+                ),
+                totals AS (
+                    SELECT from_cell, to_cell,
+                           count(*) FILTER (
+                               WHERE capacity_vph IS NULL
+                           ) AS missing_capacity_count,
+                           sum(capacity_vph) AS capacity_vph
+                    FROM pair_crossings
+                    GROUP BY from_cell, to_cell
+                )
+                SELECT from_cell, to_cell,
+                       CASE WHEN coalesce(t.missing_capacity_count, 0) > 0
+                            THEN NULL
+                            ELSE coalesce(t.capacity_vph, 0)
+                       END
+                FROM pairs p
+                LEFT JOIN totals t USING (from_cell, to_cell)
+            """).fetchall()
+        }
+    finally:
+        connection.unregister("_screenline_cells")
+
+
 def car_grid_edge_schema() -> pa.Schema:
     """Grid-edge costs in seconds/metres; capacities are vehicles per hour (8.4)."""
     return pa.schema([
@@ -191,6 +441,8 @@ def car_grid_edge_schema() -> pa.Schema:
         ("time_ff_s", pa.float64()), ("distance_m", pa.float64()),
         ("straight_m", pa.float64()), ("n_edges", pa.int32()),
         ("shared_node", pa.bool_()),
+        ("dominant_class", pa.string()), ("urban", pa.bool_()),
+        ("capacity_group", pa.string()), ("bottleneck_class", pa.string()),
         *((f"time_{period}_s", pa.float64()) for period in _CAR_GRID_PERIODS),
         ("stray_share", pa.float64()), ("stray_flag", pa.bool_()),
         pa.field("capacity_bottleneck_vph", pa.float64(),
@@ -220,13 +472,16 @@ def load_car_grid_attributes(
     graph: CSRGraph,
     split_edges_path: Path,
     split_costs_path: Path,
+    source_edges_path: Path,
     original_costs_path: Path,
     period_paths: Mapping[str, Path],
+    points: pa.Table,
     *,
     resolution_m: int,
     stray_threshold: float,
+    capacity_per_lane: Mapping[str, Mapping[str, float]],
 ) -> tuple[np.ndarray, CarGridAttributes]:
-    """Load member geometry and apportion period seconds to split edges (8.4)."""
+    """Load path attributes and capacities from OSM edges (8.4, section 12)."""
     if graph.mode != "car_local" or not len(graph.indices):
         raise ValueError("a nonempty car_local graph is required")
     if set(period_paths) != set(_CAR_GRID_PERIODS):
@@ -242,14 +497,27 @@ def load_car_grid_attributes(
             f"ON p{i}.edge_key = split_part(e.edge_key, '#', 1)"
             for i, name in enumerate(_CAR_GRID_PERIODS)
         )
+        capacity = _capacity_sql(
+            "d.highway", "d.lanes", "d.directions", "d.lanes_bus",
+            "d.lanes_psv", "o.is_urban", capacity_per_lane,
+        )
         table = connection.execute(f"""
-            WITH numbered AS (
+            WITH directions AS (
+                SELECT *,
+                       count(*) OVER (
+                           PARTITION BY regexp_replace(edge_key, ':car:[fr]$', '')
+                       ) AS directions
+                FROM read_parquet('{_sql_path(source_edges_path)}')
+                WHERE mode = 'car'
+            ),
+            numbered AS (
                 SELECT row_number() OVER () - 1 AS row_id, edge_key, geometry_wkb
                 FROM read_parquet('{_sql_path(split_edges_path)}')
             )
             SELECT m.row_id, e.geometry_wkb, c.car_time_s AS split_time_s,
                    c.length_m AS split_length_m, c.is_urban,
                    o.car_time_s AS original_time_s, o.length_m AS original_length_m,
+                   d.highway, {capacity} AS capacity_vph,
                    {period_columns}
             FROM _grid_car_members m
             LEFT JOIN numbered e USING (row_id)
@@ -257,6 +525,8 @@ def load_car_grid_attributes(
                 ON c.edge_key = e.edge_key
             LEFT JOIN read_parquet('{_sql_path(original_costs_path)}') o
                 ON o.edge_key = split_part(e.edge_key, '#', 1)
+            LEFT JOIN directions d
+                ON d.edge_key = split_part(e.edge_key, '#', 1)
             {joins}
             ORDER BY m.row_id
         """).to_arrow_table()
@@ -264,6 +534,7 @@ def load_car_grid_attributes(
         connection.unregister("_grid_car_members")
     if len(table) != len(members) or any(
         table.column(name).null_count for name in table.column_names
+        if name != "capacity_vph"
     ):
         raise ValueError("graph member edges must have unique complete cost joins")
     row_ids = table.column("row_id").to_numpy(zero_copy_only=False)
@@ -277,6 +548,9 @@ def load_car_grid_attributes(
         table.column(f"period_{index}").to_numpy(zero_copy_only=False)
         for index in range(len(_CAR_GRID_PERIODS))
     ])
+    capacities = table.column("capacity_vph").to_numpy(zero_copy_only=False)
+    if not np.isfinite(capacities[~np.isnan(capacities)]).all():
+        raise ValueError("graph member capacities must be finite")
     if (
         not all(np.isfinite(values).all() for values in (
             split_time, split_length, original_time, original_length, periods
@@ -317,8 +591,18 @@ def load_car_grid_attributes(
     )
     lengths = np.zeros(len(geometry), dtype=np.float64)
     lengths[members] = split_length
+    member_capacity = np.full(len(geometry), np.nan, dtype=np.float64)
+    member_capacity[members] = capacities
+    member_classes = np.empty(len(geometry), dtype=object)
+    member_classes[:] = None
+    member_classes[members] = table.column("highway").to_pylist()
+    screenline_capacities = compute_screenline_capacities(
+        connection, points, source_edges_path, original_costs_path,
+        resolution_m=resolution_m, capacities=capacity_per_lane,
+    )
     return urban, CarGridAttributes(
-        period_edges, geometry, lengths, resolution_m, stray_threshold
+        period_edges, geometry, lengths, member_capacity, member_classes,
+        screenline_capacities, resolution_m, stray_threshold,
     )
 
 
@@ -366,6 +650,8 @@ def iter_car_grid_paths(
             or not np.isfinite(attributes.period_time_s).all()
             or np.any(attributes.period_time_s < 0)
             or len(attributes.member_geometries) != len(attributes.member_lengths_m)
+            or len(attributes.member_geometries) != len(attributes.member_capacity_vph)
+            or len(attributes.member_geometries) != len(attributes.member_classes)
             or (len(graph.member_edge_rows) and (
                 np.max(graph.member_edge_rows) >= len(attributes.member_geometries)
             ))
@@ -468,19 +754,42 @@ def iter_car_grid_paths(
                 "n_edges": sum(int(graph.member_offsets[edge + 1]
                                    - graph.member_offsets[edge]) for edge in path),
                 "shared_node": bool(positions[target] == positions[origin]),
-                "capacity_bottleneck_vph": None, "capacity_screenline_vph": None,
+                "dominant_class": None, "urban": None,
+                "capacity_group": None, "bottleneck_class": None,
+                "capacity_bottleneck_vph": None,
+                "capacity_screenline_vph": None,
                 "_path_edges": path,
             }
             if attributes is not None:
-                period_times = np.sum(attributes.period_time_s[path], axis=0)
-                for period, value in zip(_CAR_GRID_PERIODS, period_times, strict=True):
-                    row[f"time_{period}_s"] = float(value)
+                dominant_index = int(np.argmax(class_times[index]))
+                dominant_class = graph.road_classes[dominant_index]
+                urban_share = urban_s / time_s if time_s > 0 else 0.0
+                is_urban = urban_share > 0.5
+                row["dominant_class"] = dominant_class
+                row["urban"] = is_urban
+                row["capacity_group"] = (
+                    f"{dominant_class}_{'urban' if is_urban else 'rural'}"
+                )
                 member_rows = np.concatenate([
                     graph.member_edge_rows[
                         graph.member_offsets[edge]:graph.member_offsets[edge + 1]
                     ]
                     for edge in path
                 ]) if path else np.array([], dtype=np.int64)
+                bottleneck_vph, bottleneck_class = _path_bottleneck_capacity(
+                    member_rows, attributes,
+                )
+                row["capacity_bottleneck_vph"] = bottleneck_vph
+                row["bottleneck_class"] = bottleneck_class
+                if grid_edge_ring(dn, de) == "adjacent" and (dn == 0 or de == 0):
+                    row["capacity_screenline_vph"] = (
+                        attributes.screenline_capacity_vph.get(
+                            (int(cell_value), int(cells[target])), 0.0
+                        )
+                    )
+                period_times = np.sum(attributes.period_time_s[path], axis=0)
+                for period, value in zip(_CAR_GRID_PERIODS, period_times, strict=True):
+                    row[f"time_{period}_s"] = float(value)
                 segment = shapely.LineString([
                     (float(x[origin]), float(y[origin])),
                     (float(x[target]), float(y[target])),
@@ -509,6 +818,21 @@ def iter_car_grid_paths(
                         "kind": kind, "value": label, "time_s": value,
                     })
         yield CarGridOrigin(rows, splits, unreached)
+
+
+def _path_bottleneck_capacity(
+    member_rows: npt.NDArray[np.integer],
+    attributes: CarGridAttributes,
+) -> tuple[float | None, str | None]:
+    """Find the minimum source-edge capacity along a known free-flow path."""
+    if not len(member_rows):
+        return None, None
+    capacities = attributes.member_capacity_vph[member_rows]
+    if not np.isfinite(capacities).all():
+        return None, None
+    position = int(np.argmin(capacities))
+    road_class = attributes.member_classes[int(member_rows[position])]
+    return float(capacities[position]), str(road_class)
 
 
 def write_car_grid_paths(
@@ -3319,6 +3643,7 @@ def run_car_edges(
     points_path = base / settings.points_1000m_pattern
     split_edges = base / "_split" / "edges.parquet"
     split_costs = base / "_split" / "edge_costs.parquet"
+    source_edges = base / "edges.parquet"
     original_costs = base / "edge_costs.parquet"
     periods = {name: base / filename for name, filename in
                settings.car_grid_period_files.items()}
@@ -3334,7 +3659,7 @@ def run_car_edges(
     summary_path = log_dir / f"{run_date}_grid_car_edges_summary.md"
     inputs = [
         pilot_config, network_config, graph_path, points_path, split_edges,
-        split_costs, original_costs, *periods.values(),
+        split_costs, source_edges, original_costs, *periods.values(),
     ]
     code = [
         Path(__file__), Path(inspect.getfile(search)), Path(inspect.getfile(CSRGraph))
@@ -3346,7 +3671,9 @@ def run_car_edges(
     _append_point_stage_log(log_path, f"Started car-edges {state} {area} force={force}")
     try:
         started = time.perf_counter()
-        check_graph_freshness([graph_path], [points_path, split_edges, split_costs])
+        check_graph_freshness(
+            [graph_path], [points_path, split_edges, split_costs, source_edges]
+        )
         fingerprint = point_fingerprint([*inputs, *code], b"car-grid-edges")
         timings["preflight"] = time.perf_counter() - started
         _append_point_stage_log(log_path, f"preflight: {timings['preflight']:.3f} s")
@@ -3367,9 +3694,10 @@ def run_car_edges(
             with duckdb.connect() as connection:
                 urban, attributes = load_car_grid_attributes(
                     connection, graph, split_edges, split_costs,
-                    original_costs, periods,
+                    source_edges, original_costs, periods, points,
                     resolution_m=settings.car_grid_resolution_m,
                     stray_threshold=settings.car_grid_stray_threshold,
+                    capacity_per_lane=settings.capacity_per_lane_vph,
                 )
             timings["load edge attributes"] = time.perf_counter() - started
             elapsed = timings["load edge attributes"]
@@ -3396,7 +3724,7 @@ def run_car_edges(
             f"- State / area: {state} / {area}",
             f"- Status: {status}",
             f"- Cutoff: {settings.car_grid_cutoff_s} s",
-            "- Period costs use the free-flow path; capacities are null until G9b2.",
+            "- Period costs use the free-flow path; scale factors are not applied.",
             f"- Counts (edges / splits / unreached): {counts}",
             f"- Warning: {warning or 'none'}",
             "", "## Inputs", "",

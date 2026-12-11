@@ -152,14 +152,19 @@ def test_car_grid_searches_are_directed_exact_and_handle_shared_and_unreached(tm
     split_output = tmp_path / "splits.parquet"
     unreached_output = tmp_path / "unreached.parquet"
     attributes = gridgraph.CarGridAttributes(
-        np.tile(graph.weights["time_s"][:, None], (1, 6)),
-        np.array([
+        period_time_s=np.tile(graph.weights["time_s"][:, None], (1, 6)),
+        member_geometries=np.array([
             shapely.LineString([(500, 500), (1500, 500)]),
             shapely.LineString([(1500, 500), (500, 500)]),
             shapely.LineString([(1500, 500), (500, 1500)]),
             shapely.LineString([(500, 1500), (1500, 500)]),
         ], dtype=object),
-        np.array([10.0, 12.0, 900.0, 900.0]), 1000, 0.5,
+        member_lengths_m=np.array([10.0, 12.0, 900.0, 900.0]),
+        member_capacity_vph=np.array([500.0, 600.0, 700.0, 800.0]),
+        member_classes=np.array(["residential"] * 4, dtype=object),
+        screenline_capacity_vph={(0, 1): 1200.0, (1, 0): 1300.0},
+        resolution_m=1000,
+        stray_threshold=0.5,
     )
     gridgraph.write_car_grid_paths(
         graph, points, 600, np.array([2.5, 0.0, 700.0, 700.0]),
@@ -168,8 +173,16 @@ def test_car_grid_searches_are_directed_exact_and_handle_shared_and_unreached(tm
     )
     saved = pq.read_table(output)
     assert saved.num_rows == len(edges)
-    assert saved.column("capacity_bottleneck_vph").null_count == len(edges)
-    assert saved.column("capacity_screenline_vph").null_count == len(edges)
+    saved_by_pair = {
+        (row["from_cell"], row["to_cell"]): row
+        for row in saved.to_pylist()
+    }
+    assert saved_by_pair[(0, 1)]["capacity_bottleneck_vph"] == 500
+    assert saved_by_pair[(0, 1)]["bottleneck_class"] == "residential"
+    assert saved_by_pair[(0, 1)]["capacity_group"] == "residential_urban"
+    assert saved_by_pair[(0, 1)]["capacity_screenline_vph"] == 1200
+    assert saved_by_pair[(1, 0)]["capacity_screenline_vph"] == 1300
+    assert saved_by_pair[(1, 2)]["capacity_bottleneck_vph"] is None
     assert saved.column("stray_share").null_count == 0
     assert saved.column("time_am_school_term_weekday_s").null_count == 0
     assert pq.read_table(split_output).num_rows == len(splits)
@@ -182,6 +195,8 @@ def test_car_grid_path_attributes_use_period_costs_and_detour_geometry():
         np.array([0, 1]), np.array([1, 0]),
         {"time_s": np.array([20.0, 30.0]), "distance_m": np.array([9000, 1000])},
         reference_mass_kg=74, bike_mass_kg=15,
+        road_classes=("residential", "primary"),
+        road_class_ids=np.array([0, 1]),
     )
     points = pa.table({
         "cell_id": pa.array([0, 1], type=pa.int64()),
@@ -194,7 +209,11 @@ def test_car_grid_path_attributes_use_period_costs_and_detour_geometry():
         shapely.LineString([(1500, 500), (500, 500)]),
     ], dtype=object)
     attributes = gridgraph.CarGridAttributes(
-        periods, geometries, np.array([9000.0, 1000.0]), 1000, 0.5
+        periods, geometries, np.array([9000.0, 1000.0]),
+        np.array([300.0, 200.0]),
+        np.array(["residential", "primary"], dtype=object),
+        {(0, 1): 1000.0, (1, 0): 900.0},
+        1000, 0.5,
     )
     results = list(gridgraph.iter_car_grid_paths(
         graph, points, 600, np.array([20.0, 0.0]), attributes=attributes,
@@ -207,6 +226,11 @@ def test_car_grid_path_attributes_use_period_costs_and_detour_geometry():
     assert forward["stray_flag"] is True
     assert reverse["stray_share"] == 0
     assert reverse["stray_flag"] is False
+    assert forward["capacity_bottleneck_vph"] == 300
+    assert forward["bottleneck_class"] == "residential"
+    assert forward["capacity_group"] == "residential_urban"
+    assert reverse["capacity_bottleneck_vph"] == 200
+    assert reverse["capacity_group"] == "primary_rural"
 
 
 def test_car_grid_matches_plain_dijkstra_for_all_pairs_and_one_way_detour():
@@ -260,7 +284,12 @@ def test_car_grid_matches_plain_dijkstra_for_all_pairs_and_one_way_detour():
     periods = np.tile(np.array([100, 1, 200, 7, 3, 1])[:, None], (1, 6))
     attributes = gridgraph.CarGridAttributes(
         periods, member_geometries, np.array([20, 10, 60, 50, 50, 40]),
-        1000, 0.5,
+        np.array([400, 300, 200, 100, 500, 600], dtype=np.float64),
+        np.array([
+            "residential", "primary", "primary", "residential", "residential",
+            "primary",
+        ], dtype=object),
+        {}, 1000, 0.5,
     )
     timed = next(gridgraph.iter_car_grid_paths(
         graph, points, 600, urban, attributes=attributes,
@@ -282,6 +311,7 @@ def test_car_grid_attribute_loader_apportions_split_edges(tmp_path):
     )
     edge_file = tmp_path / "split-edges.parquet"
     split_cost_file = tmp_path / "split-costs.parquet"
+    source_edge_file = tmp_path / "source-edges.parquet"
     source_cost_file = tmp_path / "costs.parquet"
     pq.write_table(pa.table({
         "edge_key": ["a#1", "a#2"],
@@ -291,12 +321,26 @@ def test_car_grid_attribute_loader_apportions_split_edges(tmp_path):
         ],
     }), edge_file)
     pq.write_table(pa.table({
+        "edge_key": ["a"], "mode": ["car"], "highway": ["primary_link"],
+        "lanes": ["4"], "lanes_bus": ["1"], "lanes_psv": ["1"],
+        "motorroad": [False],
+        "geometry_wkb": [shapely.to_wkb(
+            shapely.LineString([(500, 500), (1500, 500)])
+        )],
+    }), source_edge_file)
+    pq.write_table(pa.table({
         "edge_key": ["a#1", "a#2"], "car_time_s": [4.0, 6.0],
         "length_m": [40.0, 60.0], "is_urban": [True, False],
     }), split_cost_file)
     pq.write_table(pa.table({
         "edge_key": ["a"], "car_time_s": [10.0], "length_m": [100.0],
+        "is_urban": [True],
     }), source_cost_file)
+    points = pa.table({
+        "cell_id": pa.array([0, 1], type=pa.int64()),
+        "node_id": pa.array([10, 11], type=pa.int64()),
+        "x": [500.0, 1500.0], "y": [500.0, 500.0],
+    })
     periods = {}
     for index, name in enumerate(gridgraph._CAR_GRID_PERIODS):
         periods[name] = tmp_path / f"{name}.parquet"
@@ -305,21 +349,73 @@ def test_car_grid_attribute_loader_apportions_split_edges(tmp_path):
         }), periods[name])
     with duckdb.connect() as connection:
         urban, attributes = gridgraph.load_car_grid_attributes(
-            connection, graph, edge_file, split_cost_file, source_cost_file,
-            periods, resolution_m=1000, stray_threshold=0.5,
+            connection, graph, edge_file, split_cost_file, source_edge_file,
+            source_cost_file, periods, points,
+            resolution_m=1000, stray_threshold=0.5,
+            capacity_per_lane={
+                "primary": {"urban": 900.0, "rural": 1600.0},
+            },
         )
     np.testing.assert_allclose(urban, [4.0])
     np.testing.assert_allclose(attributes.period_time_s[0], np.arange(20, 26))
     np.testing.assert_allclose(attributes.member_lengths_m, [40, 60])
+    np.testing.assert_allclose(attributes.member_capacity_vph, [1800, 1800])
+    assert attributes.member_classes.tolist() == ["primary_link", "primary_link"]
+    assert attributes.screenline_capacity_vph[(0, 1)] == 1800
     pq.write_table(pa.table({
         "edge_key": ["other"], "time_s": [20.0],
     }), periods["am_school_term_weekday"])
     with duckdb.connect() as connection:
         with pytest.raises(ValueError, match="complete cost joins"):
             gridgraph.load_car_grid_attributes(
-                connection, graph, edge_file, split_cost_file, source_cost_file,
-                periods, resolution_m=1000, stray_threshold=0.5,
+                connection, graph, edge_file, split_cost_file, source_edge_file,
+                source_cost_file, periods, points,
+                resolution_m=1000, stray_threshold=0.5,
+                capacity_per_lane={
+                    "primary": {"urban": 900.0, "rural": 1600.0},
+                },
             )
+
+
+def test_screenline_counts_directed_edges_once_per_boundary_pair(tmp_path):
+    source_edges = tmp_path / "source-edges.parquet"
+    source_costs = tmp_path / "source-costs.parquet"
+    geometries = [
+        shapely.LineString([(900, 400), (1100, 400)]),
+        shapely.LineString([(1100, 500), (900, 500)]),
+        shapely.LineString([(100, 600), (900, 600)]),
+        shapely.LineString([
+            (900, 700), (1100, 700), (900, 800), (1100, 800),
+        ]),
+    ]
+    edge_keys = [
+        "1:0:car:f", "1:0:car:r", "2:0:car:f", "3:0:car:f",
+    ]
+    pq.write_table(pa.table({
+        "edge_key": edge_keys,
+        "mode": ["car"] * 4,
+        "highway": ["residential"] * 4,
+        "lanes": [None] * 4,
+        "lanes_bus": [None] * 4,
+        "lanes_psv": [None] * 4,
+        "motorroad": [False] * 4,
+        "geometry_wkb": [shapely.to_wkb(geom) for geom in geometries],
+    }), source_edges)
+    pq.write_table(pa.table({
+        "edge_key": edge_keys, "is_urban": [True] * 4,
+    }), source_costs)
+    points = pa.table({
+        "cell_id": pa.array([0, 1], type=pa.int64()),
+    })
+    with duckdb.connect() as connection:
+        connection.execute("LOAD spatial")
+        capacities = gridgraph.compute_screenline_capacities(
+            connection, points, source_edges, source_costs,
+            resolution_m=1000,
+            capacities={"residential": {"urban": 400.0, "rural": 600.0}},
+        )
+    assert capacities[(0, 1)] == 800
+    assert capacities[(1, 0)] == 800
 
 
 def test_car_edges_cli_checkpoints_and_rebuilds_on_period_change(tmp_path, monkeypatch):
@@ -340,6 +436,16 @@ def test_car_edges_cli_checkpoints_and_rebuilds_on_period_change(tmp_path, monke
             shapely.to_wkb(shapely.LineString([(1500, 500), (500, 500)])),
         ],
     }), split / "edges.parquet")
+    pq.write_table(pa.table({
+        "edge_key": ["a", "b"], "mode": ["car", "car"],
+        "highway": ["primary", "primary"], "lanes": ["2", "2"],
+        "lanes_bus": [None, None], "lanes_psv": [None, None],
+        "motorroad": [False, False],
+        "geometry_wkb": [
+            shapely.to_wkb(shapely.LineString([(500, 500), (1500, 500)])),
+            shapely.to_wkb(shapely.LineString([(1500, 500), (500, 500)])),
+        ],
+    }), base / "edges.parquet")
     costs = pa.table({
         "edge_key": ["a", "b"], "car_time_s": [10.0, 20.0],
         "length_m": [1000.0, 1000.0], "is_urban": [True, False],
@@ -378,6 +484,9 @@ def test_car_edges_cli_checkpoints_and_rebuilds_on_period_change(tmp_path, monke
         car_grid_cutoff_s=600.0, car_grid_resolution_m=1000,
         car_grid_stray_threshold=0.5, car_grid_log_directory="logs",
         cell_block_size=1, car_grid_parts_directory="grid_car_1000m.parts",
+        capacity_per_lane_vph={
+            "primary": {"urban": 900.0, "rural": 1600.0},
+        },
     )
     monkeypatch.setattr(gridgraph, "load_pilot_config", lambda _: pilot)
     monkeypatch.setattr(gridgraph, "load_network_config", lambda _: SimpleNamespace(
@@ -426,12 +535,17 @@ def test_car_grid_batches_resume_only_completed_parts(tmp_path, monkeypatch):
         "x": [500.0, 1500.0], "y": [500.0, 500.0],
     })
     attributes = gridgraph.CarGridAttributes(
-        np.tile(graph.weights["time_s"][:, None], (1, 6)),
-        np.array([
+        period_time_s=np.tile(graph.weights["time_s"][:, None], (1, 6)),
+        member_geometries=np.array([
             shapely.LineString([(500, 500), (1500, 500)]),
             shapely.LineString([(1500, 500), (500, 500)]),
         ], dtype=object),
-        np.array([1000.0, 1000.0]), 1000, 0.5,
+        member_lengths_m=np.array([1000.0, 1000.0]),
+        member_capacity_vph=np.array([400.0, 400.0]),
+        member_classes=np.array(["residential", "residential"], dtype=object),
+        screenline_capacity_vph={},
+        resolution_m=1000,
+        stray_threshold=0.5,
     )
     outputs = tuple(tmp_path / name for name in ("edges", "splits", "unreached"))
     build = gridgraph.write_car_grid_paths

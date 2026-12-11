@@ -649,6 +649,16 @@ gridgraph:
     secondary_link_rural: 1.0
     tertiary_link_urban: 1.0
     tertiary_link_rural: 1.0
+    bridleway_urban: 1.0
+    bridleway_rural: 1.0
+    cycleway_urban: 1.0
+    cycleway_rural: 1.0
+    footway_urban: 1.0
+    footway_rural: 1.0
+    path_urban: 1.0
+    path_rural: 1.0
+    pedestrian_urban: 1.0
+    pedestrian_rural: 1.0
   local_car_candidate_classes:
     - residential
     - living_street
