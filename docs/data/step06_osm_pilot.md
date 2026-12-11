@@ -924,18 +924,18 @@ Unmapped non-empty values and values mapped to `null` in `config/network.yaml` a
 ## Graph build
 
 - State / area: 2021 / pilot
-- One-to-one edge-cost validation: 1.40 s
+- One-to-one edge-cost validation: 1.17 s
 - Memory counts include forward and transposed CSR arrays.
 - Legacy memory is estimated for the new contracted topology, without the new membership map; it is not a measurement of the old pilot graph.
 
 | Mode | Nodes before contraction | Edges before contraction | Nodes after contraction | Edges after contraction | Memory before (MiB) | Memory after (MiB) | Legacy estimate (MiB) |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| car | 523,531 | 1,154,318 | 428,880 | 977,700 | 67.0 | 57.8 | 248.5 |
-| bike | 639,624 | 1,539,047 | 599,667 | 1,467,556 | 111.5 | 106.6 | 125.7 |
-| foot | 658,414 | 1,701,166 | 640,721 | 1,665,780 | 96.2 | 94.4 | 90.9 |
+| car | 524,830 | 1,156,912 | 436,183 | 992,213 | 67.2 | 58.6 | 252.2 |
+| bike | 640,923 | 1,541,641 | 601,447 | 1,471,067 | 111.7 | 106.9 | 126.0 |
+| foot | 785,648 | 1,955,634 | 769,684 | 1,923,706 | 111.2 | 109.6 | 105.7 |
 
 | Mode | Join and CSR (s) | Largest SCC (s) | Kept-node flags (s) | Contraction (s) | Write (s) |
 |---|---:|---:|---:|---:|---:|
-| car | 8.44 | 2.27 | 5.43 | 7.46 | 1.30 |
-| bike | 11.19 | 2.14 | 6.93 | 9.85 | 2.13 |
-| foot | 11.40 | 2.35 | 8.05 | 10.52 | 2.03 |
+| car | 2.63 | 0.65 | 1.54 | 1.72 | 0.07 |
+| bike | 2.81 | 0.50 | 1.67 | 2.20 | 1.46 |
+| foot | 3.24 | 0.67 | 2.34 | 2.92 | 1.31 |
