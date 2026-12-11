@@ -3,6 +3,17 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Step 9 G9a5a: split-edge graph build (2026-12-11)
+
+- Added the point-driven split copies for edges and costs, with reverse-edge
+  handling, multiple ordered cuts, interpolated geometry/elevations, counts,
+  and per-mode split-node coordinates.
+- CSR graphs now build from the split copies when point files are supplied;
+  no-points graph bytes remain identical.
+- Synthetic graph and gridgraph tests: 55 passed, 1 deselected; Ruff clean.
+- No real-data build or step 9 report was run; the full points report remains
+  outstanding.
+
 ### Step 9 G9a5: split-node check (2026-12-11)
 
 - The user's G9a4 pilot rerun completed: 295,135 200 m points and 25,189

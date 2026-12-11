@@ -30,6 +30,7 @@ from mobgrid.graph.simplify import (
     largest_strong_component,
     weak_node_degrees,
 )
+from mobgrid.graph.split import split_graph_inputs
 from mobgrid.osm.config import Mode
 
 
@@ -67,10 +68,17 @@ def _kept_node_mask(
     nodes_path: str | Path,
     mode: Mode,
     graph: CSRGraph,
+    split_nodes_path: str | Path | None = None,
 ) -> npt.NDArray[np.bool_]:
     """Flag signals, OSM junctions, mixed road classes and graph junctions."""
     edges_source = _sql_path(edges_path)
     nodes_source = _sql_path(nodes_path)
+    node_table = f"SELECT * FROM read_parquet('{nodes_source}')"
+    if split_nodes_path is not None:
+        split_nodes_source = _sql_path(split_nodes_path)
+        node_table += (
+            f" UNION ALL BY NAME SELECT * FROM read_parquet('{split_nodes_source}')"
+        )
     flagged = connection.execute(f"""
         WITH edge_ends AS (
             SELECT from_node_id AS node_id, way_id, highway
@@ -90,7 +98,7 @@ def _kept_node_mask(
         ),
         tagged_nodes AS (
             SELECT node_id
-            FROM read_parquet('{nodes_source}')
+            FROM ({node_table}) node_table
             WHERE lower(coalesce(tags['highway'], '')) = 'traffic_signals'
                OR (lower(coalesce(tags['highway'], '')) = 'crossing'
                    AND lower(coalesce(tags['crossing'], '')) = 'traffic_signals')
@@ -141,6 +149,8 @@ def build_graphs(
             bike_mass_kg=bike_mass_kg,
             car_energy_kj_per_s=car_energy_kj_per_s,
             point_nodes=point_nodes,
+            points_200m=points_200m,
+            points_1000m=points_1000m,
         )
     destination.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".points-build-", dir=destination) as tmp:
@@ -155,6 +165,8 @@ def build_graphs(
             bike_mass_kg=bike_mass_kg,
             car_energy_kj_per_s=car_energy_kj_per_s,
             point_nodes=point_nodes,
+            points_200m=points_200m,
+            points_1000m=points_1000m,
         )
         for mode, selected in point_nodes.items():
             with np.load(stage / f"{mode}.npz", allow_pickle=False) as archive:
@@ -194,10 +206,27 @@ def _build_graphs(
     bike_mass_kg: float,
     car_energy_kj_per_s: float,
     point_nodes: dict[Mode, npt.NDArray[np.int64]],
+    points_200m: str | Path | None = None,
+    points_1000m: str | Path | None = None,
 ) -> GraphBuildResult:
     """Build SCC-filtered graphs, preserving validated point IDs when supplied."""
+    graph_edges_path: str | Path = edges_path
+    graph_costs_path: str | Path = edge_costs_path
+    split_nodes_path: dict[Mode, Path] = {}
+    if points_200m is not None or points_1000m is not None:
+        split_inputs = split_graph_inputs(
+            connection,
+            edges_path,
+            edge_costs_path,
+            nodes_path,
+            points_200m=points_200m,
+            points_1000m=points_1000m,
+        )
+        graph_edges_path = split_inputs.edges_path
+        graph_costs_path = split_inputs.edge_costs_path
+        split_nodes_path.update(split_inputs.nodes_by_mode)
     started = time.perf_counter()
-    validate_edge_cost_join(connection, edges_path, edge_costs_path)
+    validate_edge_cost_join(connection, graph_edges_path, graph_costs_path)
     validation_seconds = time.perf_counter() - started
     destination = Path(output_directory)
     destination.mkdir(parents=True, exist_ok=True)
@@ -208,8 +237,8 @@ def _build_graphs(
         stage_started = time.perf_counter()
         graph = build_csr_graph(
             connection,
-            edges_path,
-            edge_costs_path,
+            graph_edges_path,
+            graph_costs_path,
             mode,
             reference_mass_kg=reference_mass_kg,
             bike_mass_kg=bike_mass_kg,
@@ -234,10 +263,11 @@ def _build_graphs(
         stage_started = time.perf_counter()
         kept_nodes = _kept_node_mask(
             connection,
-            edges_path,
+            graph_edges_path,
             nodes_path,
             mode,
             component,
+            split_nodes_path.get(mode),
         )
         if selected is not None:
             kept_nodes |= np.isin(component.node_ids, selected)

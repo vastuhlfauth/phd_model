@@ -7,6 +7,7 @@ Read this file at the start of every task and update it at the end.
 This file holds the current state only. Search the history for your step; don't read it whole.
 
 - `docs/progress/log_networks.md`: steps 6, 8, 9 and 10. Latest entries:
+  - Step 9 G9a5a: split-edge graph build (2026-12-11)
   - Step 9 G9a5: split-node check (2026-12-11)
   - Step 9 G9a4: points placement and runtime (2026-12-11)
   - Step 9 G9a3: dwelling batch cursor repair (2026-12-10)
@@ -112,7 +113,7 @@ decisions in `decisions.md`, and the step row, assumptions and open points below
 | 6 | `mobgrid/osm` | merged | `step/mobgrid-speed-fit` | Merged on 2026-12-08; pilot rematching, refitting, edge-feature and cost/report rebuilds remain to be run. |
 | 7 | `mobgrid/energy` | review | `step/mobgrid-energy` | Notes moved to `docs/progress/log_networks.md` (Step 7: notes from the steps table) |
 | 8 | `mobgrid/graph` | merged | `step/mobgrid-osm` | Compact CSR, bounded heap/Dial searches and three products tested synthetically; pilot benchmark favours Dial for all modes |
-| 9 | `mobgrid/layers/gridgraph.py` | in progress | `step/mobgrid-gridgraph` | G9a4 pilot points generated. Split-node membership is tested, but split-edge graph construction and the full points report remain outstanding; do not rebuild with points yet. |
+| 9 | `mobgrid/layers/gridgraph.py` | in progress | `step/mobgrid-gridgraph` | G9a4 pilot points generated. Split-edge graph construction and synthetic membership checks are complete; the real-data rebuild and full points report remain outstanding. |
 | 10 | `mobgrid/od` | not started | | |
 | 11 | `mobgrid/budget` | review | `step/mobgrid-budget-entd2008` | Notes moved to `docs/progress/log_time_budget.md` (Step 11: notes from the tables); budget test repairs preserve deliberate labels, scope, roster-key and fixture changes; real EMP 2019 remains pilot. |
 | 12 | `mobgrid/congestion` P4 | merged | `step/mobgrid-peak-factors` | Merged on 2026-12-08 in `0d35359`; refit and reapply are still needed for smeared results. Route runtime exceeds the two-minute target. |

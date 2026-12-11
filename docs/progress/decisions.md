@@ -1,5 +1,9 @@
 ## Decisions taken while coding
 
+- 2026-12-11, step 9 G9a5a: make representative points explicit on-network
+  nodes by splitting both directed edge rows and their cost rows. Car time is
+  exact under constant speed; walk and bike time/energy are prorated by length
+  and remain approximations.
 - 2026-12-11, step 9 G9a4: follow section 4.2 in order: in-cell candidate
   1-median; otherwise split on a crossing edge (median vertex, then projection);
   otherwise nearest candidate within configured distance, except nature-only

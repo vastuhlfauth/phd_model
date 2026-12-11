@@ -295,6 +295,10 @@ def test_build_keeps_mode_specific_point_nodes_and_default_is_unchanged(tmp_path
             **kwargs,
         )
     for mode in ("car", "bike", "foot"):
+        assert (
+            (tmp_path / "default" / f"{mode}.npz").read_bytes()
+            == (tmp_path / "explicit_none" / f"{mode}.npz").read_bytes()
+        )
         with (
             np.load(tmp_path / "default" / f"{mode}.npz") as baseline,
             np.load(tmp_path / "explicit_none" / f"{mode}.npz") as unchanged,
