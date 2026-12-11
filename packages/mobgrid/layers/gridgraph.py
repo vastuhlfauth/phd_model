@@ -13,7 +13,7 @@ from contextlib import ExitStack
 from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
-from typing import Collection, Mapping, TypeVar
+from typing import Collection, Literal, Mapping, TypeVar
 
 import duckdb
 import numpy as np
@@ -78,8 +78,8 @@ class CandidatePointData:
 
 
 @dataclass(frozen=True)
-class CarGridOrigin:
-    """One origin's reached edges, time splits and unreached targets (8.3–8.4)."""
+class GridOrigin:
+    """One origin's reached edges, optional splits and unreached targets."""
 
     edges: list[dict[str, object]]
     splits: list[dict[str, object]]
@@ -96,6 +96,17 @@ class CarGridAttributes:
     member_capacity_vph: np.ndarray
     member_classes: np.ndarray
     screenline_capacity_vph: Mapping[tuple[int, int], float | None]
+    resolution_m: int
+    stray_threshold: float
+
+
+@dataclass(frozen=True)
+class BikeGridAttributes:
+    """Bike source-edge geometry and zero-speed counts for grid paths (8.3)."""
+
+    member_geometries: np.ndarray
+    member_lengths_m: np.ndarray
+    member_zero_speed_segments: np.ndarray
     resolution_m: int
     stray_threshold: float
 
@@ -467,6 +478,29 @@ def car_grid_unreached_schema() -> pa.Schema:
     ])
 
 
+def bike_grid_edge_schema() -> pa.Schema:
+    """Bike-grid path costs and attributes in seconds, metres and kJ (8.3)."""
+    return pa.schema([
+        ("from_cell", pa.int64()), ("to_cell", pa.int64()),
+        ("d_north", pa.int8()), ("d_east", pa.int8()), ("ring", pa.string()),
+        ("time_s", pa.float64()), ("distance_m", pa.float64()),
+        ("straight_m", pa.float64()), ("n_edges", pa.int32()),
+        ("shared_node", pa.bool_()), ("energy_kj", pa.float64()),
+        ("energy_per_kg_kj_per_kg", pa.float64()),
+        ("energy_drag_kj", pa.float64()),
+        ("pedalling_energy_kj", pa.float64()),
+        ("energy_step_kj", pa.float64()),
+        ("climb_m", pa.float64()), ("separated_length_m", pa.float64()),
+        ("zero_speed_segments", pa.int64()),
+        ("stray_share", pa.float64()), ("stray_flag", pa.bool_()),
+    ])
+
+
+def bike_grid_unreached_schema() -> pa.Schema:
+    """Directed 1 km bike pairs without a path within the cutoff (8.3)."""
+    return car_grid_unreached_schema()
+
+
 def load_car_grid_attributes(
     connection: duckdb.DuckDBPyConnection,
     graph: CSRGraph,
@@ -606,6 +640,69 @@ def load_car_grid_attributes(
     )
 
 
+def load_bike_grid_attributes(
+    connection: duckdb.DuckDBPyConnection,
+    graph: CSRGraph,
+    split_edges_path: Path,
+    split_costs_path: Path,
+    *,
+    resolution_m: int,
+    stray_threshold: float,
+) -> BikeGridAttributes:
+    """Load split bike geometry and zero-speed counts for grid paths (8.3)."""
+    if graph.mode != "bike" or not len(graph.indices):
+        raise ValueError("a nonempty bike graph is required")
+    if resolution_m <= 0 or not 0 <= stray_threshold <= 1:
+        raise ValueError("invalid bike-grid resolution or stray threshold")
+    members = np.unique(graph.member_edge_rows)
+    connection.register("_grid_bike_members", pa.table({"row_id": members}))
+    try:
+        table = connection.execute(f"""
+            WITH numbered AS (
+                SELECT row_number() OVER () - 1 AS row_id, edge_key, geometry_wkb
+                FROM read_parquet('{_sql_path(split_edges_path)}')
+            )
+            SELECT m.row_id, e.geometry_wkb, c.length_m,
+                   c.bike_zero_speed_segments
+            FROM _grid_bike_members m
+            LEFT JOIN numbered e USING (row_id)
+            LEFT JOIN read_parquet('{_sql_path(split_costs_path)}') c
+                ON c.edge_key = e.edge_key
+            ORDER BY m.row_id
+        """).to_arrow_table()
+    finally:
+        connection.unregister("_grid_bike_members")
+    if len(table) != len(members) or any(
+        table.column(name).null_count
+        for name in ("row_id", "geometry_wkb", "length_m", "bike_zero_speed_segments")
+    ):
+        raise ValueError("bike graph member edges must have complete cost joins")
+    row_ids = table.column("row_id").to_numpy(zero_copy_only=False)
+    lengths_values = table.column("length_m").to_numpy(zero_copy_only=False)
+    zero_speed_values = table.column(
+        "bike_zero_speed_segments"
+    ).to_numpy(zero_copy_only=False)
+    if (
+        not np.array_equal(row_ids, members)
+        or np.any(~np.isfinite(lengths_values))
+        or np.any(lengths_values < 0)
+        or np.any(zero_speed_values < 0)
+    ):
+        raise ValueError("bike graph member costs are invalid or misaligned")
+    geometry = np.empty(int(members[-1]) + 1, dtype=object)
+    geometry[:] = None
+    geometry[members] = shapely.from_wkb(
+        table.column("geometry_wkb").to_numpy(zero_copy_only=False)
+    )
+    lengths = np.zeros(len(geometry), dtype=np.float64)
+    lengths[members] = lengths_values
+    zero_speed = np.zeros(len(geometry), dtype=np.int64)
+    zero_speed[members] = zero_speed_values.astype(np.int64)
+    return BikeGridAttributes(
+        geometry, lengths, zero_speed, resolution_m, stray_threshold
+    )
+
+
 _StageResult = TypeVar("_StageResult")
 
 
@@ -621,31 +718,39 @@ def grid_edge_ring(d_north: int, d_east: int) -> str:
     return "outer"
 
 
-def iter_car_grid_paths(
+def iter_grid_paths(
     graph: CSRGraph,
     points: pa.Table,
     cutoff_s: float,
-    urban_time_s: npt.NDArray[np.floating],
     *,
-    attributes: CarGridAttributes | None = None,
+    mode: Literal["car_local", "bike"],
+    urban_time_s: npt.NDArray[np.floating] | None = None,
+    attributes: CarGridAttributes | BikeGridAttributes | None = None,
     origin_indices: npt.NDArray[np.integer] | None = None,
-) -> Iterator[CarGridOrigin]:
-    """Search directed 1 km neighbours on exact free-flow heap paths (8.3–8.4)."""
-    if graph.mode != "car_local":
-        raise ValueError("car grid searches require a car_local graph")
-    urban = np.asarray(urban_time_s, dtype=np.float64)
-    if (
-        urban.shape != (len(graph.indices),)
-        or np.any(~np.isfinite(urban))
-        or np.any(urban < 0)
-        or np.any(urban > graph.weights["time_s"] + 1e-5)
-        or not np.isfinite(cutoff_s)
-        or cutoff_s <= 0
-    ):
-        raise ValueError("invalid urban edge seconds or search cutoff")
-    if attributes is not None:
+) -> Iterator[GridOrigin]:
+    """Search directed 1 km neighbours by exact heap time (sections 8.3–8.4)."""
+    if graph.mode != mode:
+        raise ValueError(f"{mode} grid searches require a {mode} graph")
+    if not np.isfinite(cutoff_s) or cutoff_s <= 0:
+        raise ValueError("search cutoff must be finite and positive")
+    if mode == "car_local":
+        if urban_time_s is None:
+            raise ValueError("car grid searches require urban edge seconds")
+        urban = np.asarray(urban_time_s, dtype=np.float64)
         if (
-            attributes.period_time_s.shape
+            urban.shape != (len(graph.indices),)
+            or np.any(~np.isfinite(urban))
+            or np.any(urban < 0)
+            or np.any(urban > graph.weights["time_s"] + 1e-5)
+        ):
+            raise ValueError("invalid urban edge seconds")
+    else:
+        if urban_time_s is not None:
+            raise ValueError("bike grid searches do not use urban edge seconds")
+        urban = None
+    if isinstance(attributes, CarGridAttributes):
+        if (
+            mode != "car_local" or attributes.period_time_s.shape
             != (len(graph.indices), len(_CAR_GRID_PERIODS))
             or not np.isfinite(attributes.period_time_s).all()
             or np.any(attributes.period_time_s < 0)
@@ -661,11 +766,30 @@ def iter_car_grid_paths(
             or not 0 <= attributes.stray_threshold <= 1
         ):
             raise ValueError("invalid period costs or original-edge geometry")
-    for column in ("cell_id", "node_id", "x", "y"):
+    elif isinstance(attributes, BikeGridAttributes):
+        if (
+            mode != "bike"
+            or len(attributes.member_geometries) != len(attributes.member_lengths_m)
+            or len(attributes.member_geometries)
+            != len(attributes.member_zero_speed_segments)
+            or (len(graph.member_edge_rows) and (
+                np.max(graph.member_edge_rows) >= len(attributes.member_geometries)
+            ))
+            or not np.isfinite(attributes.member_lengths_m).all()
+            or np.any(attributes.member_lengths_m < 0)
+            or np.any(attributes.member_zero_speed_segments < 0)
+            or attributes.resolution_m <= 0
+            or not 0 <= attributes.stray_threshold <= 1
+        ):
+            raise ValueError("invalid bike path geometry or edge counts")
+    elif attributes is not None:
+        raise ValueError("grid path attributes do not match the search mode")
+    node_column = "bike_node_id" if mode == "bike" else "node_id"
+    for column in ("cell_id", node_column, "x", "y"):
         if column not in points.column_names or points.column(column).null_count:
             raise ValueError(f"point column {column} must be present and non-null")
     cells = points.column("cell_id").to_numpy(zero_copy_only=False)
-    nodes = points.column("node_id").to_numpy(zero_copy_only=False)
+    nodes = points.column(node_column).to_numpy(zero_copy_only=False)
     x = points.column("x").to_numpy(zero_copy_only=False)
     y = points.column("y").to_numpy(zero_copy_only=False)
     if (
@@ -683,7 +807,7 @@ def iter_car_grid_paths(
     ) or np.any(
         graph.node_ids[np.minimum(positions, len(graph.node_ids) - 1)] != nodes
     ):
-        raise ValueError("car_local graph is missing point nodes")
+        raise ValueError(f"{mode} graph is missing point nodes")
     by_cell = {int(cell): index for index, cell in enumerate(cells)}
     if origin_indices is None:
         origin_indices = np.arange(len(cells), dtype=np.int64)
@@ -697,7 +821,16 @@ def iter_car_grid_paths(
             or len(np.unique(origin_indices)) != len(origin_indices)
         ):
             raise ValueError("invalid origin indices")
-    workspace = SearchWorkspace(graph, ("distance_m",))
+    secondary_names = (
+        ("distance_m",)
+        if mode == "car_local"
+        else (
+            "distance_m", "energy_kj", "bike_energy_per_kg_kj_per_kg",
+            "bike_energy_drag_kj", "bike_pedalling_energy_kj",
+            "bike_energy_step_kj", "climb_m", "separated_length_m",
+        )
+    )
+    workspace = SearchWorkspace(graph, secondary_names)
     for origin in origin_indices:
         cell_value = cells[origin]
         north, east = divmod(int(cell_value), _CELL_ID_BASE)
@@ -709,7 +842,7 @@ def iter_car_grid_paths(
             if target is not None:
                 targets.append((target, dn, de))
         if not targets:
-            yield CarGridOrigin([], [], [])
+            yield GridOrigin([], [], [])
             continue
         result = search(
             graph, workspace, np.array([positions[origin]]), np.array([0.0]),
@@ -720,10 +853,15 @@ def iter_car_grid_paths(
             item for item in targets
             if workspace.settled_stamps[positions[item[0]]] == result.generation
         ]
-        destinations = np.array(
-            [positions[item[0]] for item in reached], dtype=np.int64
-        )
-        class_times, bucket_times = path_time_splits(graph, result, destinations)
+        if mode == "car_local":
+            destinations = np.array(
+                [positions[item[0]] for item in reached], dtype=np.int64
+            )
+            class_times, bucket_times = path_time_splits(
+                graph, result, destinations
+            )
+        else:
+            class_times = bucket_times = np.empty((len(reached), 0))
         rows: list[dict[str, object]] = []
         splits: list[dict[str, object]] = []
         unreached: list[dict[str, object]] = []
@@ -741,26 +879,42 @@ def iter_car_grid_paths(
                 node = int(workspace.predecessor_node[node])
             path.reverse()
             time_s = float(workspace.times[positions[target]])
-            urban_s = sum(float(urban[edge]) for edge in path)
+            distance_m = float(workspace.secondary[positions[target], 0])
+            straight_m = float(
+                np.hypot(x[target] - x[origin], y[target] - y[origin])
+            )
             row: dict[str, object] = {
                 "from_cell": int(cell_value),
                 "to_cell": int(cells[target]),
                 "d_north": dn, "d_east": de, "ring": grid_edge_ring(dn, de),
-                "time_ff_s": time_s,
-                "distance_m": float(workspace.secondary[positions[target], 0]),
-                "straight_m": float(
-                    np.hypot(x[target] - x[origin], y[target] - y[origin])
-                ),
+                "distance_m": distance_m, "straight_m": straight_m,
                 "n_edges": sum(int(graph.member_offsets[edge + 1]
                                    - graph.member_offsets[edge]) for edge in path),
                 "shared_node": bool(positions[target] == positions[origin]),
-                "dominant_class": None, "urban": None,
-                "capacity_group": None, "bottleneck_class": None,
-                "capacity_bottleneck_vph": None,
-                "capacity_screenline_vph": None,
-                "_path_edges": path,
             }
-            if attributes is not None:
+            if mode == "car_local":
+                urban_s = sum(float(urban[edge]) for edge in path)
+                row.update({
+                    "time_ff_s": time_s,
+                    "dominant_class": None, "urban": None,
+                    "capacity_group": None, "bottleneck_class": None,
+                    "capacity_bottleneck_vph": None,
+                    "capacity_screenline_vph": None,
+                    "_path_edges": path,
+                })
+            else:
+                secondary = workspace.secondary[positions[target]]
+                row.update({
+                    "time_s": time_s,
+                    "energy_kj": float(secondary[1]),
+                    "energy_per_kg_kj_per_kg": float(secondary[2]),
+                    "energy_drag_kj": float(secondary[3]),
+                    "pedalling_energy_kj": float(secondary[4]),
+                    "energy_step_kj": float(secondary[5]),
+                    "climb_m": float(secondary[6]),
+                    "separated_length_m": float(secondary[7]),
+                })
+            if isinstance(attributes, CarGridAttributes):
                 dominant_index = int(np.argmax(class_times[index]))
                 dominant_class = graph.road_classes[dominant_index]
                 urban_share = urban_s / time_s if time_s > 0 else 0.0
@@ -800,24 +954,82 @@ def iter_car_grid_paths(
                 )
                 row["stray_share"] = stray
                 row["stray_flag"] = stray > attributes.stray_threshold
+            elif isinstance(attributes, BikeGridAttributes):
+                member_rows = np.concatenate([
+                    graph.member_edge_rows[
+                        graph.member_offsets[edge]:graph.member_offsets[edge + 1]
+                    ]
+                    for edge in path
+                ]) if path else np.array([], dtype=np.int64)
+                segment = shapely.LineString([
+                    (float(x[origin]), float(y[origin])),
+                    (float(x[target]), float(y[target])),
+                ])
+                row["zero_speed_segments"] = int(
+                    attributes.member_zero_speed_segments[member_rows].sum()
+                )
+                stray = grid_stray_share(
+                    segment, attributes.member_geometries[member_rows],
+                    attributes.member_lengths_m[member_rows],
+                    attributes.resolution_m,
+                )
+                row["stray_share"] = stray
+                row["stray_flag"] = stray > attributes.stray_threshold
             rows.append(row)
-            for kind, labels, values in (
-                ("road_class", graph.road_classes, class_times[index]),
-                ("speed_limit_bucket", graph.speed_buckets, bucket_times[index]),
-                ("urban_rural", ("urban", "rural"), (urban_s, time_s - urban_s)),
-            ):
-                entries = [(label, float(value)) for label, value in zip(labels, values)
-                           if value != 0]
-                if not entries:
-                    entries = [(labels[0], 0.0)]
-                previous = sum(value for _, value in entries[:-1])
-                entries[-1] = (entries[-1][0], time_s - previous)
-                for label, value in entries:
-                    splits.append({
-                        "from_cell": int(cell_value), "to_cell": int(cells[target]),
-                        "kind": kind, "value": label, "time_s": value,
-                    })
-        yield CarGridOrigin(rows, splits, unreached)
+            if mode == "car_local":
+                for kind, labels, values in (
+                    ("road_class", graph.road_classes, class_times[index]),
+                    ("speed_limit_bucket", graph.speed_buckets, bucket_times[index]),
+                    ("urban_rural", ("urban", "rural"),
+                     (urban_s, time_s - urban_s)),
+                ):
+                    entries = [
+                        (label, float(value))
+                        for label, value in zip(labels, values)
+                        if value != 0
+                    ]
+                    if not entries:
+                        entries = [(labels[0], 0.0)]
+                    previous = sum(value for _, value in entries[:-1])
+                    entries[-1] = (entries[-1][0], time_s - previous)
+                    for label, value in entries:
+                        splits.append({
+                            "from_cell": int(cell_value),
+                            "to_cell": int(cells[target]),
+                            "kind": kind, "value": label, "time_s": value,
+                        })
+        yield GridOrigin(rows, splits, unreached)
+
+
+def iter_car_grid_paths(
+    graph: CSRGraph,
+    points: pa.Table,
+    cutoff_s: float,
+    urban_time_s: npt.NDArray[np.floating],
+    *,
+    attributes: CarGridAttributes | None = None,
+    origin_indices: npt.NDArray[np.integer] | None = None,
+) -> Iterator[GridOrigin]:
+    """Search directed car-local grid neighbours on exact heap paths (8.4)."""
+    yield from iter_grid_paths(
+        graph, points, cutoff_s, mode="car_local", urban_time_s=urban_time_s,
+        attributes=attributes, origin_indices=origin_indices,
+    )
+
+
+def iter_bike_grid_paths(
+    graph: CSRGraph,
+    points: pa.Table,
+    cutoff_s: float,
+    *,
+    attributes: BikeGridAttributes | None = None,
+    origin_indices: npt.NDArray[np.integer] | None = None,
+) -> Iterator[GridOrigin]:
+    """Search directed bike-grid neighbours on exact fastest-time paths (8.3)."""
+    yield from iter_grid_paths(
+        graph, points, cutoff_s, mode="bike", attributes=attributes,
+        origin_indices=origin_indices,
+    )
 
 
 def _path_bottleneck_capacity(
@@ -965,6 +1177,132 @@ def write_car_grid_batches(
         for source, destination in zip(staged, outputs, strict=True):
             source.replace(destination)
     return counts[0], counts[1], counts[2]
+
+
+def write_bike_grid_paths(
+    graph: CSRGraph,
+    points: pa.Table,
+    cutoff_s: float,
+    edges_path: Path,
+    unreached_path: Path,
+    *,
+    batch_origins: int,
+    attributes: BikeGridAttributes,
+    origin_indices: npt.NDArray[np.integer] | None = None,
+) -> tuple[int, int]:
+    """Stream directed bike-grid paths and unreached pairs to Parquet (8.3)."""
+    if batch_origins <= 0:
+        raise ValueError("batch_origins must be positive")
+    outputs = (edges_path, unreached_path)
+    if len(set(outputs)) != len(outputs) or len({p.parent for p in outputs}) != 1:
+        raise ValueError("bike-grid outputs must be distinct files in one directory")
+    output_directory = edges_path.parent
+    output_directory.mkdir(parents=True, exist_ok=True)
+    schemas = (bike_grid_edge_schema(), bike_grid_unreached_schema())
+    counts = [0, 0]
+    with tempfile.TemporaryDirectory(
+        prefix=".grid-bike-", dir=output_directory
+    ) as tmp:
+        staged = [Path(tmp) / path.name for path in outputs]
+        with ExitStack() as stack:
+            writers = [
+                stack.enter_context(pq.ParquetWriter(path, schema))
+                for path, schema in zip(staged, schemas, strict=True)
+            ]
+            batches: tuple[list[dict[str, object]], ...] = ([], [])
+            for index, origin in enumerate(
+                iter_bike_grid_paths(
+                    graph, points, cutoff_s, attributes=attributes,
+                    origin_indices=origin_indices,
+                ),
+                start=1,
+            ):
+                batches[0].extend(origin.edges)
+                batches[1].extend(origin.unreached)
+                if index % batch_origins == 0:
+                    for writer, schema, batch, position in zip(
+                        writers, schemas, batches, range(2), strict=True
+                    ):
+                        if batch:
+                            writer.write_table(
+                                pa.Table.from_pylist(batch, schema=schema)
+                            )
+                            counts[position] += len(batch)
+                            batch.clear()
+            for writer, schema, batch, position in zip(
+                writers, schemas, batches, range(2), strict=True
+            ):
+                if batch:
+                    writer.write_table(pa.Table.from_pylist(batch, schema=schema))
+                    counts[position] += len(batch)
+        for source, destination in zip(staged, outputs, strict=True):
+            source.replace(destination)
+    return counts[0], counts[1]
+
+
+def write_bike_grid_batches(
+    graph: CSRGraph,
+    points: pa.Table,
+    cutoff_s: float,
+    attributes: BikeGridAttributes,
+    outputs: tuple[Path, Path],
+    parts_directory: Path,
+    fingerprint: str,
+    batch_origins: int,
+    log_path: Path,
+    *,
+    force: bool = False,
+) -> tuple[int, int]:
+    """Resume fingerprinted bike-origin batches and merge their Parquet files."""
+    if batch_origins <= 0 or len({p.parent for p in outputs}) != 1:
+        raise ValueError("invalid bike-grid batch size or output directories")
+    parts_directory.mkdir(parents=True, exist_ok=True)
+    parts: list[tuple[Path, Path]] = []
+    for start in range(0, len(points), batch_origins):
+        end = min(start + batch_origins, len(points))
+        names = tuple(
+            parts_directory / f"{start:09d}_{end:09d}_{kind}.parquet"
+            for kind in ("edges", "unreached")
+        )
+        part = (names[0], names[1])
+        marker = parts_directory / f"{start:09d}_{end:09d}.json"
+        part_fingerprint = f"{fingerprint}:{start}:{end}"
+        if not force and checkpoint_matches(marker, part_fingerprint, part):
+            _append_point_stage_log(
+                log_path, f"origins {start}:{end}: checkpoint skipped"
+            )
+        else:
+            started = time.perf_counter()
+            write_bike_grid_paths(
+                graph, points, cutoff_s, *part, batch_origins=batch_origins,
+                attributes=attributes,
+                origin_indices=np.arange(start, end, dtype=np.int64),
+            )
+            write_point_checkpoint(marker, part_fingerprint, part)
+            elapsed = time.perf_counter() - started
+            _append_point_stage_log(
+                log_path, f"origins {start}:{end}: {elapsed:.3f} s"
+            )
+        parts.append(part)
+    schemas = (bike_grid_edge_schema(), bike_grid_unreached_schema())
+    counts = [0, 0]
+    outputs[0].parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(
+        prefix=".grid-bike-merge-", dir=outputs[0].parent
+    ) as tmp:
+        staged = [Path(tmp) / path.name for path in outputs]
+        for index, (destination, schema) in enumerate(
+            zip(staged, schemas, strict=True)
+        ):
+            with pq.ParquetWriter(destination, schema) as writer:
+                for part in parts:
+                    source = pq.ParquetFile(part[index])
+                    counts[index] += source.metadata.num_rows
+                    for batch in source.iter_batches():
+                        writer.write_batch(batch)
+        for source, destination in zip(staged, outputs, strict=True):
+            source.replace(destination)
+    return counts[0], counts[1]
 
 
 def grid_stray_share(
@@ -3739,6 +4077,120 @@ def run_car_edges(
     return {"status": status, "counts": counts, "summary": summary_path}
 
 
+def run_bike_edges(
+    state: int, area: str, *, force: bool = False, root: Path = Path(".")
+) -> dict[str, object]:
+    """Write checkpointed 1 km bike-grid costs in seconds/metres/kJ (8.3)."""
+    root = root.resolve()
+    if Path(area).name != area or area in {"", ".", ".."}:
+        raise ValueError(f"invalid network area: {area!r}")
+    pilot = load_pilot_config(root / "config" / "pilot.yaml")
+    network = load_network_config(root / "config" / "network.yaml")
+    if state not in pilot.years or state not in network.states:
+        raise ValueError(f"unsupported network state: {state}")
+    settings = network.gridgraph
+    base = _rooted_path(root, pilot.paths["base"]) / "network" / str(state) / area
+    interim = _rooted_path(root, pilot.paths["interim"]) / "network" / str(state) / area
+    graph_path = base / "graph" / "bike.npz"
+    points_path = base / settings.points_1000m_pattern
+    split_edges = base / "_split" / "edges.parquet"
+    split_costs = base / "_split" / "edge_costs.parquet"
+    outputs = (
+        base / settings.bike_grid_edges_pattern,
+        base / settings.bike_grid_unreached_pattern,
+    )
+    marker = interim / settings.bike_grid_checkpoint_pattern
+    log_dir = _rooted_path(root, settings.car_grid_log_directory)
+    run_date = date.today().isoformat()
+    log_path = log_dir / f"{run_date}_grid_bike_edges.log"
+    summary_path = log_dir / f"{run_date}_grid_bike_edges_summary.md"
+    inputs = [
+        root / "config" / "pilot.yaml", root / "config" / "network.yaml",
+        graph_path, points_path, split_edges, split_costs,
+    ]
+    code = [
+        Path(__file__), Path(inspect.getfile(search)),
+        Path(inspect.getfile(CSRGraph)),
+    ]
+    timings: dict[str, float] = {}
+    counts: tuple[int, int] | None = None
+    status = "failed"
+    warning = ""
+    _append_point_stage_log(
+        log_path, f"Started bike-edges {state} {area} force={force}"
+    )
+    try:
+        started = time.perf_counter()
+        check_graph_freshness(
+            [graph_path], [points_path, split_edges, split_costs]
+        )
+        fingerprint = point_fingerprint([*inputs, *code], b"bike-grid-edges")
+        timings["preflight"] = time.perf_counter() - started
+        _append_point_stage_log(log_path, f"preflight: {timings['preflight']:.3f} s")
+        if not force and checkpoint_matches(marker, fingerprint, outputs):
+            counts = tuple(pq.ParquetFile(path).metadata.num_rows for path in outputs)
+            status = "skipped"
+            _append_point_stage_log(log_path, "Checkpoint matched; skipped")
+        else:
+            started = time.perf_counter()
+            graph = load_graph(graph_path)
+            points = pq.read_table(
+                points_path, columns=["cell_id", "bike_node_id", "x", "y"]
+            )
+            timings["load graph and points"] = time.perf_counter() - started
+            _append_point_stage_log(
+                log_path,
+                f"load graph and points: {timings['load graph and points']:.3f} s",
+            )
+            started = time.perf_counter()
+            with duckdb.connect() as connection:
+                attributes = load_bike_grid_attributes(
+                    connection, graph, split_edges, split_costs,
+                    resolution_m=settings.car_grid_resolution_m,
+                    stray_threshold=settings.car_grid_stray_threshold,
+                )
+            timings["load edge attributes"] = time.perf_counter() - started
+            _append_point_stage_log(
+                log_path,
+                f"load edge attributes: {timings['load edge attributes']:.3f} s",
+            )
+            started = time.perf_counter()
+            counts = write_bike_grid_batches(
+                graph, points, settings.bike_grid_cutoff_s, attributes, outputs,
+                interim / settings.bike_grid_parts_directory / fingerprint[:12],
+                fingerprint, settings.cell_block_size, log_path, force=force,
+            )
+            timings["search and write"] = time.perf_counter() - started
+            _append_point_stage_log(
+                log_path, f"search and write: {timings['search and write']:.3f} s"
+            )
+            write_point_checkpoint(marker, fingerprint, outputs)
+            status = "written"
+    except Exception as exc:
+        warning = f"{type(exc).__name__}: {exc}"
+        _append_point_stage_log(log_path, f"ERROR: {warning}")
+        raise
+    finally:
+        lines = [
+            "# Bike grid edges", "",
+            f"- State / area: {state} / {area}",
+            f"- Status: {status}",
+            f"- Cutoff: {settings.bike_grid_cutoff_s} s",
+            "- Search: exact heap Dijkstra by bike time.",
+            f"- Counts (edges / unreached): {counts}",
+            f"- Warning: {warning or 'none'}",
+            "", "## Inputs", "",
+            *(f"- `{path}`" for path in inputs),
+            "", "## Outputs", "",
+            *(f"- `{path}`" for path in outputs),
+            "", "## Stage timings (seconds)", "",
+            *(f"- {name}: {seconds:.3f}" for name, seconds in timings.items()),
+        ]
+        summary_path.parent.mkdir(parents=True, exist_ok=True)
+        summary_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return {"status": status, "counts": counts, "summary": summary_path}
+
+
 def _car_edges_timing_summary(
     log_directory: Path, state: int, area: str
 ) -> tuple[Path, dict[str, float]]:
@@ -3781,6 +4233,399 @@ def _report_number(value: object, digits: int = 2) -> str:
 
 def _report_percent(value: float | None) -> str:
     return "n/a" if value is None else f"{value:.1%}"
+
+
+def _bike_edges_timing_summary(
+    log_directory: Path, state: int, area: str
+) -> tuple[Path, dict[str, float]]:
+    """Read the latest successful bike-edges stage timings."""
+    for path in sorted(
+        log_directory.glob("*_grid_bike_edges_summary.md"),
+        key=lambda item: item.stat().st_mtime_ns,
+        reverse=True,
+    ):
+        content = path.read_text(encoding="utf-8")
+        if f"- State / area: {state} / {area}" not in content:
+            continue
+        if "- Status: failed" in content:
+            raise ValueError(f"latest bike-edges run failed: {path}")
+        if "## Stage timings (seconds)" not in content:
+            raise ValueError(f"bike-edges summary has no stage timings: {path}")
+        section = content.split("## Stage timings (seconds)", 1)[1]
+        timings: dict[str, float] = {}
+        for line in section.splitlines():
+            if not line.startswith("- ") or ": " not in line:
+                continue
+            name, value = line[2:].rsplit(": ", 1)
+            try:
+                timings[name] = float(value.removesuffix(" s"))
+            except ValueError:
+                continue
+        if not timings:
+            raise ValueError(f"bike-edges summary has no parseable timings: {path}")
+        return path, timings
+    raise FileNotFoundError(
+        f"no bike-edges timing summary for state={state}, area={area}"
+    )
+
+
+def run_bike_report(
+    state: int, area: str, *, root: Path = Path(".")
+) -> Path:
+    """Write Gironde/halo bike-grid diagnostics and car comparisons (8.3)."""
+    started = time.perf_counter()
+    root = root.resolve()
+    if Path(area).name != area or area in {"", ".", ".."}:
+        raise ValueError(f"invalid network area: {area!r}")
+    pilot = load_pilot_config(root / "config" / "pilot.yaml")
+    network = load_network_config(root / "config" / "network.yaml")
+    if state not in pilot.years or state not in network.states:
+        raise ValueError(f"unsupported network state: {state}")
+    settings = network.gridgraph
+    base = _rooted_path(root, pilot.paths["base"]) / "network" / str(state) / area
+    bike_edges = base / settings.bike_grid_edges_pattern
+    bike_unreached = base / settings.bike_grid_unreached_pattern
+    car_edges = base / settings.car_grid_edges_pattern
+    points_path = base / settings.points_1000m_pattern
+    boundary_path = _rooted_path(root, settings.car_grid_gironde_boundary_path)
+    required = (bike_edges, bike_unreached, car_edges, points_path, boundary_path)
+    missing = [path for path in required if not path.is_file()]
+    if missing:
+        raise FileNotFoundError(f"bike-report input is missing: {missing[0]}")
+    required_columns = {
+        "from_cell", "to_cell", "d_north", "d_east", "ring", "time_s",
+        "distance_m", "straight_m", "shared_node", "energy_kj", "climb_m",
+        "separated_length_m", "stray_share", "stray_flag",
+    }
+    missing_columns = required_columns - set(pq.read_schema(bike_edges).names)
+    if missing_columns:
+        raise ValueError(
+            "grid bike edges predate G9c; rerun bike-edges --force "
+            f"(missing {', '.join(sorted(missing_columns))})"
+        )
+    required_unreached = {"from_cell", "to_cell", "reason"}
+    missing_unreached = required_unreached - set(
+        pq.read_schema(bike_unreached).names
+    )
+    if missing_unreached:
+        raise ValueError(
+            "grid bike unreached file is missing columns: "
+            f"{', '.join(sorted(missing_unreached))}"
+        )
+    missing_car = {"from_cell", "to_cell", "time_ff_s"} - set(
+        pq.read_schema(car_edges).names
+    )
+    if missing_car:
+        raise ValueError(
+            "grid car edges are missing comparison columns: "
+            f"{', '.join(sorted(missing_car))}"
+        )
+    bike_summary_path, edge_timings = _bike_edges_timing_summary(
+        root / settings.car_grid_log_directory, state, area
+    )
+    connection = duckdb.connect()
+    try:
+        connection.execute("LOAD spatial")
+        connection.execute(f"""
+            CREATE TEMP TABLE _gironde_boundary AS
+            SELECT ST_Union_Agg(ST_GeomFromWKB(geometry_wkb)) AS geom
+            FROM read_parquet('{_sql_path(boundary_path)}')
+        """)
+        boundary_count = connection.execute(
+            "SELECT count(*) FROM _gironde_boundary WHERE geom IS NOT NULL"
+        ).fetchone()[0]
+        if boundary_count != 1:
+            raise ValueError("Gironde boundary file has no usable geometry")
+        connection.execute(f"""
+            CREATE TEMP TABLE _bike_report_cells AS
+            SELECT p.cell_id,
+                   CASE WHEN ST_Covers(
+                            b.geom,
+                            ST_Point(
+                                ((p.cell_id % {_CELL_ID_BASE}) + 0.5)
+                                    * {settings.car_grid_resolution_m},
+                                ((p.cell_id // {_CELL_ID_BASE}) + 0.5)
+                                    * {settings.car_grid_resolution_m}
+                            )
+                        )
+                        THEN 'Gironde' ELSE 'Halo' END AS scope
+            FROM read_parquet('{_sql_path(points_path)}') p
+            CROSS JOIN _gironde_boundary b
+        """)
+        connection.execute(f"""
+            CREATE TEMP TABLE _bike_report_edges AS
+            SELECT e.*, f.scope
+            FROM read_parquet('{_sql_path(bike_edges)}') e
+            JOIN _bike_report_cells f ON f.cell_id = e.from_cell
+            JOIN _bike_report_cells t ON t.cell_id = e.to_cell
+            WHERE f.scope = t.scope
+        """)
+        connection.execute(f"""
+            CREATE TEMP TABLE _bike_report_unreached AS
+            SELECT u.from_cell, u.to_cell, u.reason,
+                   CASE
+                     WHEN greatest(
+                         abs((u.from_cell // {_CELL_ID_BASE})
+                             - (u.to_cell // {_CELL_ID_BASE})),
+                         abs((u.from_cell % {_CELL_ID_BASE})
+                             - (u.to_cell % {_CELL_ID_BASE}))
+                     ) = 1 THEN 'adjacent'
+                     WHEN least(
+                         abs((u.from_cell // {_CELL_ID_BASE})
+                             - (u.to_cell // {_CELL_ID_BASE})),
+                         abs((u.from_cell % {_CELL_ID_BASE})
+                             - (u.to_cell % {_CELL_ID_BASE}))
+                     ) = 1 THEN 'knight'
+                     ELSE 'outer'
+                   END AS ring,
+                   f.scope
+            FROM read_parquet('{_sql_path(bike_unreached)}') u
+            JOIN _bike_report_cells f ON f.cell_id = u.from_cell
+            JOIN _bike_report_cells t ON t.cell_id = u.to_cell
+            WHERE f.scope = t.scope
+        """)
+        scope_counts = dict(connection.execute("""
+            SELECT scope, count(*) FROM _bike_report_cells GROUP BY scope
+        """).fetchall())
+        edge_counts = {
+            (scope, ring): (int(count), int(shared or 0))
+            for scope, ring, count, shared in connection.execute("""
+                SELECT scope, ring, count(*),
+                       count(*) FILTER (WHERE shared_node)
+                FROM _bike_report_edges
+                GROUP BY scope, ring
+            """).fetchall()
+        }
+        unreached_counts = {
+            (scope, ring): int(count)
+            for scope, ring, count in connection.execute("""
+                SELECT scope, ring, count(*)
+                FROM _bike_report_unreached
+                GROUP BY scope, ring
+            """).fetchall()
+        }
+        reason_counts = connection.execute("""
+            SELECT scope, ring, reason, count(*)
+            FROM _bike_report_unreached
+            GROUP BY scope, ring, reason
+            ORDER BY scope, ring, reason
+        """).fetchall()
+        detour_speed = connection.execute("""
+            SELECT scope, ring,
+                   quantile_cont(distance_m / NULLIF(straight_m, 0), 0.1),
+                   quantile_cont(distance_m / NULLIF(straight_m, 0), 0.5),
+                   quantile_cont(distance_m / NULLIF(straight_m, 0), 0.9),
+                   quantile_cont(distance_m / NULLIF(time_s, 0), 0.1),
+                   quantile_cont(distance_m / NULLIF(time_s, 0), 0.5),
+                   quantile_cont(distance_m / NULLIF(time_s, 0), 0.9)
+            FROM _bike_report_edges
+            GROUP BY scope, ring
+            ORDER BY scope, ring
+        """).fetchall()
+        stray_rows = connection.execute("""
+            SELECT scope, ring, count(*),
+                   quantile_cont(stray_share, 0.5),
+                   quantile_cont(stray_share, 0.9),
+                   quantile_cont(stray_share, 0.99),
+                   count(*) FILTER (WHERE stray_flag) * 1.0 / count(*),
+                   count(*) FILTER (WHERE stray_share > 0.7) * 1.0 / count(*),
+                   count(*) FILTER (WHERE stray_share > 0.9) * 1.0 / count(*)
+            FROM _bike_report_edges
+            GROUP BY scope, ring
+            ORDER BY scope, ring
+        """).fetchall()
+        stray_detour = connection.execute("""
+            SELECT scope, ring, detour_class, count(*),
+                   count(*) FILTER (WHERE stray_flag),
+                   count(*) FILTER (WHERE stray_flag) * 1.0 / count(*)
+            FROM (
+                SELECT scope, ring, stray_flag,
+                       CASE WHEN distance_m / NULLIF(straight_m, 0) < 1.5
+                            THEN '<1.5'
+                            WHEN distance_m / NULLIF(straight_m, 0) <= 2.0
+                            THEN '1.5-2'
+                            ELSE '>2'
+                       END AS detour_class
+                FROM _bike_report_edges
+            )
+            GROUP BY scope, ring, detour_class
+            ORDER BY scope, ring, detour_class
+        """).fetchall()
+        bike_distributions = connection.execute("""
+            SELECT scope, ring,
+                   quantile_cont(climb_m * 1000 / NULLIF(distance_m, 0), 0.1),
+                   quantile_cont(climb_m * 1000 / NULLIF(distance_m, 0), 0.5),
+                   quantile_cont(climb_m * 1000 / NULLIF(distance_m, 0), 0.9),
+                   quantile_cont(separated_length_m / NULLIF(distance_m, 0), 0.1),
+                   quantile_cont(separated_length_m / NULLIF(distance_m, 0), 0.5),
+                   quantile_cont(separated_length_m / NULLIF(distance_m, 0), 0.9),
+                   quantile_cont(energy_kj * 1000 / NULLIF(distance_m, 0), 0.1),
+                   quantile_cont(energy_kj * 1000 / NULLIF(distance_m, 0), 0.5),
+                   quantile_cont(energy_kj * 1000 / NULLIF(distance_m, 0), 0.9)
+            FROM _bike_report_edges
+            GROUP BY scope, ring
+            ORDER BY scope, ring
+        """).fetchall()
+        car_comparison = connection.execute(f"""
+            SELECT b.scope, b.ring,
+                   count(*) FILTER (WHERE c.time_ff_s > 0),
+                   quantile_cont(b.time_s / NULLIF(c.time_ff_s, 0), 0.1),
+                   quantile_cont(b.time_s / NULLIF(c.time_ff_s, 0), 0.5),
+                   quantile_cont(b.time_s / NULLIF(c.time_ff_s, 0), 0.9),
+                   count(*) FILTER (
+                       WHERE c.time_ff_s > 0 AND b.time_s < c.time_ff_s
+                   ) * 1.0 / NULLIF(
+                       count(*) FILTER (WHERE c.time_ff_s > 0), 0
+                   )
+            FROM _bike_report_edges b
+            JOIN read_parquet('{_sql_path(car_edges)}') c
+              USING (from_cell, to_cell)
+            GROUP BY b.scope, b.ring
+            ORDER BY b.scope, b.ring
+        """).fetchall()
+    finally:
+        connection.close()
+
+    scopes = ("Gironde", "Halo")
+    rings = ("adjacent", "knight", "outer")
+    lines = [
+        "# Bike grid pilot report",
+        "",
+        f"- State / area: {state} / {area}",
+        f"- Generated: {date.today().isoformat()}",
+        "- Gironde and halo pairs require both endpoint centres in their "
+        "respective scope; cross-boundary pairs are excluded.",
+        "- Reach shares use 8 possible neighbours per origin cell per ring "
+        "(24 across all rings); missing target cells count as not reached.",
+        "- Bike energy at the graph reference mass includes the separately "
+        "stored step-energy component; the output parts permit mass rescaling.",
+        "",
+        "## Edges and reach",
+        "",
+        "| Scope | Ring | Origin cells | Possible pairs | Directed edges | "
+        "Shared-node edges | Unreached pairs | Ring reach share | "
+        "Share of 24 possible |",
+        "|---|---|---:|---:|---:|---:|---:|---:|---:|",
+    ]
+    for scope in scopes:
+        origins = int(scope_counts.get(scope, 0))
+        for ring in rings:
+            reached, shared = edge_counts.get((scope, ring), (0, 0))
+            unreached = unreached_counts.get((scope, ring), 0)
+            possible_in_ring = origins * 8
+            possible_all_rings = origins * 24
+            ring_share = reached / possible_in_ring if possible_in_ring else None
+            total_share = (
+                reached / possible_all_rings if possible_all_rings else None
+            )
+            lines.append(
+                f"| {scope} | {ring} | {origins:,} | {possible_in_ring:,} | "
+                f"{reached:,} | {shared:,} | {unreached:,} | "
+                f"{_report_percent(ring_share)} | {_report_percent(total_share)} |"
+            )
+    lines.extend([
+        "",
+        "### Unreached pairs by reason",
+        "",
+        "| Scope | Ring | Reason | Pairs |",
+        "|---|---|---|---:|",
+        *(
+            f"| {scope} | {ring} | {reason} | {count:,} |"
+            for scope, ring, reason, count in reason_counts
+        ),
+        "",
+        "## Detour and speed",
+        "",
+        "| Scope | Ring | Detour P10 | Median | P90 | Speed P10 (m/s) | "
+        "Median | P90 |",
+        "|---|---|---:|---:|---:|---:|---:|---:|",
+        *(
+            f"| {scope} | {ring} | {_report_number(detour_p10)} | "
+            f"{_report_number(detour_median)} | {_report_number(detour_p90)} | "
+            f"{_report_number(speed_p10)} | {_report_number(speed_median)} | "
+            f"{_report_number(speed_p90)} |"
+            for (
+                scope, ring, detour_p10, detour_median, detour_p90,
+                speed_p10, speed_median, speed_p90,
+            ) in detour_speed
+        ),
+        "",
+        "## Stray check",
+        "",
+        "| Scope | Ring | Median | P90 | P99 | Share flagged | "
+        "Share >0.7 | Share >0.9 |",
+        "|---|---|---:|---:|---:|---:|---:|---:|",
+        *(
+            f"| {scope} | {ring} | {_report_number(median)} | "
+            f"{_report_number(p90)} | {_report_number(p99)} | "
+            f"{_report_percent(flagged)} | {_report_percent(share_07)} | "
+            f"{_report_percent(share_09)} |"
+            for (
+                scope, ring, _, median, p90, p99, flagged,
+                share_07, share_09,
+            ) in stray_rows
+        ),
+        "",
+        "### Flagged share by detour class",
+        "",
+        "| Scope | Ring | Detour class | Edges | Flagged | Share flagged |",
+        "|---|---|---|---:|---:|---:|",
+        *(
+            f"| {scope} | {ring} | {detour_class} | {count:,} | "
+            f"{flagged:,} | {_report_percent(share)} |"
+            for scope, ring, detour_class, count, flagged, share in stray_detour
+        ),
+        "",
+        "## Climb, separated infrastructure and energy",
+        "",
+        "| Scope | Ring | Climb P10 (m/km) | Median | P90 | "
+        "Separated length share P10 | Median | P90 | "
+        "Energy P10 (kJ/km) | Median | P90 |",
+        "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+        *(
+            f"| {scope} | {ring} | {_report_number(climb_p10)} | "
+            f"{_report_number(climb_median)} | {_report_number(climb_p90)} | "
+            f"{_report_percent(separated_p10)} | "
+            f"{_report_percent(separated_median)} | "
+            f"{_report_percent(separated_p90)} | "
+            f"{_report_number(energy_p10)} | {_report_number(energy_median)} | "
+            f"{_report_number(energy_p90)} |"
+            for (
+                scope, ring, climb_p10, climb_median, climb_p90,
+                separated_p10, separated_median, separated_p90,
+                energy_p10, energy_median, energy_p90,
+            ) in bike_distributions
+        ),
+        "",
+        "## Bike against car on the same pairs",
+        "",
+        "| Scope | Ring | Pairs (car time >0) | Time ratio P10 | Median | P90 | "
+        "Bike path shorter |",
+        "|---|---|---:|---:|---:|---:|---:|",
+        *(
+            f"| {scope} | {ring} | {count:,} | {_report_number(p10)} | "
+            f"{_report_number(median)} | {_report_number(p90)} | "
+            f"{_report_percent(shorter)} |"
+            for scope, ring, count, p10, median, p90, shorter in car_comparison
+        ),
+    ])
+    report_seconds = time.perf_counter() - started
+    total_bike_edges_seconds = sum(edge_timings.values())
+    lines.extend([
+        "",
+        "## Timings",
+        "",
+        f"- `bike-edges` summary: `{bike_summary_path}`",
+        *(f"- `bike-edges` {name}: {seconds:.3f} s"
+          for name, seconds in edge_timings.items()),
+        f"- `bike-edges` total stage time: {total_bike_edges_seconds:.3f} s",
+        f"- `bike-report` aggregation and rendering: {report_seconds:.3f} s",
+        "",
+    ])
+    report_path = _rooted_path(root, settings.bike_grid_report_path)
+    report_path.parent.mkdir(parents=True, exist_ok=True)
+    report_path.write_text("\n".join(lines), encoding="utf-8")
+    return report_path
 
 
 def run_car_report(
@@ -4220,6 +5065,15 @@ def main(argv: list[str] | None = None, *, root: Path | None = None) -> int:
     )
     car_report.add_argument("--state", type=int, required=True)
     car_report.add_argument("--area", required=True)
+    bike_edges = commands.add_parser("bike-edges", help="build bike grid edges")
+    bike_edges.add_argument("--state", type=int, required=True)
+    bike_edges.add_argument("--area", required=True)
+    bike_edges.add_argument("--force", action="store_true")
+    bike_report = commands.add_parser(
+        "bike-report", help="write aggregate bike-grid pilot diagnostics"
+    )
+    bike_report.add_argument("--state", type=int, required=True)
+    bike_report.add_argument("--area", required=True)
     report = commands.add_parser("report", help="write point comparison tables")
     report.add_argument("--state", type=int, required=True)
     report.add_argument("--area", required=True)
@@ -4235,6 +5089,18 @@ def main(argv: list[str] | None = None, *, root: Path | None = None) -> int:
             args.state, args.area, root=root or Path.cwd()
         )
         print(f"car-report: {report_path}")
+        return 0
+    if args.command == "bike-edges":
+        result = run_bike_edges(
+            args.state, args.area, force=args.force, root=root or Path.cwd()
+        )
+        print(f"bike-edges: {result['status']}; summary: {result['summary']}")
+        return 0
+    if args.command == "bike-report":
+        report_path = run_bike_report(
+            args.state, args.area, root=root or Path.cwd()
+        )
+        print(f"bike-report: {report_path}")
         return 0
     if args.command == "report":
         print(f"report: {run_report(args.state, args.area, root=root or Path.cwd())}")

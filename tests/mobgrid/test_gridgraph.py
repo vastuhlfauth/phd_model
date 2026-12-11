@@ -9,7 +9,11 @@ import pyarrow.parquet as pq
 import pytest
 import shapely
 from landgrid.jobs.controls import load_jobs_config
-from mobgrid.graph.csr import csr_from_indexed_edges, save_graph
+from mobgrid.graph.csr import (
+    bike_energy_for_mass,
+    csr_from_indexed_edges,
+    save_graph,
+)
 from mobgrid.layers import gridgraph
 from mobgrid.layers.gridgraph import (
     check_graph_freshness,
@@ -340,6 +344,254 @@ def test_car_grid_matches_plain_dijkstra_for_all_pairs_and_one_way_detour():
     assert pair["capacity_group"] == "residential_urban"
 
 
+def test_bike_grid_uses_bike_split_nodes_and_matches_dijkstra_with_path_parts(
+    tmp_path,
+):
+    per_kg = np.array([0.01, 0.02, 0.03, 0.04], dtype=np.float32)
+    drag = np.array([0.2, 0.4, 0.1, 0.3], dtype=np.float32)
+    pedalling = np.array([0.3, 0.2, 0.4, 0.5], dtype=np.float32)
+    step = np.array([0.0, 0.0, 0.5, 0.0], dtype=np.float32)
+    energy = per_kg * 89 + drag + pedalling + step
+    graph = csr_from_indexed_edges(
+        "bike",
+        np.array([10, 11, 12, 13], dtype=np.int64),
+        np.array([0, 1, 2, 0]),
+        np.array([1, 2, 3, 3]),
+        {
+            "time_s": np.array([10, 15, 20, 50]),
+            "distance_m": np.array([500, 1000, 500, 2000]),
+            "energy_kj": energy,
+            "climb_m": np.array([5, 0, 3, 10]),
+            "separated_length_m": np.array([0, 100, 250, 0]),
+            "bike_energy_per_kg_kj_per_kg": per_kg,
+            "bike_energy_drag_kj": drag,
+            "bike_pedalling_energy_kj": pedalling,
+            "bike_energy_step_kj": step,
+        },
+        reference_mass_kg=74, bike_mass_kg=15,
+    )
+    cells = [0, 2, 100000]
+    points = pa.table({
+        "cell_id": pa.array(cells, type=pa.int64()),
+        "node_id": pa.array([90, 93, 94], type=pa.int64()),
+        "bike_node_id": pa.array([10, 13, 10], type=pa.int64()),
+        "x": [500.0, 2500.0, 500.0],
+        "y": [500.0, 500.0, 500.0],
+    })
+    attributes = gridgraph.BikeGridAttributes(
+        np.array([
+            shapely.LineString([(500, 500), (1000, 500)]),
+            shapely.LineString([(1000, 500), (2000, 500)]),
+            shapely.LineString([(2000, 500), (2500, 500)]),
+            shapely.LineString([(500, 500), (2500, 500)]),
+        ], dtype=object),
+        np.array([500.0, 1000.0, 500.0, 2000.0]),
+        np.array([1, 2, 3, 4], dtype=np.int64),
+        1000,
+        0.5,
+    )
+    origins = list(gridgraph.iter_bike_grid_paths(
+        graph, points, 900, attributes=attributes,
+    ))
+    rows = {
+        (row["from_cell"], row["to_cell"]): row
+        for origin in origins for row in origin.edges
+    }
+    reference = dijkstra(csr_matrix((
+        graph.weights["time_s"].astype(np.float64),
+        graph.indices, graph.indptr.astype(np.int32),
+    )), directed=True)
+    path = rows[(0, 2)]
+    assert path["time_s"] == pytest.approx(reference[0, 3], abs=1e-12) == 45
+    assert path["distance_m"] == 2000
+    assert path["climb_m"] == 8
+    assert path["separated_length_m"] == 350
+    assert path["energy_per_kg_kj_per_kg"] == pytest.approx(per_kg[:3].sum())
+    assert path["energy_drag_kj"] == pytest.approx(drag[:3].sum())
+    assert path["pedalling_energy_kj"] == pytest.approx(pedalling[:3].sum())
+    assert path["energy_step_kj"] == pytest.approx(step[:3].sum())
+    assert path["energy_kj"] == pytest.approx(
+        path["energy_per_kg_kj_per_kg"] * 89
+        + path["energy_drag_kj"]
+        + path["pedalling_energy_kj"]
+        + path["energy_step_kj"]
+    )
+    assert bike_energy_for_mass(graph, 74)[0] == pytest.approx(energy[0])
+    assert bike_energy_for_mass(graph, 84)[0] > bike_energy_for_mass(graph, 74)[0]
+    assert path["n_edges"] == 3
+    assert path["shared_node"] is False
+    assert path["zero_speed_segments"] == 6
+    assert path["stray_share"] == 0
+    shared = rows[(0, 100000)]
+    assert shared["shared_node"] is True
+    assert shared["time_s"] == 0
+    assert shared["n_edges"] == 0
+    output = tmp_path / "bike-edges.parquet"
+    unreached = tmp_path / "bike-unreached.parquet"
+    counts = gridgraph.write_bike_grid_paths(
+        graph, points, 900, output, unreached, batch_origins=2,
+        attributes=attributes,
+    )
+    assert pq.read_table(output).num_rows == counts[0]
+    missing = pq.read_table(unreached).to_pylist()
+    assert len(missing) == counts[1]
+    assert any(
+        row["from_cell"] == 2 and row["to_cell"] == 0
+        and row["reason"] == "unreached"
+        for row in missing
+    )
+
+
+def test_bike_edges_cli_loads_edge_attributes_and_resumes(tmp_path, monkeypatch):
+    root = tmp_path
+    config = root / "config"
+    config.mkdir()
+    (config / "pilot.yaml").write_text("synthetic: true", encoding="utf-8")
+    (config / "network.yaml").write_text("synthetic: true", encoding="utf-8")
+    base = root / "data" / "base" / "network" / "2021" / "pilot"
+    split = base / "_split"
+    graph_dir = base / "graph"
+    split.mkdir(parents=True)
+    graph_dir.mkdir()
+    pq.write_table(pa.table({
+        "edge_key": ["a", "b"],
+        "geometry_wkb": [
+            shapely.to_wkb(shapely.LineString([(500, 500), (1500, 500)])),
+            shapely.to_wkb(shapely.LineString([(1500, 500), (500, 500)])),
+        ],
+    }), split / "edges.parquet")
+    pq.write_table(pa.table({
+        "edge_key": ["a", "b"],
+        "length_m": [1000.0, 1000.0],
+        "bike_zero_speed_segments": [2, 3],
+    }), split / "edge_costs.parquet")
+    points = pa.table({
+        "cell_id": pa.array([0, 1], type=pa.int64()),
+        "node_id": pa.array([99, 98], type=pa.int64()),
+        "bike_node_id": pa.array([10, 11], type=pa.int64()),
+        "x": [500.0, 1500.0], "y": [500.0, 500.0],
+    })
+    pq.write_table(points, base / "points_1000m.parquet")
+    edge_energy = np.array([1.0, 2.0], dtype=np.float32)
+    graph = csr_from_indexed_edges(
+        "bike", np.array([10, 11], dtype=np.int64),
+        np.array([0, 1]), np.array([1, 0]),
+        {
+            "time_s": np.array([10, 20]), "distance_m": np.array([1000, 1000]),
+            "energy_kj": edge_energy, "climb_m": np.array([4, 0]),
+            "separated_length_m": np.array([250, 100]),
+            "bike_energy_per_kg_kj_per_kg": np.zeros(2),
+            "bike_energy_drag_kj": edge_energy,
+            "bike_pedalling_energy_kj": np.zeros(2),
+            "bike_energy_step_kj": np.zeros(2),
+        },
+        reference_mass_kg=74, bike_mass_kg=15,
+    )
+    graph_path = graph_dir / "bike.npz"
+    save_graph(graph, graph_path)
+    pilot = SimpleNamespace(
+        years=(2021,), paths={"base": "data/base", "interim": "data/interim"},
+    )
+    settings = SimpleNamespace(
+        points_1000m_pattern="points_1000m.parquet",
+        bike_grid_edges_pattern="grid_bike_1000m.parquet",
+        bike_grid_unreached_pattern="grid_bike_1000m_unreached.parquet",
+        bike_grid_checkpoint_pattern=".grid_bike_1000m.checkpoint.json",
+        bike_grid_parts_directory="grid_bike_1000m.parts",
+        bike_grid_cutoff_s=900.0,
+        car_grid_resolution_m=1000,
+        car_grid_stray_threshold=0.5,
+        car_grid_log_directory="logs",
+        cell_block_size=1,
+    )
+    monkeypatch.setattr(gridgraph, "load_pilot_config", lambda _: pilot)
+    monkeypatch.setattr(gridgraph, "load_network_config", lambda _: SimpleNamespace(
+        states={2021: "osm-2022"}, gridgraph=settings,
+    ))
+    args = ["bike-edges", "--state", "2021", "--area", "pilot"]
+    assert main(args, root=root) == 0
+    output = base / settings.bike_grid_edges_pattern
+    result = pq.read_table(output).to_pylist()
+    assert {(row["from_cell"], row["to_cell"]) for row in result} == {
+        (0, 1), (1, 0),
+    }
+    assert next(row for row in result if row["from_cell"] == 0)[
+        "zero_speed_segments"
+    ] == 2
+    first_write = output.stat().st_mtime_ns
+    assert main(args, root=root) == 0
+    assert output.stat().st_mtime_ns == first_write
+    assert list((root / "logs").glob("*_grid_bike_edges_summary.md"))
+
+
+def test_bike_grid_batches_resume_only_completed_parts(tmp_path, monkeypatch):
+    graph = csr_from_indexed_edges(
+        "bike",
+        np.array([10, 11], dtype=np.int64),
+        np.array([0, 1]),
+        np.array([1, 0]),
+        {
+            "time_s": np.array([10, 20]),
+            "distance_m": np.array([1000, 1000]),
+            "energy_kj": np.array([1, 2]),
+            "climb_m": np.array([3, 0]),
+            "separated_length_m": np.array([250, 0]),
+            "bike_energy_per_kg_kj_per_kg": np.zeros(2),
+            "bike_energy_drag_kj": np.array([1, 2]),
+            "bike_pedalling_energy_kj": np.zeros(2),
+            "bike_energy_step_kj": np.zeros(2),
+        },
+        reference_mass_kg=74, bike_mass_kg=15,
+    )
+    points = pa.table({
+        "cell_id": pa.array([0, 1], type=pa.int64()),
+        "bike_node_id": pa.array([10, 11], type=pa.int64()),
+        "x": [500.0, 1500.0], "y": [500.0, 500.0],
+    })
+    attributes = gridgraph.BikeGridAttributes(
+        np.array([
+            shapely.LineString([(500, 500), (1500, 500)]),
+            shapely.LineString([(1500, 500), (500, 500)]),
+        ], dtype=object),
+        np.array([1000.0, 1000.0]),
+        np.array([0, 0], dtype=np.int64),
+        1000,
+        0.5,
+    )
+    outputs = (tmp_path / "edges.parquet", tmp_path / "unreached.parquet")
+    parts = tmp_path / "parts"
+    original = gridgraph.write_bike_grid_paths
+    calls = []
+
+    def fail_second(*args, **kwargs):
+        calls.append(tuple(kwargs["origin_indices"]))
+        if len(calls) == 2:
+            raise RuntimeError("interrupted")
+        return original(*args, **kwargs)
+
+    monkeypatch.setattr(gridgraph, "write_bike_grid_paths", fail_second)
+    with pytest.raises(RuntimeError, match="interrupted"):
+        gridgraph.write_bike_grid_batches(
+            graph, points, 900, attributes, outputs, parts, "fingerprint", 1,
+            tmp_path / "run.log",
+        )
+    calls.clear()
+    monkeypatch.setattr(
+        gridgraph,
+        "write_bike_grid_paths",
+        lambda *args, **kwargs: (
+            calls.append(tuple(kwargs["origin_indices"]))
+            or original(*args, **kwargs)
+        ),
+    )
+    counts = gridgraph.write_bike_grid_batches(
+        graph, points, 900, attributes, outputs, parts, "fingerprint", 1,
+        tmp_path / "run.log",
+    )
+    assert calls == [(1,)]
+    assert counts == (2, 0)
+
+
 def test_car_grid_attribute_loader_apportions_split_edges(tmp_path):
     graph = csr_from_indexed_edges(
         "car_local", np.array([10, 11], dtype=np.int64),
@@ -566,6 +818,104 @@ def test_car_report_subcommand_writes_scope_and_ring_aggregates(
     assert "Screenline / bottleneck ratio on orthogonal edges" in content
     assert "`car-edges` total stage time: 2.000 s" in content
     assert "car-report: " in capsys.readouterr().out
+
+
+def test_bike_report_compares_same_pairs_and_reports_bike_distributions(
+    tmp_path, monkeypatch, capsys,
+):
+    root = tmp_path
+    base = root / "data" / "base" / "network" / "2021" / "pilot"
+    base.mkdir(parents=True)
+    pq.write_table(pa.table({
+        "cell_id": pa.array([0, 1, 200000, 200001], type=pa.int64()),
+        "node_id": pa.array([10, 11, 12, 13], type=pa.int64()),
+        "bike_node_id": pa.array([20, 21, 22, 23], type=pa.int64()),
+        "x": [500.0, 1500.0, 500.0, 1500.0],
+        "y": [500.0, 500.0, 2500.0, 2500.0],
+    }), base / "points_1000m.parquet")
+    edge_rows = []
+    for from_cell, to_cell, d_east, time_s, energy, stray in (
+        (0, 1, 1, 10.0, 4.0, 0.6),
+        (200000, 200001, 1, 30.0, 6.0, 0.1),
+    ):
+        edge_rows.append({
+            "from_cell": from_cell,
+            "to_cell": to_cell,
+            "d_north": 0,
+            "d_east": d_east,
+            "ring": "adjacent",
+            "time_s": time_s,
+            "distance_m": 1000.0,
+            "straight_m": 900.0,
+            "n_edges": 2,
+            "shared_node": False,
+            "energy_kj": energy,
+            "energy_per_kg_kj_per_kg": 0.01,
+            "energy_drag_kj": 1.0,
+            "pedalling_energy_kj": 1.0,
+            "energy_step_kj": 0.0,
+            "climb_m": 10.0,
+            "separated_length_m": 250.0,
+            "zero_speed_segments": 1,
+            "stray_share": stray,
+            "stray_flag": stray > 0.5,
+        })
+    pq.write_table(
+        pa.Table.from_pylist(edge_rows, schema=gridgraph.bike_grid_edge_schema()),
+        base / "grid_bike_1000m.parquet",
+    )
+    pq.write_table(pa.table({
+        "from_cell": [1, 200001],
+        "to_cell": [0, 200000],
+        "reason": ["unreached", "unreached"],
+    }), base / "grid_bike_1000m_unreached.parquet")
+    pq.write_table(pa.table({
+        "from_cell": [0, 200000],
+        "to_cell": [1, 200001],
+        "time_ff_s": [20.0, 25.0],
+    }), base / "grid_car_1000m.parquet")
+    boundary = root / "data" / "interim" / "landgrid" / \
+        "osm_jobs_gironde_2026_boundary.parquet"
+    boundary.parent.mkdir(parents=True)
+    pq.write_table(pa.table({
+        "geometry_wkb": [shapely.to_wkb(shapely.box(0, 0, 2000, 2000))],
+    }), boundary)
+    logs = root / "logs"
+    logs.mkdir()
+    (logs / "2026-12-11_grid_bike_edges_summary.md").write_text(
+        "# Bike edges\n\n- State / area: 2021 / pilot\n- Status: written\n\n"
+        "## Stage timings (seconds)\n\n- search and write: 3.000\n",
+        encoding="utf-8",
+    )
+    settings = SimpleNamespace(
+        bike_grid_edges_pattern="grid_bike_1000m.parquet",
+        bike_grid_unreached_pattern="grid_bike_1000m_unreached.parquet",
+        bike_grid_report_path="docs/data/step09_grid_bike_pilot.md",
+        car_grid_edges_pattern="grid_car_1000m.parquet",
+        points_1000m_pattern="points_1000m.parquet",
+        car_grid_resolution_m=1000,
+        car_grid_gironde_boundary_path=(
+            "data/interim/landgrid/osm_jobs_gironde_2026_boundary.parquet"
+        ),
+        car_grid_log_directory="logs",
+    )
+    pilot = SimpleNamespace(years=(2021,), paths={"base": "data/base"})
+    monkeypatch.setattr(gridgraph, "load_pilot_config", lambda _: pilot)
+    monkeypatch.setattr(gridgraph, "load_network_config", lambda _: SimpleNamespace(
+        states={2021: "osm-2022"}, gridgraph=settings,
+    ))
+    assert main(
+        ["bike-report", "--state", "2021", "--area", "pilot"], root=root
+    ) == 0
+    content = (root / settings.bike_grid_report_path).read_text(encoding="utf-8")
+    assert "# Bike grid pilot report" in content
+    assert "Gironde | adjacent | 2 | 16 | 1 | 0 | 1" in content
+    assert "Halo | adjacent | 2 | 16 | 1 | 0 | 1" in content
+    assert "Bike against car on the same pairs" in content
+    assert "| Gironde | adjacent | 1 | 0.50 | 0.50 | 0.50 | 100.0% |" in content
+    assert "Climb, separated infrastructure and energy" in content
+    assert "`bike-edges` total stage time: 3.000 s" in content
+    assert "bike-report: " in capsys.readouterr().out
 
 
 def test_car_edges_cli_checkpoints_and_rebuilds_on_period_change(tmp_path, monkeypatch):

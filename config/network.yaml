@@ -608,6 +608,12 @@ gridgraph:
     interpeak_school_holiday_weekday: car_costs_interpeak_school-holiday-weekday.parquet
     pm_school_term_weekday: car_costs_pm_school-term-weekday.parquet
     pm_school_holiday_weekday: car_costs_pm_school-holiday-weekday.parquet
+  bike_grid_cutoff_s: 900
+  bike_grid_edges_pattern: grid_bike_1000m.parquet
+  bike_grid_unreached_pattern: grid_bike_1000m_unreached.parquet
+  bike_grid_checkpoint_pattern: .grid_bike_1000m.checkpoint.json
+  bike_grid_parts_directory: grid_bike_1000m.parts
+  bike_grid_report_path: docs/data/step09_grid_bike_pilot.md
   # TODO(confirm): provisional order-of-magnitude capacities; step 12 calibrates
   # a scale factor per edge group.
   capacity_per_lane_vph:

@@ -326,7 +326,7 @@ class AvatarConfig(BaseModel):
 
 
 class GridGraphConfig(BaseModel):
-    """Point and car-grid settings for sections 4.2, 8.3 and 8.4."""
+    """Point and bike/car-grid settings for sections 4.2, 8.3 and 8.4."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -342,6 +342,12 @@ class GridGraphConfig(BaseModel):
     car_grid_report_path: str
     car_grid_gironde_boundary_path: str
     car_grid_period_files: dict[str, str]
+    bike_grid_cutoff_s: float = Field(gt=0, allow_inf_nan=False)
+    bike_grid_edges_pattern: str
+    bike_grid_unreached_pattern: str
+    bike_grid_checkpoint_pattern: str
+    bike_grid_parts_directory: str
+    bike_grid_report_path: str
     capacity_per_lane_vph: dict[
         str, dict[Literal["urban", "rural"], PositiveSpeed]
     ]
@@ -387,6 +393,10 @@ class GridGraphConfig(BaseModel):
             self.car_grid_unreached_pattern,
             self.car_grid_checkpoint_pattern,
             self.car_grid_parts_directory,
+            self.bike_grid_edges_pattern,
+            self.bike_grid_unreached_pattern,
+            self.bike_grid_checkpoint_pattern,
+            self.bike_grid_parts_directory,
             *self.car_grid_period_files.values(),
         ):
             if Path(pattern).name != pattern:
