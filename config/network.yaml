@@ -590,7 +590,7 @@ avatar:
     radial_check_excluded_roads: [N230]
     route_distance_bands_km: [10.0, 20.0, 50.0]
 gridgraph:
-  car_grid_cutoff_s: 600
+  car_grid_cutoff_s: 2700
   car_grid_resolution_m: 1000
   car_grid_stray_threshold: 0.5
   car_grid_edges_pattern: grid_car_1000m.parquet
@@ -625,6 +625,7 @@ gridgraph:
   compare_error_tolerances_min: [2.0, 5.0]
   compare_batch_size: 25
   compare_interim_directory: data/interim/gridgraph
+  compare_sample_pattern: compare_{state}_{area}_origins.parquet
   compare_parts_directory: compare.parts
   compare_reference_pattern: reference_{mode}.parquet
   compare_origin_stats_pattern: compare_{mode}_origins.parquet

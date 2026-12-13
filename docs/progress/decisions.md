@@ -1,8 +1,16 @@
 ## Decisions taken while coding
 
+- 2026-12-11, step 9 G9d: use 24 neighbours and drop edges with
+  `stray_share > 0.5`, closest to sections 8.3 and 13: the complete 5 × 5
+  block retains exact 2 km transitions, and the stricter stray filter removes
+  paths mostly outside the crossed-cell supercover. This is the specification
+  choice, not a measured winner yet; compare pilot runtime/error before
+  treating it as empirically validated. The car reference is `car_local.npz`
+  only until the trunk layer exists.
 - 2026-12-11, step 9 G9c2: increase the configured bike grid cutoff from
   900 to 2400 s to accommodate detours to outer neighbours; retain the
-  configured 600 s car cutoff and target-limited search.
+  configured 600 s car cutoff at that stage. G9d later raises the car cutoff
+  to 2700 s for the 45-minute full-network comparison.
 - 2026-12-11, step 9 G9c: select 24 bike neighbours, the full 5 × 5 block,
   because it meets section 8.3's exact 2 km edge requirement. Search exact
   heap time with the configured cutoff; report only pairs within the

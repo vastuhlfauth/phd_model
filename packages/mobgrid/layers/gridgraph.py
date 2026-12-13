@@ -5104,7 +5104,30 @@ def main(argv: list[str] | None = None, *, root: Path | None = None) -> int:
     report = commands.add_parser("report", help="write point comparison tables")
     report.add_argument("--state", type=int, required=True)
     report.add_argument("--area", required=True)
+    compare = commands.add_parser(
+        "compare", help="compare grid variants with exact full-network searches"
+    )
+    compare.add_argument("--state", type=int, required=True)
+    compare.add_argument("--area", required=True)
+    compare.add_argument("--force", action="store_true")
+    commands.add_parser(
+        "compare-report", help="write grid/full-network comparison tables"
+    )
     args = parser.parse_args(argv)
+    if args.command == "compare":
+        from mobgrid.layers.gridgraph_compare import run_compare
+
+        result = run_compare(
+            args.state, args.area, force=args.force, root=root or Path.cwd()
+        )
+        print(f"compare: {result['status']}; summary: {result['summary']}")
+        return 0
+    if args.command == "compare-report":
+        from mobgrid.layers.gridgraph_compare import run_compare_report
+
+        report_path = run_compare_report(root=root or Path.cwd())
+        print(f"compare-report: {report_path}")
+        return 0
     if args.command == "car-edges":
         result = run_car_edges(
             args.state, args.area, force=args.force, root=root or Path.cwd()

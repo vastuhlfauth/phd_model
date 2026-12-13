@@ -359,6 +359,7 @@ class GridGraphConfig(BaseModel):
     compare_error_tolerances_min: tuple[float, ...]
     compare_batch_size: int = Field(gt=0)
     compare_interim_directory: Path
+    compare_sample_pattern: str
     compare_parts_directory: str
     compare_reference_pattern: str
     compare_origin_stats_pattern: str
@@ -439,6 +440,7 @@ class GridGraphConfig(BaseModel):
             self.bike_grid_unreached_pattern,
             self.bike_grid_checkpoint_pattern,
             self.bike_grid_parts_directory,
+            self.compare_sample_pattern,
             self.compare_parts_directory,
             self.compare_reference_pattern,
             self.compare_origin_stats_pattern,

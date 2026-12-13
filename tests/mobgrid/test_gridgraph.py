@@ -77,10 +77,46 @@ def test_configured_bike_cutoff_reaches_longer_detour():
     origin = next(gridgraph.iter_bike_grid_paths(
         graph, points, settings.bike_grid_cutoff_s,
     ))
-    assert settings.car_grid_cutoff_s == 600
+    assert settings.car_grid_cutoff_s == 2700
     assert settings.bike_grid_cutoff_s == 2400
     assert [row["to_cell"] for row in origin.edges] == [1]
     assert [row["to_cell"] for row in origin.unreached] == [2]
+
+
+def test_comparison_requires_grid_edges_to_cover_reference_cutoffs():
+    settings = gridgraph.load_network_config("config/network.yaml").gridgraph
+    gridgraph_compare._validate_edge_cutoffs(settings)
+    with pytest.raises(ValueError, match="car grid-edge cutoff"):
+        gridgraph_compare._validate_edge_cutoffs(
+            settings.model_copy(update={"car_grid_cutoff_s": 600})
+        )
+
+
+def test_comparison_rejects_grid_edges_without_current_checkpoint(tmp_path):
+    settings = gridgraph.load_network_config("config/network.yaml").gridgraph
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config" / "pilot.yaml").write_text("pilot", encoding="utf-8")
+    (tmp_path / "config" / "network.yaml").write_text("network", encoding="utf-8")
+    base = tmp_path / "data" / "base" / "network" / "2021" / "pilot"
+    for path in [
+        base / "graph" / "car_local.npz",
+        base / settings.points_1000m_pattern,
+        base / "_split" / "edges.parquet",
+        base / "_split" / "edge_costs.parquet",
+        base / "edges.parquet",
+        base / "edge_costs.parquet",
+        *(base / name for name in settings.car_grid_period_files.values()),
+    ]:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"input")
+    pilot = SimpleNamespace(
+        paths={"base": str(tmp_path / "data" / "base"),
+               "interim": str(tmp_path / "data" / "interim")}
+    )
+    with pytest.raises(ValueError, match="car grid-edge outputs are stale"):
+        gridgraph_compare._validate_edge_checkpoint(
+            tmp_path, pilot, settings, 2021, "pilot", "car"
+        )
 
 
 @pytest.mark.parametrize(
@@ -343,6 +379,229 @@ def test_straight_distance_bands_use_half_open_boundaries():
     assert gridgraph_compare.distance_band_mask(distances, 20, 40).tolist() == [
         False, False, False, False, False, False,
     ]
+
+
+def test_compare_commands_route_to_comparison_runner(tmp_path, monkeypatch, capsys):
+    calls = []
+
+    def fake_compare(state, area, *, force, root):
+        calls.append(("compare", state, area, force, root))
+        return {"status": "complete", "summary": "summary.md"}
+
+    def fake_report(*, root):
+        calls.append(("report", root))
+        return tmp_path / "report.md"
+
+    monkeypatch.setattr(gridgraph_compare, "run_compare", fake_compare)
+    monkeypatch.setattr(gridgraph_compare, "run_compare_report", fake_report)
+    assert main(
+        ["compare", "--state", "2021", "--area", "pilot", "--force"],
+        root=tmp_path,
+    ) == 0
+    assert main(["compare-report"], root=tmp_path) == 0
+    assert calls == [
+        ("compare", 2021, "pilot", True, tmp_path),
+        ("report", tmp_path),
+    ]
+    assert "compare: complete" in capsys.readouterr().out
+
+
+def test_compare_report_renders_metrics_and_density_tables(tmp_path, monkeypatch):
+    settings = gridgraph.load_network_config("config/network.yaml").gridgraph
+    interim = tmp_path / "interim"
+    settings = settings.model_copy(update={
+        "compare_interim_directory": interim,
+        "compare_report_path": "docs/data/test_grid_comparison_pilot.md",
+    })
+    interim.mkdir()
+    monkeypatch.setattr(
+        gridgraph_compare,
+        "load_network_config",
+        lambda _path: SimpleNamespace(gridgraph=settings),
+    )
+    for mode in ("car", "bike"):
+        (interim / settings.compare_checkpoint_pattern.format(mode=mode)).write_text(
+            json.dumps({
+                "state": 2021, "area": "pilot", "complete": True,
+            }),
+            encoding="utf-8",
+        )
+        pair_path = interim / settings.compare_output_pattern.format(mode=mode)
+        gridgraph_compare._write_arrow_table(
+            gridgraph_compare._arrow_from_arrays(
+                gridgraph_compare._PAIR_SCHEMA,
+                {
+                    "mode": np.repeat(mode, 4),
+                    "variant": np.repeat("n16_keep_all", 4),
+                    "neighbours": np.full(4, 16, dtype=np.int8),
+                    "stray_rule": np.repeat("keep_all", 4),
+                    "origin_cell": np.ones(4, dtype=np.int64),
+                    "destination_cell": np.arange(2, 6, dtype=np.int64),
+                    "density_third": np.array(
+                        ["sparse", "intermediate", "dense", "dense"]
+                    ),
+                    "straight_m": np.array([1500, 3000, 6000, 7000]),
+                    "reference_time_s": np.array([100, 200, 300, np.nan]),
+                    "grid_time_s": np.array([110, np.nan, 450, 50]),
+                    "grid_distance_m": np.array([100, np.nan, 300, 50]),
+                    "grid_edges": np.array([1, np.nan, 2, 1]),
+                    "reference_reached": np.array([True, True, True, False]),
+                    "grid_reached": np.array([True, False, True, True]),
+                },
+            ),
+            pair_path,
+        )
+        origin_path = interim / settings.compare_origin_stats_pattern.format(
+            mode=mode
+        )
+        gridgraph_compare._write_arrow_table(
+            gridgraph_compare._arrow_from_arrays(
+                gridgraph_compare._ORIGIN_STATS_SCHEMA,
+                {
+                    "mode": np.array([mode]),
+                    "variant": np.array(["n16_keep_all"]),
+                    "origin_cell": np.array([1], dtype=np.int64),
+                    "density_third": np.array(["sparse"]),
+                    "reference_search_s": np.array([0.1]),
+                    "reference_settled_nodes": np.array([10], dtype=np.int64),
+                    "grid_search_s": np.array([0.01]),
+                    "grid_settled_nodes": np.array([3], dtype=np.int64),
+                    "grid_graph_edges": np.array([25], dtype=np.int64),
+                    "grid_graph_memory_bytes": np.array([1024], dtype=np.int64),
+                },
+            ),
+            origin_path,
+        )
+
+    report_path = gridgraph_compare.run_compare_report(root=tmp_path)
+    report = report_path.read_text(encoding="utf-8")
+    assert "local roads only" in report
+    assert "n16_keep_all" in report
+    assert "1-2 km" in report
+    assert "Mean ratio factor" in report
+    assert "error by density third" in report
+
+
+def test_compare_command_writes_reference_variant_pairs_and_checkpoints(
+    tmp_path, monkeypatch
+):
+    settings = gridgraph.load_network_config("config/network.yaml").gridgraph
+    boundary_path = tmp_path / "gironde.parquet"
+    interim = tmp_path / "data" / "interim" / "gridgraph"
+    settings = settings.model_copy(update={
+        "compare_sample_per_tertile": 1,
+        "compare_batch_size": 2,
+        "compare_interim_directory": interim,
+        "car_grid_gironde_boundary_path": str(boundary_path),
+    })
+    base = tmp_path / "data" / "base"
+    network_dir = base / "network" / "2021" / "pilot"
+    graph_directory = network_dir / "graph"
+    graph_directory.mkdir(parents=True)
+    points = pa.table({
+        "cell_id": np.array([200001, 200002, 200003], dtype=np.int64),
+        "node_id": np.array([101, 102, 103], dtype=np.int64),
+        "bike_node_id": np.array([201, 202, 203], dtype=np.int64),
+        "x": np.array([1500.0, 2500.0, 3500.0]),
+        "y": np.array([2500.0, 2500.0, 2500.0]),
+        "residents": np.array([True, True, True]),
+    })
+    points_path = network_dir / settings.points_1000m_pattern
+    network_dir.mkdir(parents=True, exist_ok=True)
+    pq.write_table(points, points_path)
+    population_directory = tmp_path / "data" / "interim" / "landgrid"
+    population_directory.mkdir(parents=True)
+    pq.write_table(
+        pa.table({
+            "cell_id": [200001, 200002, 200003],
+            "individuals": [1.0, 10.0, 100.0],
+        }),
+        population_directory / "origins_2021_1km.parquet",
+    )
+    pq.write_table(
+        pa.table({
+            "geometry_wkb": [shapely.to_wkb(
+                shapely.Polygon([
+                    (0, 0), (5000, 0), (5000, 5000), (0, 5000), (0, 0),
+                ])
+            )],
+        }),
+        boundary_path,
+    )
+    source = np.array([0, 1, 1, 2, 0, 2], dtype=np.int64)
+    target = np.array([1, 0, 2, 1, 2, 0], dtype=np.int64)
+    full_edges = pa.table({
+        "from_cell": [200001, 200002, 200002, 200003, 200001, 200003],
+        "to_cell": [200002, 200001, 200003, 200002, 200003, 200001],
+        "ring": ["adjacent", "adjacent", "adjacent", "adjacent", "outer", "outer"],
+        "stray_share": [0.1, 0.1, 0.6, 0.1, 0.1, 0.1],
+        "time_ff_s": [10.0, 10.0, 10.0, 10.0, 20.0, 20.0],
+        "time_s": [10.0, 10.0, 10.0, 10.0, 20.0, 20.0],
+        "distance_m": [1000.0, 1000.0, 1000.0, 1000.0, 2000.0, 2000.0],
+    })
+    pq.write_table(full_edges, network_dir / settings.car_grid_edges_pattern)
+    pq.write_table(full_edges, network_dir / settings.bike_grid_edges_pattern)
+    for mode, node_ids in (
+        ("car_local", np.array([101, 102, 103], dtype=np.int64)),
+        ("bike", np.array([201, 202, 203], dtype=np.int64)),
+    ):
+        graph = csr_from_indexed_edges(
+            mode,
+            node_ids,
+            source,
+            target,
+            {
+                "time_s": np.array([10.0, 10.0, 10.0, 10.0, 20.0, 20.0]),
+                "distance_m": np.array(
+                    [1000.0, 1000.0, 1000.0, 1000.0, 2000.0, 2000.0]
+                ),
+            },
+            reference_mass_kg=74,
+            bike_mass_kg=15,
+        )
+        save_graph(graph, graph_directory / f"{mode}.npz")
+
+    config_directory = tmp_path / "config"
+    config_directory.mkdir()
+    for name in ("pilot.yaml", "network.yaml", "origins.yaml"):
+        (config_directory / name).write_text("test: true\n", encoding="utf-8")
+    pilot = SimpleNamespace(
+        years=(2021,),
+        paths={"base": str(base), "interim": str(tmp_path / "data" / "interim")},
+    )
+    network = SimpleNamespace(gridgraph=settings, states={2021: "osm"})
+    origins = SimpleNamespace(
+        report=SimpleNamespace(output_directory=str(population_directory)),
+        downscale=SimpleNamespace(output_1km_pattern="origins_{year}_1km.parquet"),
+    )
+    monkeypatch.setattr(gridgraph_compare, "load_pilot_config", lambda _path: pilot)
+    monkeypatch.setattr(
+        gridgraph_compare, "load_network_config", lambda _path: network
+    )
+    monkeypatch.setattr(
+        gridgraph_compare, "load_origins_config", lambda _path: origins
+    )
+    monkeypatch.setattr(
+        gridgraph_compare, "_validate_edge_checkpoint", lambda *_args: None
+    )
+
+    result = gridgraph_compare.run_compare(2021, "pilot", root=tmp_path)
+    assert result["status"] == "complete"
+    assert pq.read_table(result["sample"]).num_rows == 3
+    for mode in ("car", "bike"):
+        output = pq.read_table(interim / settings.compare_output_pattern.format(
+            mode=mode
+        ))
+        assert len(set(output.column("variant").to_pylist())) == 9
+        assert (interim / settings.compare_reference_pattern.format(
+            mode=mode
+        )).is_file()
+        checkpoint = json.loads(
+            (interim / settings.compare_checkpoint_pattern.format(
+                mode=mode
+            )).read_text(encoding="utf-8")
+        )
+        assert checkpoint["complete"] is True
 
 
 def test_car_grid_searches_are_directed_exact_and_handle_shared_and_unreached(tmp_path):

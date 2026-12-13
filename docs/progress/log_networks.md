@@ -3,9 +3,28 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Step 9 G9d: grid/full-network comparison (2026-12-11)
+
+- Added checkpointed exact heap comparisons for 8/16/24 neighbours and
+  keep-all/drop-0.7/drop-0.5 stray rules, with pair, density, reach, runtime
+  and graph-size outputs plus a report generator.
+- Set car grid-edge cutoff to 2700 s to match the car reference cutoff.
+  Existing car edges were built at 600 s; cutoff and checkpoint guards now
+  prevent comparing those stale/incomplete edges.
+- A bounded three-origin window exercised both modes and all nine variants in
+  6.4 s including setup, graph loading/building and 54 searches; it did not
+  write comparison outputs or rebuild edges. Linear search-work projection
+  for 600 origins is about 2 min; total compare runtime remains unmeasured.
+- Ruff clean; gridgraph and graph tests: 109 passed, 1 deselected.
+- Full metrics/report were not generated. Rebuild car edges, then run
+  `compare` and `compare-report`; car reference uses `car_local.npz` only.
+- Specification choice: 24 neighbours and drop `stray_share > 0.5`;
+  validate its measured runtime/error trade-off after the pilot comparison.
+
 ### Step 9 G9c2: bike cutoff and report (2026-12-11)
 
-- Raised the configured bike cutoff to 2400 s; car remains at 600 s.
+- Raised the configured bike cutoff to 2400 s; car remained at 600 s at this
+  stage (raised to 2700 s for the G9d comparison).
 - The previous 900 s full run took 160.343 s in recorded stages and left
   222,490 pairs unreached. Runtime and reach at 2400 s remain unmeasured.
 - Corrected the matched-pair distance comparison, with a 1 m tolerance,
