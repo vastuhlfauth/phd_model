@@ -886,25 +886,6 @@ lengths are ellipsoidal metres computed from ordered OSM node latitude/longitude
 
 Unmapped non-empty values and values mapped to `null` in `config/network.yaml` are excluded from family totals and listed above. Blank values are shown in the distinct-value table but are not counted as facilities.
 
-## Graph build
-
-- State / area: 2021 / pilot
-- One-to-one edge-cost validation: 0.83 s
-- Memory counts include forward and transposed CSR arrays.
-- Legacy memory is estimated for the new contracted topology, without the new membership map; it is not a measurement of the old pilot graph.
-
-| Mode | Nodes before contraction | Edges before contraction | Nodes after contraction | Edges after contraction | Memory before (MiB) | Memory after (MiB) | Legacy estimate (MiB) |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| car | 523,531 | 1,154,318 | 429,171 | 978,281 | 67.0 | 57.8 | 248.7 |
-| bike | 639,624 | 1,539,047 | 599,667 | 1,467,556 | 111.5 | 106.6 | 125.7 |
-| foot | 658,414 | 1,701,166 | 640,721 | 1,665,780 | 96.2 | 94.4 | 90.9 |
-
-| Mode | Join and CSR (s) | Largest SCC (s) | Kept-node flags (s) | Contraction (s) | Write (s) |
-|---|---:|---:|---:|---:|---:|
-| car | 2.21 | 0.49 | 1.07 | 1.47 | 0.87 |
-| bike | 5.15 | 1.25 | 3.99 | 3.12 | 1.12 |
-| foot | 5.88 | 1.33 | 4.96 | 6.51 | 1.15 |
-
 ## Edge costs
 
 - Directed edges with null elevation profiles: 0 of 4,461,184
@@ -939,3 +920,24 @@ Unmapped non-empty values and values mapped to `null` in `config/network.yaml` a
 | trunk | 99.75 | 4.80 | 12.86 | 14.8% |
 | trunk_link | 56.12 | 4.76 | 12.06 | 49.2% |
 | unclassified | 67.97 | 4.71 | 12.20 | 4.2% |
+
+## Graph build
+
+- State / area: 2021 / pilot
+- One-to-one edge-cost validation: 3.22 s
+- Memory counts include forward and transposed CSR arrays.
+- Legacy memory is estimated for the new contracted topology, without the new membership map; it is not a measurement of the old pilot graph.
+
+| Mode | Nodes before contraction | Edges before contraction | Nodes after contraction | Edges after contraction | Memory before (MiB) | Memory after (MiB) | Legacy estimate (MiB) |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| car | 524,830 | 1,156,912 | 436,183 | 992,213 | 67.2 | 58.6 | 252.2 |
+| bike | 640,923 | 1,541,641 | 601,447 | 1,471,067 | 111.7 | 106.9 | 126.0 |
+| foot | 785,648 | 1,955,634 | 769,684 | 1,923,706 | 111.2 | 109.6 | 105.7 |
+| car_local | 521,472 | 1,152,039 | 433,260 | 987,804 | 66.9 | 58.3 | 243.5 |
+
+| Mode | Join and CSR (s) | Largest SCC (s) | Kept-node flags (s) | Contraction (s) | Write (s) |
+|---|---:|---:|---:|---:|---:|
+| car | 8.44 | 2.53 | 5.84 | 7.26 | 1.10 |
+| bike | 10.86 | 2.15 | 7.38 | 9.95 | 1.83 |
+| foot | 13.05 | 2.60 | 9.40 | 12.60 | 1.95 |
+| car_local | 9.15 | 1.61 | 6.37 | 7.16 | 1.26 |

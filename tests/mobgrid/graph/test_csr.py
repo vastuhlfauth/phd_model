@@ -10,6 +10,7 @@ from mobgrid.graph.csr import (
     save_graph,
     validate_edge_cost_join,
 )
+from mobgrid.layers.gridgraph import iter_bike_grid_paths
 
 
 @pytest.fixture
@@ -142,6 +143,46 @@ def test_car_csr_uses_compact_categories_and_forward_edge_transpose(edge_files):
     connection.close()
 
 
+def test_car_local_excludes_access_controlled_roads_but_keeps_service_and_track(
+    edge_files,
+):
+    edges_path, costs_path = edge_files
+    edges = pq.read_table(edges_path).to_pylist()
+    costs = pq.read_table(costs_path).to_pylist()
+    for row in edges:
+        row["motorroad"] = False
+    for index, (highway, motorroad) in enumerate(
+        [
+            ("motorway", False),
+            ("motorway_link", False),
+            ("trunk_link", False),
+            ("trunk", True),
+            ("primary", True),
+            ("trunk", False),
+            ("service", False),
+            ("track", False),
+        ]
+    ):
+        edge = {**edges[0], "edge_key": f"local-{index}", "highway": highway,
+                "motorroad": motorroad, "from_node_id": 200 + index,
+                "to_node_id": 300 + index}
+        cost = {**costs[0], "edge_key": edge["edge_key"]}
+        edges.append(edge)
+        costs.append(cost)
+    pq.write_table(pa.Table.from_pylist(edges), edges_path)
+    pq.write_table(pa.Table.from_pylist(costs), costs_path)
+    with duckdb.connect() as connection:
+        graph = build_csr_graph(
+            connection, edges_path, costs_path, "car_local",
+            reference_mass_kg=74.0, bike_mass_kg=15.0, car_energy_kj_per_s=0.1,
+        )
+    assert set(graph.node_ids) == {12, 50, 101, 205, 206, 207, 305, 306, 307}
+    assert graph.mode == "car_local"
+    assert set(graph.road_classes[category] for category in graph.road_class_ids) == {
+        "residential", "primary", "trunk", "service", "track",
+    }
+
+
 def test_bike_components_and_mass_sensitive_energy_are_preserved(edge_files):
     edges_path, costs_path = edge_files
     connection = duckdb.connect()
@@ -182,6 +223,52 @@ def test_bike_components_and_mass_sensitive_energy_are_preserved(edge_files):
     for name in graph.weights:
         np.testing.assert_array_equal(restored.weights[name], graph.weights[name])
     connection.close()
+
+
+def test_bike_grid_does_not_use_a_car_only_shortcut(edge_files):
+    edges_path, costs_path = edge_files
+    edges = pq.read_table(edges_path).to_pylist()
+    costs = pq.read_table(costs_path).to_pylist()
+    edges.append({
+        **edges[0],
+        "edge_key": "car-shortcut",
+        "mode": "car",
+        "from_node_id": 5,
+        "to_node_id": 9,
+        "highway": "primary",
+    })
+    costs.append({
+        **costs[0],
+        "edge_key": "car-shortcut",
+        "bike_time_s": 0.1,
+        "bike_energy_kj": 0.1,
+        "length_m": 1.0,
+    })
+    pq.write_table(pa.Table.from_pylist(edges), edges_path)
+    pq.write_table(pa.Table.from_pylist(costs), costs_path)
+    with duckdb.connect() as connection:
+        graph = build_csr_graph(
+            connection,
+            edges_path,
+            costs_path,
+            "bike",
+            reference_mass_kg=74.0,
+            bike_mass_kg=15.0,
+            car_energy_kj_per_s=0.0,
+        )
+    points = pa.table({
+        "cell_id": pa.array([0, 1], type=pa.int64()),
+        "node_id": pa.array([90, 91], type=pa.int64()),
+        "bike_node_id": pa.array([5, 9], type=pa.int64()),
+        "x": [500.0, 1500.0],
+        "y": [500.0, 500.0],
+    })
+    rows = [
+        row
+        for origin in iter_bike_grid_paths(graph, points, 900)
+        for row in origin.edges
+    ]
+    assert next(row for row in rows if row["from_cell"] == 0)["time_s"] == 11
 
 
 def test_edge_cost_join_rejects_duplicate_cost_keys(edge_files, tmp_path):

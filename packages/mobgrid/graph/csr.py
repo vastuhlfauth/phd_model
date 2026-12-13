@@ -4,21 +4,21 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Mapping
+from typing import Literal, Mapping
 
 import duckdb
 import numpy as np
 import numpy.typing as npt
 import pyarrow as pa
 
-from mobgrid.osm.config import Mode
-
 FloatArray = npt.NDArray[np.float32]
 IndexArray = npt.NDArray[np.int32]
 OffsetArray = npt.NDArray[np.int64]
 NodeIdArray = npt.NDArray[np.int64]
 WeightMap = Mapping[str, FloatArray]
-MODES: tuple[Mode, ...] = ("car", "bike", "foot")
+GraphMode = Literal["car", "bike", "foot", "car_local"]
+MODES: tuple[GraphMode, ...] = ("car", "bike", "foot")
+GRAPH_MODES: tuple[GraphMode, ...] = (*MODES, "car_local")
 GRAPH_BUILD_VERSION = 2
 
 
@@ -26,7 +26,7 @@ GRAPH_BUILD_VERSION = 2
 class CSRGraph:
     """A directed mode graph and its transpose, with OSM node ids and weights."""
 
-    mode: Mode
+    mode: GraphMode
     node_ids: NodeIdArray
     indptr: OffsetArray
     indices: IndexArray
@@ -130,7 +130,7 @@ def select_edge_members(
 
 
 def csr_from_indexed_edges(
-    mode: Mode,
+    mode: GraphMode,
     node_ids: NodeIdArray,
     source_indices: np.ndarray,
     target_indices: np.ndarray,
@@ -230,7 +230,7 @@ def _category_values(
     connection: duckdb.DuckDBPyConnection,
     source: str,
     field: str,
-    mode: Mode,
+    mode: GraphMode,
     null_label: str,
 ) -> tuple[str, ...]:
     rows = connection.execute(f"""
@@ -246,14 +246,14 @@ def build_csr_graph(
     connection: duckdb.DuckDBPyConnection,
     edges_path: str | Path,
     edge_costs_path: str | Path,
-    mode: Mode,
+    mode: GraphMode,
     *,
     reference_mass_kg: float,
     bike_mass_kg: float,
     car_energy_kj_per_s: float,
 ) -> CSRGraph:
     """Build one CSR graph after ``validate_edge_cost_join`` (costs in SI units)."""
-    if mode not in MODES:
+    if mode not in GRAPH_MODES:
         raise ValueError(f"unsupported graph mode: {mode}")
     if reference_mass_kg <= 0 or bike_mass_kg <= 0:
         raise ValueError("reference and bike masses must be positive")
@@ -262,11 +262,18 @@ def build_csr_graph(
 
     edges_source = _sql_path(edges_path)
     costs_source = _sql_path(edge_costs_path)
+    source_mode = "car" if mode == "car_local" else mode
+    local_filter = (
+        "AND coalesce(e.highway, '') NOT IN ('motorway', 'motorway_link', "
+        "'trunk_link') AND NOT coalesce(e.motorroad, false)"
+        if mode == "car_local"
+        else ""
+    )
     class_values = _category_values(
-        connection, edges_source, "highway", mode, "(no highway)"
+        connection, edges_source, "highway", source_mode, "(no highway)"
     )
     bucket_values: tuple[str, ...] = ("(not applicable)",)
-    if mode == "car":
+    if source_mode == "car":
         bucket_values = tuple(
             str(row[0])
             for row in connection.execute(f"""
@@ -274,7 +281,8 @@ def build_csr_graph(
                                          '(not applicable)') AS value
                 FROM read_parquet('{edges_source}') e
                 JOIN read_parquet('{costs_source}') c USING (edge_key)
-                WHERE e.mode = {_sql_text(mode)}
+                WHERE e.mode = {_sql_text(source_mode)}
+                {local_filter}
                 ORDER BY value
             """).fetchall()
         )
@@ -289,7 +297,7 @@ def build_csr_graph(
         "car": "c.car_time_s",
         "bike": "c.bike_time_s",
         "foot": "c.walk_time_s",
-    }[mode]
+    }[source_mode]
     mode_energy = {
         "bike": "c.bike_energy_kj",
         "foot": "c.walk_energy_kj",
@@ -299,7 +307,7 @@ def build_csr_graph(
         if mode_energy is not None
         else f"c.car_time_s * {car_energy_kj_per_s!r} AS energy_kj"
     )
-    climb_sql = "e.climb_m" if mode == "car" else "c.climb_m"
+    climb_sql = "e.climb_m" if source_mode == "car" else "c.climb_m"
     bike_parts_sql = ""
     if mode == "bike":
         bike_parts_sql = """,
@@ -320,7 +328,7 @@ def build_csr_graph(
     )
     bucket_sql = (
         "coalesce(c.speed_limit_bucket, '(not applicable)')"
-        if mode == "car"
+        if source_mode == "car"
         else "'(not applicable)'"
     )
     table = connection.execute(f"""
@@ -339,7 +347,8 @@ def build_csr_graph(
                {bike_parts_sql}
         FROM edges e
         JOIN read_parquet('{costs_source}') c USING (edge_key)
-        WHERE e.mode = {_sql_text(mode)}
+        WHERE e.mode = {_sql_text(source_mode)}
+        {local_filter}
         ORDER BY e.from_node_id, e.to_node_id, e.edge_key
     """).to_arrow_table()
     from_node_ids = _array(table, "from_node_id", np.int64)
@@ -425,7 +434,7 @@ def graph_memory_bytes(graph: CSRGraph) -> int:
 def legacy_graph_memory_bytes(graph: CSRGraph) -> int:
     """Estimate version-1 CSR array bytes for the same nodes and arcs."""
     weight_count = len(graph.weights)
-    if graph.mode == "car":
+    if graph.mode in ("car", "car_local"):
         weight_count += len(graph.road_classes) + len(graph.speed_buckets)
     return (
         graph.node_ids.nbytes
@@ -482,9 +491,9 @@ def load_graph(path: str | Path) -> CSRGraph:
             raise ValueError("graph build version is obsolete; rebuild the graph")
         names = tuple(str(value) for value in archive["weight_names"])
         mode_value = str(archive["mode"].item())
-        if mode_value not in MODES:
+        if mode_value not in GRAPH_MODES:
             raise ValueError(f"unsupported mode in graph archive: {mode_value}")
-        mode = next(value for value in MODES if value == mode_value)
+        mode = next(value for value in GRAPH_MODES if value == mode_value)
         weights = {
             name: archive[f"weight_{index}"].copy() for index, name in enumerate(names)
         }

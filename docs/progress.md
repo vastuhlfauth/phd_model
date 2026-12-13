@@ -7,6 +7,20 @@ Read this file at the start of every task and update it at the end.
 This file holds the current state only. Search the history for your step; don't read it whole.
 
 - `docs/progress/log_networks.md`: steps 6, 8, 9 and 10. Latest entries:
+  - Step 9 G9d: pilot choice (2026-12-13)
+  - Step 9 G9d: grid/full-network comparison (2026-12-11)
+  - Step 9 G9c2: bike cutoff and report (2026-12-11)
+  - Step 9 G9c: bike grid edges and report (2026-12-11)
+  - Step 9 G9b2: grid-edge capacities and car report (2026-12-11)
+  - Step 9 G9b1: grid-path CLI and checkpoints (2026-12-11)
+  - Step 9 G9a5c: point-report comparisons (2026-12-11)
+  - Step 9 G9a5b: report input audit (2026-12-11)
+  - Step 9 G9a5a: one-way split repair (2026-12-11)
+  - Step 9 G9a5a: split-edge graph build (2026-12-11)
+  - Step 9 G9a5: split-node check (2026-12-11)
+  - Step 9 G9a4: points placement and runtime (2026-12-11)
+  - Step 9 G9a3: dwelling batch cursor repair (2026-12-10)
+  - Step 9 G9a: foot candidate SCC (2026-12-10)
   - Step 12: AVATAR P2 test repair (2026-12-07)
   - Step 12: AVATAR station peak factors, P2 (2026-12-07)
   - Step 6: Group B speed regimes (2026-12-04)
@@ -108,7 +122,7 @@ decisions in `decisions.md`, and the step row, assumptions and open points below
 | 6 | `mobgrid/osm` | merged | `step/mobgrid-speed-fit` | Merged on 2026-12-08; pilot rematching, refitting, edge-feature and cost/report rebuilds remain to be run. |
 | 7 | `mobgrid/energy` | review | `step/mobgrid-energy` | Notes moved to `docs/progress/log_networks.md` (Step 7: notes from the steps table) |
 | 8 | `mobgrid/graph` | merged | `step/mobgrid-osm` | Compact CSR, bounded heap/Dial searches and three products tested synthetically; pilot benchmark favours Dial for all modes |
-| 9 | `mobgrid/layers/gridgraph.py` | not started | | |
+| 9 | `mobgrid/layers/gridgraph.py` | review | `step/mobgrid-gridgraph` | Pilot choice: 24 neighbours, all edges kept, no correction factor; 2700 s car edge cutoff. |
 | 10 | `mobgrid/od` | not started | | |
 | 11 | `mobgrid/budget` | review | `step/mobgrid-budget-entd2008` | Notes moved to `docs/progress/log_time_budget.md` (Step 11: notes from the tables); budget test repairs preserve deliberate labels, scope, roster-key and fixture changes; real EMP 2019 remains pilot. |
 | 12 | `mobgrid/congestion` P4 | merged | `step/mobgrid-peak-factors` | Merged on 2026-12-08 in `0d35359`; refit and reapply are still needed for smeared results. Route runtime exceeds the two-minute target. |
@@ -134,6 +148,27 @@ Status values: not started, in progress, review, merged.
 
 ## Assumptions to check
 
+- 2026-12-13, step 9 G9d: keep 24 neighbours and all stray edges; defer the
+  correction factor until the trunk layer is assessed. The pilot car reference
+  uses local roads only. Current edge checkpoints include the whole config
+  and source file identities, so future rebuilds must refresh after changes.
+- 2026-12-11, step 9 G9c: use the 24-neighbour 5 × 5 bike block and the
+  configured 2400 s cutoff. The full 900 s run took 160.343 s and left
+  222,490 pairs unreached; the 2400 s build left 6,696 pairs unreached.
+- 2026-12-11, step 9 G9b2: provisional capacity per lane (rural/urban,
+  vehicles per hour; all `TODO(confirm)`): trunk 1800/1000; primary 1600/900;
+  secondary 1400/800; tertiary 1200/700; unclassified and road 900/600;
+  residential 600/400; living_street 300/300; service and track 300/300.
+  `capacity_scale` is 1.0 per group (`TODO(confirm)`), calibrated in step 12.
+  Classes without a configured per-lane capacity and empty shared-node paths
+  have null bottleneck capacity; cross-boundary pairs are omitted from the
+  Gironde/halo report.
+- 2026-12-11, step 9 G9a5c: both nature states use the 2021 pilot point files;
+  boundary-sample reachability is an approximation, not an intersection test.
+- 2026-12-11, step 9 G9a5: the G9a4 full pilot points run completed, but
+  Gironde-only candidate counts, weak-versus-strong foot differences,
+  and premise reconciliation remain unverified. The user reports a successful
+  point-enabled graph rebuild and membership check.
 - 2026-12-10, step 5 S5e: input ID nesting is validated at both resolutions,
   but IDs without coordinates cannot independently prove absolute CRS. Some
   jobs and population cells have centres outside Gironde; coverage beyond
@@ -417,6 +452,8 @@ Status values: not started, in progress, review, merged.
 
 Each item stays open until a value is decided; the value goes into `config/`.
 
+- [x] Step 9 G9d: run car and bike edge builds and comparison, and record
+  the pilot's 24-neighbour keep-all choice.
 - [ ] Step 5: run S5d for both states and regenerate the destination report;
   verify the full-halo runtime and population checks.
 - [x] Step 6: implement the selected intersection-density context rule,

@@ -3,6 +3,271 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Step 9 G9d: pilot choice (2026-12-13)
+
+- The user chose 24 neighbours, keep all edges, no correction factor; the
+  provisional stray drop is superseded. Preserve `stray_share` for congestion.
+- The production threshold is null for car and bike; flags are disabled,
+  while all reached edges and their exact path costs remain.
+- The 2700 s target-limited car cutoff recovered exact long paths: 434
+  unreached pairs versus 7,385 at 600 s.
+- Regenerated `docs/data/step09_grid_comparison_pilot.md` from saved results;
+  no comparison searches were rerun. Step 9 is ready for review.
+- Gridgraph tests: 70 passed; Ruff clean.
+
+### Step 9 G9d: grid/full-network comparison (2026-12-11)
+
+- Added checkpointed exact heap comparisons for 8/16/24 neighbours and
+  keep-all/drop-0.7/drop-0.5 stray rules, with pair, density, reach, runtime
+  and graph-size outputs plus a report generator.
+- Set car grid-edge cutoff to 2700 s to match the car reference cutoff.
+  Existing car edges were built at 600 s; cutoff and checkpoint guards now
+  prevent comparing those stale/incomplete edges.
+- A bounded three-origin window exercised both modes and all nine variants in
+  6.4 s including setup, graph loading/building and 54 searches; it did not
+  write comparison outputs or rebuild edges. Linear search-work projection
+  for 600 origins is about 2 min; total compare runtime remains unmeasured.
+- Ruff clean; gridgraph and graph tests: 109 passed, 1 deselected.
+- Full metrics/report were not generated. Rebuild car edges, then run
+  `compare` and `compare-report`; car reference uses `car_local.npz` only.
+- Provisional choice at this stage: 24 neighbours and drop
+  `stray_share > 0.5`; superseded by the 13 December pilot choice.
+
+### Step 9 G9c2: bike cutoff and report (2026-12-11)
+
+- Raised the configured bike cutoff to 2400 s; car remained at 600 s at this
+  stage (raised to 2700 s for the G9d comparison).
+- The previous 900 s full run took 160.343 s in recorded stages and left
+  222,490 pairs unreached. Runtime and reach at 2400 s remain unmeasured.
+- Corrected the matched-pair distance comparison, with a 1 m tolerance,
+  shared-node exclusion, longer share and median bike/car distance ratio.
+- Synthetic tests cover a bike shortcut, tolerance boundaries and shared nodes.
+- Gridgraph tests: 56 passed; Ruff clean.
+- Rebuild the bike edges and report with the commands in the final report.
+
+### Step 9 G9c: bike grid edges and report (2026-12-11)
+
+- Generalised the exact heap grid search by mode. Bike paths use `bike.npz`,
+  each point's `bike_node_id`, the configured 900 s cutoff and all 24 targets
+  in the 5 × 5 block; edge and unreached outputs are checkpointed in batches.
+- Added reference-mass bike energy parts (including the separate step-energy
+  term), climb, separated length, zero-speed segments and the shared stray
+  check. `bike-report` aggregates Gironde/halo diagnostics and matched car
+  comparisons.
+- Selected the 24-neighbour option in section 8.3; see `decisions.md`.
+- A bounded real 25-origin 5 × 5 pilot window took 0.183 s to load graph and
+  points, 3.434 s to load attributes, and 0.357 s to search/write (3.974 s
+  total; 282 reached edges, 228 unreached pairs). The linear projection to
+  25,189 origins is about 6.1 min, optimistic and excluding merge overhead.
+- Graph and gridgraph tests: 94 passed, 1 deselected; Ruff clean.
+- The full bike edge run and data-backed report were not run; see
+  `docs/data/grid_bike_1000m.md` for the bounded-window details.
+- Run `bike-edges --state 2021 --area pilot`, then `bike-report`.
+
+### Step 9 G9b2: grid-edge capacities and car report (2026-12-11)
+
+- Added direction-aware lane counts, configured capacity per lane, path
+  bottlenecks, orthogonal screenlines and dominant-class/urban groups.
+- Screenlines count each directed local-car edge once per ordered cell pair;
+  unknown per-lane classes leave bottleneck capacity null.
+- Added `car-report` aggregates by ring and Gironde/halo scope, including reach,
+  detour, stray, peak-time, split-time and capacity tables plus timings.
+- Capacity values and scale factors are provisional `TODO(confirm)` values;
+  exact values and scope rules are recorded in `docs/progress.md` and
+  `decisions.md`.
+- Gridgraph and graph tests: 89 passed, 1 deselected; Ruff clean.
+- The forced pilot rebuild was not run (previous search/write took 870 s).
+  Run `car-edges --force`, then `car-report`; the output report awaits those
+  results.
+
+### Step 9 G9b1: grid-path CLI and checkpoints (2026-12-11)
+
+- Added the car-local graph filter, SCC/contraction with retained points, and
+  membership checks. Synthetic tests compare the other graph archives byte for
+  byte and cover exclusions and split points.
+- Added exact target-limited heap searches, streamed grid-edge/split/unreached
+  Parquet writers, period costs apportioned to split edges, geometry-based
+  stray shares, and the CLI with resumable fingerprinted origin batches.
+- Exact heap searches and deferred capacities are recorded in `decisions.md`;
+  Dial is unchanged. No full real-data graph build was run.
+- A 25-origin induced pilot window took 2.150 s to load attributes and 0.389 s
+  for routing, attributes and writing. A naive 25,189-origin projection is
+  6.6 min, optimistic: the window is clipped and full-graph load is unmeasured.
+  Details are in `docs/data/grid_car_1000m.md`.
+- Graph/gridgraph synthetic tests: 76 passed, 1 deselected; Ruff clean.
+
+### Step 9 G9a5c: point-report comparisons (2026-12-11)
+
+- Added boundary-sample polygon reachability and dwelling-weighted node
+  comparisons to the point report. Dwelling totals are checked against the
+  saved point weights; coordinates remain in memory.
+- The 2021 200 m results match the supplied reference: 15 Gironde forest
+  polygons (34.8 ha), 751 halo forest polygons (5,578.0 ha), and 13 halo
+  beaches (318.8 ha) are unreachable by the sampled-cell method.
+- Both nature years use the baseline 2021 pilot points; areas are whole
+  polygons, and Gironde/halo categories are disjoint.
+- Gridgraph tests: 27 passed; Ruff clean. Detailed Gironde/halo candidate
+  aggregates remain pending.
+
+### Step 9 G9a5b: report input audit (2026-12-11)
+
+- The user reports that the point-enabled rebuild and membership check passed.
+  The updated graph-build table is in `docs/data/step06_osm_pilot.md`.
+- A read-only join of 2021 origins and 200 m points/drops gives Gironde
+  resident shares: in-cell 91.2339%, split vertex 6.6547%, split projection
+  0.9584%, nearest node 1.1523%, dropped far 0.0008%, dropped nature 0%.
+  Gironde membership uses the 200 m cell centre.
+- The requested complete report was not generated: saved points contain no
+  dwelling locations, centroid-snapped candidate or objective scores, and the
+  graph archives have no node coordinates. Step 5 cells aggregate boundary
+  lengths by class and cell, not polygon. The polygon-to-cell relationship
+  would need reconstruction to count unreachable polygons correctly.
+- No report command or synthetic report test was added; the report remains
+  outstanding. No real-data build was run.
+
+### Step 9 G9a5a: one-way split repair (2026-12-11)
+
+- The user's build failed on eight car/bike split rows with no reverse key;
+  the subsequent membership check used stale graphs.
+- Split one-way edges without inventing reverse travel. Distinct points at a
+  coincident position remain connected by zero-cost edges in both directions.
+- Point-file preflight also found 34 directed coincident-position groups.
+  Synthetic tests cover one-way edges, coincident points and missing named
+  reverse edges. Graph/gridgraph tests: 59 passed, 1 deselected; Ruff clean.
+- The real-data rebuild remains to be rerun by the user.
+
+### Step 9 G9a5a: split-edge graph build (2026-12-11)
+
+- Added the point-driven split copies for edges and costs, with reverse-edge
+  handling, multiple ordered cuts, interpolated geometry/elevations, counts,
+  and per-mode split-node coordinates.
+- CSR graphs now build from the split copies when point files are supplied;
+  no-points graph bytes remain identical.
+- Synthetic graph and gridgraph tests: 55 passed, 1 deselected; Ruff clean.
+- No real-data build or step 9 report was run; the full points report remains
+  outstanding.
+
+### Step 9 G9a5: split-node check (2026-12-11)
+
+- The user's G9a4 pilot rerun completed: 295,135 200 m points and 25,189
+  1 km points, with 88,979 and 2,715 dropped cells respectively.
+- Synthetic checks verify negative split-node membership in foot, car and
+  bike graphs, including rejection when any mode's split node is absent.
+- Gridgraph tests: 25 passed; Ruff clean.
+- Split-edge graph construction, the complete Gironde/halo report, and the
+  point-enabled rebuild remain outstanding. Do not run that rebuild yet.
+
+### Step 9 G9a4: points placement and runtime (2026-12-11)
+
+- Implemented in-cell weighted 1-medians, crossing-edge split points, bounded
+  nearest-node fallback, nature/far drops, bike split reuse and dropped-cell
+  outputs. Synthetic tests cover projection fractions, two-way/bike edges,
+  both snap limits and checkpoint reuse.
+- Nature sampling now assigns cells from boundary-vertex segments, deduplicates
+  ring/cell pairs, then intersects the original ring to preserve midpoint
+  positions. Bounded real nature-cell window (without pilot-halo clipping):
+  0.50 s / 8,192 200 m cells and 0.46 s / 2,048 1 km cells.
+- Earlier real-window timings: 10,240-cell candidate preparation 24.05 s,
+  edge crossings 7.27 s, writes 3.18 s; occupied-dwelling staging 0.45 s on
+  128/32 cells; premise staging 32.44/32.25 s by vintage.
+- Baseline pilot stages were 35,524.8 s (selection/writes) and 1,536.8 s
+  (weights). Full pilot not run; cold halo preparation exceeded 100 s before
+  stopping. Warm-cache full-run estimate is 6–10 min, unverified.
+- Gridgraph tests: 21 passed; Ruff clean. Rerun:
+  `python -m mobgrid.layers.gridgraph points --state 2021 --area pilot --force`.
+
+### Step 9 G9a3: dwelling batch cursor repair (2026-12-10)
+
+- Reproduced the reported six-column unpacking failure using synthetic FF.
+  Inserts on the same connection replaced the active dwelling SELECT result.
+- Read through an independent DuckDB relation so inserts do not reset the
+  bounded read stream; classification and weight rules are unchanged.
+- Added one- and multi-batch regressions (8,193 occupied dwellings), including
+  vacant and hybrid-2024 second-home exclusions.
+- Gridgraph tests: 17 passed; Ruff clean. No pilot rerun or raw-data reads.
+- Rerun: `python -m mobgrid.layers.gridgraph points --state 2021 --area pilot`.
+
+### Step 9 G9a3: point files (2026-12-10)
+
+- Added the `points` command, bounded cell blocks, all four prioritized weight
+  sources, 2021/2023 cell flags, candidate-edge diagnostics, and checkpointed
+  Parquet outputs at 200 m and 1 km.
+- Synthetic end-to-end CLI test covers source priority, a 2023-only cell,
+  fallback, bike-node mapping, checkpoint skip and `--force`.
+- Gridgraph tests: 15 passed; Ruff clean. No pilot data or point files were read
+  or generated; run and report are deferred to the next task.
+
+### Step 9 G9a: foot candidate SCC (2026-12-10)
+
+- Foot candidates now use the largest uncontracted strongly connected
+  component, matching the routing graph's component rule.
+- A synthetic directed-network regression passes; gridgraph tests: 14 passed,
+  Ruff clean. No real data were inspected.
+- The points pipeline, end-to-end test, weak-versus-strong component report
+  and pilot timings remain outstanding. No points or graphs were generated.
+
+### Step 9 G9a: point pipeline status (2026-12-10)
+
+- Committed the graph-rebuild report written by the user.
+- Reviewed the existing point helpers and upstream staging interfaces without
+  inspecting real data. The points command, end-to-end synthetic test and
+  final pilot report remain unimplemented.
+- No point generation, graph rebuild or membership check was run.
+
+### Step 9 G9a: point-in-graph check (2026-12-10)
+
+- Added a standalone check for foot, car and bike point-node membership in
+  their respective rebuilt graph archives, including graph mode, version,
+  node IDs and timestamps. The bike check uses `bike_node_id`.
+- The point-generation pipeline, point files, pilot report and pilot timings
+  remain outstanding; the check cannot yet be run on real point files.
+
+### Step 9 G9a: uncontracted candidate rule (2026-12-10)
+
+- Candidate helpers now select the largest uncontracted local-car SCC and
+  uncontracted foot connected component; bike mapping preserves common nodes
+  and snaps car-only nodes to the nearest bike-network node.
+- Graph builds can optionally retain point IDs from 200 m and 1 km Parquet;
+  mode-specific IDs are validated before and after contraction. Point-enabled
+  builds stage all graphs before replacing existing graphs.
+- Whole-pilot cells lacking an uncontracted candidate: 4,804 of 27,904 at
+  1 km and 254,271 of 384,114 at 200 m. See the preliminary step 9 report.
+- All 379,920 local-car candidates are in the full car SCC; 173 are absent
+  from the uncontracted bike SCC. The eventual point fallback count is unknown.
+- Targeted candidate and graph-build tests: 19 passed; Ruff clean.
+- A Gironde geometry inspection was stopped at 110 seconds without results.
+  Point CLI, bike-point output, checkpointed orchestration, final report and
+  its timings remain unimplemented; no points or pilot graphs were written.
+
+### Step 9 G9a: contracted candidates groundwork (2026-12-10)
+
+- The user rebuilt all 2021 pilot graphs after the current network inputs.
+  Graph versions are current and the cost checkpoints match their recorded
+  edge, node and output signatures; graph files lack input fingerprints.
+- Added tested weighted-node selection, local-road SCC filtering, premises
+  reconciliation, and checkpoint primitives. These are not a complete CLI.
+- Added the existing landgrid workspace package as a mobgrid dependency for
+  reuse of the unchanged FF premises staging function.
+- Measured whole-pilot exclusions and loss from contraction; aggregates are in
+  `docs/data/step09_points_pilot.md`. No FF positions were inspected or written.
+- Ten synthetic tests passed and Ruff was clean. Point generation, the
+  checkpointed pipeline, the requested final report and pilot timings remain
+  outstanding; no points were generated.
+
+### Step 9 G9a: pilot preflight (2026-12-10)
+
+- The three 2021 pilot graphs are dated 24 November; edges, nodes and joined
+  costs were rebuilt on 4 December. Rebuild the graphs before generating points.
+- Graph archives store a build version, not their input fingerprints. The
+  speed-fit baseline records the existing car graph and current edges and nodes,
+  but does not establish which inputs produced that graph.
+- The previous graph build took about 41 seconds in the step 6 report.
+- The FF premises output aggregates by cell, commune and sector and does not
+  retain point coordinates. Reuse its shared staging logic and reconcile
+  surface totals against the existing outputs for both years.
+- G9a implementation, synthetic tests, point outputs and pilot report remain
+  outstanding; no pilot point generation was run.
+
 ### Step 12: AVATAR P4 smearing preflight (2026-12-08)
 
 - The user-run unsmeared apply completed in 397.863 s: features 14.769 s,

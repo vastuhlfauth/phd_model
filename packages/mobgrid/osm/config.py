@@ -325,6 +325,134 @@ class AvatarConfig(BaseModel):
         return self
 
 
+class GridGraphConfig(BaseModel):
+    """Point and bike/car-grid settings for sections 4.2, 8.3 and 8.4."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    car_grid_cutoff_s: float = Field(gt=0, allow_inf_nan=False)
+    car_grid_resolution_m: int = Field(gt=0)
+    car_grid_stray_threshold: float | None = Field(ge=0, le=1, allow_inf_nan=False)
+    car_grid_edges_pattern: str
+    car_grid_splits_pattern: str
+    car_grid_unreached_pattern: str
+    car_grid_checkpoint_pattern: str
+    car_grid_parts_directory: str
+    car_grid_log_directory: Path
+    car_grid_report_path: str
+    car_grid_gironde_boundary_path: str
+    car_grid_period_files: dict[str, str]
+    bike_grid_cutoff_s: float = Field(gt=0, allow_inf_nan=False)
+    bike_grid_edges_pattern: str
+    bike_grid_unreached_pattern: str
+    bike_grid_checkpoint_pattern: str
+    bike_grid_parts_directory: str
+    bike_grid_report_path: str
+    bike_report_distance_tolerance_m: float = Field(ge=0, allow_inf_nan=False)
+    compare_car_cutoff_s: float = Field(gt=0, allow_inf_nan=False)
+    compare_bike_cutoff_s: float = Field(gt=0, allow_inf_nan=False)
+    compare_sample_per_tertile: int = Field(gt=0)
+    compare_seed: int = Field(ge=0)
+    compare_neighbourhoods: tuple[int, ...]
+    compare_stray_thresholds: tuple[float, ...]
+    compare_distance_band_edges_km: tuple[float, ...]
+    compare_error_tolerances_min: tuple[float, ...]
+    compare_batch_size: int = Field(gt=0)
+    compare_interim_directory: Path
+    compare_sample_pattern: str
+    compare_parts_directory: str
+    compare_reference_pattern: str
+    compare_origin_stats_pattern: str
+    compare_checkpoint_pattern: str
+    compare_output_pattern: str
+    compare_log_directory: Path
+    compare_report_path: str
+    capacity_per_lane_vph: dict[
+        str, dict[Literal["urban", "rural"], PositiveSpeed]
+    ]
+    capacity_scale: dict[str, PositiveSpeed]
+    local_car_candidate_classes: tuple[str, ...]
+    cell_block_size: int = Field(gt=0)
+    nearest_node_max_distance_200m_m: float = Field(gt=0)
+    nearest_node_max_distance_1000m_m: float = Field(gt=0)
+    points_200m_pattern: str
+    points_1000m_pattern: str
+    points_200m_dropped_pattern: str
+    points_1000m_dropped_pattern: str
+    checkpoint_pattern: str
+    pilot_halo_cache_pattern: str
+    nature_report_spacing_m: float = Field(gt=0)
+    points_report_path: str
+    dwelling_hybrid_vintage: int
+
+    @model_validator(mode="after")
+    def validate_point_patterns(self) -> "GridGraphConfig":
+        if self.compare_neighbourhoods != (8, 16, 24):
+            raise ValueError("comparison neighbourhoods must be 8, 16 and 24")
+        if (
+            not self.compare_stray_thresholds
+            or any(not 0 <= threshold <= 1
+                   for threshold in self.compare_stray_thresholds)
+            or len(set(self.compare_stray_thresholds))
+            != len(self.compare_stray_thresholds)
+        ):
+            raise ValueError("comparison stray thresholds must be unique probabilities")
+        if (
+            len(self.compare_distance_band_edges_km) < 2
+            or any(bound <= 0 for bound in self.compare_distance_band_edges_km)
+            or tuple(sorted(set(self.compare_distance_band_edges_km)))
+            != self.compare_distance_band_edges_km
+        ):
+            raise ValueError("comparison distance bands must increase strictly")
+        if (
+            not self.compare_error_tolerances_min
+            or any(value <= 0 for value in self.compare_error_tolerances_min)
+            or len(set(self.compare_error_tolerances_min))
+            != len(self.compare_error_tolerances_min)
+        ):
+            raise ValueError("comparison time tolerances must be unique and positive")
+        required_capacity_classes = {
+            "trunk", "primary", "secondary", "tertiary", "unclassified",
+            "road", "residential", "living_street", "service", "track",
+        }
+        if not required_capacity_classes.issubset(self.capacity_per_lane_vph):
+            raise ValueError("capacity per lane must define every section 12 class")
+        if any(set(contexts) != {"urban", "rural"}
+               for contexts in self.capacity_per_lane_vph.values()):
+            raise ValueError("capacity per lane needs urban and rural values")
+        if not self.local_car_candidate_classes or len(
+            self.local_car_candidate_classes
+        ) != len(set(self.local_car_candidate_classes)):
+            raise ValueError("local car candidate classes must be nonempty and unique")
+        for pattern in (
+            self.points_200m_pattern,
+            self.points_1000m_pattern,
+            self.points_200m_dropped_pattern,
+            self.points_1000m_dropped_pattern,
+            self.checkpoint_pattern,
+            self.pilot_halo_cache_pattern,
+            self.car_grid_edges_pattern,
+            self.car_grid_splits_pattern,
+            self.car_grid_unreached_pattern,
+            self.car_grid_checkpoint_pattern,
+            self.car_grid_parts_directory,
+            self.bike_grid_edges_pattern,
+            self.bike_grid_unreached_pattern,
+            self.bike_grid_checkpoint_pattern,
+            self.bike_grid_parts_directory,
+            self.compare_sample_pattern,
+            self.compare_parts_directory,
+            self.compare_reference_pattern,
+            self.compare_origin_stats_pattern,
+            self.compare_checkpoint_pattern,
+            self.compare_output_pattern,
+            *self.car_grid_period_files.values(),
+        ):
+            if Path(pattern).name != pattern:
+                raise ValueError("gridgraph point patterns must be local filenames")
+        return self
+
+
 class NetworkConfig(BaseModel):
     """Validated OSM extraction and tiling parameters."""
 
@@ -354,6 +482,7 @@ class NetworkConfig(BaseModel):
     geovelo_report: GeoveloReportConfig
     radar_speeds: RadarSpeedConfig
     speed_features: SpeedFeaturesConfig
+    gridgraph: GridGraphConfig
     avatar: AvatarConfig | None = None
     tile_size_m: int = Field(gt=0)
 

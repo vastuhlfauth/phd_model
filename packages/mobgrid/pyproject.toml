@@ -6,6 +6,7 @@ dependencies = [
     "duckdb",
     "mobility-acquire",
     "mobility-common",
+    "mobility-landgrid",
     "numba",
     "numpy",
     "pyarrow",
@@ -23,3 +24,4 @@ include = ["mobgrid*"]
 [tool.uv.sources]
 mobility-acquire = { workspace = true }
 mobility-common = { workspace = true }
+mobility-landgrid = { workspace = true }

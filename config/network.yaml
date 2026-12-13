@@ -589,3 +589,132 @@ avatar:
     apply_duan_smearing: true
     radial_check_excluded_roads: [N230]
     route_distance_bands_km: [10.0, 20.0, 50.0]
+gridgraph:
+  car_grid_cutoff_s: 2700
+  car_grid_resolution_m: 1000
+  car_grid_stray_threshold: null # Shared by car and bike; null disables stray flags.
+  car_grid_edges_pattern: grid_car_1000m.parquet
+  car_grid_splits_pattern: grid_car_1000m_splits.parquet
+  car_grid_unreached_pattern: grid_car_1000m_unreached.parquet
+  car_grid_checkpoint_pattern: .grid_car_1000m.checkpoint.json
+  car_grid_parts_directory: grid_car_1000m.parts
+  car_grid_log_directory: logs
+  car_grid_report_path: docs/data/step09_grid_car_pilot.md
+  car_grid_gironde_boundary_path: data/interim/landgrid/osm_jobs_gironde_2026_boundary.parquet
+  car_grid_period_files:
+    am_school_term_weekday: car_costs_am_school-term-weekday.parquet
+    am_school_holiday_weekday: car_costs_am_school-holiday-weekday.parquet
+    interpeak_school_term_weekday: car_costs_interpeak_school-term-weekday.parquet
+    interpeak_school_holiday_weekday: car_costs_interpeak_school-holiday-weekday.parquet
+    pm_school_term_weekday: car_costs_pm_school-term-weekday.parquet
+    pm_school_holiday_weekday: car_costs_pm_school-holiday-weekday.parquet
+  bike_grid_cutoff_s: 2400
+  bike_grid_edges_pattern: grid_bike_1000m.parquet
+  bike_grid_unreached_pattern: grid_bike_1000m_unreached.parquet
+  bike_grid_checkpoint_pattern: .grid_bike_1000m.checkpoint.json
+  bike_grid_parts_directory: grid_bike_1000m.parts
+  bike_grid_report_path: docs/data/step09_grid_bike_pilot.md
+  bike_report_distance_tolerance_m: 1
+  compare_car_cutoff_s: 2700
+  compare_bike_cutoff_s: 2400
+  compare_sample_per_tertile: 200
+  compare_seed: 20261211
+  compare_neighbourhoods: [8, 16, 24]
+  compare_stray_thresholds: [0.7, 0.5]
+  compare_distance_band_edges_km: [1.0, 2.0, 5.0, 10.0, 20.0, 40.0]
+  compare_error_tolerances_min: [2.0, 5.0]
+  compare_batch_size: 25
+  compare_interim_directory: data/interim/gridgraph
+  compare_sample_pattern: compare_{state}_{area}_origins.parquet
+  compare_parts_directory: compare.parts
+  compare_reference_pattern: reference_{mode}.parquet
+  compare_origin_stats_pattern: compare_{mode}_origins.parquet
+  compare_checkpoint_pattern: .compare_{mode}.checkpoint.json
+  compare_output_pattern: compare_{mode}.parquet
+  compare_log_directory: logs
+  compare_report_path: docs/data/step09_grid_comparison_pilot.md
+  # TODO(confirm): provisional order-of-magnitude capacities; step 12 calibrates
+  # a scale factor per edge group.
+  capacity_per_lane_vph:
+    trunk: {rural: 1800, urban: 1000} # TODO(confirm)
+    primary: {rural: 1600, urban: 900} # TODO(confirm)
+    secondary: {rural: 1400, urban: 800} # TODO(confirm)
+    tertiary: {rural: 1200, urban: 700} # TODO(confirm)
+    unclassified: {rural: 900, urban: 600} # TODO(confirm)
+    road: {rural: 900, urban: 600} # TODO(confirm)
+    residential: {rural: 600, urban: 400} # TODO(confirm)
+    living_street: {rural: 300, urban: 300} # TODO(confirm)
+    service: {rural: 300, urban: 300} # TODO(confirm)
+    track: {rural: 300, urban: 300} # TODO(confirm)
+  # TODO(confirm): placeholders only; these factors are calibrated in step 12.
+  capacity_scale:
+    trunk_urban: 1.0
+    trunk_rural: 1.0
+    primary_urban: 1.0
+    primary_rural: 1.0
+    secondary_urban: 1.0
+    secondary_rural: 1.0
+    tertiary_urban: 1.0
+    tertiary_rural: 1.0
+    unclassified_urban: 1.0
+    unclassified_rural: 1.0
+    road_urban: 1.0
+    road_rural: 1.0
+    residential_urban: 1.0
+    residential_rural: 1.0
+    living_street_urban: 1.0
+    living_street_rural: 1.0
+    service_urban: 1.0
+    service_rural: 1.0
+    track_urban: 1.0
+    track_rural: 1.0
+    trunk_link_urban: 1.0
+    trunk_link_rural: 1.0
+    primary_link_urban: 1.0
+    primary_link_rural: 1.0
+    secondary_link_urban: 1.0
+    secondary_link_rural: 1.0
+    tertiary_link_urban: 1.0
+    tertiary_link_rural: 1.0
+    bridleway_urban: 1.0
+    bridleway_rural: 1.0
+    cycleway_urban: 1.0
+    cycleway_rural: 1.0
+    footway_urban: 1.0
+    footway_rural: 1.0
+    path_urban: 1.0
+    path_rural: 1.0
+    pedestrian_urban: 1.0
+    pedestrian_rural: 1.0
+    steps_urban: 1.0
+    steps_rural: 1.0
+    corridor_urban: 1.0
+    corridor_rural: 1.0
+    platform_urban: 1.0
+    platform_rural: 1.0
+    busway_urban: 1.0
+    busway_rural: 1.0
+  local_car_candidate_classes:
+    - residential
+    - living_street
+    - unclassified
+    - tertiary
+    - secondary
+    - primary
+    - trunk
+    - road
+    - primary_link
+    - secondary_link
+    - tertiary_link
+  cell_block_size: 4096
+  nearest_node_max_distance_200m_m: 1000
+  nearest_node_max_distance_1000m_m: 2000
+  points_200m_pattern: points_200m.parquet
+  points_1000m_pattern: points_1000m.parquet
+  points_200m_dropped_pattern: points_200m_dropped.parquet
+  points_1000m_dropped_pattern: points_1000m_dropped.parquet
+  checkpoint_pattern: .gridgraph_points.checkpoint.json
+  pilot_halo_cache_pattern: gridgraph_points_pilot_halo.parquet
+  nature_report_spacing_m: 20
+  points_report_path: docs/data/step09_points_pilot.md
+  dwelling_hybrid_vintage: 2024

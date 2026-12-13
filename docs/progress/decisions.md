@@ -1,5 +1,105 @@
 ## Decisions taken while coding
 
+- 2026-12-13, step 9 G9d: the user chose 24 neighbours, keep all edges and
+  no correction factor for now (section 8.3). The 2026-12-11 provisional
+  `stray_share > 0.5` drop is superseded: dropping stray edges increased
+  error for every pilot variant, because each edge carries its real path's
+  exact time. Retain `stray_share` for congestion. The car reference uses
+  `car_local.npz` only until the trunk layer exists. Retain the 2700 s car
+  edge cutoff: target-limited searches stop when all targets settle, while
+  the longer bound recovers exact long times and reduces unreached pairs from
+  7,385 to 434.
+- 2026-12-11, step 9 G9c2: increase the configured bike grid cutoff from
+  900 to 2400 s to accommodate detours to outer neighbours; retain the
+  configured 600 s car cutoff at that stage. G9d later raises the car cutoff
+  to 2700 s for the 45-minute full-network comparison.
+- 2026-12-11, step 9 G9c: select 24 bike neighbours, the full 5 × 5 block,
+  because it meets section 8.3's exact 2 km edge requirement. Search exact
+  heap time with the configured cutoff; report only pairs within the
+  same Gironde/halo scope and compare bike and car on their matching directed
+  pairs. Keep step energy as a separate output component so mass rescaling
+  follows the graph formula.
+- 2026-12-11, step 9 G9b2: identify a one-way car edge by the presence of only
+  one directed row for its source segment, which also handles implicit OSM
+  one-way rules. Use the section 12 capacity values provisionally; links use
+  their parent class. Unknown capacity classes make path capacity null.
+- 2026-12-11, step 9 G9b2: the bottleneck is the minimum source-edge capacity
+  on the fastest path; an empty path has null capacity. Screenline capacity
+  counts each directed local-car edge once per ordered cell pair, even if its
+  geometry crosses that boundary multiple times, and includes all local-car
+  edges rather than only the graph SCC.
+- 2026-12-11, step 9 G9b2: keep the split's exact dominant class in
+  `capacity_group` (links remain distinct groups), and classify urban when
+  urban time share is strictly above 0.5. Leave every scale factor at 1.0;
+  do not apply it to stored capacities.
+- 2026-12-11, step 9 G9b2 report: classify a pair as Gironde only when both
+  cell centres reconstructed from cell IDs are covered by the department
+  boundary, and as halo only when both are outside; omit cross-boundary pairs.
+  Reach share uses 8 possible targets per ring and reports each ring's
+  contribution to all 24 targets.
+- 2026-12-11, step 9 G9b1 search: use exact heap Dijkstra for stored grid
+  edges. Leave Dial unchanged; its rounding is acceptable for the one-minute
+  curves of step 10, where that choice will be assessed.
+- 2026-12-11, step 9 G9b1: start with a 600 s local search cutoff; period
+  times follow the free-flow path, with period-specific re-search reserved for
+  G9d. Split-edge period times are apportioned by their free-flow time share
+  (or length share for zero-time parent edges).
+- 2026-12-11, step 9 G9b1 capacity staging: keep nullable
+  `capacity_bottleneck_vph` and `capacity_screenline_vph` columns in the
+  initial grid-edge schema, in vehicles per hour. G9b2 fills them before
+  any congestion or scenario consumer uses the edges; it also adds the
+  per-group scale-factor placeholders. This is the user's clarification of
+  "from the start" in section 12.
+- 2026-12-11, step 9 G9a5c: sample polygon boundaries at 20 m and use the
+  2021 pilot point files for both nature states. Halo excludes polygons flagged
+  inside Gironde. Compare dwelling-weighted means within the original candidate
+  components, breaking equal centre distances by node ID; group cells by their
+  centre and keep dwelling coordinates in memory without DuckDB spilling.
+- 2026-12-11, step 9 G9a5b: do not infer dwelling-weighted gains or
+  polygon-level reachability from cell-level aggregates. The missing
+  comparison and polygon-to-cell evidence must be recovered before reporting.
+- 2026-12-11, step 9 G9a5a repair: split one-way edges only in their
+  existing direction. Coincident points retain distinct IDs joined by
+  zero-cost edges in both directions, without creating reverse travel along
+  the rest of a one-way edge.
+- 2026-12-11, step 9 G9a5a: make representative points explicit on-network
+  nodes by splitting both directed edge rows and their cost rows. Car time is
+  exact under constant speed; walk and bike time/energy are prorated by length
+  and remain approximations.
+- 2026-12-11, step 9 G9a4: follow section 4.2 in order: in-cell candidate
+  1-median; otherwise split on a crossing edge (median vertex, then projection);
+  otherwise nearest candidate within configured distance, except nature-only
+  cells and farther cells are dropped with reason/content flags. Reuse 1 km
+  splits for bike only on bike-accessible edges.
+- 2026-12-11, step 9 G9a4 performance: discover nature cells from each boundary
+  segment's integer grid bounds, deduplicate ring/cell pairs, and intersect the
+  original ring once per cell. This keeps the existing 50 m midpoint geometry
+  while avoiding full-ring bounding-box candidate scans.
+- 2026-12-10, step 9 G9a3 repair: keep the dwelling SELECT result on its own
+  DuckDB relation while writing classified batches through the connection.
+  Do not materialize the full FF input or change origins classification.
+- 2026-12-10, step 9 G9a3: define the cell universe as the 2021/2023 union,
+  OR content flags across years, and use each cell's earliest available year
+  for its weights; a cell first present in 2023 uses 2023 inputs. `jobs_lt1_only`
+  means positive sub-one jobs with no >=1 jobs in either state. Mark
+  `crossed_by_candidate_edge` when a selected edge intersects a cell for a
+  positive length and at least one endpoint lies outside that cell. Nature
+  samples use 50 m segment midpoints and omit the configured halo-cut line.
+- 2026-12-10, step 9 G9a: use the largest uncontracted foot SCC for
+  candidates, matching the routing graph; report weak-component differences
+  and cells losing candidates when the point pipeline is implemented.
+- 2026-12-10, step 9 G9a: representative candidates are uncontracted nodes:
+  the largest whitelisted local-road car SCC for 1 km and the largest foot
+  SCC for 200 m. Rebuild graphs retaining selected nodes;
+  map car-only nodes to the nearest bike node in a separate column.
+- 2026-12-10, step 9 G9a: use the configured section-6.3 FF dwelling
+  classification. Reuse FF premises staging for both vintages and require
+  cell-commune-sector surface totals to match the existing premises outputs.
+  Point-level coordinates remain under `data/`.
+- 2026-12-10, step 9 G9a: on car-mode edges, candidate classes are residential,
+  living_street, unclassified, tertiary, secondary, primary, trunk, road and
+  primary/secondary/tertiary links, only with `motorroad=false`. Rely on step 6
+  effective access; report excluded kilometres and nodes by reason.
 - 2026-12-10, step 5 S5e: use unbuffered 2026 department communes and
   cell-centre coverage, matching the nature report; retain source cells
   outside Gironde and distinguish them from complete halo coverage.

@@ -15,6 +15,7 @@ dependencies = [
     "pyarrow",
     "pydantic",
     "pyyaml",
+    "scipy",
 ]
 
 [tool.uv]
