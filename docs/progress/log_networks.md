@@ -7,6 +7,8 @@ Newest entry first. Add yours at the top.
 
 - Corrected the local/trunk class-table labels and added directional class
   regression checks. Clarified AVATAR coverage and boundary-crossing links.
+- The graph build optionally retains trunk boundaries in the car-local largest
+  SCC and lists excluded boundary IDs in its report.
 - Connector and combined-graph implementation remains pending.
 
 ### Step 9a T1: car trunk links (2026-12-13)

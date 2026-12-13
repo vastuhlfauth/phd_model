@@ -1,5 +1,8 @@
 ## Decisions taken while coding
 
+- 2026-12-13, step 9a T2: preserve trunk boundaries in the existing largest
+  `car_local` SCC; list boundaries outside it rather than extending the graph
+  with disconnected components. Those boundaries need connector diagnostics.
 - 2026-12-13, step 9a T1: define trunk as the exact complement of the
   `car_local` predicate, including `trunk_link` regardless of `motorroad` and
   every `motorroad=yes` edge. Keep boundaries, directed in/out-degree
