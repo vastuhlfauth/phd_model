@@ -6,6 +6,8 @@ _Literature review and methodological proposal_
 
 _Working document · version 10 · 16 October 2026_
 
+> **Changes of 13 December 2026 (section 8.3).** The bike and local car grid uses 24 neighbours with all edges kept: against the full network it overstates car times by 4.0% and bike times by 1.4% (median errors 3.0% and zero), against 15.4% and 7.8% with 8 neighbours, for twice their search time and a tenth of the full network's. No correction factor is applied for now.
+
 > **Changes of 11 December 2026 (section 4.2).** A cell without a network node takes its point on the road crossing it, the road being split there; a cell crossed by no road takes the nearest node within 1 or 2 km, and a cell holding only nature then gets no point. 98.8% of the pilot's residents start on a road of their own 200 m cell.
 
 > **Changes of 10 December 2026 (sections 7.3 and 7.6, close of step 5).** BPE 2025 equipment without stated precision keeps its coordinates; equipment relocated beyond the halo is dropped. A cell belongs to an area by its centre. In the pilot, jobs and population cover Gironde only, services and nature 50 km beyond.
