@@ -227,6 +227,7 @@ def _make_combined_graph(
     links: pa.Table,
     connectors: pa.Table,
     *,
+    bridges: pa.Table | None = None,
     energy_kj_per_s: float,
     reference_mass_kg: float,
     bike_mass_kg: float,
@@ -256,20 +257,26 @@ def _make_combined_graph(
         return positions + offset
 
     count = len(cells)
+    if bridges is None:
+        bridges = links.slice(0, 0)
     grid_from = indices(grid, "from_cell", cells, 0)
     grid_to = indices(grid, "to_cell", cells, 0)
     link_from = indices(links, "from_node_id", trunk_ids, count)
     link_to = indices(links, "to_node_id", trunk_ids, count)
+    bridge_from = indices(bridges, "from_node_id", trunk_ids, count)
+    bridge_to = indices(bridges, "to_node_id", trunk_ids, count)
     cell_index = indices(connectors, "cell_id", cells, 0)
     node_index = indices(connectors, "node_id", trunk_ids, count)
     directions = np.asarray(connectors.column("direction").to_pylist())
     if np.any(~np.isin(directions, ("entry", "exit"))):
         raise ValueError("connector directions must be entry or exit")
     sources = np.concatenate((
-        grid_from, link_from, np.where(directions == "entry", cell_index, node_index)
+        grid_from, link_from, np.where(directions == "entry", cell_index, node_index),
+        bridge_from,
     ))
     targets = np.concatenate((
-        grid_to, link_to, np.where(directions == "entry", node_index, cell_index)
+        grid_to, link_to, np.where(directions == "entry", node_index, cell_index),
+        bridge_to,
     ))
     weight_names = (
         "time_ff_s", "distance_m", "energy_kj",
@@ -278,7 +285,7 @@ def _make_combined_graph(
     weights: dict[str, np.ndarray] = {}
     for name in weight_names:
         arrays = []
-        for table in (grid, links, connectors):
+        for table in (grid, links, connectors, bridges):
             if name == "energy_kj" and table is grid:
                 array = table.column("time_ff_s").to_numpy() * energy_kj_per_s
             else:
@@ -1411,15 +1418,17 @@ def run_combined_car(
     points = inputs.base / settings.points_1000m_pattern
     grid = inputs.base / settings.car_grid_edges_pattern
     connectors = inputs.base / settings.trunk_connectors_pattern
+    bridges = inputs.base / settings.trunk_bridges_pattern
     outputs = (
         inputs.base / "graph" / settings.combined_car_graph_pattern,
         inputs.base / settings.combined_car_nodes_pattern,
         inputs.base / settings.combined_car_outside_pattern,
+        inputs.base / settings.combined_car_before_bridges_outside_pattern,
     )
     interim = root / pilot.paths["interim"] / "network" / str(state) / area
     marker = interim / settings.combined_car_checkpoint_pattern
     source_paths = [
-        points, inputs.trunk_nodes, grid, inputs.links, connectors,
+        points, inputs.trunk_nodes, grid, inputs.links, connectors, bridges,
         root / "config" / "network.yaml", root / "config" / "energy.yaml",
         root / "config" / "pilot.yaml",
     ]
@@ -1449,13 +1458,20 @@ def run_combined_car(
                 energy.activity_rates["driving_free_flow"],
                 energy.rate_set, energy.reference_mass_kg,
             ) / 60.0
-            graph, node_table, outside = _make_combined_graph(
+            tables = (
                 pq.read_table(points, columns=["cell_id"]),
                 pq.read_table(inputs.trunk_nodes, columns=["node_id"]),
                 pq.read_table(grid), pq.read_table(inputs.links),
                 pq.read_table(connectors),
+            )
+            options = dict(
                 energy_kj_per_s=rate, reference_mass_kg=energy.reference_mass_kg,
                 bike_mass_kg=energy.bike.bike_mass_kg,
+            )
+            baseline, _, before_outside = _make_combined_graph(*tables, **options)
+            del baseline
+            graph, node_table, outside = _make_combined_graph(
+                *tables, bridges=pq.read_table(bridges), **options
             )
             outputs[0].parent.mkdir(parents=True, exist_ok=True)
             with tempfile.TemporaryDirectory(
@@ -1465,10 +1481,13 @@ def run_combined_car(
                 save_graph(graph, temporary_graph)
                 temporary_nodes = Path(tmp) / outputs[1].name
                 temporary_outside = Path(tmp) / outputs[2].name
+                temporary_before = Path(tmp) / outputs[3].name
                 pq.write_table(node_table, temporary_nodes, compression="zstd")
                 pq.write_table(outside, temporary_outside, compression="zstd")
+                pq.write_table(before_outside, temporary_before, compression="zstd")
                 for source, target in zip(
-                    (temporary_graph, temporary_nodes, temporary_outside),
+                    (temporary_graph, temporary_nodes, temporary_outside,
+                     temporary_before),
                     outputs, strict=True,
                 ):
                     source.replace(target)

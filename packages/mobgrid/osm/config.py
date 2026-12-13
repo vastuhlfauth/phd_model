@@ -357,6 +357,7 @@ class GridGraphConfig(BaseModel):
     combined_car_graph_pattern: str
     combined_car_nodes_pattern: str
     combined_car_outside_pattern: str
+    combined_car_before_bridges_outside_pattern: str
     combined_car_checkpoint_pattern: str
     bike_grid_cutoff_s: float = Field(gt=0, allow_inf_nan=False)
     bike_grid_edges_pattern: str
@@ -476,6 +477,7 @@ class GridGraphConfig(BaseModel):
             self.combined_car_graph_pattern,
             self.combined_car_nodes_pattern,
             self.combined_car_outside_pattern,
+            self.combined_car_before_bridges_outside_pattern,
             self.combined_car_checkpoint_pattern,
             self.bike_grid_edges_pattern,
             self.bike_grid_unreached_pattern,

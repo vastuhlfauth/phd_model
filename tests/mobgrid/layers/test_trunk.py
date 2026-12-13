@@ -266,6 +266,44 @@ def test_combined_car_uses_ramps_and_round_trips_csr(tmp_path):
     assert outside.column("node_id").to_pylist() == [13]
 
 
+def test_bridge_restores_combined_scc_and_fastest_path():
+    def costs(time):
+        return {
+            "time_ff_s": time, "distance_m": time * 10, "energy_kj": time / 10,
+            **{f"time_{name}_s": time * 2 for name in _PERIODS},
+        }
+
+    points = pa.table({"cell_id": [100001, 100002]})
+    nodes = pa.table({"node_id": [11, 12, 13, 14]})
+    grid = pa.Table.from_pylist([
+        {"from_cell": 100002, "to_cell": 100001, **costs(20)}
+    ]).drop(["energy_kj"])
+    links = pa.Table.from_pylist([
+        {"from_node_id": 11, "to_node_id": 12, **costs(4)},
+        {"from_node_id": 13, "to_node_id": 14, **costs(5)},
+    ])
+    connectors = pa.Table.from_pylist([
+        {"cell_id": 100001, "node_id": 11, "direction": "entry", **costs(2)},
+        {"cell_id": 100002, "node_id": 14, "direction": "exit", **costs(3)},
+    ])
+    bridges = pa.Table.from_pylist([
+        {"from_node_id": 12, "to_node_id": 13, **costs(6)}
+    ])
+    kwargs = {"energy_kj_per_s": 0.1, "reference_mass_kg": 74, "bike_mass_kg": 15}
+    _, _, before = _make_combined_graph(
+        points, nodes, grid, links, connectors, bridges=bridges.slice(0, 0), **kwargs
+    )
+    graph, _, after = _make_combined_graph(
+        points, nodes, grid, links, connectors, bridges=bridges, **kwargs
+    )
+    result = search(
+        graph, SearchWorkspace(graph, ()), np.array([0]), np.array([0.]), 100
+    )
+    assert result.time_s[1] == 20
+    assert before.num_rows > 0
+    assert after.num_rows == 0
+
+
 def test_combined_runner_writes_graph_nodes_and_checkpoint(tmp_path, monkeypatch):
     rows = [_edge(1, 1, 2, "motorway")]
     inputs = _write_inputs(tmp_path, rows)
@@ -280,6 +318,9 @@ def test_combined_runner_writes_graph_nodes_and_checkpoint(tmp_path, monkeypatch
         {"from_node_id": 1, "to_node_id": 2, "time_ff_s": 1.0,
          "distance_m": 10.0, "energy_kj": 0.1, **periods}
     ]), inputs.links)
+    pq.write_table(
+        pq.read_table(inputs.links).slice(0, 0), tmp_path / "bridges.parquet"
+    )
     pq.write_table(pa.Table.from_pylist([
         {"cell_id": 100001, "node_id": 1, "direction": "entry",
          "time_ff_s": 1.0, "distance_m": 10.0, "energy_kj": 0.1, **periods}
@@ -291,9 +332,11 @@ def test_combined_runner_writes_graph_nodes_and_checkpoint(tmp_path, monkeypatch
     settings = SimpleNamespace(
         points_1000m_pattern="points.parquet", car_grid_edges_pattern="grid.parquet",
         trunk_connectors_pattern="connectors.parquet",
+        trunk_bridges_pattern="bridges.parquet",
         combined_car_graph_pattern="combined.npz",
         combined_car_nodes_pattern="combined_nodes.parquet",
         combined_car_outside_pattern="outside.parquet",
+        combined_car_before_bridges_outside_pattern="before.parquet",
         combined_car_checkpoint_pattern=".combined.json", car_grid_log_directory="logs",
     )
     monkeypatch.setattr(trunk, "_inputs", lambda *args: (
@@ -310,6 +353,7 @@ def test_combined_runner_writes_graph_nodes_and_checkpoint(tmp_path, monkeypatch
     assert trunk.run_combined_car(2021, "pilot", root=tmp_path)[0] == "written"
     assert load_graph(tmp_path / "graph" / "combined.npz").mode == "combined_car"
     assert pq.read_table(tmp_path / "combined_nodes.parquet").num_rows == 4
+    assert (tmp_path / "before.parquet").is_file()
     assert trunk.run_combined_car(2021, "pilot", root=tmp_path)[0] == "skipped"
 
 

@@ -623,6 +623,7 @@ gridgraph:
   combined_car_graph_pattern: combined_car.npz
   combined_car_nodes_pattern: combined_car_nodes.parquet
   combined_car_outside_pattern: combined_car_outside_scc.parquet
+  combined_car_before_bridges_outside_pattern: combined_car_before_bridges_outside_scc.parquet
   combined_car_checkpoint_pattern: .combined_car.checkpoint.json
   bike_grid_cutoff_s: 2400
   bike_grid_edges_pattern: grid_bike_1000m.parquet
