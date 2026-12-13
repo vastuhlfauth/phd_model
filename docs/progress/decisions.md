@@ -4,7 +4,9 @@
   for directed exit-to-entry paths up to 300 s when either endpoint lacks its
   corresponding connector. Retain every reached pair, deduplicate across
   searches, and record its local classes and bottleneck capacity; unknown
-  edge capacities make the bridge capacity unknown.
+  edge capacities make the bridge capacity unknown. Report class groups as
+  overlapping path membership (service, trunk/trunk_link, and all others);
+  missing population is counted separately rather than assumed to be zero.
 - 2026-12-13, step 9a T2: combined CSR node IDs are contiguous indices;
   the node table distinguishes cell IDs from trunk IDs. Preserve all grid
   edges and compute their driving energy from free-flow time and the

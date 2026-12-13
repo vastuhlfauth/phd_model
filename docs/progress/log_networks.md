@@ -8,7 +8,10 @@ Newest entry first. Add yours at the top.
 - Added checkpointed five-minute exit-to-entry searches on the unfiltered local
   graph for missing connector directions, with path classes and capacities.
 - The combined CSR includes bridges and checkpoints the pre-bridge SCC
-  exclusion table alongside the post-bridge result; report integration pending.
+  exclusion table alongside the post-bridge result.
+- Report bridge classes, remaining unlinked boundary directions and nodes,
+  before/after SCC coverage and scoped outside-cell population availability.
+- Synthetic trunk tests pass; pilot bridge and combined runs remain for user.
 
 ### Step 9a T2: connectors (2026-12-13)
 

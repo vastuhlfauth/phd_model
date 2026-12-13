@@ -403,6 +403,56 @@ def test_combined_report_counts_missing_and_scc():
     assert "Trunk nodes outside" in text
 
 
+def test_bridge_report_counts_recovered_directions_and_scc():
+    bridges = pa.table({
+        "from_node_id": [12, 14], "to_node_id": [13, 15],
+        "time_ff_s": [10.0, 30.0], "classes": [["trunk"], ["service", "residential"]],
+    })
+    missing = pa.table({
+        "node_id": [12, 13, 16], "direction": ["exit", "entry", "entry"],
+        "reason": ["unreached"] * 3,
+    })
+    connectors = pa.table({"node_id": [11]})
+    boundaries = pa.table({
+        "node_id": [11, 12, 13, 14, 15, 16], "is_boundary": [True] * 6,
+    })
+    nodes = pa.table({
+        "cell_id": pa.array([1, 2, None, None], type=pa.int64()),
+        "node_id": pa.array([None, None, 11, 12], type=pa.int64()),
+    })
+    before, after = nodes.slice(1, 2), nodes.slice(3, 1)
+    population = [
+        ("Before", "Gironde", 1, 42.0, 0), ("After", "Halo", 1, None, 1)
+    ]
+    text = "\n".join(trunk._render_bridge_report(
+        bridges, connectors, missing, boundaries, nodes, before, after, population
+    ))
+    assert "| service | 1 |" in text
+    assert "| trunk | 1 |" in text
+    assert "| other | 1 |" in text
+    assert "| 12.0 | 20.0 | 28.0 |" in text
+    assert "| 16 | entry | unreached |" in text
+    assert "Boundary nodes without any connector or bridge: 16" in text
+    assert "| Before | 1 / 2 (50.0%) | 1 / 2 (50.0%) |" in text
+    assert "| After | Halo | 1 | n/a | 1 |" in text
+
+
+def test_outside_population_counts_missing_and_zero(tmp_path, monkeypatch):
+    population = tmp_path / "population.parquet"
+    pq.write_table(pa.table({
+        "cell_id": [1, 2], "individuals": [0.0, 42.0],
+    }), population)
+    before = pa.table({"cell_id": pa.array([1, 2, 3, None], type=pa.int64())})
+    after = before.slice(2, 1)
+    monkeypatch.setattr(trunk, "_scope_case", lambda *args: "'Gironde'")
+    with duckdb.connect() as connection:
+        connection.execute("CREATE TEMP TABLE _trunk_boundary AS SELECT 1 AS geom")
+        result = trunk._outside_population(connection, before, after, population, 1000)
+    assert ("Before", "Gironde", 3, 42.0, 1) in result
+    assert ("After", "Gironde", 1, None, 1) in result
+    assert ("After", "Halo", 0, 0.0, 0) in result
+
+
 def test_trunk_report_includes_combined_section(tmp_path, monkeypatch):
     inputs = _write_inputs(tmp_path, [
         _edge(1, 1, 2, "motorway"), _edge(2, 3, 1, "residential"),
@@ -437,6 +487,16 @@ def test_trunk_report_includes_combined_section(tmp_path, monkeypatch):
     save_graph(graph, tmp_path / "graph" / "combined.npz")
     pq.write_table(combined_nodes, tmp_path / "combined_nodes.parquet")
     pq.write_table(outside, tmp_path / "outside.parquet")
+    pq.write_table(outside, tmp_path / "before.parquet")
+    pq.write_table(pa.table({
+        "from_node_id": pa.array([], type=pa.int64()),
+        "to_node_id": pa.array([], type=pa.int64()),
+        "time_ff_s": pa.array([], type=pa.float32()),
+        "classes": pa.array([], type=pa.list_(pa.string())),
+    }), tmp_path / "bridges.parquet")
+    pq.write_table(pa.table({
+        "cell_id": [100001, 100002], "individuals": [10.0, 20.0]
+    }), tmp_path / "population_2021.parquet")
     (tmp_path / "boundary.parquet").touch()
     logs = tmp_path / "logs"
     logs.mkdir()
@@ -447,9 +507,11 @@ def test_trunk_report_includes_combined_section(tmp_path, monkeypatch):
         car_grid_gironde_boundary_path="boundary.parquet",
         trunk_connectors_pattern="connectors.parquet",
         trunk_connector_unreached_pattern="unreached.parquet",
+        trunk_bridges_pattern="bridges.parquet",
         combined_car_graph_pattern="combined.npz",
         combined_car_nodes_pattern="combined_nodes.parquet",
         combined_car_outside_pattern="outside.parquet",
+        combined_car_before_bridges_outside_pattern="before.parquet",
         trunk_report_path="report.md", car_grid_log_directory="logs",
         car_grid_resolution_m=1000,
     )
@@ -457,6 +519,10 @@ def test_trunk_report_includes_combined_section(tmp_path, monkeypatch):
         inputs, SimpleNamespace(gridgraph=settings)
     ))
     monkeypatch.setattr(trunk, "_scope_case", lambda *args: "'Gironde'")
+    monkeypatch.setattr(trunk, "load_origins_config", lambda *args: SimpleNamespace(
+        report=SimpleNamespace(output_directory=str(tmp_path)),
+        downscale=SimpleNamespace(output_1km_pattern="population_{year}.parquet"),
+    ))
 
     def report_scope(connection, paths, boundary, resolution):
         connection.execute("CREATE TEMP TABLE _trunk_boundary AS SELECT 1 AS geom")

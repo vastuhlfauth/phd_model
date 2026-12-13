@@ -19,6 +19,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 from common.config import load_pilot_config
 from common.grid import _CELL_ID_BASE
+from landgrid.origins.fichiers_fonciers import load_origins_config
 from numba import njit
 
 from mobgrid.energy.rates import activity_rate_kj_per_min, load_energy_config
@@ -1887,6 +1888,140 @@ def _render_combined_report(
     return lines
 
 
+def _outside_population(
+    connection: duckdb.DuckDBPyConnection,
+    before: pa.Table,
+    after: pa.Table,
+    population: Path,
+    resolution_m: int,
+) -> list[tuple[str, str, int, float | None, int]]:
+    """Count outside cells and known residents by cell-centre scope (section 8.5)."""
+    connection.register("_before_outside", before)
+    connection.register("_after_outside", after)
+    duplicate = connection.execute("""
+        WITH outside AS (
+            SELECT cell_id FROM _before_outside WHERE cell_id IS NOT NULL
+            UNION SELECT cell_id FROM _after_outside WHERE cell_id IS NOT NULL
+        )
+        SELECT p.cell_id FROM read_parquet(?) p JOIN outside o USING (cell_id)
+        GROUP BY p.cell_id HAVING count(*) > 1 LIMIT 1
+    """, [str(population)]).fetchone()
+    if duplicate is not None:
+        raise ValueError(f"duplicate population cell ID: {duplicate[0]}")
+    return connection.execute(f"""
+        WITH outside AS (
+            SELECT 'Before' AS stage, cell_id FROM _before_outside
+            WHERE cell_id IS NOT NULL
+            UNION ALL
+            SELECT 'After' AS stage, cell_id FROM _after_outside
+            WHERE cell_id IS NOT NULL
+        ), scoped AS (
+            SELECT o.stage, o.cell_id, p.individuals,
+                   {_scope_case("o.cell_id", resolution_m)} AS scope
+            FROM outside o LEFT JOIN read_parquet(?) p USING (cell_id)
+            CROSS JOIN _trunk_boundary b
+        ), totals AS (
+            SELECT stage, scope, count(*) AS cells, sum(individuals) AS residents,
+                   count(*) FILTER (WHERE individuals IS NULL) AS missing
+            FROM scoped GROUP BY stage, scope
+        )
+        SELECT stages.stage, scopes.scope, coalesce(t.cells, 0),
+               CASE WHEN t.cells IS NULL THEN 0 ELSE t.residents END,
+               coalesce(t.missing, 0)
+        FROM (VALUES ('Before'), ('After')) AS stages(stage)
+        CROSS JOIN (VALUES ('Gironde'), ('Halo')) AS scopes(scope)
+        LEFT JOIN totals t USING (stage, scope)
+        ORDER BY stages.stage DESC, scopes.scope
+    """, [str(population)]).fetchall()
+
+
+def _render_bridge_report(
+    bridges: pa.Table,
+    connectors: pa.Table,
+    missing: pa.Table,
+    boundaries: pa.Table,
+    nodes: pa.Table,
+    before: pa.Table,
+    after: pa.Table,
+    population: list[tuple[str, str, int, float | None, int]],
+) -> list[str]:
+    """Render bridge paths and before/after SCC diagnostics (section 8.5)."""
+    rows = bridges.to_pylist()
+    counts = {"service": 0, "trunk": 0, "other": 0}
+    for row in rows:
+        classes = set(row["classes"])
+        counts["service"] += "service" in classes
+        counts["trunk"] += bool(classes & {"trunk", "trunk_link"})
+        counts["other"] += bool(classes - {"service", "trunk", "trunk_link"})
+    lines = [
+        "### Local bridge links", "",
+        "Counts overlap when a path crosses more than one class group.", "",
+        "| Class crossed | Bridges |", "|---|---:|",
+        *(f"| {name} | {count:,} |" for name, count in counts.items()), "",
+        "| P10 s | Median s | P90 s |", "|---:|---:|---:|",
+    ]
+    if rows:
+        values = np.asarray([row["time_ff_s"] for row in rows], dtype=np.float64)
+        if not np.isfinite(values).all() or np.any(values < 0):
+            raise ValueError("bridge times are invalid")
+        p10, median, p90 = np.quantile(values, [0.1, 0.5, 0.9])
+        lines.append(f"| {p10:.1f} | {median:.1f} | {p90:.1f} |")
+    else:
+        lines.append("| n/a | n/a | n/a |")
+    from_ids = {row["from_node_id"] for row in rows}
+    to_ids = {row["to_node_id"] for row in rows}
+    linked = from_ids | to_ids | set(connectors.column("node_id").to_pylist())
+    unlinked = sorted(
+        row["node_id"] for row in boundaries.to_pylist()
+        if row["is_boundary"] and row["node_id"] not in linked
+    )
+    lines.extend([
+        "",
+        "### Boundary directions without a connector or bridge", "",
+        "| Node ID | Direction | Reason |", "|---:|---|---|",
+    ])
+    remaining = [
+        row for row in missing.to_pylist()
+        if row["node_id"] not in (from_ids if row["direction"] == "exit" else to_ids)
+    ]
+    for row in remaining:
+        lines.append(f"| {row['node_id']} | {row['direction']} | {row['reason']} |")
+    if not remaining:
+        lines.append("| None | - | - |")
+    lines.extend([
+        "",
+        "Boundary nodes without any connector or bridge: "
+        + (", ".join(str(node) for node in unlinked) if unlinked else "None"),
+        "",
+        "### Largest SCC before and after bridges", "",
+        "| Stage | Cell nodes in SCC | Trunk nodes in SCC |",
+        "|---|---:|---:|",
+    ])
+    cells = nodes.num_rows - nodes.column("cell_id").null_count
+    trunks = nodes.num_rows - cells
+    for stage, outside in (("Before", before), ("After", after)):
+        outside_cells = outside.num_rows - outside.column("cell_id").null_count
+        outside_trunks = outside.num_rows - outside_cells
+        cell_share = 100 * (cells - outside_cells) / cells
+        trunk_share = 100 * (trunks - outside_trunks) / trunks if trunks else 0
+        lines.append(
+            f"| {stage} | {cells - outside_cells:,} / {cells:,} ({cell_share:.1f}%) | "
+            f"{trunks - outside_trunks:,} / {trunks:,} ({trunk_share:.1f}%) |"
+        )
+    lines.extend([
+        "", "Residents sum known values only; missing population is not zero.", "",
+        "| Stage | Scope | Outside cells | Known residents | "
+        "Missing population cells |",
+        "|---|---|---:|---:|---:|",
+    ])
+    for stage, scope, count, residents, missing_count in population:
+        value = f"{residents:,.1f}" if residents is not None else "n/a"
+        lines.append(f"| {stage} | {scope} | {count:,} | {value} | {missing_count:,} |")
+    if not population:
+        lines.append("| - | - | 0 | n/a | 0 |")
+    return lines
+
+
 def run_trunk_report(
     state: int,
     area: str,
@@ -1901,9 +2036,16 @@ def run_trunk_report(
     boundary_path = root / settings.car_grid_gironde_boundary_path
     connector_path = inputs.base / settings.trunk_connectors_pattern
     missing_path = inputs.base / settings.trunk_connector_unreached_pattern
+    bridges_path = inputs.base / settings.trunk_bridges_pattern
     combined_path = inputs.base / "graph" / settings.combined_car_graph_pattern
     combined_nodes_path = inputs.base / settings.combined_car_nodes_pattern
     outside_path = inputs.base / settings.combined_car_outside_pattern
+    before_path = inputs.base / settings.combined_car_before_bridges_outside_pattern
+    origins = load_origins_config(root / "config" / "origins.yaml")
+    population_path = (
+        root / origins.report.output_directory
+        / origins.downscale.output_1km_pattern.format(year=state)
+    )
     required = (
         inputs.split_edges,
         inputs.split_costs,
@@ -1912,9 +2054,12 @@ def run_trunk_report(
         boundary_path,
         connector_path,
         missing_path,
+        bridges_path,
         combined_path,
         combined_nodes_path,
         outside_path,
+        before_path,
+        population_path,
     )
     missing = [path for path in required if not path.is_file()]
     if missing:
@@ -2066,6 +2211,12 @@ def run_trunk_report(
             )
             GROUP BY scope ORDER BY scope
         """).fetchall()
+        before_outside = pq.read_table(before_path)
+        outside = pq.read_table(outside_path)
+        population = _outside_population(
+            connection, before_outside, outside, population_path,
+            settings.car_grid_resolution_m,
+        )
     finally:
         connection.close()
 
@@ -2181,6 +2332,11 @@ def run_trunk_report(
         pq.read_table(connector_path), pq.read_table(missing_path),
         load_graph(combined_path), pq.read_table(combined_nodes_path),
         pq.read_table(outside_path),
+    )])
+    lines.extend(["", *_render_bridge_report(
+        pq.read_table(bridges_path), pq.read_table(connector_path),
+        pq.read_table(missing_path), pq.read_table(inputs.trunk_nodes),
+        pq.read_table(combined_nodes_path), before_outside, outside, population,
     )])
     lines.append(f"- Outside-SCC node list: `{outside_path.relative_to(root)}`.")
     lines.extend(
