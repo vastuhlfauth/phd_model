@@ -1014,6 +1014,21 @@ def _weak_component_stats(
     return _union_component_lengths(left, right, lengths_m, parents)
 
 
+def _format_partition_row(
+    row: tuple[str, str, int, float, int, float, int, float],
+) -> str:
+    """Render local and trunk counts and directed metres for one class."""
+    scope, road, car_n, car_m, local_n, local_m, trunk_n, trunk_m = row
+    valid = car_n == trunk_n + local_n and np.isclose(
+        car_m, trunk_m + local_m, rtol=1e-10, atol=1e-6
+    )
+    return (
+        f"| {scope} | {road} | {car_n:,} | {car_m / 1000:.3f} | "
+        f"{local_n:,} | {local_m / 1000:.3f} | {trunk_n:,} | "
+        f"{trunk_m / 1000:.3f} | {'PASS' if valid else 'FAIL'} |"
+    )
+
+
 @njit(cache=True)
 def _union_component_lengths(
     left: npt.NDArray[np.int64],
@@ -1235,15 +1250,7 @@ def run_trunk_report(
         "|---|---|---:|---:|---:|---:|---:|---:|---|",
     ]
     for row in partition_rows:
-        scope, road, car_n, car_m, trunk_n, trunk_m, local_n, local_m = row
-        valid = car_n == trunk_n + local_n and np.isclose(
-            car_m, trunk_m + local_m, rtol=1e-10, atol=1e-6
-        )
-        lines.append(
-            f"| {scope} | {road} | {car_n:,} | {car_m / 1000:.3f} | "
-            f"{local_n:,} | {local_m / 1000:.3f} | {trunk_n:,} | "
-            f"{trunk_m / 1000:.3f} | {'PASS' if valid else 'FAIL'} |"
-        )
+        lines.append(_format_partition_row(row))
     lines.extend(
         [
             "",
@@ -1303,6 +1310,12 @@ def run_trunk_report(
             f"| {period} | {scope} | {road} | {count:,} | "
             f"{share:.1%} | {ratio:.3f} |"
         )
+    lines.extend([
+        "",
+        "AVATAR factors apply only where `avatar_factors apply` set them; "
+        "unaffected halo edges remain at 1.0. Links may include affected edges "
+        "across the boundary.",
+    ])
     lines.extend(
         [
             "",

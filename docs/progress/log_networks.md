@@ -3,6 +3,12 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Step 9a T2: trunk report partition (2026-12-13)
+
+- Corrected the local/trunk class-table labels and added directional class
+  regression checks. Clarified AVATAR coverage and boundary-crossing links.
+- Connector and combined-graph implementation remains pending.
+
 ### Step 9a T1: car trunk links (2026-12-13)
 
 - Brought the section 8.5 trunk layer forward from the later section 14.5 list,

@@ -5,6 +5,7 @@ import pyarrow.parquet as pq
 from mobgrid.layers.trunk import (
     _REQUIRED_PERIODS,
     TrunkInputs,
+    _format_partition_row,
     _make_links,
     _prepare_car_edges,
     _weak_component_stats,
@@ -200,12 +201,13 @@ def test_car_local_and_trunk_partition_every_car_edge_and_kilometre(tmp_path):
     ]
     inputs = _write_inputs(tmp_path, rows)
 
-    stats, _, _, links, _ = _build(inputs)
+    stats, edges, _, links, _ = _build(inputs)
 
     car_count, car_length, local_count, local_length, trunk_count, trunk_length = stats
     assert car_count == 8
     assert local_count == 3
     assert trunk_count == 5
+    assert set(edges.column("way_id").to_pylist()) == {1, 2, 3, 4, 5}
     assert local_count + trunk_count == car_count
     np.testing.assert_allclose(local_length + trunk_length, car_length)
     np.testing.assert_allclose(
@@ -213,6 +215,17 @@ def test_car_local_and_trunk_partition_every_car_edge_and_kilometre(tmp_path):
         sum(row["length_m"] for row in rows if row["highway"] in {
             "motorway", "motorway_link", "trunk_link"
         } or row["motorroad"]),
+    )
+
+
+def test_report_partition_columns_match_layers():
+    motorway = ("Gironde", "motorway", 2, 300.0, 0, 0.0, 2, 300.0)
+    residential = ("Gironde", "residential", 1, 100.0, 1, 100.0, 0, 0.0)
+    assert _format_partition_row(motorway) == (
+        "| Gironde | motorway | 2 | 0.300 | 0 | 0.000 | 2 | 0.300 | PASS |"
+    )
+    assert _format_partition_row(residential) == (
+        "| Gironde | residential | 1 | 0.100 | 1 | 0.100 | 0 | 0.000 | PASS |"
     )
 
 
