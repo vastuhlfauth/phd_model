@@ -10,7 +10,11 @@ Newest entry first. Add yours at the top.
 - Added exact directed connector searches on an unfiltered local CSR, with
   six same-path period costs, 10-minute cutoff and batch checkpoints.
 - Added the combined CSR and node table, plus a list of all cell and trunk
-  nodes outside its largest SCC. Pilot runs and the combined report remain.
+  nodes outside its largest SCC. The report includes connector distributions,
+  missing directions, graph size, memory and SCC coverage.
+- Synthetic connector, combined-graph, report and CSR tests: 18 passed;
+  Ruff clean.
+  pilot connector and combined runs remain for the user's terminal.
 
 ### Step 9a T2: trunk report partition (2026-12-13)
 

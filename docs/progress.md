@@ -123,7 +123,7 @@ decisions in `decisions.md`, and the step row, assumptions and open points below
 | 7 | `mobgrid/energy` | review | `step/mobgrid-energy` | Notes moved to `docs/progress/log_networks.md` (Step 7: notes from the steps table) |
 | 8 | `mobgrid/graph` | merged | `step/mobgrid-osm` | Compact CSR, bounded heap/Dial searches and three products tested synthetically; pilot benchmark favours Dial for all modes |
 | 9 | `mobgrid/layers/gridgraph.py` | merged | `step/mobgrid-gridgraph` | Merged on 2026-12-13; 24 neighbours, all edges kept, no correction factor; 2700 s car edge cutoff. |
-| 9a | `mobgrid/layers/trunk.py` | in progress | `step/mobgrid-trunk` | Trunk links, unfiltered local connectors and combined CSR implemented; pilot runs and report (T2), and full-network comparison (T3), remain pending. |
+| 9a | `mobgrid/layers/trunk.py` | in progress | `step/mobgrid-trunk` | T2 connectors, combined CSR and report implemented; pilot runs and full-network comparison (T3) remain pending. |
 | 10 | `mobgrid/od` | not started | | Car trip matrix uses the trunk layer and connectors. |
 | 11 | `mobgrid/budget` | review | `step/mobgrid-budget-entd2008` | Notes moved to `docs/progress/log_time_budget.md` (Step 11: notes from the tables); budget test repairs preserve deliberate labels, scope, roster-key and fixture changes; real EMP 2019 remains pilot. |
 | 12 | `mobgrid/congestion` P4 | merged | `step/mobgrid-peak-factors` | Merged on 2026-12-08 in `0d35359`; refit and reapply are still needed for smeared results. Route runtime exceeds the two-minute target. |

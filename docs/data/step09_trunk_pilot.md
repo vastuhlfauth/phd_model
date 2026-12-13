@@ -174,6 +174,11 @@ AVATAR factors apply only where `avatar_factors apply` set them; unaffected halo
 | Gironde | 418,499 | 418,499 | 50279.365 | 50279.365 |
 | Halo | 745,740 | 745,740 | 102936.209 | 102936.209 |
 
+## Connectors and combined car graph
+
+Results are pending the connector and combined-graph runs. Regenerate this report
+with `python -m mobgrid.layers.trunk report --state 2021 --area pilot`.
+
 ## Timings
 
 - Layer summary: `logs\2026-12-13_trunk_2021_pilot_summary.md`

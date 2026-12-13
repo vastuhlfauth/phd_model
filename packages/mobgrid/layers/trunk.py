@@ -1168,6 +1168,7 @@ def run_trunk_connectors(
         counts = tuple(pq.ParquetFile(path).metadata.num_rows for path in outputs)
         _append_log(log, f"{status}: {counts[0]} connectors; {counts[1]} missing")
     except Exception as exc:
+        status = "failed"
         _append_log(log, f"ERROR {type(exc).__name__}: {exc}")
         raise
     finally:
@@ -1271,6 +1272,7 @@ def run_combined_car(
         _append_log(log, f"{status}: {len(graph.node_ids)} nodes, "
                     f"{len(graph.indices)} edges; cell coverage {coverage:.6%}")
     except Exception as exc:
+        status = "failed"
         _append_log(log, f"ERROR {type(exc).__name__}: {exc}")
         raise
     finally:
@@ -1585,6 +1587,72 @@ def _union_component_lengths(
     return count, largest / 1000.0
 
 
+def _render_combined_report(
+    connectors: pa.Table,
+    missing: pa.Table,
+    graph: CSRGraph,
+    nodes: pa.Table,
+    outside: pa.Table,
+) -> list[str]:
+    """Render connector seconds and combined-graph SCC coverage (section 8.5)."""
+    if graph.mode != "combined_car" or len(graph.node_ids) != len(nodes):
+        raise ValueError("combined graph and node table are inconsistent")
+    cell_count = nodes.num_rows - nodes.column("cell_id").null_count
+    trunk_count = nodes.num_rows - cell_count
+    outside_cells = outside.num_rows - outside.column("cell_id").null_count
+    outside_trunk = outside.num_rows - outside_cells
+    if not cell_count or outside_cells > cell_count or outside_trunk > trunk_count:
+        raise ValueError("combined graph SCC counts are inconsistent")
+    with duckdb.connect() as connection:
+        connection.register("_connectors_report", connectors)
+        grouped = connection.execute("""
+            SELECT direction, attach_method, count(*)
+            FROM _connectors_report GROUP BY direction, attach_method
+            ORDER BY direction, attach_method
+        """).fetchall()
+    lines = [
+        "## Connectors and combined car graph",
+        "",
+        "| Direction | Attachment | Connectors |",
+        "|---|---|---:|",
+    ]
+    for direction, method, count in grouped:
+        lines.append(f"| {direction} | {method} | {count:,} |")
+    lines.extend(["", "| P10 s | Median s | P90 s |", "|---:|---:|---:|"])
+    if len(connectors):
+        times = connectors.column("time_ff_s")
+        if times.null_count:
+            raise ValueError("connector times contain nulls")
+        values = np.asarray(times.to_numpy(), dtype=np.float64)
+        if not np.isfinite(values).all() or np.any(values < 0):
+            raise ValueError("connector times are invalid")
+        p10, median, p90 = np.quantile(values, [0.1, 0.5, 0.9])
+        lines.append(f"| {p10:.1f} | {median:.1f} | {p90:.1f} |")
+    else:
+        lines.append("| n/a | n/a | n/a |")
+    lines.extend([
+        "",
+        "### Boundary directions without a connector",
+        "",
+        "| Node ID | Direction | Reason |",
+        "|---:|---|---|",
+    ])
+    for row in missing.to_pylist():
+        lines.append(f"| {row['node_id']} | {row['direction']} | {row['reason']} |")
+    if not len(missing):
+        lines.append("| None | - | - |")
+    lines.extend([
+        "",
+        f"- Combined nodes: {len(graph.node_ids):,}; edges: {len(graph.indices):,}.",
+        f"- CSR memory: {graph_memory_bytes(graph) / (1024 * 1024):.1f} MiB.",
+        f"- Cell nodes in largest SCC: {cell_count - outside_cells:,} / "
+        f"{cell_count:,} ({100 * (cell_count - outside_cells) / cell_count:.1f}%).",
+        f"- Cell nodes outside largest SCC: {outside_cells:,}.",
+        f"- Trunk nodes outside largest SCC: {outside_trunk:,} / {trunk_count:,}.",
+    ])
+    return lines
+
+
 def run_trunk_report(
     state: int,
     area: str,
@@ -1597,12 +1665,22 @@ def run_trunk_report(
     inputs, network = _inputs(root, state, area)
     settings = network.gridgraph
     boundary_path = root / settings.car_grid_gironde_boundary_path
+    connector_path = inputs.base / settings.trunk_connectors_pattern
+    missing_path = inputs.base / settings.trunk_connector_unreached_pattern
+    combined_path = inputs.base / "graph" / settings.combined_car_graph_pattern
+    combined_nodes_path = inputs.base / settings.combined_car_nodes_pattern
+    outside_path = inputs.base / settings.combined_car_outside_pattern
     required = (
         inputs.split_edges,
         inputs.split_costs,
         inputs.links,
         inputs.trunk_nodes,
         boundary_path,
+        connector_path,
+        missing_path,
+        combined_path,
+        combined_nodes_path,
+        outside_path,
     )
     missing = [path for path in required if not path.is_file()]
     if missing:
@@ -1865,6 +1943,12 @@ def run_trunk_report(
             f"| {scope} | {car_n:,} | {local_n + trunk_n:,} | "
             f"{car_km / 1000:.3f} | {(local_km + trunk_km) / 1000:.3f} |"
         )
+    lines.extend(["", *_render_combined_report(
+        pq.read_table(connector_path), pq.read_table(missing_path),
+        load_graph(combined_path), pq.read_table(combined_nodes_path),
+        pq.read_table(outside_path),
+    )])
+    lines.append(f"- Outside-SCC node list: `{outside_path.relative_to(root)}`.")
     lines.extend(
         [
             "",

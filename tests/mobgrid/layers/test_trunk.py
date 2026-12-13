@@ -16,6 +16,7 @@ from mobgrid.layers.trunk import (
     _make_connectors,
     _make_links,
     _prepare_car_edges,
+    _render_combined_report,
     _weak_component_stats,
 )
 
@@ -252,6 +253,118 @@ def test_trunk_cli_dispatches_connectors_and_combined(tmp_path, monkeypatch):
             [command, "--state", "2021", "--area", "pilot", "--force"], root=tmp_path
         ) == 0
     assert calls == [(2021, "pilot", True, tmp_path)] * 2
+
+
+def test_combined_report_counts_missing_and_scc():
+    graph = csr_from_indexed_edges(
+        "combined_car", np.arange(3, dtype=np.int64),
+        np.array([0]), np.array([1]), {"time_s": np.array([1.0])},
+        reference_mass_kg=74, bike_mass_kg=15,
+    )
+    nodes = pa.table({
+        "index": [0, 1, 2], "kind": ["cell", "cell", "trunk"],
+        "cell_id": pa.array([100001, 100002, None], type=pa.int64()),
+        "node_id": pa.array([None, None, 7], type=pa.int64()),
+    })
+    outside = nodes.slice(1)
+    connectors = pa.table({
+        "direction": ["entry", "exit"], "attach_method": ["own_cell", "neighbour_cell"],
+        "time_ff_s": [10.0, 30.0],
+    })
+    missing = pa.table({
+        "node_id": [123], "direction": ["entry"], "reason": ["unreached_within_cutoff"],
+    })
+    text = "\n".join(
+        _render_combined_report(connectors, missing, graph, nodes, outside)
+    )
+    assert "| entry | own_cell | 1 |" in text
+    assert "| exit | neighbour_cell | 1 |" in text
+    assert "| 12.0 | 20.0 | 28.0 |" in text
+    assert "| 123 | entry | unreached_within_cutoff |" in text
+    assert "50.0%" in text
+    assert "Trunk nodes outside" in text
+
+
+def test_trunk_report_includes_combined_section(tmp_path, monkeypatch):
+    inputs = _write_inputs(tmp_path, [
+        _edge(1, 1, 2, "motorway"), _edge(2, 3, 1, "residential"),
+        _edge(3, 2, 4, "residential"),
+    ])
+    _, _, _, links, nodes = _build(inputs)
+    pq.write_table(links, inputs.links)
+    pq.write_table(nodes, inputs.trunk_nodes)
+    costs = {
+        "time_ff_s": 1.0, "distance_m": 10.0, "energy_kj": 0.1,
+        **{f"time_{name}_s": 2.0 for name in _PERIODS},
+    }
+    connectors = pa.Table.from_pylist([
+        {"cell_id": 100001, "node_id": 1, "direction": "entry",
+         "attach_method": "own_cell", **costs},
+        {"cell_id": 100002, "node_id": 2, "direction": "exit",
+         "attach_method": "own_cell", **costs},
+    ])
+    pq.write_table(connectors, tmp_path / "connectors.parquet")
+    pq.write_table(pa.table({
+        "node_id": pa.array([], type=pa.int64()),
+        "direction": pa.array([], type=pa.string()),
+        "reason": pa.array([], type=pa.string()),
+    }), tmp_path / "unreached.parquet")
+    grid = pa.Table.from_pylist([
+        {"from_cell": 100002, "to_cell": 100001, **costs}
+    ]).drop(["energy_kj"])
+    graph, combined_nodes, outside = _make_combined_graph(
+        pa.table({"cell_id": [100001, 100002]}), nodes, grid, links, connectors,
+        energy_kj_per_s=0.1, reference_mass_kg=74, bike_mass_kg=15,
+    )
+    save_graph(graph, tmp_path / "graph" / "combined.npz")
+    pq.write_table(combined_nodes, tmp_path / "combined_nodes.parquet")
+    pq.write_table(outside, tmp_path / "outside.parquet")
+    (tmp_path / "boundary.parquet").touch()
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    (logs / "2026-01-01_trunk_2021_pilot_summary.md").write_text(
+        "- total: 1.000 s\n", encoding="utf-8"
+    )
+    settings = SimpleNamespace(
+        car_grid_gironde_boundary_path="boundary.parquet",
+        trunk_connectors_pattern="connectors.parquet",
+        trunk_connector_unreached_pattern="unreached.parquet",
+        combined_car_graph_pattern="combined.npz",
+        combined_car_nodes_pattern="combined_nodes.parquet",
+        combined_car_outside_pattern="outside.parquet",
+        trunk_report_path="report.md", car_grid_log_directory="logs",
+        car_grid_resolution_m=1000,
+    )
+    monkeypatch.setattr(trunk, "_inputs", lambda *args: (
+        inputs, SimpleNamespace(gridgraph=settings)
+    ))
+    monkeypatch.setattr(trunk, "_scope_case", lambda *args: "'Gironde'")
+
+    def report_scope(connection, paths, boundary, resolution):
+        connection.execute("CREATE TEMP TABLE _trunk_boundary AS SELECT 1 AS geom")
+        connection.execute("""
+            CREATE TEMP TABLE _report_car_edges AS
+            SELECT e.edge_key, e.highway, c.length_m,
+                   CASE WHEN e.highway='motorway' THEN 'trunk'
+                        ELSE 'car_local' END AS layer, 'Gironde' AS scope
+            FROM read_parquet(?) e JOIN read_parquet(?) c USING (edge_key)
+        """, [str(paths.split_edges), str(paths.split_costs)])
+        connection.execute("""
+            CREATE TEMP TABLE _report_trunk_nodes AS
+            SELECT *, 'Gironde' AS scope FROM read_parquet(?)
+        """, [str(paths.trunk_nodes)])
+        connection.execute("""
+            CREATE TEMP TABLE _report_links AS
+            SELECT *, 'Gironde' AS from_scope, 'Gironde' AS to_scope
+            FROM read_parquet(?)
+        """, [str(paths.links)])
+
+    monkeypatch.setattr(trunk, "_report_scope", report_scope)
+    path = trunk.run_trunk_report(2021, "pilot", root=tmp_path)
+    text = path.read_text(encoding="utf-8")
+    assert "## Connectors and combined car graph" in text
+    assert "| entry | own_cell | 1 |" in text
+    assert "100.0%" in text
 
 
 def _write_inputs(tmp_path, rows):
