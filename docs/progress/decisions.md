@@ -1,5 +1,8 @@
 ## Decisions taken while coding
 
+- 2026-12-13, step 9a T3 repair: consume the combined build's existing metadata
+  and interim checkpoint locations without moving outputs or bypassing freshness
+  validation. Stale pilot checkpoints must be rebuilt before comparison.
 - 2026-12-13, step 9a T3: assess the combined graph against exact heap searches
   on full `car.npz` (including motorways), using the 600 G9d origin sample,
   3600 s cutoff, free flow and `am_school_term_weekday`. Compare the 24-neighbour

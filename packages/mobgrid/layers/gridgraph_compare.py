@@ -1439,9 +1439,9 @@ def _validate_combined_car_checkpoint(
     bridges = base / settings.trunk_bridges_pattern
     outputs = (
         base / "graph" / settings.combined_car_graph_pattern,
-        base / "graph" / settings.combined_car_nodes_pattern,
-        base / "graph" / settings.combined_car_outside_pattern,
-        base / "graph" / settings.combined_car_before_bridges_outside_pattern,
+        base / settings.combined_car_nodes_pattern,
+        base / settings.combined_car_outside_pattern,
+        base / settings.combined_car_before_bridges_outside_pattern,
     )
     source_paths = [
         base / settings.points_1000m_pattern,
@@ -1454,7 +1454,11 @@ def _validate_combined_car_checkpoint(
         root / "config" / "energy.yaml",
         root / "config" / "pilot.yaml",
     ]
-    marker = base / settings.combined_car_checkpoint_pattern
+    pilot = load_pilot_config(root / "config" / "pilot.yaml")
+    marker = (
+        gridgraph._rooted_path(root, pilot.paths["interim"])
+        / "network" / str(state) / area / settings.combined_car_checkpoint_pattern
+    )
     fingerprint = gridgraph.point_fingerprint(
         [
             *source_paths,
@@ -1825,8 +1829,8 @@ def run_combined_car_compare(
     original_costs_path = base / "edge_costs.parquet"
     full_graph_path = base / "graph" / "car.npz"
     combined_graph_path = base / "graph" / settings.combined_car_graph_pattern
-    combined_nodes_path = base / "graph" / settings.combined_car_nodes_pattern
-    outside_path = base / "graph" / settings.combined_car_outside_pattern
+    combined_nodes_path = base / settings.combined_car_nodes_pattern
+    outside_path = base / settings.combined_car_outside_pattern
     population_path = (
         gridgraph._rooted_path(root, origins_config.report.output_directory)
         / origins_config.downscale.output_1km_pattern.format(year=state)

@@ -3,6 +3,20 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Step 9a T3: comparison input-path repair (2026-12-13)
+
+- Fixed comparison metadata paths to match the combined build: Parquet tables
+  beside `graph/`, with only the CSR inside it; build checkpoint under the
+  configured interim network directory.
+- Corrected the synthetic runner fixture and added a checkpoint-location
+  regression; both failed before the fix. Module validation: 75 passed,
+  0 failed; Ruff clean.
+- Read-only pilot checks find existing car-grid and combined checkpoints stale.
+  No real search or rebuild was run; retain freshness checks.
+- Run `python -m mobgrid.layers.gridgraph car-edges --state 2021 --area pilot
+  --force`, then `python -m mobgrid.layers.trunk combined --state 2021 --area
+  pilot --force`, then the T3 comparison and report commands below.
+
 ### Step 9a T3: combined car comparison (2026-12-13)
 
 - Added a checkpointed comparison of exact full-car, combined-car and

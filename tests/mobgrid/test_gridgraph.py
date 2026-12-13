@@ -527,11 +527,11 @@ def test_combined_car_compare_writes_both_periods_and_three_graph_timings(
         "index": np.arange(3, dtype=np.int64),
         "kind": ["cell", "cell", "cell"],
         "cell_id": cells,
-    }), graph_directory / settings.combined_car_nodes_pattern)
+    }), base / settings.combined_car_nodes_pattern)
     pq.write_table(pa.table({
         "kind": pa.array([], type=pa.string()),
         "cell_id": pa.array([], type=pa.int64()),
-    }), graph_directory / settings.combined_car_outside_pattern)
+    }), base / settings.combined_car_outside_pattern)
 
     edge_keys = [f"edge-{i}" for i in range(len(sources))]
     split_directory = base / "_split"
@@ -650,6 +650,41 @@ def test_combined_car_compare_writes_both_periods_and_three_graph_timings(
         )
     )
     assert checkpoint["complete"] is True
+
+
+def test_combined_car_checkpoint_uses_build_output_locations(tmp_path, monkeypatch):
+    """Section 8.5: comparison validates the combined build's actual paths."""
+    settings = gridgraph.load_network_config("config/network.yaml").gridgraph
+    base = tmp_path / "data" / "base" / "network" / "2021" / "pilot"
+    interim = tmp_path / "data" / "interim"
+    monkeypatch.setattr(
+        gridgraph_compare, "load_pilot_config",
+        lambda _path: SimpleNamespace(paths={"interim": str(interim)}),
+    )
+    monkeypatch.setattr(
+        gridgraph_compare.gridgraph, "point_fingerprint", lambda *_args: "current"
+    )
+    expected_marker = (
+        interim / "network" / "2021" / "pilot"
+        / settings.combined_car_checkpoint_pattern
+    )
+    expected_outputs = (
+        base / "graph" / settings.combined_car_graph_pattern,
+        base / settings.combined_car_nodes_pattern,
+        base / settings.combined_car_outside_pattern,
+        base / settings.combined_car_before_bridges_outside_pattern,
+    )
+
+    def matches(marker, fingerprint, outputs):
+        assert marker == expected_marker
+        assert fingerprint == "current"
+        assert outputs == expected_outputs
+        return True
+
+    monkeypatch.setattr(gridgraph_compare.gridgraph, "checkpoint_matches", matches)
+    gridgraph_compare._validate_combined_car_checkpoint(
+        tmp_path, base, settings, 2021, "pilot"
+    )
 
 
 def test_combined_car_report_includes_open_band_and_scc_diagnostics(

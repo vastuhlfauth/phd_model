@@ -7,6 +7,7 @@ Read this file at the start of every task and update it at the end.
 This file holds the current state only. Search the history for your step; don't read it whole.
 
 - `docs/progress/log_networks.md`: steps 6, 8, 9 and 10. Latest entries:
+  - Step 9a T3: comparison input-path repair (2026-12-13)
   - Step 9a T3: combined car comparison (2026-12-13)
   - Step 9a T2: local bridge links (2026-12-13)
   - Step 9 G9d: pilot choice (2026-12-13)
@@ -474,7 +475,9 @@ Each item stays open until a value is decided; the value goes into `config/`.
 - [x] Step 9a T2: user ran connectors, combined graph and trunk report; 13
   boundary nodes remain without a link.
 - [ ] Step 9a T3: run the full-car comparison and generate
-  `docs/data/step09_combined_comparison_pilot.md`. The trunk layer was moved
+  `docs/data/step09_combined_comparison_pilot.md`. Comparison input paths fixed;
+  existing car-grid and combined checkpoints require rebuilding in that order.
+  The trunk layer was moved
   ahead of step 10 from the later implementation list in section 14.5.
 - [ ] Step 5: run S5d for both states and regenerate the destination report;
   verify the full-halo runtime and population checks.
