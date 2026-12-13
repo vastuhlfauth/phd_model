@@ -1471,14 +1471,25 @@ def run_compare_report(root: Path = Path(".")) -> Path:
         "- Distance bands are half-open in straight-line point distance; `all` "
         "includes every pair in the union.",
         "",
-        "## Decision closest to sections 8.3 and 13",
+        "## User's choice (section 8.3)",
         "",
-        f"Use {settings.compare_neighbourhoods[-1]} neighbours with "
-        f"`stray_share > {settings.compare_stray_thresholds[-1]:g}` dropped: "
-        "the full 5 × 5 "
-        "neighbourhood preserves exact 2 km edges, and this removes paths that "
-        "run mostly outside the crossed-cell supercover. The tables below retain "
-        "all nine measured variants so runtime and error remain auditable.",
+        "The user's choice is 24 neighbours, all edges kept, no correction factor "
+        "for now. Each edge carries the exact time of its real path; dropping "
+        "stray edges raised error for every variant. Retain `stray_share` for "
+        "congestion. A single correction would make short car trips too fast; "
+        "reconsider it after the trunk layer is added.",
+        "",
+        "In the 2021 Gironde pilot, 24 neighbours overstate car time by 4.0% "
+        "(3.0% median absolute relative error, 0.9 min, 82% within ±2 min) "
+        "and bike time by 1.4% (zero median error, 94% within ±2 min). "
+        "Bias is 6.6% / 3.1% for 16 neighbours and 15.4% / 7.8% for 8 "
+        "(car / bike). Search times are 1.1 / 0.12 ms on the grid against "
+        "12.3 / 4.6 ms on the full network. Near the cutoff, the grid misses "
+        "about 10% of reference car pairs at 20–40 km.",
+        "",
+        "Car grid-edge searches retain the 2700 s cutoff and stop once all "
+        "targets settle: the longer cutoff reduced unreached pairs from 7,385 "
+        "to 434 and stores the recovered paths' exact long times.",
         "",
     ]
     tolerance_titles = [

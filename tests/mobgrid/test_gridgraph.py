@@ -1,5 +1,6 @@
 import json
 import os
+from dataclasses import replace
 from types import SimpleNamespace
 
 import duckdb
@@ -78,6 +79,7 @@ def test_configured_bike_cutoff_reaches_longer_detour():
         graph, points, settings.bike_grid_cutoff_s,
     ))
     assert settings.car_grid_cutoff_s == 2700
+    assert settings.car_grid_stray_threshold is None
     assert settings.bike_grid_cutoff_s == 2400
     assert [row["to_cell"] for row in origin.edges] == [1]
     assert [row["to_cell"] for row in origin.unreached] == [2]
@@ -480,6 +482,8 @@ def test_compare_report_renders_metrics_and_density_tables(tmp_path, monkeypatch
     assert "1-2 km" in report
     assert "Mean ratio factor" in report
     assert "error by density third" in report
+    assert "24 neighbours, all edges kept, no correction factor" in report
+    assert "user's choice" in report
 
 
 def test_compare_command_writes_reference_variant_pairs_and_checkpoints(
@@ -724,6 +728,14 @@ def test_car_grid_path_attributes_use_period_costs_and_detour_geometry():
     assert forward["capacity_group"] == "residential_urban"
     assert reverse["capacity_bottleneck_vph"] == 200
     assert reverse["capacity_group"] == "primary_rural"
+    unfiltered = list(gridgraph.iter_car_grid_paths(
+        graph, points, 600, np.array([20.0, 0.0]),
+        attributes=replace(attributes, stray_threshold=None),
+    ))
+    kept = unfiltered[0].edges[0]
+    assert kept["stray_share"] == pytest.approx(8 / 9)
+    assert kept["stray_flag"] is False
+    assert kept["time_ff_s"] == forward["time_ff_s"]
 
 
 def test_bottleneck_capacity_uses_minimum_on_known_path():
@@ -911,6 +923,20 @@ def test_bike_grid_uses_bike_split_nodes_and_matches_dijkstra_with_path_parts(
     assert path["shared_node"] is False
     assert path["zero_speed_segments"] == 6
     assert path["stray_share"] == 0
+    detours = np.array([
+        shapely.LineString([(500, 500), (500, 4500), (1000, 500)]),
+        shapely.LineString([(1000, 500), (1000, 4500), (2000, 500)]),
+        shapely.LineString([(2000, 500), (2000, 4500), (2500, 500)]),
+        attributes.member_geometries[3],
+    ], dtype=object)
+    unfiltered = list(gridgraph.iter_bike_grid_paths(
+        graph, points, 900,
+        attributes=replace(attributes, member_geometries=detours, stray_threshold=None),
+    ))
+    kept = next(row for row in unfiltered[0].edges if row["to_cell"] == 2)
+    assert kept["time_s"] == path["time_s"]
+    assert kept["stray_share"] > 0.5
+    assert kept["stray_flag"] is False
     shared = rows[(0, 100000)]
     assert shared["shared_node"] is True
     assert shared["time_s"] == 0

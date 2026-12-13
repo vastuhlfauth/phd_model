@@ -332,7 +332,7 @@ class GridGraphConfig(BaseModel):
 
     car_grid_cutoff_s: float = Field(gt=0, allow_inf_nan=False)
     car_grid_resolution_m: int = Field(gt=0)
-    car_grid_stray_threshold: float = Field(ge=0, le=1, allow_inf_nan=False)
+    car_grid_stray_threshold: float | None = Field(ge=0, le=1, allow_inf_nan=False)
     car_grid_edges_pattern: str
     car_grid_splits_pattern: str
     car_grid_unreached_pattern: str

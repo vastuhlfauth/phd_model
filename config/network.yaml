@@ -592,7 +592,7 @@ avatar:
 gridgraph:
   car_grid_cutoff_s: 2700
   car_grid_resolution_m: 1000
-  car_grid_stray_threshold: 0.5
+  car_grid_stray_threshold: null # Shared by car and bike; null disables stray flags.
   car_grid_edges_pattern: grid_car_1000m.parquet
   car_grid_splits_pattern: grid_car_1000m_splits.parquet
   car_grid_unreached_pattern: grid_car_1000m_unreached.parquet

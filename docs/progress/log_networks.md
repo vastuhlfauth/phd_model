@@ -3,6 +3,18 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Step 9 G9d: pilot choice (2026-12-13)
+
+- The user chose 24 neighbours, keep all edges, no correction factor; the
+  provisional stray drop is superseded. Preserve `stray_share` for congestion.
+- The production threshold is null for car and bike; flags are disabled,
+  while all reached edges and their exact path costs remain.
+- The 2700 s target-limited car cutoff recovered exact long paths: 434
+  unreached pairs versus 7,385 at 600 s.
+- Regenerated `docs/data/step09_grid_comparison_pilot.md` from saved results;
+  no comparison searches were rerun. Step 9 is ready for review.
+- Gridgraph tests: 70 passed; Ruff clean.
+
 ### Step 9 G9d: grid/full-network comparison (2026-12-11)
 
 - Added checkpointed exact heap comparisons for 8/16/24 neighbours and
@@ -18,8 +30,8 @@ Newest entry first. Add yours at the top.
 - Ruff clean; gridgraph and graph tests: 109 passed, 1 deselected.
 - Full metrics/report were not generated. Rebuild car edges, then run
   `compare` and `compare-report`; car reference uses `car_local.npz` only.
-- Specification choice: 24 neighbours and drop `stray_share > 0.5`;
-  validate its measured runtime/error trade-off after the pilot comparison.
+- Provisional choice at this stage: 24 neighbours and drop
+  `stray_share > 0.5`; superseded by the 13 December pilot choice.
 
 ### Step 9 G9c2: bike cutoff and report (2026-12-11)
 

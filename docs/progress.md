@@ -7,6 +7,7 @@ Read this file at the start of every task and update it at the end.
 This file holds the current state only. Search the history for your step; don't read it whole.
 
 - `docs/progress/log_networks.md`: steps 6, 8, 9 and 10. Latest entries:
+  - Step 9 G9d: pilot choice (2026-12-13)
   - Step 9 G9d: grid/full-network comparison (2026-12-11)
   - Step 9 G9c2: bike cutoff and report (2026-12-11)
   - Step 9 G9c: bike grid edges and report (2026-12-11)
@@ -121,7 +122,7 @@ decisions in `decisions.md`, and the step row, assumptions and open points below
 | 6 | `mobgrid/osm` | merged | `step/mobgrid-speed-fit` | Merged on 2026-12-08; pilot rematching, refitting, edge-feature and cost/report rebuilds remain to be run. |
 | 7 | `mobgrid/energy` | review | `step/mobgrid-energy` | Notes moved to `docs/progress/log_networks.md` (Step 7: notes from the steps table) |
 | 8 | `mobgrid/graph` | merged | `step/mobgrid-osm` | Compact CSR, bounded heap/Dial searches and three products tested synthetically; pilot benchmark favours Dial for all modes |
-| 9 | `mobgrid/layers/gridgraph.py` | in progress | `step/mobgrid-gridgraph` | G9d comparison and report tooling are implemented; car grid cutoff is 2700 s, so rebuild the stale 600 s car edges, then run comparison/report. |
+| 9 | `mobgrid/layers/gridgraph.py` | review | `step/mobgrid-gridgraph` | Pilot choice: 24 neighbours, all edges kept, no correction factor; 2700 s car edge cutoff. |
 | 10 | `mobgrid/od` | not started | | |
 | 11 | `mobgrid/budget` | review | `step/mobgrid-budget-entd2008` | Notes moved to `docs/progress/log_time_budget.md` (Step 11: notes from the tables); budget test repairs preserve deliberate labels, scope, roster-key and fixture changes; real EMP 2019 remains pilot. |
 | 12 | `mobgrid/congestion` P4 | merged | `step/mobgrid-peak-factors` | Merged on 2026-12-08 in `0d35359`; refit and reapply are still needed for smeared results. Route runtime exceeds the two-minute target. |
@@ -147,14 +148,13 @@ Status values: not started, in progress, review, merged.
 
 ## Assumptions to check
 
-- 2026-12-11, step 9 G9d: select 24 neighbours and drop
-  `stray_share > 0.5` per sections 8.3 and 13. The full-network metrics are
-  still unmeasured; the saved car edge table is from the old 600 s cutoff and
-  must be rebuilt at 2700 s before `compare`. Car reference excludes the
-  not-yet-built trunk layer.
-- 2026-12-11, step 9 G9c: select the 24-neighbour 5 × 5 bike block and use
-  the configured 2400 s cutoff. The full 900 s run took 160.343 s in
-  recorded stages and left 222,490 pairs unreached; 2400 s remains unmeasured.
+- 2026-12-13, step 9 G9d: keep 24 neighbours and all stray edges; defer the
+  correction factor until the trunk layer is assessed. The pilot car reference
+  uses local roads only. Current edge checkpoints include the whole config
+  and source file identities, so future rebuilds must refresh after changes.
+- 2026-12-11, step 9 G9c: use the 24-neighbour 5 × 5 bike block and the
+  configured 2400 s cutoff. The full 900 s run took 160.343 s and left
+  222,490 pairs unreached; the 2400 s build left 6,696 pairs unreached.
 - 2026-12-11, step 9 G9b2: provisional capacity per lane (rural/urban,
   vehicles per hour; all `TODO(confirm)`): trunk 1800/1000; primary 1600/900;
   secondary 1400/800; tertiary 1200/700; unclassified and road 900/600;
@@ -452,10 +452,8 @@ Status values: not started, in progress, review, merged.
 
 Each item stays open until a value is decided; the value goes into `config/`.
 
-- [ ] Step 9: run full `bike-edges` and `bike-report`; compare actual full-run
-  timing at 2400 s with the measured 160.343 s at 900 s.
-- [ ] Step 9 G9d: run `car-edges --force` at 2700 s, then `compare` and
-  `compare-report`; pilot accuracy/runtime tables remain pending.
+- [x] Step 9 G9d: run car and bike edge builds and comparison, and record
+  the pilot's 24-neighbour keep-all choice.
 - [ ] Step 5: run S5d for both states and regenerate the destination report;
   verify the full-halo runtime and population checks.
 - [x] Step 6: implement the selected intersection-density context rule,

@@ -97,7 +97,7 @@ class CarGridAttributes:
     member_classes: np.ndarray
     screenline_capacity_vph: Mapping[tuple[int, int], float | None]
     resolution_m: int
-    stray_threshold: float
+    stray_threshold: float | None
 
 
 @dataclass(frozen=True)
@@ -108,7 +108,7 @@ class BikeGridAttributes:
     member_lengths_m: np.ndarray
     member_zero_speed_segments: np.ndarray
     resolution_m: int
-    stray_threshold: float
+    stray_threshold: float | None
 
 
 _CAR_GRID_PERIODS = (
@@ -512,7 +512,7 @@ def load_car_grid_attributes(
     points: pa.Table,
     *,
     resolution_m: int,
-    stray_threshold: float,
+    stray_threshold: float | None,
     capacity_per_lane: Mapping[str, Mapping[str, float]],
 ) -> tuple[np.ndarray, CarGridAttributes]:
     """Load path attributes and capacities from OSM edges (8.4, section 12)."""
@@ -647,12 +647,14 @@ def load_bike_grid_attributes(
     split_costs_path: Path,
     *,
     resolution_m: int,
-    stray_threshold: float,
+    stray_threshold: float | None,
 ) -> BikeGridAttributes:
     """Load split bike geometry and zero-speed counts for grid paths (8.3)."""
     if graph.mode != "bike" or not len(graph.indices):
         raise ValueError("a nonempty bike graph is required")
-    if resolution_m <= 0 or not 0 <= stray_threshold <= 1:
+    if resolution_m <= 0 or (
+        stray_threshold is not None and not 0 <= stray_threshold <= 1
+    ):
         raise ValueError("invalid bike-grid resolution or stray threshold")
     members = np.unique(graph.member_edge_rows)
     connection.register("_grid_bike_members", pa.table({"row_id": members}))
@@ -763,7 +765,8 @@ def iter_grid_paths(
             or not np.isfinite(attributes.member_lengths_m).all()
             or np.any(attributes.member_lengths_m < 0)
             or attributes.resolution_m <= 0
-            or not 0 <= attributes.stray_threshold <= 1
+            or (attributes.stray_threshold is not None
+                and not 0 <= attributes.stray_threshold <= 1)
         ):
             raise ValueError("invalid period costs or original-edge geometry")
     elif isinstance(attributes, BikeGridAttributes):
@@ -779,7 +782,8 @@ def iter_grid_paths(
             or np.any(attributes.member_lengths_m < 0)
             or np.any(attributes.member_zero_speed_segments < 0)
             or attributes.resolution_m <= 0
-            or not 0 <= attributes.stray_threshold <= 1
+            or (attributes.stray_threshold is not None
+                and not 0 <= attributes.stray_threshold <= 1)
         ):
             raise ValueError("invalid bike path geometry or edge counts")
     elif attributes is not None:
@@ -953,7 +957,10 @@ def iter_grid_paths(
                     attributes.member_lengths_m[member_rows], attributes.resolution_m,
                 )
                 row["stray_share"] = stray
-                row["stray_flag"] = stray > attributes.stray_threshold
+                row["stray_flag"] = (
+                    attributes.stray_threshold is not None
+                    and stray > attributes.stray_threshold
+                )
             elif isinstance(attributes, BikeGridAttributes):
                 member_rows = np.concatenate([
                     graph.member_edge_rows[
@@ -974,7 +981,10 @@ def iter_grid_paths(
                     attributes.resolution_m,
                 )
                 row["stray_share"] = stray
-                row["stray_flag"] = stray > attributes.stray_threshold
+                row["stray_flag"] = (
+                    attributes.stray_threshold is not None
+                    and stray > attributes.stray_threshold
+                )
             rows.append(row)
             if mode == "car_local":
                 for kind, labels, values in (
