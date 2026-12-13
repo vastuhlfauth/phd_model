@@ -35,6 +35,8 @@ from mobgrid.graph.csr import (
 )
 from mobgrid.graph.dijkstra import SearchWorkspace, search
 from mobgrid.layers.gridgraph import (
+    _capacity_sql,
+    _validate_lane_tags,
     checkpoint_matches,
     lanes_per_direction_sql,
     point_fingerprint,
@@ -58,6 +60,164 @@ _TRUNK_CAPACITY_CLASSES = (
     "motorroad_primary",
     "trunk_link",
 )
+
+
+def _load_bridge_capacities(
+    connection: duckdb.DuckDBPyConnection,
+    graph: CSRGraph,
+    split_edges: Path,
+    source_edges: Path,
+    original_costs: Path,
+    capacities: Mapping[str, Mapping[str, float]],
+) -> npt.NDArray[np.float64]:
+    """Load directed local-edge capacities in vehicles/hour (sections 8.5, 12)."""
+    if not np.all(np.diff(graph.member_offsets) == 1):
+        raise ValueError("bridge searches require an uncontracted graph")
+    _validate_lane_tags(connection, source_edges)
+    members = graph.member_edge_rows
+    connection.register("_bridge_members", pa.table({
+        "position": np.arange(len(members), dtype=np.int64), "row_id": members,
+    }))
+    capacity = _capacity_sql(
+        "d.highway", "d.lanes", "d.directions", "d.lanes_bus", "d.lanes_psv",
+        "o.is_urban", capacities,
+    )
+    try:
+        table = connection.execute(f"""
+            WITH edges AS (
+                SELECT row_number() OVER () - 1 AS row_id, edge_key
+                FROM read_parquet('{_sql_path(split_edges)}')
+            ),
+            directions AS (
+                SELECT *, count(*) OVER (
+                    PARTITION BY regexp_replace(edge_key, ':car:[fr]$', '')
+                ) AS directions
+                FROM read_parquet('{_sql_path(source_edges)}') WHERE mode = 'car'
+            )
+            SELECT m.position, d.edge_key AS source_key, o.is_urban,
+                   {capacity} AS capacity_vph
+            FROM _bridge_members m
+            LEFT JOIN edges e USING (row_id)
+            LEFT JOIN directions d ON d.edge_key = split_part(e.edge_key, '#', 1)
+            LEFT JOIN read_parquet('{_sql_path(original_costs)}') o
+                ON o.edge_key = d.edge_key
+            ORDER BY m.position
+        """).to_arrow_table()
+    finally:
+        connection.unregister("_bridge_members")
+    if (
+        len(table) != len(members)
+        or table.column("source_key").null_count
+        or table.column("is_urban").null_count
+        or not np.array_equal(
+            table.column("position").to_numpy(), np.arange(len(members))
+        )
+    ):
+        raise ValueError("bridge capacity joins are incomplete or duplicated")
+    values = np.asarray(table.column("capacity_vph").to_numpy(), dtype=np.float64)
+    if np.any(~np.isfinite(values) & ~np.isnan(values)) or np.any(values < 0):
+        raise ValueError("invalid bridge edge capacities")
+    return values
+
+
+def _make_bridge_links(
+    graph: CSRGraph,
+    nodes: pa.Table,
+    missing: pa.Table,
+    period_edges: npt.NDArray[np.floating],
+    capacity_vph: npt.NDArray[np.floating],
+    cutoff_s: float,
+) -> pa.Table:
+    """Find exit-to-entry local bridge paths within cutoff seconds (section 8.5)."""
+    periods = tuple(sorted(_REQUIRED_PERIODS))
+    if (
+        graph.mode != "car_local"
+        or period_edges.shape != (len(graph.indices), len(periods))
+        or capacity_vph.shape != (len(graph.indices),)
+        or not np.isfinite(period_edges).all()
+        or np.any(period_edges < 0)
+        or np.any(~np.isfinite(capacity_vph) & ~np.isnan(capacity_vph))
+        or np.any(capacity_vph < 0)
+    ):
+        raise ValueError("invalid bridge graph, periods or edge capacities")
+    weights = dict(graph.weights)
+    weights.update({
+        f"time_{name}_s": period_edges[:, index]
+        for index, name in enumerate(periods)
+    })
+    graph = replace(graph, weights=weights)
+    names = ("distance_m", "energy_kj", *(f"time_{name}_s" for name in periods))
+    workspace = SearchWorkspace(graph, names)
+    boundaries = [row for row in nodes.to_pylist() if row["is_boundary"]]
+    kinds = {int(row["node_id"]): row["kind"] for row in boundaries}
+    if len(kinds) != len(boundaries) or any(
+        kind not in ("entry", "exit", "both") for kind in kinds.values()
+    ):
+        raise ValueError("invalid or duplicate bridge boundary nodes")
+    targets: dict[str, np.ndarray] = {}
+    for direction, kind in (("exit", "entry"), ("entry", "exit")):
+        ids = np.asarray(sorted(
+            node_id for node_id, value in kinds.items() if value in (kind, "both")
+        ), dtype=np.int64)
+        positions = np.searchsorted(graph.node_ids, ids)
+        valid = positions < len(graph.node_ids)
+        valid[valid] &= graph.node_ids[positions[valid]] == ids[valid]
+        targets[direction] = positions[valid]
+    found: dict[tuple[int, int], dict[str, object]] = {}
+    for item in missing.to_pylist():
+        node_id, direction = int(item["node_id"]), item["direction"]
+        if direction not in ("entry", "exit") or kinds.get(node_id) not in (
+            direction, "both"
+        ):
+            raise ValueError(
+                "missing connector direction disagrees with boundary nodes"
+            )
+        index = int(np.searchsorted(graph.node_ids, node_id))
+        if (
+            index >= len(graph.node_ids) or graph.node_ids[index] != node_id
+            or not len(targets[direction])
+        ):
+            continue
+        result = search(
+            graph, workspace, np.array([index]), np.array([0.0]), cutoff_s,
+            reverse=direction == "entry", target_nodes=targets[direction],
+        )
+        for target in targets[direction]:
+            if target == index or workspace.settled_stamps[target] != result.generation:
+                continue
+            target_id = int(graph.node_ids[target])
+            pair = (node_id, target_id) if direction == "exit" else (target_id, node_id)
+            path = []
+            cursor = int(target)
+            while workspace.predecessor_node[cursor] >= 0:
+                path.append(int(workspace.predecessor_edge[cursor]))
+                cursor = int(workspace.predecessor_node[cursor])
+            if not path:
+                continue
+            caps = capacity_vph[path]
+            row: dict[str, object] = {
+                "from_node_id": pair[0], "to_node_id": pair[1],
+                "time_ff_s": float(workspace.times[target]),
+                "capacity_vph": None if np.isnan(caps).any() else float(np.min(caps)),
+                "classes": sorted({graph.road_classes[graph.road_class_ids[e]]
+                                   for e in path}),
+            }
+            row.update({
+                name: float(workspace.secondary[target, i])
+                for i, name in enumerate(names)
+            })
+            previous = found.get(pair)
+            if previous is None or float(row["time_ff_s"]) < float(
+                previous["time_ff_s"]
+            ):
+                found[pair] = row
+    schema = pa.schema([
+        ("from_node_id", pa.int64()), ("to_node_id", pa.int64()),
+        ("time_ff_s", pa.float32()),
+        *((name, pa.float32()) for name in names),
+        ("capacity_vph", pa.float32()), ("classes", pa.list_(pa.string())),
+    ])
+    return pa.Table.from_pylist([found[pair] for pair in sorted(found)], schema=schema)
 
 
 def _make_combined_graph(
@@ -1065,14 +1225,17 @@ def run_trunk_connectors(
     pilot = load_pilot_config(root / "config" / "pilot.yaml")
     points_path = inputs.base / settings.points_1000m_pattern
     original_costs = inputs.base / "edge_costs.parquet"
+    source_edges = inputs.base / "edges.parquet"
     outputs = (
         inputs.base / settings.trunk_connectors_pattern,
         inputs.base / settings.trunk_connector_unreached_pattern,
+        inputs.base / settings.trunk_bridges_pattern,
     )
     interim = root / pilot.paths["interim"] / "network" / str(state) / area
     marker = interim / settings.trunk_connector_checkpoint_pattern
     source_paths = [
-        inputs.split_edges, inputs.split_costs, original_costs, inputs.trunk_nodes,
+        inputs.split_edges, inputs.split_costs, original_costs, source_edges,
+        inputs.trunk_nodes,
         points_path, *inputs.period_costs.values(),
         root / "config" / "network.yaml", root / "config" / "energy.yaml",
         root / "config" / "pilot.yaml",
@@ -1091,7 +1254,8 @@ def run_trunk_connectors(
     summary = log_dir / f"{date.today()}_trunk_connectors_{state}_{area}_summary.md"
     _append_log(log, f"Started connectors {state} {area} force={force}")
     status = "failed"
-    counts = (0, 0)
+    counts = (0, 0, 0)
+    unknown_capacity = 0
     try:
         if not force and checkpoint_matches(marker, fingerprint, outputs):
             status = "skipped"
@@ -1114,6 +1278,10 @@ def run_trunk_connectors(
                 periods = _load_connector_periods(
                     connection, graph, inputs.split_edges, inputs.split_costs,
                     original_costs, inputs.period_costs,
+                )
+                capacities = _load_bridge_capacities(
+                    connection, graph, inputs.split_edges, source_edges,
+                    original_costs, settings.capacity_per_lane_vph,
                 )
             points = pq.read_table(points_path, columns=["cell_id", "node_id"])
             nodes = pq.read_table(
@@ -1152,21 +1320,66 @@ def run_trunk_connectors(
                     _append_log(log, f"Completed boundary batch starting {start}")
                 connector_parts.append(pq.read_table(part[0]))
                 missing_parts.append(pq.read_table(part[1]))
+            missing_table = pa.concat_tables(missing_parts)
+            bridge_parts: list[pa.Table] = []
+            starts = range(0, max(1, len(missing_table)),
+                           settings.trunk_connector_batch_size)
+            for start in starts:
+                part = parts_dir / f"{start}_bridges.parquet"
+                part_marker = parts_dir / f"{start}_bridges.json"
+                part_fingerprint = f"{fingerprint}:bridges:{start}"
+                if force or not checkpoint_matches(
+                    part_marker, part_fingerprint, (part,)
+                ):
+                    bridges = _make_bridge_links(
+                        graph, nodes,
+                        missing_table.slice(start, settings.trunk_connector_batch_size),
+                        periods, capacities, settings.trunk_bridge_cutoff_s,
+                    )
+                    temporary = part.with_suffix(".tmp")
+                    pq.write_table(bridges, temporary, compression="zstd")
+                    temporary.replace(part)
+                    write_point_checkpoint(part_marker, part_fingerprint, (part,))
+                    _append_log(log, f"Completed bridge batch starting {start}")
+                bridge_parts.append(pq.read_table(part))
+            with duckdb.connect() as connection:
+                connection.register("_bridge_parts", pa.concat_tables(bridge_parts))
+                bridge_table = connection.execute("""
+                    SELECT * EXCLUDE (rank)
+                    FROM (
+                        SELECT *, row_number() OVER (
+                            PARTITION BY from_node_id, to_node_id
+                            ORDER BY time_ff_s, distance_m, energy_kj, classes,
+                                     capacity_vph NULLS LAST
+                        ) AS rank
+                        FROM _bridge_parts
+                    )
+                    WHERE rank = 1 ORDER BY from_node_id, to_node_id
+                """).to_arrow_table()
             with tempfile.TemporaryDirectory(
                 prefix=".connectors-", dir=inputs.base
             ) as tmp:
                 for tables, path in zip(
-                    (connector_parts, missing_parts), outputs, strict=True
+                    (pa.concat_tables(connector_parts), missing_table, bridge_table),
+                    outputs, strict=True
                 ):
                     temporary = Path(tmp) / path.name
                     pq.write_table(
-                        pa.concat_tables(tables), temporary, compression="zstd"
+                        tables, temporary, compression="zstd"
                     )
                     temporary.replace(path)
             write_point_checkpoint(marker, fingerprint, outputs)
             status = "written"
         counts = tuple(pq.ParquetFile(path).metadata.num_rows for path in outputs)
-        _append_log(log, f"{status}: {counts[0]} connectors; {counts[1]} missing")
+        unknown_capacity = pq.read_table(
+            outputs[2], columns=["capacity_vph"]
+        ).column("capacity_vph").null_count
+        _append_log(log, f"{status}: {counts[0]} connectors; {counts[1]} missing; "
+                    f"{counts[2]} bridges")
+        if unknown_capacity:
+            _append_log(
+                log, f"WARNING: {unknown_capacity} bridges have unknown capacity"
+            )
     except Exception as exc:
         status = "failed"
         _append_log(log, f"ERROR {type(exc).__name__}: {exc}")
@@ -1175,10 +1388,12 @@ def run_trunk_connectors(
         summary.write_text(
             f"# Trunk connectors: {state} / {area}\n\n- Status: {status}\n"
             f"- Connectors: {counts[0]}\n- Missing directions: {counts[1]}\n"
+            f"- Bridges: {counts[2]}\n"
+            f"- Bridges with unknown capacity: {unknown_capacity}\n"
             f"- Total: {time.perf_counter() - started:.3f} s\n"
             f"- Inputs: {', '.join(str(path) for path in source_paths)}\n"
             f"- Warnings: see {log}\n"
-            f"- Outputs: {outputs[0]}, {outputs[1]}\n",
+            f"- Outputs: {', '.join(str(path) for path in outputs)}\n",
             encoding="utf-8",
         )
     return status, summary

@@ -352,6 +352,8 @@ class GridGraphConfig(BaseModel):
     trunk_connector_unreached_pattern: str
     trunk_connector_checkpoint_pattern: str
     trunk_connector_parts_directory: str
+    trunk_bridge_cutoff_s: float = Field(gt=0, allow_inf_nan=False)
+    trunk_bridges_pattern: str
     combined_car_graph_pattern: str
     combined_car_nodes_pattern: str
     combined_car_outside_pattern: str
@@ -470,6 +472,7 @@ class GridGraphConfig(BaseModel):
             self.trunk_connector_unreached_pattern,
             self.trunk_connector_checkpoint_pattern,
             self.trunk_connector_parts_directory,
+            self.trunk_bridges_pattern,
             self.combined_car_graph_pattern,
             self.combined_car_nodes_pattern,
             self.combined_car_outside_pattern,

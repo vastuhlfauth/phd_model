@@ -11,7 +11,9 @@ from mobgrid.layers.trunk import (
     _REQUIRED_PERIODS,
     TrunkInputs,
     _format_partition_row,
+    _load_bridge_capacities,
     _load_connector_periods,
+    _make_bridge_links,
     _make_combined_graph,
     _make_connectors,
     _make_links,
@@ -28,6 +30,66 @@ _CAPACITIES = {
     "trunk_link": {"rural": 1400, "urban": 1200},
 }
 _PERIODS = tuple(sorted(_REQUIRED_PERIODS))
+
+
+def test_bridge_links_cover_motorroad_gap_and_service_loop():
+    graph = csr_from_indexed_edges(
+        "car_local", np.array([1, 2, 3, 4, 5, 6, 7], dtype=np.int64),
+        np.array([0, 1, 3, 4, 3]), np.array([1, 2, 4, 5, 6]),
+        {"time_s": np.array([10, 20, 15, 25, 400]),
+         "distance_m": np.array([100, 200, 150, 250, 4000]),
+         "energy_kj": np.array([1, 2, 1.5, 2.5, 40])},
+        reference_mass_kg=74, bike_mass_kg=15,
+        road_classes=("trunk", "service"),
+        road_class_ids=np.array([0, 0, 1, 1, 1]),
+    )
+    nodes = pa.table({
+        "node_id": [1, 3, 4, 6, 7], "kind": ["exit", "entry", "exit", "entry", "entry"],
+        "is_boundary": [True] * 5,
+    })
+    missing = pa.table({
+        "node_id": [1, 3, 4, 6, 7],
+        "direction": ["exit", "entry", "exit", "entry", "entry"],
+    })
+    periods = np.tile(graph.weights["time_s"][:, None] * 2, (1, 6))
+    capacities = np.array([1200, 800, 400, 900, 700], dtype=float)
+    bridges = _make_bridge_links(graph, nodes, missing, periods, capacities, 300)
+    rows = {(r["from_node_id"], r["to_node_id"]): r for r in bridges.to_pylist()}
+    assert set(rows) == {(1, 3), (4, 6)}
+    assert rows[(1, 3)]["classes"] == ["trunk"]
+    assert rows[(1, 3)]["time_ff_s"] == 30
+    assert rows[(1, 3)]["capacity_vph"] == 800
+    assert rows[(1, 3)][f"time_{_PERIODS[0]}_s"] == 60
+    assert rows[(4, 6)]["classes"] == ["service"]
+    assert rows[(4, 6)]["capacity_vph"] == 400
+
+
+def test_bridge_capacities_use_existing_lane_rules(tmp_path):
+    source = tmp_path / "source.parquet"
+    split = tmp_path / "split.parquet"
+    costs = tmp_path / "costs.parquet"
+    pq.write_table(pa.Table.from_pylist([
+        {"edge_key": "1:car:f", "mode": "car", "highway": "trunk",
+         "lanes": None, "lanes_bus": None, "lanes_psv": None},
+        {"edge_key": "2:car:f", "mode": "car", "highway": "service",
+         "lanes": "1", "lanes_bus": None, "lanes_psv": None},
+    ]), source)
+    pq.write_table(pa.table({"edge_key": ["1:car:f#1", "2:car:f"]}), split)
+    pq.write_table(pa.table({
+        "edge_key": ["1:car:f", "2:car:f"], "is_urban": [False, True],
+    }), costs)
+    graph = csr_from_indexed_edges(
+        "car_local", np.array([1, 2, 3], dtype=np.int64),
+        np.array([0, 1]), np.array([1, 2]), {"time_s": np.array([1, 1])},
+        reference_mass_kg=74, bike_mass_kg=15,
+    )
+    capacities = {"trunk": {"rural": 1000, "urban": 800},
+                  "service": {"rural": 500, "urban": 300}}
+    with duckdb.connect() as connection:
+        actual = _load_bridge_capacities(
+            connection, graph, split, source, costs, capacities
+        )
+    np.testing.assert_array_equal(actual, [2000, 300])
 
 
 def test_connector_direction_neighbours_both_and_cutoff():
@@ -95,20 +157,26 @@ def test_connector_periods_are_apportioned_to_split_edges(tmp_path):
 def test_connector_run_keeps_one_way_nodes_and_resumes(tmp_path, monkeypatch):
     rows = [_edge(1, 10, 11, "residential", time=2),
             _edge(2, 12, 10, "residential", time=3),
-            _edge(3, 11, 12, "motorway", time=4)]
+            _edge(3, 11, 12, "motorway", time=4),
+            _edge(4, 14, 15, "service", time=2),
+            _edge(5, 15, 16, "service", time=3),
+            _edge(6, 16, 14, "motorway", time=4)]
     inputs = _write_inputs(tmp_path, rows)
     edge_table = pq.read_table(inputs.split_edges)
     edge_table = edge_table.append_column("climb_m", pa.array([0.0] * len(rows)))
     pq.write_table(edge_table, inputs.split_edges)
+    pq.write_table(edge_table, tmp_path / "edges.parquet")
     costs = pq.read_table(inputs.split_costs)
     costs = costs.append_column("speed_limit_bucket", pa.array(["30-50"] * len(rows)))
+    costs = costs.append_column("is_urban", pa.array([False] * len(rows)))
     pq.write_table(costs, inputs.split_costs)
     pq.write_table(costs, tmp_path / "edge_costs.parquet")
     pq.write_table(pa.table({"cell_id": [100001], "node_id": [10]}),
                    tmp_path / "points.parquet")
     pq.write_table(pa.table({
-        "node_id": [11, 12], "cell_1km_id": [100001, 100001],
-        "kind": ["entry", "exit"], "is_boundary": [True, True],
+        "node_id": [11, 12, 14, 16],
+        "cell_1km_id": [100001, 100001, 100001, 100001],
+        "kind": ["entry", "exit", "exit", "entry"], "is_boundary": [True] * 4,
     }), inputs.trunk_nodes)
     config = tmp_path / "config"
     config.mkdir()
@@ -121,6 +189,9 @@ def test_connector_run_keeps_one_way_nodes_and_resumes(tmp_path, monkeypatch):
         trunk_connector_checkpoint_pattern=".connectors.json",
         trunk_connector_parts_directory="parts",
         trunk_connector_batch_size=1, trunk_connector_cutoff_s=600,
+        trunk_bridge_cutoff_s=300, trunk_bridges_pattern="bridges.parquet",
+        capacity_per_lane_vph={"residential": {"rural": 600, "urban": 500},
+                               "service": {"rural": 400, "urban": 300}},
         car_grid_log_directory="logs",
     )
     monkeypatch.setattr(trunk, "_inputs", lambda *args: (
@@ -140,7 +211,10 @@ def test_connector_run_keeps_one_way_nodes_and_resumes(tmp_path, monkeypatch):
     assert {(row["node_id"], row["time_ff_s"]) for row in output} == {
         (11, 2.0), (12, 3.0),
     }
-    assert pq.read_table(tmp_path / "unreached.parquet").num_rows == 0
+    assert pq.read_table(tmp_path / "unreached.parquet").num_rows == 2
+    bridges = pq.read_table(tmp_path / "bridges.parquet").to_pylist()
+    assert [(row["from_node_id"], row["to_node_id"]) for row in bridges] == [(14, 16)]
+    assert bridges[0]["classes"] == ["service"]
     status, _ = trunk.run_trunk_connectors(2021, "pilot", root=tmp_path)
     assert status == "skipped"
 

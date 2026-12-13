@@ -618,6 +618,8 @@ gridgraph:
   trunk_connector_unreached_pattern: trunk_connector_unreached.parquet
   trunk_connector_checkpoint_pattern: .trunk_connectors.checkpoint.json
   trunk_connector_parts_directory: trunk_connectors.parts
+  trunk_bridge_cutoff_s: 300
+  trunk_bridges_pattern: trunk_bridges.parquet
   combined_car_graph_pattern: combined_car.npz
   combined_car_nodes_pattern: combined_car_nodes.parquet
   combined_car_outside_pattern: combined_car_outside_scc.parquet

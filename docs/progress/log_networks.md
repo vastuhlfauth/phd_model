@@ -3,6 +3,12 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Step 9a T2: local bridge links (2026-12-13)
+
+- Added checkpointed five-minute exit-to-entry searches on the unfiltered local
+  graph for missing connector directions, with path classes and capacities.
+- Combined graph integration and before/after SCC diagnostics remain pending.
+
 ### Step 9a T2: connectors (2026-12-13)
 
 - The user reports 348 of 1,019 boundary nodes outside the local SCC;
