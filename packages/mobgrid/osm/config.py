@@ -346,6 +346,16 @@ class GridGraphConfig(BaseModel):
     trunk_nodes_pattern: str
     trunk_checkpoint_pattern: str
     trunk_report_path: str
+    trunk_connector_cutoff_s: float = Field(gt=0, allow_inf_nan=False)
+    trunk_connector_batch_size: int = Field(gt=0)
+    trunk_connectors_pattern: str
+    trunk_connector_unreached_pattern: str
+    trunk_connector_checkpoint_pattern: str
+    trunk_connector_parts_directory: str
+    combined_car_graph_pattern: str
+    combined_car_nodes_pattern: str
+    combined_car_outside_pattern: str
+    combined_car_checkpoint_pattern: str
     bike_grid_cutoff_s: float = Field(gt=0, allow_inf_nan=False)
     bike_grid_edges_pattern: str
     bike_grid_unreached_pattern: str
@@ -456,6 +466,14 @@ class GridGraphConfig(BaseModel):
             self.trunk_links_pattern,
             self.trunk_nodes_pattern,
             self.trunk_checkpoint_pattern,
+            self.trunk_connectors_pattern,
+            self.trunk_connector_unreached_pattern,
+            self.trunk_connector_checkpoint_pattern,
+            self.trunk_connector_parts_directory,
+            self.combined_car_graph_pattern,
+            self.combined_car_nodes_pattern,
+            self.combined_car_outside_pattern,
+            self.combined_car_checkpoint_pattern,
             self.bike_grid_edges_pattern,
             self.bike_grid_unreached_pattern,
             self.bike_grid_checkpoint_pattern,

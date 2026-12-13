@@ -1,5 +1,10 @@
 ## Decisions taken while coding
 
+- 2026-12-13, step 9a T2: search connectors on the uncontracted local graph
+  without SCC filtering. An entry uses a reverse search from the ramp; an exit
+  uses a forward search. An existing own-cell point takes precedence; otherwise
+  choose the fastest directed 3-by-3 neighbour, breaking ties by cell ID.
+  The local-SCC boundary list is informational, not a connectivity failure.
 - 2026-12-13, step 9a T2: preserve trunk boundaries in the existing largest
   `car_local` SCC; list boundaries outside it rather than extending the graph
   with disconnected components. Those boundaries need connector diagnostics.

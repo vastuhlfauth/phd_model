@@ -3,6 +3,14 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Step 9a T2: connectors (2026-12-13)
+
+- The user reports 348 of 1,019 boundary nodes outside the local SCC;
+  sampled nodes are one-way entries or exits. This is informational.
+- Added exact directed connector searches on an unfiltered local CSR, with
+  six same-path period costs, 10-minute cutoff and batch checkpoints.
+- Combined graph and its SCC connectivity check remain pending.
+
 ### Step 9a T2: trunk report partition (2026-12-13)
 
 - Corrected the local/trunk class-table labels and added directional class

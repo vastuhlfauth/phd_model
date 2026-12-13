@@ -7,7 +7,7 @@ import inspect
 import json
 import tempfile
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date
 from pathlib import Path
 from typing import Mapping
@@ -25,9 +25,11 @@ from mobgrid.energy.rates import activity_rate_kj_per_min, load_energy_config
 from mobgrid.graph.csr import (
     CAR_LOCAL_EDGE_PREDICATE_SQL,
     CAR_TRUNK_EDGE_PREDICATE_SQL,
+    CSRGraph,
     build_csr_graph,
     validate_edge_cost_join,
 )
+from mobgrid.graph.dijkstra import SearchWorkspace, search
 from mobgrid.layers.gridgraph import (
     checkpoint_matches,
     lanes_per_direction_sql,
@@ -51,6 +53,190 @@ _TRUNK_CAPACITY_CLASSES = (
     "motorroad_primary",
     "trunk_link",
 )
+
+
+def _load_connector_periods(
+    connection: duckdb.DuckDBPyConnection,
+    graph: CSRGraph,
+    split_edges: Path,
+    split_costs: Path,
+    original_costs: Path,
+    period_paths: Mapping[str, Path],
+) -> npt.NDArray[np.float64]:
+    """Apportion period seconds to each uncontracted local edge (section 8.5)."""
+    periods = _validate_period_inputs(period_paths)
+    if not np.all(np.diff(graph.member_offsets) == 1):
+        raise ValueError("connector searches require an uncontracted graph")
+    members = graph.member_edge_rows
+    connection.register("_connector_members", pa.table({
+        "position": np.arange(len(members), dtype=np.int64), "row_id": members,
+    }))
+    joins = "\n".join(
+        f"LEFT JOIN read_parquet('{_sql_path(period_paths[name])}') p{i} "
+        f"ON p{i}.edge_key = split_part(e.edge_key, '#', 1)"
+        for i, name in enumerate(periods)
+    )
+    columns = ", ".join(f"p{i}.time_s AS p{i}" for i in range(len(periods)))
+    try:
+        table = connection.execute(f"""
+            WITH edges AS (
+                SELECT row_number() OVER () - 1 AS row_id, edge_key
+                FROM read_parquet('{_sql_path(split_edges)}')
+            )
+            SELECT m.position, c.car_time_s AS split_time, c.length_m AS split_length,
+                   o.car_time_s AS original_time, o.length_m AS original_length,
+                   {columns}
+            FROM _connector_members m
+            LEFT JOIN edges e USING (row_id)
+            LEFT JOIN read_parquet('{_sql_path(split_costs)}') c USING (edge_key)
+            LEFT JOIN read_parquet('{_sql_path(original_costs)}') o
+                ON o.edge_key = split_part(e.edge_key, '#', 1)
+            {joins}
+            ORDER BY m.position
+        """).to_arrow_table()
+    finally:
+        connection.unregister("_connector_members")
+    if (
+        len(table) != len(members)
+        or any(table.column(name).null_count for name in table.column_names)
+        or not np.array_equal(
+            table.column("position").to_numpy(), np.arange(len(members))
+        )
+    ):
+        raise ValueError("connector period joins are incomplete or duplicated")
+    split_time = table.column("split_time").to_numpy()
+    split_length = table.column("split_length").to_numpy()
+    original_time = table.column("original_time").to_numpy()
+    original_length = table.column("original_length").to_numpy()
+    values = np.column_stack([table.column(f"p{i}").to_numpy() for i in range(6)])
+    if any(
+        not np.isfinite(a).all() or np.any(a < 0)
+        for a in (split_time, split_length, original_time, original_length, values)
+    ):
+        raise ValueError("connector period inputs contain invalid costs")
+    if not np.allclose(split_time, graph.weights["time_s"], rtol=1e-6, atol=1e-5):
+        raise ValueError("connector graph costs are misaligned with split edges")
+    fraction = np.zeros(len(members), dtype=np.float64)
+    timed = original_time > 0
+    fraction[timed] = split_time[timed] / original_time[timed]
+    measured = ~timed & (original_length > 0)
+    fraction[measured] = split_length[measured] / original_length[measured]
+    if np.any(~timed & ~measured & (
+        (split_time != 0) | np.any(values != 0, axis=1)
+    )):
+        raise ValueError("cannot apportion period time to a zero-length edge")
+    return values * fraction[:, None]
+
+
+def _make_connectors(
+    graph: CSRGraph,
+    points: pa.Table,
+    nodes: pa.Table,
+    period_edges: npt.NDArray[np.floating],
+    cutoff_s: float,
+) -> tuple[pa.Table, pa.Table]:
+    """Search local connector paths, minimising free-flow seconds (section 8.5)."""
+    periods = tuple(sorted(_REQUIRED_PERIODS))
+    if graph.mode != "car_local" or period_edges.shape != (len(graph.indices), 6):
+        raise ValueError("car-local graph and six aligned period weights required")
+    if not np.isfinite(period_edges).all() or np.any(period_edges < 0):
+        raise ValueError("period weights must be finite and non-negative")
+    weights = dict(graph.weights)
+    weights.update({
+        f"time_{name}_s": period_edges[:, index]
+        for index, name in enumerate(periods)
+    })
+    graph = replace(graph, weights=weights)
+    names = ("distance_m", "energy_kj", *(f"time_{name}_s" for name in periods))
+    workspace = SearchWorkspace(graph, names)
+    point_cells = points.column("cell_id").to_numpy()
+    point_nodes = points.column("node_id").to_numpy()
+    if len(np.unique(point_cells)) != len(point_cells):
+        raise ValueError("point cells must be unique")
+    positions = np.searchsorted(graph.node_ids, point_nodes)
+    if (
+        np.any(positions >= len(graph.node_ids))
+        or np.any(graph.node_ids[positions] != point_nodes)
+    ):
+        raise ValueError("car-local graph is missing point nodes")
+    by_cell = {int(cell): index for index, cell in enumerate(point_cells)}
+    rows: list[dict[str, object]] = []
+    missing: list[dict[str, object]] = []
+    for node in nodes.to_pylist():
+        if not node["is_boundary"]:
+            continue
+        node_id = node["node_id"]
+        kind = node["kind"]
+        if kind not in ("entry", "exit", "both"):
+            raise ValueError(f"boundary node {node_id} has invalid direction")
+        directions = ("entry", "exit") if kind == "both" else (kind,)
+        index = int(np.searchsorted(graph.node_ids, node_id))
+        present = index < len(graph.node_ids) and graph.node_ids[index] == node_id
+        cell = int(node["cell_1km_id"])
+        if cell in by_cell:
+            candidates = [by_cell[cell]]
+            method = "own_cell"
+        else:
+            north, east = divmod(cell, _CELL_ID_BASE)
+            candidates = [
+                by_cell[candidate]
+                for dn in (-1, 0, 1)
+                for de in (-1, 0, 1)
+                if north + dn >= 0 and 0 <= east + de < _CELL_ID_BASE
+                if (candidate := (north + dn) * _CELL_ID_BASE + east + de) in by_cell
+            ]
+            method = "neighbour_cell"
+        for direction in directions:
+            reason = None
+            if not present:
+                reason = "missing_local_node"
+            elif not candidates:
+                reason = "no_point_in_neighbourhood"
+            if reason:
+                missing.append({
+                    "node_id": node_id, "direction": direction, "reason": reason,
+                })
+                continue
+            result = search(
+                graph, workspace, np.array([index]), np.array([0.0]), cutoff_s,
+                reverse=direction == "entry", target_nodes=positions[candidates],
+            )
+            reached = [
+                candidate for candidate in candidates
+                if workspace.settled_stamps[positions[candidate]] == result.generation
+            ]
+            if not reached:
+                missing.append({
+                    "node_id": node_id, "direction": direction,
+                    "reason": "unreached_within_cutoff",
+                })
+                continue
+            chosen = min(reached, key=lambda item: (
+                workspace.times[positions[item]], point_cells[item]
+            ))
+            target = positions[chosen]
+            row: dict[str, object] = {
+                "cell_id": int(point_cells[chosen]), "node_id": node_id,
+                "direction": direction, "attach_method": method,
+                "time_ff_s": float(workspace.times[target]),
+            }
+            row.update({
+                name: float(workspace.secondary[target, i])
+                for i, name in enumerate(names)
+            })
+            rows.append(row)
+    schema = pa.schema([
+        ("cell_id", pa.int64()), ("node_id", pa.int64()),
+        ("direction", pa.string()), ("attach_method", pa.string()),
+        ("time_ff_s", pa.float32()),
+        *((name, pa.float32()) for name in names),
+    ])
+    missing_schema = pa.schema([
+        ("node_id", pa.int64()), ("direction", pa.string()), ("reason", pa.string())
+    ])
+    return pa.Table.from_pylist(rows, schema=schema), pa.Table.from_pylist(
+        missing, schema=missing_schema
+    )
 
 
 @dataclass(frozen=True)
@@ -168,7 +354,9 @@ def _prepare_car_edges(
             "trunk capacity settings are missing "
             f"{sorted(missing_capacities)}"
         )
-    validate_edge_cost_join(connection, inputs.split_edges, inputs.split_costs)
+    validate_edge_cost_join(
+        connection, inputs.split_edges, inputs.split_costs
+    )
     edges = _sql_path(inputs.split_edges)
     costs = _sql_path(inputs.split_costs)
     car_costs = _sql_path(inputs.car_costs)
@@ -760,6 +948,133 @@ def _write_summary(
         "",
     ]
     path.write_text("\n".join(lines), encoding="utf-8")
+
+
+def run_trunk_connectors(
+    state: int, area: str, *, force: bool = False, root: Path = Path(".")
+) -> tuple[str, Path]:
+    """Build resumable directed local connectors in seconds, metres and kJ (8.5)."""
+    started = time.perf_counter()
+    root = root.resolve()
+    inputs, network = _inputs(root, state, area)
+    settings = network.gridgraph
+    pilot = load_pilot_config(root / "config" / "pilot.yaml")
+    points_path = inputs.base / settings.points_1000m_pattern
+    original_costs = inputs.base / "edge_costs.parquet"
+    outputs = (
+        inputs.base / settings.trunk_connectors_pattern,
+        inputs.base / settings.trunk_connector_unreached_pattern,
+    )
+    interim = root / pilot.paths["interim"] / "network" / str(state) / area
+    marker = interim / settings.trunk_connector_checkpoint_pattern
+    source_paths = [
+        inputs.split_edges, inputs.split_costs, original_costs, inputs.trunk_nodes,
+        points_path, *inputs.period_costs.values(),
+        root / "config" / "network.yaml", root / "config" / "energy.yaml",
+        root / "config" / "pilot.yaml",
+    ]
+    missing = [path for path in source_paths if not path.is_file()]
+    if missing:
+        raise FileNotFoundError(f"connector input is missing: {missing[0]}")
+    fingerprint = point_fingerprint(
+        [*source_paths, Path(__file__), Path(inspect.getfile(search)),
+         Path(inspect.getfile(build_csr_graph))],
+        f"connectors:{state}:{area}".encode(),
+    )
+    log_dir = root / settings.car_grid_log_directory
+    log_dir.mkdir(parents=True, exist_ok=True)
+    log = log_dir / f"{date.today()}_trunk_connectors_{state}_{area}.log"
+    summary = log_dir / f"{date.today()}_trunk_connectors_{state}_{area}_summary.md"
+    _append_log(log, f"Started connectors {state} {area} force={force}")
+    status = "failed"
+    counts = (0, 0)
+    try:
+        if not force and checkpoint_matches(marker, fingerprint, outputs):
+            status = "skipped"
+        else:
+            energy = load_energy_config(root / "config" / "energy.yaml")
+            rate = activity_rate_kj_per_min(
+                energy.activity_rates["driving_free_flow"],
+                energy.rate_set, energy.reference_mass_kg,
+            ) / 60.0
+            with duckdb.connect() as connection:
+                validate_edge_cost_join(
+                    connection, inputs.split_edges, inputs.split_costs
+                )
+                graph = build_csr_graph(
+                    connection, inputs.split_edges, inputs.split_costs, "car_local",
+                    reference_mass_kg=energy.reference_mass_kg,
+                    bike_mass_kg=energy.bike.bike_mass_kg,
+                    car_energy_kj_per_s=rate,
+                )
+                periods = _load_connector_periods(
+                    connection, graph, inputs.split_edges, inputs.split_costs,
+                    original_costs, inputs.period_costs,
+                )
+            points = pq.read_table(points_path, columns=["cell_id", "node_id"])
+            nodes = pq.read_table(
+                inputs.trunk_nodes,
+                columns=["node_id", "kind", "is_boundary", "cell_1km_id"],
+            )
+            if any(nodes.column(name).null_count for name in (
+                "node_id", "is_boundary", "cell_1km_id"
+            )):
+                raise ValueError("trunk boundary metadata contains nulls")
+            nodes = nodes.filter(nodes.column("is_boundary"))
+            if not len(nodes):
+                raise ValueError("no trunk boundary nodes")
+            parts_dir = interim / settings.trunk_connector_parts_directory / fingerprint
+            parts_dir.mkdir(parents=True, exist_ok=True)
+            connector_parts: list[pa.Table] = []
+            missing_parts: list[pa.Table] = []
+            for start in range(0, len(nodes), settings.trunk_connector_batch_size):
+                part = (
+                    parts_dir / f"{start}_connectors.parquet",
+                    parts_dir / f"{start}_unreached.parquet",
+                )
+                part_marker = parts_dir / f"{start}.json"
+                part_fingerprint = f"{fingerprint}:{start}"
+                if force or not checkpoint_matches(part_marker, part_fingerprint, part):
+                    built = _make_connectors(
+                        graph, points,
+                        nodes.slice(start, settings.trunk_connector_batch_size),
+                        periods, settings.trunk_connector_cutoff_s,
+                    )
+                    for table, path in zip(built, part, strict=True):
+                        temporary = path.with_suffix(".tmp")
+                        pq.write_table(table, temporary, compression="zstd")
+                        temporary.replace(path)
+                    write_point_checkpoint(part_marker, part_fingerprint, part)
+                    _append_log(log, f"Completed boundary batch starting {start}")
+                connector_parts.append(pq.read_table(part[0]))
+                missing_parts.append(pq.read_table(part[1]))
+            with tempfile.TemporaryDirectory(
+                prefix=".connectors-", dir=inputs.base
+            ) as tmp:
+                for tables, path in zip(
+                    (connector_parts, missing_parts), outputs, strict=True
+                ):
+                    temporary = Path(tmp) / path.name
+                    pq.write_table(
+                        pa.concat_tables(tables), temporary, compression="zstd"
+                    )
+                    temporary.replace(path)
+            write_point_checkpoint(marker, fingerprint, outputs)
+            status = "written"
+        counts = tuple(pq.ParquetFile(path).metadata.num_rows for path in outputs)
+        _append_log(log, f"{status}: {counts[0]} connectors; {counts[1]} missing")
+    except Exception as exc:
+        _append_log(log, f"ERROR {type(exc).__name__}: {exc}")
+        raise
+    finally:
+        summary.write_text(
+            f"# Trunk connectors: {state} / {area}\n\n- Status: {status}\n"
+            f"- Connectors: {counts[0]}\n- Missing directions: {counts[1]}\n"
+            f"- Total: {time.perf_counter() - started:.3f} s\n"
+            f"- Outputs: {outputs[0]}, {outputs[1]}\n",
+            encoding="utf-8",
+        )
+    return status, summary
 
 
 def run_trunk_links(
@@ -1368,6 +1683,10 @@ def main(argv: list[str] | None = None, *, root: Path | None = None) -> int:
     links.add_argument("--state", type=int, required=True)
     links.add_argument("--area", required=True)
     links.add_argument("--force", action="store_true")
+    connectors = commands.add_parser("connectors", help="build local ramp connectors")
+    connectors.add_argument("--state", type=int, required=True)
+    connectors.add_argument("--area", required=True)
+    connectors.add_argument("--force", action="store_true")
     report = commands.add_parser("report", help="write the Gironde/halo report")
     report.add_argument("--state", type=int, required=True)
     report.add_argument("--area", required=True)
@@ -1382,6 +1701,11 @@ def main(argv: list[str] | None = None, *, root: Path | None = None) -> int:
                 f"trunk links: skipped; links={result.link_count:,}; "
                 f"nodes={result.node_count:,}"
             )
+        elif args.command == "connectors":
+            status, summary = run_trunk_connectors(
+                args.state, args.area, force=args.force, root=workspace
+            )
+            print(f"trunk connectors: {status}; summary: {summary}")
         else:
             print(
                 f"trunk links: written; car={result.car_edge_count:,}; "
