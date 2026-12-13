@@ -381,6 +381,358 @@ def test_straight_distance_bands_use_half_open_boundaries():
     assert gridgraph_compare.distance_band_mask(distances, 20, 40).tolist() == [
         False, False, False, False, False, False,
     ]
+    assert gridgraph_compare.distance_band_mask(
+        np.array([79999.9, 80000.0, 120000.0]), 80, None
+    ).tolist() == [False, True, True]
+
+
+def test_period_weight_is_used_for_graph_search():
+    graph = csr_from_indexed_edges(
+        "car",
+        np.array([10, 11, 12, 13], dtype=np.int64),
+        np.array([0, 1, 0, 2]),
+        np.array([1, 3, 2, 3]),
+        {
+            "time_s": np.array([5.0, 5.0, 8.0, 8.0]),
+            "time_am_school_term_weekday_s": np.array([15.0, 15.0, 2.0, 2.0]),
+        },
+        reference_mass_kg=74,
+        bike_mass_kg=15,
+    )
+    period_graph = gridgraph_compare._with_time_weight(
+        graph, "time_am_school_term_weekday_s"
+    )
+    result = search(
+        period_graph,
+        SearchWorkspace(period_graph, ()),
+        np.array([0]),
+        np.array([0.0]),
+        60,
+    )
+    assert result.time_s[3] == 4.0
+    assert search(
+        graph, SearchWorkspace(graph, ()), np.array([0]), np.array([0.0]), 60
+    ).time_s[3] == 10.0
+
+
+def test_contracted_full_car_period_costs_follow_split_edge_alignment(tmp_path):
+    split_edges = tmp_path / "split_edges.parquet"
+    split_costs = tmp_path / "split_costs.parquet"
+    original_costs = tmp_path / "original_costs.parquet"
+    period_costs = tmp_path / "period_costs.parquet"
+    pq.write_table(pa.table({"edge_key": ["a#1", "a#2", "b"]}), split_edges)
+    pq.write_table(pa.table({
+        "edge_key": ["a#1", "a#2", "b"],
+        "car_time_s": [3.0, 7.0, 4.0],
+        "length_m": [30.0, 70.0, 40.0],
+    }), split_costs)
+    pq.write_table(pa.table({
+        "edge_key": ["a", "b"],
+        "car_time_s": [10.0, 4.0],
+        "length_m": [100.0, 40.0],
+    }), original_costs)
+    pq.write_table(pa.table({
+        "edge_key": ["a", "b"], "time_s": [40.0, 8.0],
+    }), period_costs)
+    graph = csr_from_indexed_edges(
+        "car",
+        np.array([10, 11, 12], dtype=np.int64),
+        np.array([0, 1]),
+        np.array([1, 2]),
+        {"time_s": np.array([10.0, 4.0])},
+        reference_mass_kg=74,
+        bike_mass_kg=15,
+        member_offsets=np.array([0, 2, 3], dtype=np.int64),
+        member_edge_rows=np.array([0, 1, 2], dtype=np.int64),
+    )
+
+    with duckdb.connect() as connection:
+        aligned = gridgraph_compare._load_contracted_period_times(
+            connection,
+            graph,
+            split_edges,
+            split_costs,
+            original_costs,
+            period_costs,
+        )
+
+    np.testing.assert_allclose(aligned, [40.0, 8.0])
+
+
+def test_combined_car_compare_writes_both_periods_and_three_graph_timings(
+    tmp_path, monkeypatch
+):
+    settings = gridgraph.load_network_config("config/network.yaml").gridgraph
+    boundary_path = tmp_path / "gironde.parquet"
+    interim = tmp_path / "data" / "interim" / "gridgraph"
+    settings = settings.model_copy(update={
+        "compare_sample_per_tertile": 1,
+        "compare_batch_size": 2,
+        "compare_interim_directory": interim,
+        "compare_log_directory": tmp_path / "logs",
+        "car_grid_gironde_boundary_path": str(boundary_path),
+    })
+    base = tmp_path / "data" / "base" / "network" / "2021" / "pilot"
+    graph_directory = base / "graph"
+    graph_directory.mkdir(parents=True)
+    cells = np.array([100001, 100002, 100003], dtype=np.int64)
+    points = pa.table({
+        "cell_id": cells,
+        "node_id": np.array([101, 102, 103], dtype=np.int64),
+        "x": np.array([500.0, 1500.0, 2500.0]),
+        "y": np.array([500.0, 500.0, 500.0]),
+        "residents": np.array([True, True, True]),
+    })
+    pq.write_table(points, base / settings.points_1000m_pattern)
+    population_directory = tmp_path / "data" / "interim" / "landgrid"
+    population_directory.mkdir(parents=True)
+    population_path = population_directory / "origins_2021_1km.parquet"
+    pq.write_table(
+        pa.table({"cell_id": cells, "individuals": [1.0, 10.0, 100.0]}),
+        population_path,
+    )
+    boundary_path.touch()
+
+    sources = np.array([0, 1, 1, 2, 0, 2], dtype=np.int64)
+    targets = np.array([1, 0, 2, 1, 2, 0], dtype=np.int64)
+    free_times = np.array([10.0, 10.0, 10.0, 10.0, 20.0, 20.0])
+    period_times = free_times * 1.5
+    full_graph = csr_from_indexed_edges(
+        "car",
+        np.array([101, 102, 103], dtype=np.int64),
+        sources,
+        targets,
+        {"time_s": free_times},
+        reference_mass_kg=74,
+        bike_mass_kg=15,
+    )
+    save_graph(full_graph, graph_directory / "car.npz")
+    combined_graph = csr_from_indexed_edges(
+        "combined_car",
+        np.arange(3, dtype=np.int64),
+        sources,
+        targets,
+        {
+            "time_s": free_times,
+            "time_ff_s": free_times,
+            "time_am_school_term_weekday_s": period_times,
+        },
+        reference_mass_kg=74,
+        bike_mass_kg=15,
+    )
+    save_graph(
+        combined_graph, graph_directory / settings.combined_car_graph_pattern
+    )
+    pq.write_table(pa.table({
+        "index": np.arange(3, dtype=np.int64),
+        "kind": ["cell", "cell", "cell"],
+        "cell_id": cells,
+    }), graph_directory / settings.combined_car_nodes_pattern)
+    pq.write_table(pa.table({
+        "kind": pa.array([], type=pa.string()),
+        "cell_id": pa.array([], type=pa.int64()),
+    }), graph_directory / settings.combined_car_outside_pattern)
+
+    edge_keys = [f"edge-{i}" for i in range(len(sources))]
+    split_directory = base / "_split"
+    split_directory.mkdir()
+    pq.write_table(pa.table({"edge_key": edge_keys}), split_directory / "edges.parquet")
+    pq.write_table(pa.table({
+        "edge_key": edge_keys,
+        "car_time_s": free_times,
+        "length_m": free_times * 10,
+    }), split_directory / "edge_costs.parquet")
+    pq.write_table(pa.table({
+        "edge_key": edge_keys,
+        "car_time_s": free_times,
+        "length_m": free_times * 10,
+    }), base / "edge_costs.parquet")
+    pq.write_table(pa.table({"edge_key": edge_keys}), base / "edges.parquet")
+    period_path = base / settings.car_grid_period_files[
+        settings.combined_compare_period
+    ]
+    pq.write_table(pa.table({
+        "edge_key": edge_keys, "time_s": period_times,
+    }), period_path)
+
+    grid_rows = []
+    for source, target in zip(sources, targets, strict=True):
+        grid_rows.append({
+            "from_cell": int(cells[source]),
+            "to_cell": int(cells[target]),
+            "ring": "adjacent",
+            "stray_share": 0.0,
+            "time_ff_s": float(free_times[len(grid_rows)]),
+            "time_am_school_term_weekday_s": float(
+                period_times[len(grid_rows)]
+            ),
+            "distance_m": float(free_times[len(grid_rows)] * 10),
+        })
+    pq.write_table(
+        pa.Table.from_pylist(grid_rows), base / settings.car_grid_edges_pattern
+    )
+    config_directory = tmp_path / "config"
+    config_directory.mkdir()
+    for name in ("pilot.yaml", "network.yaml", "origins.yaml", "energy.yaml"):
+        (config_directory / name).write_text("test: true\n", encoding="utf-8")
+    pilot = SimpleNamespace(
+        years=(2021,),
+        paths={"base": str(tmp_path / "data" / "base")},
+    )
+    origins = SimpleNamespace(
+        report=SimpleNamespace(output_directory=str(population_directory)),
+        downscale=SimpleNamespace(output_1km_pattern="origins_{year}_1km.parquet"),
+    )
+    monkeypatch.setattr(gridgraph_compare, "load_pilot_config", lambda _path: pilot)
+    monkeypatch.setattr(
+        gridgraph_compare,
+        "load_network_config",
+        lambda _path: SimpleNamespace(gridgraph=settings, states={2021: "osm"}),
+    )
+    monkeypatch.setattr(
+        gridgraph_compare, "load_origins_config", lambda _path: origins
+    )
+    monkeypatch.setattr(
+        gridgraph_compare,
+        "load_energy_config",
+        lambda _path: SimpleNamespace(
+            reference_mass_kg=74,
+            bike=SimpleNamespace(bike_mass_kg=15),
+        ),
+    )
+    monkeypatch.setattr(
+        gridgraph_compare, "_validate_edge_checkpoint", lambda *_args: None
+    )
+    monkeypatch.setattr(
+        gridgraph_compare, "_validate_combined_car_checkpoint",
+        lambda *_args: None,
+    )
+    monkeypatch.setattr(
+        gridgraph_compare.gridgraph, "check_graph_freshness", lambda *_args: None
+    )
+    monkeypatch.setattr(
+        gridgraph_compare,
+        "_density_candidates",
+        lambda *_args: pa.table({
+            "cell_id": cells, "individuals": [1.0, 10.0, 100.0],
+        }),
+    )
+
+    result = gridgraph_compare.run_combined_car_compare(
+        2021, "pilot", root=tmp_path
+    )
+
+    assert result["status"] == "complete"
+    pairs = pq.read_table(interim / settings.combined_compare_output_pattern)
+    assert set(pairs.column("period").to_pylist()) == {
+        "free_flow", settings.combined_compare_period,
+    }
+    assert set(pairs.column("graph").to_pylist()) == {
+        "combined_car", "local_grid",
+    }
+    pair_rows = {
+        (row["period"], row["graph"], row["origin_cell"], row["destination_cell"]):
+        row["comparison_time_s"]
+        for row in pairs.to_pylist()
+    }
+    assert pair_rows[("free_flow", "combined_car", 100001, 100002)] == 10.0
+    assert pair_rows[(
+        settings.combined_compare_period, "combined_car", 100001, 100002
+    )] == 15.0
+    stats = pq.read_table(interim / settings.combined_compare_origin_stats_pattern)
+    assert stats.num_rows == 18
+    assert set(stats.column("graph").to_pylist()) == {
+        "full_network", "combined_car", "local_grid",
+    }
+    checkpoint = json.loads(
+        (interim / settings.combined_compare_checkpoint_pattern).read_text(
+            encoding="utf-8"
+        )
+    )
+    assert checkpoint["complete"] is True
+
+
+def test_combined_car_report_includes_open_band_and_scc_diagnostics(
+    tmp_path, monkeypatch
+):
+    settings = gridgraph.load_network_config("config/network.yaml").gridgraph
+    interim = tmp_path / "interim"
+    settings = settings.model_copy(update={
+        "compare_interim_directory": interim,
+        "combined_compare_report_path": "docs/data/test_combined_car.md",
+    })
+    interim.mkdir()
+    (interim / settings.combined_compare_checkpoint_pattern).write_text(
+        json.dumps({"state": 2021, "area": "pilot", "complete": True}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        gridgraph_compare,
+        "load_network_config",
+        lambda _path: SimpleNamespace(gridgraph=settings),
+    )
+    gridgraph_compare._write_arrow_table(
+        gridgraph_compare._arrow_from_arrays(
+            gridgraph_compare._COMBINED_PAIR_SCHEMA,
+            {
+                "period": np.array([
+                    "free_flow", "free_flow", "free_flow",
+                    "am_school_term_weekday", "free_flow",
+                ]),
+                "graph": np.array([
+                    "combined_car", "combined_car", "combined_car",
+                    "combined_car", "local_grid",
+                ]),
+                "origin_cell": np.array([10, 10, 11, 10, 10], dtype=np.int64),
+                "destination_cell": np.array([11, 12, 12, 11, 11], dtype=np.int64),
+                "density_third": np.array([
+                    "sparse", "dense", "dense", "sparse", "sparse",
+                ]),
+                "straight_m": np.array([1500, 80000, 100000, 1500, 1500]),
+                "reference_time_s": np.array([100, 1000, np.nan, 120, 100]),
+                "comparison_time_s": np.array([90, np.nan, 1200, 130, 105]),
+                "reference_reached": np.array([True, True, False, True, True]),
+                "comparison_reached": np.array([True, False, True, True, True]),
+                "origin_outside_scc": np.array(
+                    [False, False, False, False, False]
+                ),
+                "destination_outside_scc": np.array(
+                    [False, True, True, False, False]
+                ),
+            },
+        ),
+        interim / settings.combined_compare_output_pattern,
+    )
+    gridgraph_compare._write_arrow_table(
+        pa.Table.from_pylist([], schema=gridgraph_compare._COMBINED_REFERENCE_SCHEMA),
+        interim / settings.combined_compare_reference_pattern,
+    )
+    gridgraph_compare._write_arrow_table(
+        pa.Table.from_pylist([
+            {
+                "period": period,
+                "graph": graph,
+                "origin_cell": 10,
+                "density_third": "sparse",
+                "search_s": 0.01,
+                "settled_nodes": 3,
+                "graph_nodes": 3,
+                "graph_edges": 6,
+                "graph_memory_bytes": 1024,
+            }
+            for period in ("free_flow", "am_school_term_weekday")
+            for graph in ("full_network", "combined_car", "local_grid")
+        ], schema=gridgraph_compare._COMBINED_ORIGIN_SCHEMA),
+        interim / settings.combined_compare_origin_stats_pattern,
+    )
+
+    report_path = gridgraph_compare.run_combined_car_compare_report(root=tmp_path)
+
+    report = report_path.read_text(encoding="utf-8")
+    assert "80+ km" in report
+    assert "Combined-graph error by residents tertile" in report
+    assert "Twenty worst combined-graph pairs at free flow" in report
+    assert "| 10 | 12 | 16.67 | n/a | 80.00 | no | yes |" in report
 
 
 def test_compare_commands_route_to_comparison_runner(tmp_path, monkeypatch, capsys):

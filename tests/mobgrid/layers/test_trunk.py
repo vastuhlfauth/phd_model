@@ -426,6 +426,45 @@ def test_trunk_cli_dispatches_connectors_and_combined(tmp_path, monkeypatch):
     assert calls == [(2021, "pilot", True, tmp_path)] * 2
 
 
+def test_trunk_cli_dispatches_combined_comparison_and_report(
+    tmp_path, monkeypatch, capsys
+):
+    from mobgrid.layers import gridgraph_compare
+
+    calls = []
+
+    def compare(state, area, *, force, root):
+        calls.append(("compare", state, area, force, root))
+        return {
+            "status": "complete",
+            "outputs": (tmp_path / "reference.parquet", tmp_path / "pairs.parquet"),
+            "summary": tmp_path / "summary.md",
+        }
+
+    def report(*, root):
+        calls.append(("report", root))
+        return tmp_path / "report.md"
+
+    monkeypatch.setattr(
+        gridgraph_compare, "run_combined_car_compare", compare
+    )
+    monkeypatch.setattr(
+        gridgraph_compare, "run_combined_car_compare_report", report
+    )
+
+    assert trunk.main(
+        ["compare", "--state", "2021", "--area", "pilot", "--force"],
+        root=tmp_path,
+    ) == 0
+    assert trunk.main(["compare-report"], root=tmp_path) == 0
+
+    assert calls == [
+        ("compare", 2021, "pilot", True, tmp_path),
+        ("report", tmp_path),
+    ]
+    assert "trunk compare: complete" in capsys.readouterr().out
+
+
 def test_combined_report_counts_missing_and_scc():
     graph = csr_from_indexed_edges(
         "combined_car", np.arange(3, dtype=np.int64),

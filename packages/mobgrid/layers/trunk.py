@@ -2359,7 +2359,7 @@ def run_trunk_report(
 
 
 def main(argv: list[str] | None = None, *, root: Path | None = None) -> int:
-    """Build trunk links or write the aggregate pilot report."""
+    """Build, compare and report the car-trunk layer (section 8.5)."""
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     links = commands.add_parser("links", help="build directed trunk links")
@@ -2374,9 +2374,18 @@ def main(argv: list[str] | None = None, *, root: Path | None = None) -> int:
     combined.add_argument("--state", type=int, required=True)
     combined.add_argument("--area", required=True)
     combined.add_argument("--force", action="store_true")
+    compare = commands.add_parser(
+        "compare", help="compare combined and local-grid car with the full graph"
+    )
+    compare.add_argument("--state", type=int, required=True)
+    compare.add_argument("--area", required=True)
+    compare.add_argument("--force", action="store_true")
     report = commands.add_parser("report", help="write the Gironde/halo report")
     report.add_argument("--state", type=int, required=True)
     report.add_argument("--area", required=True)
+    commands.add_parser(
+        "compare-report", help="write the combined car comparison report"
+    )
     args = parser.parse_args(argv)
     workspace = root or Path.cwd()
     if args.command == "links":
@@ -2408,6 +2417,22 @@ def main(argv: list[str] | None = None, *, root: Path | None = None) -> int:
             args.state, args.area, force=args.force, root=workspace
         )
         print(f"combined car: {status}; summary: {summary}")
+    elif args.command == "compare":
+        from mobgrid.layers.gridgraph_compare import run_combined_car_compare
+
+        result = run_combined_car_compare(
+            args.state, args.area, force=args.force, root=workspace
+        )
+        print(
+            f"trunk compare: {result['status']}; "
+            f"output: {result['outputs'][1]}; reference: {result['outputs'][0]}; "
+            f"summary: {result['summary']}"
+        )
+    elif args.command == "compare-report":
+        from mobgrid.layers.gridgraph_compare import run_combined_car_compare_report
+
+        report_path = run_combined_car_compare_report(root=workspace)
+        print(f"trunk compare report: {report_path}")
     else:
         report_path = run_trunk_report(
             args.state, args.area, root=workspace
