@@ -650,6 +650,15 @@ gridgraph:
   compare_output_pattern: compare_{mode}.parquet
   compare_log_directory: logs
   compare_report_path: docs/data/step09_grid_comparison_pilot.md
+  combined_compare_cutoff_s: 3600
+  combined_compare_period: am_school_term_weekday
+  combined_compare_distance_band_edges_km: [1.0, 2.0, 5.0, 10.0, 20.0, 40.0, 80.0]
+  combined_compare_output_pattern: compare_combined_car.parquet
+  combined_compare_reference_pattern: reference_combined_car.parquet
+  combined_compare_origin_stats_pattern: compare_combined_car_origins.parquet
+  combined_compare_checkpoint_pattern: .compare_combined_car.checkpoint.json
+  combined_compare_parts_directory: compare_combined_car.parts
+  combined_compare_report_path: docs/data/step09_combined_comparison_pilot.md
   # TODO(confirm): provisional order-of-magnitude capacities; step 12 calibrates
   # a scale factor per edge group.
   capacity_per_lane_vph:

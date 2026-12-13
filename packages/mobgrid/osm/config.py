@@ -384,6 +384,15 @@ class GridGraphConfig(BaseModel):
     compare_output_pattern: str
     compare_log_directory: Path
     compare_report_path: str
+    combined_compare_cutoff_s: float = Field(gt=0, allow_inf_nan=False)
+    combined_compare_period: str
+    combined_compare_distance_band_edges_km: tuple[float, ...]
+    combined_compare_output_pattern: str
+    combined_compare_reference_pattern: str
+    combined_compare_origin_stats_pattern: str
+    combined_compare_checkpoint_pattern: str
+    combined_compare_parts_directory: str
+    combined_compare_report_path: str
     capacity_per_lane_vph: dict[
         str, dict[Literal["urban", "rural"], PositiveSpeed]
     ]
@@ -428,6 +437,20 @@ class GridGraphConfig(BaseModel):
             != len(self.compare_error_tolerances_min)
         ):
             raise ValueError("comparison time tolerances must be unique and positive")
+        if self.combined_compare_period not in self.car_grid_period_files:
+            raise ValueError(
+                "combined car comparison period must have configured grid costs"
+            )
+        if (
+            len(self.combined_compare_distance_band_edges_km) < 2
+            or any(bound <= 0
+                   for bound in self.combined_compare_distance_band_edges_km)
+            or tuple(sorted(set(self.combined_compare_distance_band_edges_km)))
+            != self.combined_compare_distance_band_edges_km
+        ):
+            raise ValueError(
+                "combined comparison distance bands must increase strictly"
+            )
         required_capacity_classes = {
             "trunk", "primary", "secondary", "tertiary", "unclassified",
             "road", "residential", "living_street", "service", "track",

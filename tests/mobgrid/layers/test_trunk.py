@@ -266,6 +266,59 @@ def test_combined_car_uses_ramps_and_round_trips_csr(tmp_path):
     assert outside.column("node_id").to_pylist() == [13]
 
 
+def test_combined_car_matches_full_motorway_route_between_cell_points():
+    def costs(time):
+        return {
+            "time_ff_s": time,
+            "distance_m": time * 10,
+            "energy_kj": time / 10,
+            **{f"time_{name}_s": time * 2 for name in _PERIODS},
+        }
+
+    points = pa.table({"cell_id": [100001, 100002]})
+    nodes = pa.table({"node_id": [101, 102]})
+    grid = pa.Table.from_pylist([
+        {"from_cell": 100001, "to_cell": 100002, **costs(80.0)},
+    ]).drop(["energy_kj"])
+    links = pa.Table.from_pylist([
+        {"from_node_id": 101, "to_node_id": 102, **costs(10.0)},
+    ])
+    connectors = pa.Table.from_pylist([
+        {"cell_id": 100001, "node_id": 101, "direction": "entry",
+         **costs(2.0)},
+        {"cell_id": 100002, "node_id": 102, "direction": "exit",
+         **costs(3.0)},
+    ])
+    combined, _, _ = _make_combined_graph(
+        points,
+        nodes,
+        grid,
+        links,
+        connectors,
+        energy_kj_per_s=0.1,
+        reference_mass_kg=74,
+        bike_mass_kg=15,
+    )
+    full = csr_from_indexed_edges(
+        "car",
+        np.array([100, 101, 102, 200], dtype=np.int64),
+        np.array([0, 1, 2, 0]),
+        np.array([1, 2, 3, 3]),
+        {"time_s": np.array([2.0, 10.0, 3.0, 80.0])},
+        reference_mass_kg=74,
+        bike_mass_kg=15,
+    )
+
+    combined_result = search(
+        combined, SearchWorkspace(combined, ()), np.array([0]), np.array([0.0]), 3600
+    )
+    full_result = search(
+        full, SearchWorkspace(full, ()), np.array([0]), np.array([0.0]), 3600
+    )
+
+    assert combined_result.time_s[1] == full_result.time_s[3] == 15.0
+
+
 def test_bridge_restores_combined_scc_and_fastest_path():
     def costs(time):
         return {
