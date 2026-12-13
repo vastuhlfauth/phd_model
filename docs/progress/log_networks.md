@@ -3,6 +3,20 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Step 9a T3: combined car comparison (2026-12-13)
+
+- Added a checkpointed comparison of exact full-car, combined-car and
+  24-neighbour local-grid searches on the same 600 G9d origins, at 3600 s.
+- Compared free flow and the configured school-term AM period; reference peak
+  costs follow split-edge and contraction membership without changing defaults.
+- Report metrics by distance band and density third, runtime and settled nodes,
+  plus the 20 worst free-flow pairs with combined-SCC endpoint flags.
+- Synthetic motorway/ramp, period-alignment, 80+ km band, report and CLI tests
+  pass; Ruff clean. No real-data comparison was run.
+- Run `python -m mobgrid.layers.trunk compare --state 2021 --area pilot
+  --force`, then `python -m mobgrid.layers.trunk compare-report`; review the
+  generated report before closing T3.
+
 ### Step 9a T2: local bridge links (2026-12-13)
 
 - Added checkpointed five-minute exit-to-entry searches on the unfiltered local

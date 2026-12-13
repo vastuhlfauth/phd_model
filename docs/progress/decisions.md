@@ -1,5 +1,12 @@
 ## Decisions taken while coding
 
+- 2026-12-13, step 9a T3: assess the combined graph against exact heap searches
+  on full `car.npz` (including motorways), using the 600 G9d origin sample,
+  3600 s cutoff, free flow and `am_school_term_weekday`. Compare the 24-neighbour
+  local grid as the control. Keep the 13 reported unlinked boundary nodes in
+  diagnostics; do not extend or filter the graph to hide them. Align reference
+  peak costs through split-edge membership and contraction, leaving the default
+  graph build unchanged (sections 8.5, 10.1 and 13).
 - 2026-12-13, section 8.5 bridge links: search the uncontracted local graph
   for directed exit-to-entry paths up to 300 s when either endpoint lacks its
   corresponding connector. Retain every reached pair, deduplicate across
