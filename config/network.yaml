@@ -608,6 +608,10 @@ gridgraph:
     interpeak_school_holiday_weekday: car_costs_interpeak_school-holiday-weekday.parquet
     pm_school_term_weekday: car_costs_pm_school-term-weekday.parquet
     pm_school_holiday_weekday: car_costs_pm_school-holiday-weekday.parquet
+  trunk_links_pattern: trunk_links.parquet
+  trunk_nodes_pattern: trunk_nodes.parquet
+  trunk_checkpoint_pattern: .trunk.checkpoint.json
+  trunk_report_path: docs/data/step09_trunk_pilot.md
   bike_grid_cutoff_s: 2400
   bike_grid_edges_pattern: grid_bike_1000m.parquet
   bike_grid_unreached_pattern: grid_bike_1000m_unreached.parquet
@@ -636,6 +640,11 @@ gridgraph:
   # TODO(confirm): provisional order-of-magnitude capacities; step 12 calibrates
   # a scale factor per edge group.
   capacity_per_lane_vph:
+    motorway: {rural: 2000, urban: 1800} # TODO(confirm)
+    motorway_link: {rural: 1500, urban: 1200} # TODO(confirm)
+    motorroad_trunk: {rural: 1900, urban: 1700} # TODO(confirm)
+    motorroad_primary: {rural: 1900, urban: 1700} # TODO(confirm)
+    trunk_link: {rural: 1400, urban: 1200} # TODO(confirm)
     trunk: {rural: 1800, urban: 1000} # TODO(confirm)
     primary: {rural: 1600, urban: 900} # TODO(confirm)
     secondary: {rural: 1400, urban: 800} # TODO(confirm)

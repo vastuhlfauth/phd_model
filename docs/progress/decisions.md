@@ -1,5 +1,13 @@
 ## Decisions taken while coding
 
+- 2026-12-13, step 9a T1: define trunk as the exact complement of the
+  `car_local` predicate, including `trunk_link` regardless of `motorroad` and
+  every `motorroad=yes` edge. Keep boundaries, directed in/out-degree
+  exceptions, and traffic signals; contract only directed 1-in/1-out chains,
+  retaining unanchored cycles and never filtering an SCC. Sum classes and
+  costs along each chain; `main_class` is the largest free-flow-time share
+  (lexical tie-break). Use provisional per-lane values from section 12 in
+  config, marked `TODO(confirm)`.
 - 2026-12-13, step 9 G9d: the user chose 24 neighbours, keep all edges and
   no correction factor for now (section 8.3). The 2026-12-11 provisional
   `stray_share > 0.5` drop is superseded: dropping stray edges increased

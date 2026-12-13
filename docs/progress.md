@@ -122,8 +122,9 @@ decisions in `decisions.md`, and the step row, assumptions and open points below
 | 6 | `mobgrid/osm` | merged | `step/mobgrid-speed-fit` | Merged on 2026-12-08; pilot rematching, refitting, edge-feature and cost/report rebuilds remain to be run. |
 | 7 | `mobgrid/energy` | review | `step/mobgrid-energy` | Notes moved to `docs/progress/log_networks.md` (Step 7: notes from the steps table) |
 | 8 | `mobgrid/graph` | merged | `step/mobgrid-osm` | Compact CSR, bounded heap/Dial searches and three products tested synthetically; pilot benchmark favours Dial for all modes |
-| 9 | `mobgrid/layers/gridgraph.py` | review | `step/mobgrid-gridgraph` | Pilot choice: 24 neighbours, all edges kept, no correction factor; 2700 s car edge cutoff. |
-| 10 | `mobgrid/od` | not started | | |
+| 9 | `mobgrid/layers/gridgraph.py` | merged | `step/mobgrid-gridgraph` | Merged on 2026-12-13; 24 neighbours, all edges kept, no correction factor; 2700 s car edge cutoff. |
+| 9a | `mobgrid/layers/trunk.py` | in progress | `step/mobgrid-trunk` | Trunk links (T1), brought forward from the later section 14.5 list so step 10 can use the combined car graph. Connectors/combined graph (T2) and full-network comparison (T3) remain separate. |
+| 10 | `mobgrid/od` | not started | | Car trip matrix uses the trunk layer and connectors. |
 | 11 | `mobgrid/budget` | review | `step/mobgrid-budget-entd2008` | Notes moved to `docs/progress/log_time_budget.md` (Step 11: notes from the tables); budget test repairs preserve deliberate labels, scope, roster-key and fixture changes; real EMP 2019 remains pilot. |
 | 12 | `mobgrid/congestion` P4 | merged | `step/mobgrid-peak-factors` | Merged on 2026-12-08 in `0d35359`; refit and reapply are still needed for smeared results. Route runtime exceeds the two-minute target. |
 
@@ -152,6 +153,12 @@ Status values: not started, in progress, review, merged.
   correction factor until the trunk layer is assessed. The pilot car reference
   uses local roads only. Current edge checkpoints include the whole config
   and source file identities, so future rebuilds must refresh after changes.
+- 2026-12-13, step 9a T1: the trunk layer is the exact complement of
+  `car_local`; directed links retain summed car costs and six AVATAR periods.
+  Provisional capacity per lane (rural/urban, vehicles/hour; `TODO(confirm)`):
+  motorway 2000/1800, motorway_link 1500/1200, motorroad trunk/primary
+  1900/1700, and trunk_link 1400/1200. Confirm against section 12 before
+  calibration. The real pilot link build and aggregate report remain to run.
 - 2026-12-11, step 9 G9c: use the 24-neighbour 5 × 5 bike block and the
   configured 2400 s cutoff. The full 900 s run took 160.343 s and left
   222,490 pairs unreached; the 2400 s build left 6,696 pairs unreached.
@@ -454,6 +461,11 @@ Each item stays open until a value is decided; the value goes into `config/`.
 
 - [x] Step 9 G9d: run car and bike edge builds and comparison, and record
   the pilot's 24-neighbour keep-all choice.
+- [ ] Step 9a T1: run trunk links and the Gironde/halo report; confirm the
+  provisional trunk capacity-per-lane values in `config/network.yaml`.
+- [ ] Step 9a T2/T3: add connectors and the combined graph, then compare with
+  the full car network. The trunk layer was moved ahead of step 10 from the
+  later implementation list in section 14.5.
 - [ ] Step 5: run S5d for both states and regenerate the destination report;
   verify the full-halo runtime and population checks.
 - [x] Step 6: implement the selected intersection-density context rule,

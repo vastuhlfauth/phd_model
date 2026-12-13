@@ -182,6 +182,40 @@ def capacity_per_lane_vph(
         ) from exc
 
 
+def _normalized_capacity_class_sql(highway: str) -> str:
+    class_cases = " ".join(
+        f"WHEN '{name}_link' THEN '{name}'"
+        for name in sorted(_CAPACITY_CLASSES)
+        if name in {"trunk", "primary", "secondary", "tertiary"}
+    )
+    return f"CASE lower({highway}) {class_cases} ELSE lower({highway}) END"
+
+
+def lanes_per_direction_sql(
+    highway: str,
+    direction_count: str,
+    lanes: str,
+    lanes_bus: str,
+    lanes_psv: str,
+) -> str:
+    """Build the G9b2 usable lanes-per-direction expression (section 12)."""
+    normalized_class = _normalized_capacity_class_sql(highway)
+    one_way_lanes = (
+        f"CASE WHEN {direction_count} = 1 "
+        f"AND {normalized_class} IN ('trunk', 'primary') THEN 2 ELSE 1 END"
+    )
+    total_lanes = f"try_cast({lanes} AS DOUBLE)"
+    directional_lanes = (
+        f"CASE WHEN {total_lanes} IS NULL THEN {one_way_lanes} "
+        f"WHEN {direction_count} = 1 "
+        f"THEN greatest(1, floor({total_lanes})) "
+        f"ELSE greatest(1, floor(floor({total_lanes}) / 2)) END"
+    )
+    bus_lanes = f"coalesce(floor(try_cast({lanes_bus} AS DOUBLE)), 0)"
+    psv_lanes = f"coalesce(floor(try_cast({lanes_psv} AS DOUBLE)), 0)"
+    return f"greatest(1, {directional_lanes} - {bus_lanes} - {psv_lanes})"
+
+
 def edge_capacity_vph(
     highway: str,
     lanes: str | None,
@@ -207,28 +241,10 @@ def _capacity_sql(
     capacities: Mapping[str, Mapping[str, float]],
 ) -> str:
     """Build the DuckDB expression matching the section 12 capacity rules."""
-    class_cases = " ".join(
-        f"WHEN '{name}_link' THEN '{name}'"
-        for name in sorted(_CAPACITY_CLASSES)
-        if name in {"trunk", "primary", "secondary", "tertiary"}
+    normalized_class = _normalized_capacity_class_sql(highway)
+    usable_lanes = lanes_per_direction_sql(
+        highway, direction_count, lanes, lanes_bus, lanes_psv
     )
-    normalized_class = (
-        f"CASE lower({highway}) {class_cases} ELSE lower({highway}) END"
-    )
-    one_way_lanes = (
-        f"CASE WHEN {direction_count} = 1 "
-        f"AND {normalized_class} IN ('trunk', 'primary') THEN 2 ELSE 1 END"
-    )
-    total_lanes = f"try_cast({lanes} AS DOUBLE)"
-    directional_lanes = (
-        f"CASE WHEN {total_lanes} IS NULL THEN {one_way_lanes} "
-        f"WHEN {direction_count} = 1 "
-        f"THEN greatest(1, floor({total_lanes})) "
-        f"ELSE greatest(1, floor(floor({total_lanes}) / 2)) END"
-    )
-    bus_lanes = f"coalesce(floor(try_cast({lanes_bus} AS DOUBLE)), 0)"
-    psv_lanes = f"coalesce(floor(try_cast({lanes_psv} AS DOUBLE)), 0)"
-    usable_lanes = f"greatest(1, {directional_lanes} - {bus_lanes} - {psv_lanes})"
     lane_capacity_cases = " ".join(
         f"WHEN '{name}' THEN CASE WHEN {is_urban} "
         f"THEN {float(values['urban'])} ELSE {float(values['rural'])} END"

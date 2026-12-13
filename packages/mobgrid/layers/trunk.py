@@ -1,1 +1,1391 @@
-"""Trunk network layer foundations for section 8.5."""
+"""Build and report the directed car-trunk layer (section 8.5)."""
+
+from __future__ import annotations
+
+import argparse
+import inspect
+import json
+import tempfile
+import time
+from dataclasses import dataclass
+from datetime import date
+from pathlib import Path
+from typing import Mapping
+
+import duckdb
+import numpy as np
+import numpy.typing as npt
+import pyarrow as pa
+import pyarrow.parquet as pq
+from common.config import load_pilot_config
+from common.grid import _CELL_ID_BASE
+from numba import njit
+
+from mobgrid.energy.rates import activity_rate_kj_per_min, load_energy_config
+from mobgrid.graph.csr import (
+    CAR_LOCAL_EDGE_PREDICATE_SQL,
+    CAR_TRUNK_EDGE_PREDICATE_SQL,
+    build_csr_graph,
+    validate_edge_cost_join,
+)
+from mobgrid.layers.gridgraph import (
+    checkpoint_matches,
+    lanes_per_direction_sql,
+    point_fingerprint,
+    write_point_checkpoint,
+)
+from mobgrid.osm.config import NetworkConfig, load_network_config
+
+_REQUIRED_PERIODS = {
+    "am_school_term_weekday",
+    "am_school_holiday_weekday",
+    "interpeak_school_term_weekday",
+    "interpeak_school_holiday_weekday",
+    "pm_school_term_weekday",
+    "pm_school_holiday_weekday",
+}
+_TRUNK_CAPACITY_CLASSES = (
+    "motorway",
+    "motorway_link",
+    "motorroad_trunk",
+    "motorroad_primary",
+    "trunk_link",
+)
+
+
+@dataclass(frozen=True)
+class TrunkInputs:
+    """Resolved paths and settings for one state and area."""
+
+    base: Path
+    split_edges: Path
+    split_costs: Path
+    split_nodes: Path
+    nodes: Path
+    car_costs: Path
+    period_costs: Mapping[str, Path]
+    links: Path
+    trunk_nodes: Path
+    checkpoint: Path
+
+
+@dataclass(frozen=True)
+class TrunkBuildResult:
+    """Output counts, partition check, timings and summary path."""
+
+    status: str
+    car_edge_count: int
+    local_edge_count: int
+    trunk_edge_count: int
+    car_length_m: float
+    local_length_m: float
+    trunk_length_m: float
+    link_count: int
+    node_count: int
+    boundary_count: int
+    stage_seconds: tuple[tuple[str, float], ...]
+    summary_path: Path
+
+
+def _sql_path(path: str | Path) -> str:
+    return str(Path(path).resolve()).replace("\\", "/").replace("'", "''")
+
+
+def _sql_text(value: str) -> str:
+    return "'" + value.replace("'", "''") + "'"
+
+
+def _inputs(
+    root: Path,
+    state: int,
+    area: str,
+) -> tuple[TrunkInputs, NetworkConfig]:
+    pilot = load_pilot_config(root / "config" / "pilot.yaml")
+    network = load_network_config(root / "config" / "network.yaml")
+    if state not in pilot.years or state not in network.states:
+        raise ValueError(f"unsupported network state: {state}")
+    if Path(area).name != area or area in {"", ".", ".."}:
+        raise ValueError(f"invalid network area: {area!r}")
+
+    settings = network.gridgraph
+    base = root / pilot.paths["base"] / "network" / str(state) / area
+    period_costs = {
+        name: base / filename
+        for name, filename in settings.car_grid_period_files.items()
+    }
+    inputs = TrunkInputs(
+        base=base,
+        split_edges=base / "_split" / "edges.parquet",
+        split_costs=base / "_split" / "edge_costs.parquet",
+        split_nodes=base / "_split" / "nodes_car.parquet",
+        nodes=base / "nodes.parquet",
+        car_costs=base / "car_costs.parquet",
+        period_costs=period_costs,
+        links=base / settings.trunk_links_pattern,
+        trunk_nodes=base / settings.trunk_nodes_pattern,
+        checkpoint=base / settings.trunk_checkpoint_pattern,
+    )
+    return inputs, network
+
+
+def _validate_period_inputs(period_costs: Mapping[str, Path]) -> tuple[str, ...]:
+    if set(period_costs) != _REQUIRED_PERIODS:
+        raise ValueError(
+            "trunk links require all six configured weekday car-cost periods"
+        )
+    if len(set(period_costs.values())) != len(period_costs):
+        raise ValueError("car-cost period files must be distinct")
+    return tuple(sorted(period_costs))
+
+
+def _capacity_class_sql() -> str:
+    return """CASE
+        WHEN lower(e.highway) = 'motorway' THEN 'motorway'
+        WHEN lower(e.highway) = 'motorway_link' THEN 'motorway_link'
+        WHEN lower(e.highway) = 'trunk_link' THEN 'trunk_link'
+        WHEN coalesce(e.motorroad, false)
+             AND lower(e.highway) IN ('trunk', 'trunk_link')
+            THEN 'motorroad_trunk'
+        WHEN coalesce(e.motorroad, false)
+             AND lower(e.highway) IN ('primary', 'primary_link')
+            THEN 'motorroad_primary'
+        ELSE NULL
+    END"""
+
+
+def _prepare_car_edges(
+    connection: duckdb.DuckDBPyConnection,
+    inputs: TrunkInputs,
+    *,
+    period_names: tuple[str, ...],
+    capacities: Mapping[str, Mapping[str, float]],
+    resolution_m: int,
+) -> tuple[tuple[int, float, int, float, int, float], pa.Table, pa.Table]:
+    """Select the section 8.5 complement and attach SI edge costs and capacities."""
+    missing_capacities = set(_TRUNK_CAPACITY_CLASSES) - set(capacities)
+    if missing_capacities:
+        raise ValueError(
+            "trunk capacity settings are missing "
+            f"{sorted(missing_capacities)}"
+        )
+    validate_edge_cost_join(connection, inputs.split_edges, inputs.split_costs)
+    edges = _sql_path(inputs.split_edges)
+    costs = _sql_path(inputs.split_costs)
+    car_costs = _sql_path(inputs.car_costs)
+    connection.execute(f"""
+        CREATE OR REPLACE TEMP TABLE _trunk_car_edges AS
+        SELECT e.edge_key, e.way_id, e.from_node_id, e.to_node_id,
+               e.highway, e.motorroad, e.lanes, e.lanes_bus, e.lanes_psv,
+               e.cell_1km_id, c.length_m AS distance_m
+        FROM read_parquet('{edges}') e
+        JOIN read_parquet('{costs}') c USING (edge_key)
+        WHERE e.mode = 'car'
+    """)
+    duplicates = connection.execute("""
+        SELECT count(*) - count(DISTINCT edge_key) FROM _trunk_car_edges
+    """).fetchone()[0]
+    if duplicates:
+        raise ValueError(f"{duplicates} duplicate directed car edges in split input")
+
+    stats = connection.execute(f"""
+        SELECT count(*) AS car_count, sum(distance_m) AS car_length_m,
+               count(*) FILTER (
+                   WHERE {CAR_LOCAL_EDGE_PREDICATE_SQL}
+               ) AS local_count,
+               coalesce(sum(distance_m) FILTER (
+                   WHERE {CAR_LOCAL_EDGE_PREDICATE_SQL}
+               ), 0) AS local_length_m,
+               count(*) FILTER (
+                   WHERE {CAR_TRUNK_EDGE_PREDICATE_SQL}
+               ) AS trunk_count,
+               coalesce(sum(distance_m) FILTER (
+                   WHERE {CAR_TRUNK_EDGE_PREDICATE_SQL}
+               ), 0) AS trunk_length_m
+        FROM _trunk_car_edges e
+    """).fetchone()
+    car_count, car_length, local_count, local_length, trunk_count, trunk_length = stats
+    if car_count != local_count + trunk_count:
+        raise ValueError("car-local and trunk edge counts do not partition car")
+    if not np.isclose(
+        car_length, local_length + trunk_length, rtol=1e-10, atol=1e-6
+    ):
+        raise ValueError("car-local and trunk lengths do not partition car")
+    if not trunk_count:
+        raise ValueError("no directed trunk edges selected for this state and area")
+
+    invalid_lanes = connection.execute(f"""
+        SELECT count(*)
+        FROM _trunk_car_edges e
+        WHERE {CAR_TRUNK_EDGE_PREDICATE_SQL}
+          AND (
+            (e.lanes IS NOT NULL AND (
+                try_cast(e.lanes AS DOUBLE) IS NULL
+                OR NOT isfinite(try_cast(e.lanes AS DOUBLE))
+                OR try_cast(e.lanes AS DOUBLE) < 0
+            ))
+            OR (e.lanes_bus IS NOT NULL AND (
+                try_cast(e.lanes_bus AS DOUBLE) IS NULL
+                OR NOT isfinite(try_cast(e.lanes_bus AS DOUBLE))
+                OR try_cast(e.lanes_bus AS DOUBLE) < 0
+            ))
+            OR (e.lanes_psv IS NOT NULL AND (
+                try_cast(e.lanes_psv AS DOUBLE) IS NULL
+                OR NOT isfinite(try_cast(e.lanes_psv AS DOUBLE))
+                OR try_cast(e.lanes_psv AS DOUBLE) < 0
+            ))
+          )
+    """).fetchone()[0]
+    if invalid_lanes:
+        raise ValueError(f"{invalid_lanes} trunk edges have invalid lane tags")
+
+    capacity_cases = " ".join(
+        "WHEN "
+        + _sql_text(name)
+        + " THEN CASE WHEN e.is_urban "
+        + f"THEN {float(values['urban'])} ELSE {float(values['rural'])} END"
+        for name, values in sorted(capacities.items())
+        if name in _TRUNK_CAPACITY_CLASSES
+    )
+    lane_sql = lanes_per_direction_sql(
+        "e.highway", "e.direction_count", "e.lanes", "e.lanes_bus", "e.lanes_psv"
+    )
+    cap_class_sql = _capacity_class_sql()
+    period_joins = "\n".join(
+        f"LEFT JOIN read_parquet('{_sql_path(inputs.period_costs[name])}') p{i} "
+        f"ON p{i}.edge_key = e.edge_key"
+        for i, name in enumerate(period_names)
+    )
+    period_selects = ",\n".join(
+        f"p{i}.time_s AS time_{name}_s" for i, name in enumerate(period_names)
+    )
+    connection.execute(f"""
+        CREATE OR REPLACE TEMP TABLE _trunk_selected AS
+        WITH directed AS (
+            SELECT e.*,
+                   count(*) OVER (
+                       PARTITION BY regexp_replace(e.edge_key, ':car:[fr]$', '')
+                   ) AS direction_count
+            FROM _trunk_car_edges e
+            WHERE {CAR_TRUNK_EDGE_PREDICATE_SQL}
+        )
+        SELECT row_number() OVER (ORDER BY e.edge_key) - 1 AS edge_row,
+               e.edge_key, e.way_id, e.from_node_id, e.to_node_id,
+               e.highway, e.motorroad, e.lanes, e.lanes_bus, e.lanes_psv,
+               e.distance_m, c.car_time_s AS graph_time_s,
+               cc.time_s AS time_ff_s, cc.is_urban,
+               CAST({lane_sql} AS INTEGER) AS lanes_per_direction,
+               ({cap_class_sql}) AS capacity_class,
+               {period_selects}
+        FROM directed e
+        JOIN read_parquet('{costs}') c USING (edge_key)
+        JOIN read_parquet('{car_costs}') cc USING (edge_key)
+        {period_joins}
+    """)
+    missing_costs = connection.execute(f"""
+        SELECT count(*)
+        FROM _trunk_selected e
+        WHERE e.time_ff_s IS NULL OR e.graph_time_s IS NULL
+           OR e.distance_m IS NULL OR e.is_urban IS NULL
+           OR { " OR ".join(f"e.time_{name}_s IS NULL" for name in period_names) }
+    """).fetchone()[0]
+    if missing_costs:
+        raise ValueError(
+            f"{missing_costs} selected trunk edges have missing costs or context"
+        )
+    selected_count = connection.execute(
+        "SELECT count(*) FROM _trunk_selected"
+    ).fetchone()[0]
+    if selected_count != trunk_count:
+        raise ValueError(
+            "trunk cost joins changed the selected edge count: "
+            f"{selected_count} rows for {trunk_count} selected edges"
+        )
+    invalid_costs = connection.execute(f"""
+        SELECT count(*)
+        FROM _trunk_selected e
+        WHERE NOT isfinite(e.time_ff_s) OR e.time_ff_s < 0
+           OR NOT isfinite(e.graph_time_s) OR e.graph_time_s < 0
+           OR NOT isfinite(e.distance_m) OR e.distance_m < 0
+           OR abs(e.time_ff_s - e.graph_time_s) > 1e-4
+           OR {" OR ".join(
+               f"NOT isfinite(e.time_{name}_s) OR e.time_{name}_s < 0"
+               for name in period_names
+           )}
+    """).fetchone()[0]
+    if invalid_costs:
+        raise ValueError(
+            f"{invalid_costs} selected trunk edges have invalid or stale costs"
+        )
+    unknown_capacity = connection.execute("""
+        SELECT count(*) FROM _trunk_selected
+        WHERE capacity_class IS NOT NULL AND capacity_class NOT IN (
+            SELECT unnest(?)
+        )
+    """, [list(capacities)]).fetchone()[0]
+    if unknown_capacity:
+        raise ValueError(f"{unknown_capacity} trunk edges have unknown capacity class")
+
+    table = connection.execute("""
+        SELECT e.*,
+               CAST(e.lanes_per_direction * CASE e.capacity_class
+                   """ + capacity_cases + """
+                   ELSE NULL END AS DOUBLE) AS capacity_vph
+        FROM _trunk_selected e
+        ORDER BY e.edge_row
+    """).to_arrow_table()
+    node_stats = _node_stats(connection, inputs, resolution_m=resolution_m)
+    return (
+        (
+            int(car_count),
+            float(car_length),
+            int(local_count),
+            float(local_length),
+            int(trunk_count),
+            float(trunk_length),
+        ),
+        table,
+        node_stats,
+    )
+
+
+def _node_stats(
+    connection: duckdb.DuckDBPyConnection,
+    inputs: TrunkInputs,
+    *,
+    resolution_m: int,
+) -> pa.Table:
+    """Classify trunk nodes and assign their containing EPSG:3035 1 km cell."""
+    nodes = _sql_path(inputs.nodes)
+    split_nodes = _sql_path(inputs.split_nodes)
+    connection.execute(f"""
+        CREATE OR REPLACE TEMP TABLE _trunk_nodes_input AS
+        SELECT node_id, x, y, tags FROM read_parquet('{nodes}')
+        UNION ALL BY NAME
+        SELECT node_id, x, y, tags FROM read_parquet('{split_nodes}')
+    """)
+    duplicate_nodes = connection.execute("""
+        SELECT count(*) FROM (
+            SELECT node_id FROM _trunk_nodes_input
+            GROUP BY node_id HAVING count(*) > 1
+        )
+    """).fetchone()[0]
+    if duplicate_nodes:
+        raise ValueError(f"{duplicate_nodes} duplicate node IDs in trunk node inputs")
+    missing_nodes = connection.execute("""
+        SELECT count(*) FROM (
+            SELECT from_node_id AS node_id FROM _trunk_selected
+            UNION
+            SELECT to_node_id AS node_id FROM _trunk_selected
+        ) e
+        LEFT JOIN _trunk_nodes_input n USING (node_id)
+        WHERE n.node_id IS NULL OR n.x IS NULL OR n.y IS NULL
+    """).fetchone()[0]
+    if missing_nodes:
+        raise ValueError(f"{missing_nodes} trunk nodes have no coordinates")
+
+    connection.execute(f"""
+        CREATE OR REPLACE TEMP TABLE _trunk_node_stats AS
+        WITH trunk_node_ids AS (
+            SELECT from_node_id AS node_id FROM _trunk_selected
+            UNION
+            SELECT to_node_id AS node_id FROM _trunk_selected
+        ),
+        trunk_degrees AS (
+            SELECT from_node_id AS node_id, count(*) AS out_degree,
+                   0::BIGINT AS in_degree
+            FROM _trunk_selected GROUP BY from_node_id
+            UNION ALL
+            SELECT to_node_id AS node_id, 0::BIGINT AS out_degree,
+                   count(*) AS in_degree
+            FROM _trunk_selected GROUP BY to_node_id
+        ),
+        trunk_degree_totals AS (
+            SELECT node_id, sum(out_degree)::BIGINT AS out_degree,
+                   sum(in_degree)::BIGINT AS in_degree
+            FROM trunk_degrees GROUP BY node_id
+        ),
+        local_directions AS (
+            SELECT e.from_node_id AS node_id, TRUE AS local_out, FALSE AS local_in
+            FROM _trunk_car_edges e
+            WHERE {CAR_LOCAL_EDGE_PREDICATE_SQL}
+            UNION ALL
+            SELECT e.to_node_id AS node_id, FALSE AS local_out, TRUE AS local_in
+            FROM _trunk_car_edges e
+            WHERE {CAR_LOCAL_EDGE_PREDICATE_SQL}
+        ),
+        local_flags AS (
+            SELECT node_id, bool_or(local_out) AS local_out,
+                   bool_or(local_in) AS local_in
+            FROM local_directions GROUP BY node_id
+        ),
+        annotated AS (
+            SELECT i.node_id, n.x::DOUBLE AS x, n.y::DOUBLE AS y,
+                   coalesce(d.in_degree, 0)::BIGINT AS in_degree,
+                   coalesce(d.out_degree, 0)::BIGINT AS out_degree,
+                   coalesce(l.local_in, FALSE) AS local_in,
+                   coalesce(l.local_out, FALSE) AS local_out,
+                   lower(coalesce(n.tags['highway'], '')) = 'traffic_signals'
+                    OR (lower(coalesce(n.tags['highway'], '')) = 'crossing'
+                        AND lower(coalesce(n.tags['crossing'], ''))
+                            = 'traffic_signals') AS is_signal
+            FROM trunk_node_ids i
+            JOIN _trunk_nodes_input n USING (node_id)
+            LEFT JOIN trunk_degree_totals d USING (node_id)
+            LEFT JOIN local_flags l USING (node_id)
+        )
+        SELECT node_id, x, y, in_degree, out_degree,
+               local_in, local_out, is_signal,
+               local_in OR local_out AS is_boundary,
+               CASE
+                   WHEN local_in AND out_degree > 0
+                        AND local_out AND in_degree > 0 THEN 'both'
+                   WHEN local_in AND out_degree > 0 THEN 'entry'
+                   WHEN local_out AND in_degree > 0 THEN 'exit'
+                   ELSE NULL
+               END AS kind,
+               (floor(y / {resolution_m})::BIGINT * {_CELL_ID_BASE}
+                    + floor(x / {resolution_m})::BIGINT) AS cell_1km_id
+        FROM annotated
+    """)
+    impossible_boundary = connection.execute("""
+        SELECT count(*) FROM _trunk_node_stats
+        WHERE is_boundary AND kind IS NULL
+    """).fetchone()[0]
+    if impossible_boundary:
+        raise ValueError(
+            f"{impossible_boundary} boundary nodes have no directed entry or exit"
+        )
+    return connection.execute("""
+        SELECT node_id, x, y, in_degree, out_degree, local_in, local_out,
+               is_signal, is_boundary, kind, cell_1km_id
+        FROM _trunk_node_stats
+        ORDER BY node_id
+    """).to_arrow_table()
+
+
+@njit(cache=True)
+def _promote_cycle_roots(
+    indptr: npt.NDArray[np.int64],
+    indices: npt.NDArray[np.int64],
+    kept: npt.NDArray[np.bool_],
+) -> bool:
+    node_count = len(kept)
+    for start in range(node_count):
+        if kept[start]:
+            continue
+        current = start
+        for _ in range(node_count + 1):
+            if kept[current]:
+                break
+            if indptr[current + 1] - indptr[current] != 1:
+                return False
+            current = indices[indptr[current]]
+            if current == start:
+                kept[start] = True
+                break
+    return True
+
+
+@njit(cache=True)
+def _contract_directed_chains(
+    indptr: npt.NDArray[np.int64],
+    indices: npt.NDArray[np.int64],
+    kept: npt.NDArray[np.bool_],
+) -> tuple[
+    npt.NDArray[np.int64],
+    npt.NDArray[np.int64],
+    npt.NDArray[np.int64],
+    npt.NDArray[np.int64],
+    int,
+    bool,
+]:
+    edge_count = len(indices)
+    node_count = len(indptr) - 1
+    sources = np.empty(edge_count, dtype=np.int64)
+    targets = np.empty(edge_count, dtype=np.int64)
+    member_offsets = np.empty(edge_count + 1, dtype=np.int64)
+    members = np.empty(edge_count, dtype=np.int64)
+    link_count = 0
+    member_count = 0
+    for source in range(node_count):
+        if not kept[source]:
+            continue
+        for first_edge in range(indptr[source], indptr[source + 1]):
+            member_offsets[link_count] = member_count
+            members[member_count] = first_edge
+            member_count += 1
+            target = indices[first_edge]
+            traversed = 0
+            while not kept[target]:
+                if indptr[target + 1] - indptr[target] != 1:
+                    return sources, targets, member_offsets, members, link_count, False
+                next_edge = indptr[target]
+                members[member_count] = next_edge
+                member_count += 1
+                target = indices[next_edge]
+                traversed += 1
+                if traversed > node_count:
+                    return sources, targets, member_offsets, members, link_count, False
+            sources[link_count] = source
+            targets[link_count] = target
+            link_count += 1
+    member_offsets[link_count] = member_count
+    return (
+        sources,
+        targets,
+        member_offsets,
+        members,
+        link_count,
+        member_count == edge_count,
+    )
+
+
+def _make_links(
+    edge_table: pa.Table,
+    node_table: pa.Table,
+    *,
+    period_names: tuple[str, ...],
+    energy_kj_per_s: float,
+) -> tuple[pa.Table, pa.Table]:
+    """Contract directed chains, summing seconds, metres and kJ (section 8.5)."""
+    edge_rows = np.asarray(
+        edge_table.column("edge_row").to_numpy(zero_copy_only=False),
+        dtype=np.int64,
+    )
+    from_ids = np.asarray(
+        edge_table.column("from_node_id").to_numpy(zero_copy_only=False),
+        dtype=np.int64,
+    )
+    to_ids = np.asarray(
+        edge_table.column("to_node_id").to_numpy(zero_copy_only=False),
+        dtype=np.int64,
+    )
+    node_ids = np.asarray(
+        node_table.column("node_id").to_numpy(zero_copy_only=False),
+        dtype=np.int64,
+    )
+    if not np.array_equal(edge_rows, np.arange(len(edge_rows), dtype=np.int64)):
+        raise ValueError("trunk edge rows are not contiguous and ordered")
+    source_indices = np.searchsorted(node_ids, from_ids)
+    target_indices = np.searchsorted(node_ids, to_ids)
+    if (
+        np.any(source_indices >= len(node_ids))
+        or np.any(target_indices >= len(node_ids))
+        or not np.array_equal(node_ids[source_indices], from_ids)
+        or not np.array_equal(node_ids[target_indices], to_ids)
+    ):
+        raise ValueError("trunk edges reference an unknown node")
+    edge_order = np.lexsort((edge_rows, target_indices, source_indices))
+    sorted_sources = source_indices[edge_order]
+    sorted_targets = target_indices[edge_order]
+    indptr = np.empty(len(node_ids) + 1, dtype=np.int64)
+    indptr[0] = 0
+    np.cumsum(
+        np.bincount(sorted_sources, minlength=len(node_ids)),
+        dtype=np.int64,
+        out=indptr[1:],
+    )
+    incoming = np.bincount(sorted_targets, minlength=len(node_ids))
+    outgoing = np.diff(indptr)
+    boundary = np.asarray(
+        node_table.column("is_boundary").to_numpy(zero_copy_only=False),
+        dtype=np.bool_,
+    )
+    signals = np.asarray(
+        node_table.column("is_signal").to_numpy(zero_copy_only=False),
+        dtype=np.bool_,
+    )
+    kept = boundary | signals | (incoming != 1) | (outgoing != 1)
+    if not _promote_cycle_roots(indptr, sorted_targets, kept):
+        raise RuntimeError("an unkept trunk node has no unique outgoing edge")
+    (
+        link_sources,
+        link_targets,
+        member_offsets,
+        members,
+        link_count,
+        complete,
+    ) = _contract_directed_chains(indptr, sorted_targets, kept)
+    if not complete:
+        raise RuntimeError("directed trunk contraction did not account for every edge")
+
+    member_rows = edge_rows[edge_order[members[: member_offsets[link_count]]]]
+    member_counts = np.diff(member_offsets[: link_count + 1])
+    connection = duckdb.connect()
+    try:
+        connection.register("_trunk_selected", edge_table)
+        connection.register(
+            "_trunk_members",
+            pa.table(
+                {
+                    "link_id": pa.array(
+                        np.repeat(np.arange(link_count, dtype=np.int64), member_counts)
+                    ),
+                    "edge_row": pa.array(member_rows, type=pa.int64()),
+                }
+            ),
+        )
+        endpoints = pa.table(
+            {
+                "link_id": pa.array(np.arange(link_count, dtype=np.int64)),
+                "from_node_id": pa.array(node_ids[link_sources[:link_count]]),
+                "to_node_id": pa.array(node_ids[link_targets[:link_count]]),
+            }
+        )
+        connection.register("_trunk_endpoints", endpoints)
+        period_sums = ",\n".join(
+            f"sum(time_{name}_s)::FLOAT AS time_{name}_s"
+            for name in period_names
+        )
+        capacity_case = (
+            "CASE WHEN count(capacity_vph) = count(*) "
+            "THEN min(capacity_vph)::FLOAT ELSE NULL END AS capacity_vph"
+        )
+        period_link_selects = ", ".join(
+            f"v.time_{name}_s" for name in period_names
+        )
+        grouped = connection.execute(f"""
+            WITH member_costs AS (
+                SELECT m.link_id, e.*
+                FROM _trunk_members m
+                    JOIN _trunk_selected e USING (edge_row)
+            ),
+            link_values AS (
+                SELECT link_id, count(*)::INTEGER AS n_edges,
+                       sum(distance_m)::FLOAT AS distance_m,
+                       sum(time_ff_s)::FLOAT AS time_ff_s,
+                       sum(graph_time_s * {energy_kj_per_s!r})::FLOAT AS energy_kj,
+                       {period_sums},
+                       list(DISTINCT coalesce(highway, '(no highway)')
+                            ORDER BY coalesce(highway, '(no highway)')) AS classes,
+                       min(lanes_per_direction)::INTEGER AS lanes_min,
+                       max(lanes_per_direction)::INTEGER AS lanes_max,
+                       {capacity_case}
+                FROM member_costs
+                GROUP BY link_id
+            ),
+            class_times AS (
+                SELECT link_id, coalesce(highway, '(no highway)') AS main_class,
+                       sum(time_ff_s) AS class_time_s,
+                       row_number() OVER (
+                           PARTITION BY link_id
+                           ORDER BY sum(time_ff_s) DESC,
+                                    coalesce(highway, '(no highway)')
+                       ) AS rank
+                FROM member_costs
+                GROUP BY link_id, coalesce(highway, '(no highway)')
+            )
+            SELECT p.link_id, p.from_node_id, p.to_node_id, v.n_edges,
+                   v.distance_m, v.time_ff_s, v.energy_kj,
+                   {period_link_selects},
+                   v.classes, c.main_class, v.lanes_min, v.lanes_max,
+                   v.capacity_vph
+            FROM _trunk_endpoints p
+            JOIN link_values v USING (link_id)
+            JOIN class_times c USING (link_id)
+            WHERE c.rank = 1
+            ORDER BY p.link_id
+        """).to_arrow_table()
+    finally:
+        connection.close()
+
+    link_schema = pa.schema(
+        [
+            ("link_id", pa.int64()),
+            ("from_node_id", pa.int64()),
+            ("to_node_id", pa.int64()),
+            ("n_edges", pa.int32()),
+            ("distance_m", pa.float32()),
+            ("time_ff_s", pa.float32()),
+            ("energy_kj", pa.float32()),
+            *[(f"time_{name}_s", pa.float32()) for name in period_names],
+            ("classes", pa.list_(pa.string())),
+            ("main_class", pa.string()),
+            ("lanes_min", pa.int32()),
+            ("lanes_max", pa.int32()),
+            ("capacity_vph", pa.float32()),
+        ]
+    )
+    links = grouped.cast(link_schema)
+    kept_kinds = [
+        kind
+        for kind, keep in zip(node_table.column("kind").to_pylist(), kept)
+        if keep
+    ]
+    node_output = pa.table(
+        {
+            "node_id": node_ids[kept],
+            "x": node_table.column("x").to_numpy(zero_copy_only=False)[kept],
+            "y": node_table.column("y").to_numpy(zero_copy_only=False)[kept],
+            "kind": pa.array(kept_kinds, type=pa.string()),
+            "is_boundary": boundary[kept],
+            "cell_1km_id": node_table.column("cell_1km_id").to_numpy(
+                zero_copy_only=False
+            )[kept],
+        }
+    )
+    return links, node_output
+
+
+def _append_log(path: Path, line: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as stream:
+        stream.write(line.rstrip() + "\n")
+
+
+def _write_summary(
+    path: Path,
+    result: TrunkBuildResult,
+    *,
+    state: int,
+    area: str,
+) -> None:
+    lines = [
+        f"# Trunk links build: {state} / {area}",
+        "",
+        f"- Status: {result.status}",
+        f"- Car edges: {result.car_edge_count:,}",
+        f"- Local edges: {result.local_edge_count:,}",
+        f"- Trunk edges: {result.trunk_edge_count:,}",
+        f"- Car directed length: {result.car_length_m / 1000:.3f} km",
+        f"- Local directed length: {result.local_length_m / 1000:.3f} km",
+        f"- Trunk directed length: {result.trunk_length_m / 1000:.3f} km",
+        f"- Trunk links: {result.link_count:,}",
+        f"- Trunk nodes after contraction: {result.node_count:,}",
+        f"- Boundary nodes: {result.boundary_count:,}",
+        "",
+        "## Timings",
+        "",
+        *(f"- {name}: {seconds:.3f} s" for name, seconds in result.stage_seconds),
+        "",
+    ]
+    path.write_text("\n".join(lines), encoding="utf-8")
+
+
+def run_trunk_links(
+    state: int,
+    area: str,
+    *,
+    force: bool = False,
+    root: Path = Path("."),
+) -> TrunkBuildResult:
+    """Write checkpointed directed trunk links and kept nodes (sections 8.5, 12)."""
+    started = time.perf_counter()
+    root = root.resolve()
+    inputs, network = _inputs(root, state, area)
+    settings = network.gridgraph
+    energy = load_energy_config(root / "config" / "energy.yaml")
+    if set(inputs.period_costs) != _REQUIRED_PERIODS:
+        raise ValueError("network config must define all six car-cost periods")
+    paths = (
+        inputs.split_edges,
+        inputs.split_costs,
+        inputs.split_nodes,
+        inputs.nodes,
+        inputs.car_costs,
+        *inputs.period_costs.values(),
+    )
+    missing = [path for path in paths if not path.is_file()]
+    if missing:
+        raise FileNotFoundError(f"trunk input is missing: {missing[0]}")
+
+    car_rate = activity_rate_kj_per_min(
+        energy.activity_rates["driving_free_flow"],
+        energy.rate_set,
+        energy.reference_mass_kg,
+    ) / 60.0
+    period_names = _validate_period_inputs(inputs.period_costs)
+    code = [
+        Path(__file__),
+        Path(inspect.getfile(build_csr_graph)),
+        Path(inspect.getfile(lanes_per_direction_sql)),
+        Path(inspect.getfile(load_network_config)),
+    ]
+    signature = json.dumps(
+        {
+            "state": state,
+            "area": area,
+            "resolution_m": settings.car_grid_resolution_m,
+            "periods": period_names,
+            "capacity_per_lane_vph": settings.capacity_per_lane_vph,
+            "energy_kj_per_s": car_rate,
+        },
+        sort_keys=True,
+    ).encode("utf-8")
+    fingerprint = point_fingerprint(
+        [
+            *paths,
+            root / "config" / "network.yaml",
+            root / "config" / "energy.yaml",
+            *code,
+        ],
+        signature,
+    )
+    log_dir = root / settings.car_grid_log_directory
+    log_path = log_dir / f"{date.today()}_trunk_{state}_{area}.log"
+    summary_path = log_dir / f"{date.today()}_trunk_{state}_{area}_summary.md"
+    timings: list[tuple[str, float]] = [("preflight", time.perf_counter() - started)]
+    _append_log(log_path, f"Started trunk links {state} {area} force={force}")
+
+    if not force and checkpoint_matches(
+        inputs.checkpoint,
+        fingerprint,
+        (inputs.links, inputs.trunk_nodes),
+    ):
+        link_count = pq.ParquetFile(inputs.links).metadata.num_rows
+        node_table = pq.read_table(
+            inputs.trunk_nodes, columns=["is_boundary"]
+        )
+        boundary_count = int(
+            np.asarray(
+                node_table.column("is_boundary").to_numpy(zero_copy_only=False),
+                dtype=np.bool_,
+            ).sum()
+        )
+        previous_summaries = sorted(
+            log_dir.glob(f"*_trunk_{state}_{area}_summary.md"),
+            key=lambda path: path.stat().st_mtime_ns,
+        )
+        if previous_summaries:
+            summary_path = previous_summaries[-1]
+        result = TrunkBuildResult(
+            "skipped",
+            0,
+            0,
+            0,
+            0.0,
+            0.0,
+            0.0,
+            link_count,
+            node_table.num_rows,
+            boundary_count,
+            tuple(timings + [("total", time.perf_counter() - started)]),
+            summary_path,
+        )
+        _append_log(log_path, "Checkpoint matched; skipped build.")
+        return result
+
+    stage_started = time.perf_counter()
+    with duckdb.connect() as connection:
+        car_stats, edge_table, node_table = _prepare_car_edges(
+            connection,
+            inputs,
+            period_names=period_names,
+            capacities=settings.capacity_per_lane_vph,
+            resolution_m=settings.car_grid_resolution_m,
+        )
+        timings.append(("filter and inputs", time.perf_counter() - stage_started))
+        stage_started = time.perf_counter()
+        links, kept_nodes = _make_links(
+            edge_table,
+            node_table,
+            period_names=period_names,
+            energy_kj_per_s=car_rate,
+        )
+        timings.append(("directed contraction and aggregation",
+                        time.perf_counter() - stage_started))
+        boundary_count = int(
+            np.asarray(
+                kept_nodes.column("is_boundary").to_numpy(zero_copy_only=False),
+                dtype=np.bool_,
+            ).sum()
+        )
+    stage_started = time.perf_counter()
+    inputs.base.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix=".trunk-", dir=inputs.base) as temp_dir:
+        temporary = Path(temp_dir)
+        temporary_links = temporary / inputs.links.name
+        temporary_nodes = temporary / inputs.trunk_nodes.name
+        pq.write_table(links, temporary_links, compression="zstd")
+        pq.write_table(kept_nodes, temporary_nodes, compression="zstd")
+        temporary_links.replace(inputs.links)
+        temporary_nodes.replace(inputs.trunk_nodes)
+    write_point_checkpoint(
+        inputs.checkpoint,
+        fingerprint,
+        (inputs.links, inputs.trunk_nodes),
+    )
+    timings.append(("write and checkpoint", time.perf_counter() - stage_started))
+    timings.append(("total", time.perf_counter() - started))
+    (
+        car_count,
+        car_length,
+        local_count,
+        local_length,
+        trunk_count,
+        trunk_length,
+    ) = car_stats
+    result = TrunkBuildResult(
+        "written",
+        car_count,
+        local_count,
+        trunk_count,
+        car_length,
+        local_length,
+        trunk_length,
+        links.num_rows,
+        kept_nodes.num_rows,
+        boundary_count,
+        tuple(timings),
+        summary_path,
+    )
+    _write_summary(summary_path, result, state=state, area=area)
+    _append_log(
+        log_path,
+        f"Wrote {links.num_rows} links and {kept_nodes.num_rows} nodes; "
+        f"partition counts {local_count}+{trunk_count}={car_count}.",
+    )
+    return result
+
+
+def _scope_case(cell_id: str, resolution_m: int) -> str:
+    return (
+        "CASE WHEN ST_Covers(b.geom, ST_Point("
+        f"(({cell_id} % {_CELL_ID_BASE}) + 0.5) * {resolution_m}, "
+        f"(({cell_id} // {_CELL_ID_BASE}) + 0.5) * {resolution_m}"
+        ")) THEN 'Gironde' ELSE 'Halo' END"
+    )
+
+
+def _report_scope(
+    connection: duckdb.DuckDBPyConnection,
+    inputs: TrunkInputs,
+    boundary_path: Path,
+    resolution_m: int,
+) -> None:
+    boundary = _sql_path(boundary_path)
+    edges = _sql_path(inputs.split_edges)
+    costs = _sql_path(inputs.split_costs)
+    trunk_nodes = _sql_path(inputs.trunk_nodes)
+    scope_edge = _scope_case("e.cell_1km_id", resolution_m)
+    connection.execute("LOAD spatial")
+    connection.execute(f"""
+        CREATE TEMP TABLE _trunk_boundary AS
+        SELECT ST_Union_Agg(ST_GeomFromWKB(geometry_wkb)) AS geom
+        FROM read_parquet('{boundary}')
+    """)
+    if connection.execute(
+        "SELECT count(*) FROM _trunk_boundary WHERE geom IS NOT NULL"
+    ).fetchone()[0] != 1:
+        raise ValueError("Gironde boundary file has no usable geometry")
+    connection.execute(f"""
+        CREATE TEMP TABLE _report_car_edges AS
+        SELECT e.edge_key, coalesce(e.highway, '(no highway)') AS highway,
+               c.length_m,
+               CASE WHEN {CAR_TRUNK_EDGE_PREDICATE_SQL}
+                    THEN 'trunk' ELSE 'car_local' END AS layer,
+               {scope_edge} AS scope
+        FROM read_parquet('{edges}') e
+        JOIN read_parquet('{costs}') c USING (edge_key)
+        CROSS JOIN _trunk_boundary b
+        WHERE e.mode = 'car'
+    """)
+    node_scope = _scope_case("cell_1km_id", resolution_m)
+    connection.execute(f"""
+        CREATE TEMP TABLE _report_trunk_nodes AS
+        SELECT n.*, {node_scope} AS scope
+        FROM read_parquet('{trunk_nodes}') n
+        CROSS JOIN _trunk_boundary b
+    """)
+    connection.execute("""
+        CREATE TEMP TABLE _report_links AS
+        SELECT l.*, f.scope AS from_scope, t.scope AS to_scope
+        FROM read_parquet(?) l
+        JOIN _report_trunk_nodes f ON l.from_node_id = f.node_id
+        JOIN _report_trunk_nodes t ON l.to_node_id = t.node_id
+        WHERE f.scope = t.scope
+    """, [str(inputs.links)])
+
+
+def _weak_component_stats(
+    from_node_ids: npt.NDArray[np.int64],
+    to_node_ids: npt.NDArray[np.int64],
+    lengths_m: npt.NDArray[np.float64],
+) -> tuple[int, float]:
+    """Return weak-component count and largest component length in km."""
+    if not len(from_node_ids):
+        return 0, 0.0
+    nodes, inverse = np.unique(
+        np.concatenate((from_node_ids, to_node_ids)), return_inverse=True
+    )
+    left = inverse[: len(from_node_ids)].astype(np.int64, copy=False)
+    right = inverse[len(from_node_ids) :].astype(np.int64, copy=False)
+    parents = np.arange(len(nodes), dtype=np.int64)
+    return _union_component_lengths(left, right, lengths_m, parents)
+
+
+@njit(cache=True)
+def _union_component_lengths(
+    left: npt.NDArray[np.int64],
+    right: npt.NDArray[np.int64],
+    lengths_m: npt.NDArray[np.float64],
+    parents: npt.NDArray[np.int64],
+) -> tuple[int, float]:
+    def find(parent_array: npt.NDArray[np.int64], node: int) -> int:
+        while parent_array[node] != node:
+            parent_array[node] = parent_array[parent_array[node]]
+            node = parent_array[node]
+        return node
+
+    for index in range(len(left)):
+        first = find(parents, left[index])
+        second = find(parents, right[index])
+        if first != second:
+            parents[second] = first
+    component_lengths = np.zeros(len(parents), dtype=np.float64)
+    for index in range(len(left)):
+        root = find(parents, left[index])
+        component_lengths[root] += lengths_m[index]
+    count = 0
+    largest = 0.0
+    for index in range(len(parents)):
+        if parents[index] == index:
+            count += 1
+            if component_lengths[index] > largest:
+                largest = component_lengths[index]
+    return count, largest / 1000.0
+
+
+def run_trunk_report(
+    state: int,
+    area: str,
+    *,
+    root: Path = Path("."),
+) -> Path:
+    """Write aggregate Gironde/halo diagnostics for the trunk layer."""
+    started = time.perf_counter()
+    root = root.resolve()
+    inputs, network = _inputs(root, state, area)
+    settings = network.gridgraph
+    boundary_path = root / settings.car_grid_gironde_boundary_path
+    required = (
+        inputs.split_edges,
+        inputs.split_costs,
+        inputs.links,
+        inputs.trunk_nodes,
+        boundary_path,
+    )
+    missing = [path for path in required if not path.is_file()]
+    if missing:
+        raise FileNotFoundError(f"trunk-report input is missing: {missing[0]}")
+    report_path = root / settings.trunk_report_path
+    summary_candidates = sorted(
+        (root / settings.car_grid_log_directory).glob(
+            f"*_trunk_{state}_{area}_summary.md"
+        ),
+        key=lambda path: path.stat().st_mtime_ns,
+    )
+    if not summary_candidates:
+        raise FileNotFoundError("trunk links timing summary is missing")
+    summary_path = summary_candidates[-1]
+    build_timings = []
+    for line in summary_path.read_text(encoding="utf-8").splitlines():
+        if line.startswith("- ") and line.endswith(" s"):
+            name, seconds = line[2:-2].rsplit(": ", 1)
+            build_timings.append((name, float(seconds)))
+
+    connection = duckdb.connect()
+    try:
+        _report_scope(
+            connection,
+            inputs,
+            boundary_path,
+            settings.car_grid_resolution_m,
+        )
+        partition_rows = connection.execute("""
+            SELECT scope, highway,
+                   count(*) AS car_edges,
+                   sum(length_m) AS car_length_m,
+                   count(*) FILTER (WHERE layer = 'car_local') AS local_edges,
+                   coalesce(sum(length_m) FILTER (WHERE layer = 'car_local'), 0)
+                       AS local_length_m,
+                   count(*) FILTER (WHERE layer = 'trunk') AS trunk_edges,
+                   coalesce(sum(length_m) FILTER (WHERE layer = 'trunk'), 0)
+                       AS trunk_length_m
+            FROM _report_car_edges
+            GROUP BY scope, highway
+            ORDER BY scope, highway
+        """).fetchall()
+        node_rows = connection.execute("""
+            SELECT scope, count(*) AS after_count,
+                   count(*) FILTER (WHERE is_boundary) AS boundary_count,
+                   count(*) FILTER (WHERE kind = 'entry') AS entry_count,
+                   count(*) FILTER (WHERE kind = 'exit') AS exit_count,
+                   count(*) FILTER (WHERE kind = 'both') AS both_count
+            FROM _report_trunk_nodes
+            GROUP BY scope ORDER BY scope
+        """).fetchall()
+        node_before_rows = connection.execute(f"""
+            WITH node_ids AS (
+                SELECT from_node_id AS node_id
+                FROM read_parquet('{_sql_path(inputs.split_edges)}') e
+                WHERE e.mode = 'car' AND {CAR_TRUNK_EDGE_PREDICATE_SQL}
+                UNION
+                SELECT to_node_id AS node_id
+                FROM read_parquet('{_sql_path(inputs.split_edges)}') e
+                WHERE e.mode = 'car' AND {CAR_TRUNK_EDGE_PREDICATE_SQL}
+            ),
+            source_nodes AS (
+                SELECT node_id, x, y,
+                       (floor(y / {settings.car_grid_resolution_m})::BIGINT
+                           * {_CELL_ID_BASE}
+                        + floor(x / {settings.car_grid_resolution_m})::BIGINT)
+                           AS cell_1km_id
+                FROM read_parquet('{_sql_path(inputs.nodes)}')
+                UNION ALL BY NAME
+                SELECT node_id, x, y,
+                       (floor(y / {settings.car_grid_resolution_m})::BIGINT
+                           * {_CELL_ID_BASE}
+                        + floor(x / {settings.car_grid_resolution_m})::BIGINT)
+                           AS cell_1km_id
+                FROM read_parquet('{_sql_path(inputs.split_nodes)}')
+            )
+            SELECT { _scope_case("n.cell_1km_id", settings.car_grid_resolution_m) }
+                       AS scope,
+                   count(DISTINCT n.node_id) AS before_count
+            FROM node_ids i
+            JOIN source_nodes n USING (node_id)
+            CROSS JOIN _trunk_boundary b
+            GROUP BY scope ORDER BY scope
+        """).fetchall()
+        link_rows = connection.execute("""
+            SELECT from_scope, count(*) AS links,
+                   sum(distance_m) / 1000.0 AS total_km,
+                   quantile_cont(distance_m, 0.10) AS p10_m,
+                   quantile_cont(distance_m, 0.50) AS median_m,
+                   quantile_cont(distance_m, 0.90) AS p90_m,
+                   max(distance_m) AS max_m
+            FROM _report_links
+            GROUP BY from_scope ORDER BY from_scope
+        """).fetchall()
+        lane_rows = connection.execute("""
+            SELECT from_scope, main_class, count(*) AS links,
+                   median(lanes_min) AS median_lanes_min,
+                   median(lanes_max) AS median_lanes_max,
+                   median(capacity_vph) AS median_capacity_vph,
+                   count(*) FILTER (WHERE capacity_vph IS NULL) AS unknown_capacity
+            FROM _report_links
+            GROUP BY from_scope, main_class
+            ORDER BY from_scope, main_class
+        """).fetchall()
+        peak_rows = []
+        period_names = _validate_period_inputs(inputs.period_costs)
+        for name in period_names:
+            peak_rows.extend(
+                (name, *row)
+                for row in connection.execute(f"""
+                    SELECT from_scope, count(*) AS links,
+                           main_class,
+                           count(*) FILTER (
+                               WHERE time_{name}_s / nullif(time_ff_s, 0) > 1.01
+                           )::DOUBLE / nullif(count(*), 0) AS share_above_1_01,
+                           avg(time_{name}_s / nullif(time_ff_s, 0)) AS mean_ratio
+                    FROM _report_links
+                    WHERE time_ff_s > 0
+                    GROUP BY from_scope, main_class
+                    ORDER BY from_scope, main_class
+                """).fetchall()
+            )
+        component_rows = []
+        for scope in ("Gironde", "Halo"):
+            table = connection.execute("""
+                SELECT from_node_id, to_node_id, distance_m
+                FROM _report_links WHERE from_scope = ?
+            """, [scope]).to_arrow_table()
+            components, largest_km = _weak_component_stats(
+                np.asarray(table.column("from_node_id").to_numpy(), dtype=np.int64),
+                np.asarray(table.column("to_node_id").to_numpy(), dtype=np.int64),
+                np.asarray(table.column("distance_m").to_numpy(), dtype=np.float64),
+            )
+            component_rows.append((scope, components, largest_km))
+        car_totals = connection.execute("""
+            SELECT scope, sum(car_edges), sum(car_length_m),
+                   sum(local_edges), sum(local_length_m),
+                   sum(trunk_edges), sum(trunk_length_m)
+            FROM (
+                SELECT scope, highway, count(*) AS car_edges,
+                       sum(length_m) AS car_length_m,
+                       count(*) FILTER (WHERE layer = 'car_local') AS local_edges,
+                       coalesce(sum(length_m) FILTER (WHERE layer = 'car_local'), 0)
+                           AS local_length_m,
+                       count(*) FILTER (WHERE layer = 'trunk') AS trunk_edges,
+                       coalesce(sum(length_m) FILTER (WHERE layer = 'trunk'), 0)
+                           AS trunk_length_m
+                FROM _report_car_edges GROUP BY scope, highway
+            )
+            GROUP BY scope ORDER BY scope
+        """).fetchall()
+    finally:
+        connection.close()
+
+    report_seconds = time.perf_counter() - started
+    lines = [
+        "# Car trunk layer: Gironde and halo",
+        "",
+        f"- State / area: {state} / {area}",
+        "- All lengths are directed kilometres; source-edge classes use the "
+        "edge-geometry centroid cell.",
+        "- Node and link scopes use 1 km cell centres; cross-scope links are "
+        "excluded from scope-specific link diagnostics.",
+        "",
+        "## Directed kilometres by highway class",
+        "",
+        "| Scope | Class | Car edges | Car km | Local edges | Local km | "
+        "Trunk edges | Trunk km | Partition |",
+        "|---|---|---:|---:|---:|---:|---:|---:|---|",
+    ]
+    for row in partition_rows:
+        scope, road, car_n, car_m, trunk_n, trunk_m, local_n, local_m = row
+        valid = car_n == trunk_n + local_n and np.isclose(
+            car_m, trunk_m + local_m, rtol=1e-10, atol=1e-6
+        )
+        lines.append(
+            f"| {scope} | {road} | {car_n:,} | {car_m / 1000:.3f} | "
+            f"{local_n:,} | {local_m / 1000:.3f} | {trunk_n:,} | "
+            f"{trunk_m / 1000:.3f} | {'PASS' if valid else 'FAIL'} |"
+        )
+    lines.extend(
+        [
+            "",
+            "## Nodes and contraction",
+            "",
+            "| Scope | Before | After | Boundary | Entry | Exit | Both |",
+            "|---|---:|---:|---:|---:|---:|---:|",
+        ]
+    )
+    before_by_scope = {str(scope): int(count) for scope, count in node_before_rows}
+    for row in node_rows:
+        scope, after, boundary, entry, exit_count, both = row
+        lines.append(
+            f"| {scope} | {before_by_scope.get(str(scope), 0):,} | {after:,} | "
+            f"{boundary:,} | {entry:,} | {exit_count:,} | {both:,} |"
+        )
+    lines.extend(
+        [
+            "",
+            "## Trunk link lengths",
+            "",
+            "| Scope | Links | km | p10 m | Median m | p90 m | Max m |",
+            "|---|---:|---:|---:|---:|---:|---:|",
+        ]
+    )
+    for scope, count, km, p10, median, p90, maximum in link_rows:
+        lines.append(
+            f"| {scope} | {count:,} | {km:.3f} | {p10:.1f} | {median:.1f} | "
+            f"{p90:.1f} | {maximum:.1f} |"
+        )
+    lines.extend(
+        [
+            "",
+            "## Lanes and capacity by main class",
+            "",
+            "| Scope | Main class | Links | Median lanes min | Median lanes max | "
+            "Median capacity vph | Unknown capacity |",
+            "|---|---|---:|---:|---:|---:|---:|",
+        ]
+    )
+    for scope, road, count, lanes_min, lanes_max, capacity, unknown in lane_rows:
+        lines.append(
+            f"| {scope} | {road} | {count:,} | {lanes_min} | {lanes_max} | "
+            f"{capacity if capacity is not None else 'n/a'} | {unknown:,} |"
+        )
+    lines.extend(
+        [
+            "",
+            "## AVATAR period ratios",
+            "",
+            "| Period | Scope | Main class | Links | Share above 1.01 | Mean ratio |",
+            "|---|---|---:|---:|---:|",
+        ]
+    )
+    for period, scope, count, road, share, ratio in peak_rows:
+        lines.append(
+            f"| {period} | {scope} | {road} | {count:,} | "
+            f"{share:.1%} | {ratio:.3f} |"
+        )
+    lines.extend(
+        [
+            "",
+            "## Weak components",
+            "",
+            "| Scope | Components | Largest component km |",
+            "|---|---:|---:|",
+        ]
+    )
+    for scope, count, largest_km in component_rows:
+        lines.append(f"| {scope} | {count:,} | {largest_km:.3f} |")
+    lines.extend(
+        [
+            "",
+            "## Partition check",
+            "",
+            "| Scope | Car edges | Local + trunk | Car km | Local + trunk km |",
+            "|---|---:|---:|---:|---:|",
+        ]
+    )
+    for scope, car_n, car_km, local_n, local_km, trunk_n, trunk_km in car_totals:
+        lines.append(
+            f"| {scope} | {car_n:,} | {local_n + trunk_n:,} | "
+            f"{car_km / 1000:.3f} | {(local_km + trunk_km) / 1000:.3f} |"
+        )
+    lines.extend(
+        [
+            "",
+            "## Timings",
+            "",
+            f"- Layer summary: `{summary_path.relative_to(root)}`",
+            "",
+            "| Stage | Seconds |",
+            "|---|---:|",
+            *(f"| {name} | {seconds:.3f} |" for name, seconds in build_timings),
+            f"| Report aggregation and rendering | {report_seconds:.3f} |",
+            "",
+        ]
+    )
+    report_path.parent.mkdir(parents=True, exist_ok=True)
+    report_path.write_text("\n".join(lines), encoding="utf-8")
+    return report_path
+
+
+def main(argv: list[str] | None = None, *, root: Path | None = None) -> int:
+    """Build trunk links or write the aggregate pilot report."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    commands = parser.add_subparsers(dest="command", required=True)
+    links = commands.add_parser("links", help="build directed trunk links")
+    links.add_argument("--state", type=int, required=True)
+    links.add_argument("--area", required=True)
+    links.add_argument("--force", action="store_true")
+    report = commands.add_parser("report", help="write the Gironde/halo report")
+    report.add_argument("--state", type=int, required=True)
+    report.add_argument("--area", required=True)
+    args = parser.parse_args(argv)
+    workspace = root or Path.cwd()
+    if args.command == "links":
+        result = run_trunk_links(
+            args.state, args.area, force=args.force, root=workspace
+        )
+        if result.status == "skipped":
+            print(
+                f"trunk links: skipped; links={result.link_count:,}; "
+                f"nodes={result.node_count:,}"
+            )
+        else:
+            print(
+                f"trunk links: written; car={result.car_edge_count:,}; "
+                f"local={result.local_edge_count:,}; "
+                f"trunk={result.trunk_edge_count:,}; "
+                f"links={result.link_count:,}; nodes={result.node_count:,}"
+            )
+        for name, seconds in result.stage_seconds:
+            print(f"{name}: {seconds:.3f} s")
+        print(f"summary: {result.summary_path}")
+    else:
+        report_path = run_trunk_report(
+            args.state, args.area, root=workspace
+        )
+        print(f"trunk report: {report_path}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

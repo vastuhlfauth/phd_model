@@ -326,7 +326,7 @@ class AvatarConfig(BaseModel):
 
 
 class GridGraphConfig(BaseModel):
-    """Point and bike/car-grid settings for sections 4.2, 8.3 and 8.4."""
+    """Grid, point and trunk settings for sections 4.2, 8.3, 8.4 and 8.5."""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -342,6 +342,10 @@ class GridGraphConfig(BaseModel):
     car_grid_report_path: str
     car_grid_gironde_boundary_path: str
     car_grid_period_files: dict[str, str]
+    trunk_links_pattern: str
+    trunk_nodes_pattern: str
+    trunk_checkpoint_pattern: str
+    trunk_report_path: str
     bike_grid_cutoff_s: float = Field(gt=0, allow_inf_nan=False)
     bike_grid_edges_pattern: str
     bike_grid_unreached_pattern: str
@@ -417,6 +421,19 @@ class GridGraphConfig(BaseModel):
         }
         if not required_capacity_classes.issubset(self.capacity_per_lane_vph):
             raise ValueError("capacity per lane must define every section 12 class")
+        required_trunk_capacity_classes = {
+            "motorway",
+            "motorway_link",
+            "motorroad_trunk",
+            "motorroad_primary",
+            "trunk_link",
+        }
+        if not required_trunk_capacity_classes.issubset(
+            self.capacity_per_lane_vph
+        ):
+            raise ValueError(
+                "capacity per lane must define every section 8.5 trunk class"
+            )
         if any(set(contexts) != {"urban", "rural"}
                for contexts in self.capacity_per_lane_vph.values()):
             raise ValueError("capacity per lane needs urban and rural values")
@@ -436,6 +453,9 @@ class GridGraphConfig(BaseModel):
             self.car_grid_unreached_pattern,
             self.car_grid_checkpoint_pattern,
             self.car_grid_parts_directory,
+            self.trunk_links_pattern,
+            self.trunk_nodes_pattern,
+            self.trunk_checkpoint_pattern,
             self.bike_grid_edges_pattern,
             self.bike_grid_unreached_pattern,
             self.bike_grid_checkpoint_pattern,
@@ -449,7 +469,7 @@ class GridGraphConfig(BaseModel):
             *self.car_grid_period_files.values(),
         ):
             if Path(pattern).name != pattern:
-                raise ValueError("gridgraph point patterns must be local filenames")
+                raise ValueError("gridgraph file patterns must be local filenames")
         return self
 
 

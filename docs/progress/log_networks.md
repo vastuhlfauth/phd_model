@@ -3,6 +3,22 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Step 9a T1: car trunk links (2026-12-13)
+
+- Brought the section 8.5 trunk layer forward from the later section 14.5 list,
+  before the step 10 car trip matrix.
+- The trunk selection is the complement of `car_local`; split edges keep graph
+  keys aligned. Directed chains retain boundaries, degree exceptions and
+  traffic signals, without SCC filtering.
+- Added link costs, six AVATAR-period times, lane ranges, bottleneck capacities,
+  `trunk_nodes`, output fingerprints and an aggregate Gironde/halo report CLI.
+- Added provisional trunk capacities per lane as `TODO(confirm)` in config.
+- Focused graph/gridgraph/trunk tests: 113 passed, 1 deselected; Ruff clean.
+  Pylance reports no diagnostics in the new trunk code or tests; two existing
+  unused-variable warnings remain elsewhere in `gridgraph.py`.
+- The full pilot layer build/report are intentionally left for the user's
+  terminal; provisional capacities still need confirmation from the report.
+
 ### Step 9 G9d: pilot choice (2026-12-13)
 
 - The user chose 24 neighbours, keep all edges, no correction factor; the

@@ -20,6 +20,11 @@ GraphMode = Literal["car", "bike", "foot", "car_local"]
 MODES: tuple[GraphMode, ...] = ("car", "bike", "foot")
 GRAPH_MODES: tuple[GraphMode, ...] = (*MODES, "car_local")
 GRAPH_BUILD_VERSION = 2
+CAR_LOCAL_EDGE_PREDICATE_SQL = (
+    "coalesce(e.highway, '') NOT IN ('motorway', 'motorway_link', 'trunk_link') "
+    "AND NOT coalesce(e.motorroad, false)"
+)
+CAR_TRUNK_EDGE_PREDICATE_SQL = f"NOT ({CAR_LOCAL_EDGE_PREDICATE_SQL})"
 
 
 @dataclass(frozen=True)
@@ -264,10 +269,7 @@ def build_csr_graph(
     costs_source = _sql_path(edge_costs_path)
     source_mode = "car" if mode == "car_local" else mode
     local_filter = (
-        "AND coalesce(e.highway, '') NOT IN ('motorway', 'motorway_link', "
-        "'trunk_link') AND NOT coalesce(e.motorroad, false)"
-        if mode == "car_local"
-        else ""
+        f"AND {CAR_LOCAL_EDGE_PREDICATE_SQL}" if mode == "car_local" else ""
     )
     class_values = _category_values(
         connection, edges_source, "highway", source_mode, "(no highway)"
