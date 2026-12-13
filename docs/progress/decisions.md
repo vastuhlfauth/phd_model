@@ -1,5 +1,9 @@
 ## Decisions taken while coding
 
+- 2026-12-13, step 9a T2: combined CSR node IDs are contiguous indices;
+  the node table distinguishes cell IDs from trunk IDs. Preserve all grid
+  edges and compute their driving energy from free-flow time and the
+  configured energy rate. Store every node outside the largest SCC.
 - 2026-12-13, step 9a T2: search connectors on the uncontracted local graph
   without SCC filtering. An entry uses a reverse search from the ramp; an exit
   uses a forward search. An existing own-cell point takes precedence; otherwise

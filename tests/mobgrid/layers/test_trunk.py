@@ -4,13 +4,15 @@ import duckdb
 import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
-from mobgrid.graph.csr import csr_from_indexed_edges
+from mobgrid.graph.csr import csr_from_indexed_edges, load_graph, save_graph
+from mobgrid.graph.dijkstra import SearchWorkspace, search
 from mobgrid.layers import trunk
 from mobgrid.layers.trunk import (
     _REQUIRED_PERIODS,
     TrunkInputs,
     _format_partition_row,
     _load_connector_periods,
+    _make_combined_graph,
     _make_connectors,
     _make_links,
     _prepare_car_edges,
@@ -140,6 +142,116 @@ def test_connector_run_keeps_one_way_nodes_and_resumes(tmp_path, monkeypatch):
     assert pq.read_table(tmp_path / "unreached.parquet").num_rows == 0
     status, _ = trunk.run_trunk_connectors(2021, "pilot", root=tmp_path)
     assert status == "skipped"
+
+
+def test_combined_car_uses_ramps_and_round_trips_csr(tmp_path):
+    def costs(time, distance, energy):
+        return {
+            "time_ff_s": time, "distance_m": distance, "energy_kj": energy,
+            **{f"time_{name}_s": time * 2 for name in _PERIODS},
+        }
+
+    points = pa.table({"cell_id": [100001, 100002]})
+    nodes = pa.table({"node_id": [11, 12, 13]})
+    grid = pa.Table.from_pylist([
+        {"from_cell": 100001, "to_cell": 100002, **costs(20, 200, 2)},
+        {"from_cell": 100002, "to_cell": 100001, **costs(20, 200, 2)},
+    ]).drop(["energy_kj"])
+    links = pa.Table.from_pylist([
+        {"from_node_id": 11, "to_node_id": 12, **costs(4, 40, 0.4)}
+    ])
+    connectors = pa.Table.from_pylist([
+        {"cell_id": 100001, "node_id": 11, "direction": "entry",
+         **costs(2, 20, 0.2)},
+        {"cell_id": 100002, "node_id": 12, "direction": "exit",
+         **costs(3, 30, 0.3)},
+    ])
+    graph, table, outside = _make_combined_graph(
+        points, nodes, grid, links, connectors,
+        energy_kj_per_s=0.1, reference_mass_kg=74, bike_mass_kg=15,
+    )
+    path = tmp_path / "combined.npz"
+    save_graph(graph, path)
+    graph = load_graph(path)
+    result = search(graph, SearchWorkspace(graph, ("distance_m", "energy_kj")),
+                    np.array([0]), np.array([0.0]), 100)
+    full_graph = csr_from_indexed_edges(
+        "car", np.arange(4, dtype=np.int64),
+        np.array([0, 1, 2, 0]), np.array([1, 2, 3, 3]),
+        {"time_s": np.array([2, 4, 3, 20])},
+        reference_mass_kg=74, bike_mass_kg=15,
+    )
+    full_result = search(full_graph, SearchWorkspace(full_graph, ()),
+                         np.array([0]), np.array([0.0]), 100)
+    assert result.time_s[1] == full_result.time_s[3] == 9
+    assert result.secondary[1, 0] == 90
+    assert table.column("kind").to_pylist() == [
+        "cell", "cell", "trunk", "trunk", "trunk"
+    ]
+    assert outside.column("node_id").to_pylist() == [13]
+
+
+def test_combined_runner_writes_graph_nodes_and_checkpoint(tmp_path, monkeypatch):
+    rows = [_edge(1, 1, 2, "motorway")]
+    inputs = _write_inputs(tmp_path, rows)
+    pq.write_table(pa.table({"cell_id": [100001, 100002]}), tmp_path / "points.parquet")
+    pq.write_table(pa.table({"node_id": [1, 2]}), inputs.trunk_nodes)
+    periods = {f"time_{name}_s": 2.0 for name in _PERIODS}
+    pq.write_table(pa.Table.from_pylist([
+        {"from_cell": 100001, "to_cell": 100002, "time_ff_s": 1.0,
+         "distance_m": 10.0, **periods}
+    ]), tmp_path / "grid.parquet")
+    pq.write_table(pa.Table.from_pylist([
+        {"from_node_id": 1, "to_node_id": 2, "time_ff_s": 1.0,
+         "distance_m": 10.0, "energy_kj": 0.1, **periods}
+    ]), inputs.links)
+    pq.write_table(pa.Table.from_pylist([
+        {"cell_id": 100001, "node_id": 1, "direction": "entry",
+         "time_ff_s": 1.0, "distance_m": 10.0, "energy_kj": 0.1, **periods}
+    ]), tmp_path / "connectors.parquet")
+    config = tmp_path / "config"
+    config.mkdir()
+    for name in ("pilot.yaml", "network.yaml", "energy.yaml"):
+        (config / name).write_text("{}", encoding="utf-8")
+    settings = SimpleNamespace(
+        points_1000m_pattern="points.parquet", car_grid_edges_pattern="grid.parquet",
+        trunk_connectors_pattern="connectors.parquet",
+        combined_car_graph_pattern="combined.npz",
+        combined_car_nodes_pattern="combined_nodes.parquet",
+        combined_car_outside_pattern="outside.parquet",
+        combined_car_checkpoint_pattern=".combined.json", car_grid_log_directory="logs",
+    )
+    monkeypatch.setattr(trunk, "_inputs", lambda *args: (
+        inputs, SimpleNamespace(gridgraph=settings)
+    ))
+    monkeypatch.setattr(trunk, "load_pilot_config", lambda *args: SimpleNamespace(
+        paths={"interim": "interim"}
+    ))
+    monkeypatch.setattr(trunk, "load_energy_config", lambda *args: SimpleNamespace(
+        activity_rates={"driving_free_flow": 1}, rate_set="test",
+        reference_mass_kg=74, bike=SimpleNamespace(bike_mass_kg=15),
+    ))
+    monkeypatch.setattr(trunk, "activity_rate_kj_per_min", lambda *args: 6.0)
+    assert trunk.run_combined_car(2021, "pilot", root=tmp_path)[0] == "written"
+    assert load_graph(tmp_path / "graph" / "combined.npz").mode == "combined_car"
+    assert pq.read_table(tmp_path / "combined_nodes.parquet").num_rows == 4
+    assert trunk.run_combined_car(2021, "pilot", root=tmp_path)[0] == "skipped"
+
+
+def test_trunk_cli_dispatches_connectors_and_combined(tmp_path, monkeypatch):
+    calls = []
+
+    def run(state, area, *, force, root):
+        calls.append((state, area, force, root))
+        return "written", tmp_path
+
+    monkeypatch.setattr(trunk, "run_trunk_connectors", run)
+    monkeypatch.setattr(trunk, "run_combined_car", run)
+    for command in ("connectors", "combined"):
+        assert trunk.main(
+            [command, "--state", "2021", "--area", "pilot", "--force"], root=tmp_path
+        ) == 0
+    assert calls == [(2021, "pilot", True, tmp_path)] * 2
 
 
 def _write_inputs(tmp_path, rows):

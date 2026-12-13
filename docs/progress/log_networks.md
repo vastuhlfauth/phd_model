@@ -9,7 +9,8 @@ Newest entry first. Add yours at the top.
   sampled nodes are one-way entries or exits. This is informational.
 - Added exact directed connector searches on an unfiltered local CSR, with
   six same-path period costs, 10-minute cutoff and batch checkpoints.
-- Combined graph and its SCC connectivity check remain pending.
+- Added the combined CSR and node table, plus a list of all cell and trunk
+  nodes outside its largest SCC. Pilot runs and the combined report remain.
 
 ### Step 9a T2: trunk report partition (2026-12-13)
 

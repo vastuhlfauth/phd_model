@@ -16,9 +16,10 @@ IndexArray = npt.NDArray[np.int32]
 OffsetArray = npt.NDArray[np.int64]
 NodeIdArray = npt.NDArray[np.int64]
 WeightMap = Mapping[str, FloatArray]
-GraphMode = Literal["car", "bike", "foot", "car_local"]
+GraphMode = Literal["car", "bike", "foot", "car_local", "combined_car"]
 MODES: tuple[GraphMode, ...] = ("car", "bike", "foot")
 GRAPH_MODES: tuple[GraphMode, ...] = (*MODES, "car_local")
+ARCHIVE_MODES: tuple[GraphMode, ...] = (*GRAPH_MODES, "combined_car")
 GRAPH_BUILD_VERSION = 2
 CAR_LOCAL_EDGE_PREDICATE_SQL = (
     "coalesce(e.highway, '') NOT IN ('motorway', 'motorway_link', 'trunk_link') "
@@ -493,9 +494,9 @@ def load_graph(path: str | Path) -> CSRGraph:
             raise ValueError("graph build version is obsolete; rebuild the graph")
         names = tuple(str(value) for value in archive["weight_names"])
         mode_value = str(archive["mode"].item())
-        if mode_value not in GRAPH_MODES:
+        if mode_value not in ARCHIVE_MODES:
             raise ValueError(f"unsupported mode in graph archive: {mode_value}")
-        mode = next(value for value in GRAPH_MODES if value == mode_value)
+        mode = next(value for value in ARCHIVE_MODES if value == mode_value)
         weights = {
             name: archive[f"weight_{index}"].copy() for index, name in enumerate(names)
         }

@@ -27,6 +27,10 @@ from mobgrid.graph.csr import (
     CAR_TRUNK_EDGE_PREDICATE_SQL,
     CSRGraph,
     build_csr_graph,
+    csr_from_indexed_edges,
+    graph_memory_bytes,
+    load_graph,
+    save_graph,
     validate_edge_cost_join,
 )
 from mobgrid.graph.dijkstra import SearchWorkspace, search
@@ -37,6 +41,7 @@ from mobgrid.layers.gridgraph import (
     write_point_checkpoint,
 )
 from mobgrid.osm.config import NetworkConfig, load_network_config
+from mobgrid.osm.edges import _strongly_connected_components
 
 _REQUIRED_PERIODS = {
     "am_school_term_weekday",
@@ -53,6 +58,105 @@ _TRUNK_CAPACITY_CLASSES = (
     "motorroad_primary",
     "trunk_link",
 )
+
+
+def _make_combined_graph(
+    points: pa.Table,
+    nodes: pa.Table,
+    grid: pa.Table,
+    links: pa.Table,
+    connectors: pa.Table,
+    *,
+    energy_kj_per_s: float,
+    reference_mass_kg: float,
+    bike_mass_kg: float,
+) -> tuple[CSRGraph, pa.Table, pa.Table]:
+    """Combine section 8.5 edges and identify nodes outside the largest SCC."""
+    cells = np.sort(points.column("cell_id").to_numpy())
+    trunk_ids = np.sort(nodes.column("node_id").to_numpy())
+    if (
+        not len(cells)
+        or cells.dtype != np.int64
+        or trunk_ids.dtype != np.int64
+        or len(np.unique(cells)) != len(cells)
+        or len(np.unique(trunk_ids)) != len(trunk_ids)
+    ):
+        raise ValueError("combined graph requires unique int64 cell and trunk IDs")
+
+    def indices(
+        table: pa.Table, column: str, keys: np.ndarray, offset: int
+    ) -> np.ndarray:
+        values = table.column(column)
+        if values.null_count:
+            raise ValueError(f"{column} contains null node IDs")
+        raw = values.to_numpy()
+        positions = np.searchsorted(keys, raw)
+        if np.any(positions >= len(keys)) or np.any(keys[positions] != raw):
+            raise ValueError(f"{column} contains unknown node IDs")
+        return positions + offset
+
+    count = len(cells)
+    grid_from = indices(grid, "from_cell", cells, 0)
+    grid_to = indices(grid, "to_cell", cells, 0)
+    link_from = indices(links, "from_node_id", trunk_ids, count)
+    link_to = indices(links, "to_node_id", trunk_ids, count)
+    cell_index = indices(connectors, "cell_id", cells, 0)
+    node_index = indices(connectors, "node_id", trunk_ids, count)
+    directions = np.asarray(connectors.column("direction").to_pylist())
+    if np.any(~np.isin(directions, ("entry", "exit"))):
+        raise ValueError("connector directions must be entry or exit")
+    sources = np.concatenate((
+        grid_from, link_from, np.where(directions == "entry", cell_index, node_index)
+    ))
+    targets = np.concatenate((
+        grid_to, link_to, np.where(directions == "entry", node_index, cell_index)
+    ))
+    weight_names = (
+        "time_ff_s", "distance_m", "energy_kj",
+        *(f"time_{name}_s" for name in sorted(_REQUIRED_PERIODS)),
+    )
+    weights: dict[str, np.ndarray] = {}
+    for name in weight_names:
+        arrays = []
+        for table in (grid, links, connectors):
+            if name == "energy_kj" and table is grid:
+                array = table.column("time_ff_s").to_numpy() * energy_kj_per_s
+            else:
+                column = table.column(name)
+                if column.null_count:
+                    raise ValueError(f"combined {name} has null costs")
+                array = column.to_numpy()
+            if not np.isfinite(array).all() or np.any(array < 0):
+                raise ValueError(f"combined {name} has invalid costs")
+            arrays.append(array)
+        weights[name] = np.concatenate(arrays)
+    weights["time_s"] = weights["time_ff_s"]
+    total = count + len(trunk_ids)
+    graph = csr_from_indexed_edges(
+        "combined_car", np.arange(total, dtype=np.int64), sources, targets, weights,
+        reference_mass_kg=reference_mass_kg, bike_mass_kg=bike_mass_kg,
+    )
+    labels, sizes, components = _strongly_connected_components(
+        graph.indptr, graph.indices.astype(np.int64), graph.reverse_indptr,
+        graph.reverse_indices.astype(np.int64),
+    )
+    if not components:
+        raise ValueError("combined graph has no strongly connected components")
+    largest = int(np.argmax(sizes[:components]))
+    table = pa.table({
+        "index": pa.array(np.arange(total, dtype=np.int64)),
+        "kind": pa.chunked_array([
+            pa.array(["cell"] * count, type=pa.string()),
+            pa.array(["trunk"] * len(trunk_ids), type=pa.string()),
+        ]),
+        "cell_id": pa.chunked_array([
+            pa.array(cells), pa.nulls(len(trunk_ids), type=pa.int64()),
+        ]),
+        "node_id": pa.chunked_array([
+            pa.nulls(count, type=pa.int64()), pa.array(trunk_ids),
+        ]),
+    })
+    return graph, table, table.filter(pa.array(labels != largest))
 
 
 def _load_connector_periods(
@@ -1071,7 +1175,112 @@ def run_trunk_connectors(
             f"# Trunk connectors: {state} / {area}\n\n- Status: {status}\n"
             f"- Connectors: {counts[0]}\n- Missing directions: {counts[1]}\n"
             f"- Total: {time.perf_counter() - started:.3f} s\n"
+            f"- Inputs: {', '.join(str(path) for path in source_paths)}\n"
+            f"- Warnings: see {log}\n"
             f"- Outputs: {outputs[0]}, {outputs[1]}\n",
+            encoding="utf-8",
+        )
+    return status, summary
+
+
+def run_combined_car(
+    state: int, area: str, *, force: bool = False, root: Path = Path(".")
+) -> tuple[str, Path]:
+    """Write the combined car CSR and nodes outside its largest SCC (section 8.5)."""
+    started = time.perf_counter()
+    root = root.resolve()
+    inputs, network = _inputs(root, state, area)
+    settings = network.gridgraph
+    pilot = load_pilot_config(root / "config" / "pilot.yaml")
+    points = inputs.base / settings.points_1000m_pattern
+    grid = inputs.base / settings.car_grid_edges_pattern
+    connectors = inputs.base / settings.trunk_connectors_pattern
+    outputs = (
+        inputs.base / "graph" / settings.combined_car_graph_pattern,
+        inputs.base / settings.combined_car_nodes_pattern,
+        inputs.base / settings.combined_car_outside_pattern,
+    )
+    interim = root / pilot.paths["interim"] / "network" / str(state) / area
+    marker = interim / settings.combined_car_checkpoint_pattern
+    source_paths = [
+        points, inputs.trunk_nodes, grid, inputs.links, connectors,
+        root / "config" / "network.yaml", root / "config" / "energy.yaml",
+        root / "config" / "pilot.yaml",
+    ]
+    missing = [path for path in source_paths if not path.is_file()]
+    if missing:
+        raise FileNotFoundError(f"combined car input is missing: {missing[0]}")
+    fingerprint = point_fingerprint(
+        [*source_paths, Path(__file__), Path(inspect.getfile(csr_from_indexed_edges))],
+        f"combined:{state}:{area}".encode(),
+    )
+    log_dir = root / settings.car_grid_log_directory
+    log_dir.mkdir(parents=True, exist_ok=True)
+    log = log_dir / f"{date.today()}_trunk_combined_{state}_{area}.log"
+    summary = log_dir / f"{date.today()}_trunk_combined_{state}_{area}_summary.md"
+    _append_log(log, f"Started combined car {state} {area} force={force}")
+    status = "failed"
+    detail = ""
+    try:
+        if not force and checkpoint_matches(marker, fingerprint, outputs):
+            status = "skipped"
+            graph = load_graph(outputs[0])
+            node_table = pq.read_table(outputs[1])
+            outside = pq.read_table(outputs[2])
+        else:
+            energy = load_energy_config(root / "config" / "energy.yaml")
+            rate = activity_rate_kj_per_min(
+                energy.activity_rates["driving_free_flow"],
+                energy.rate_set, energy.reference_mass_kg,
+            ) / 60.0
+            graph, node_table, outside = _make_combined_graph(
+                pq.read_table(points, columns=["cell_id"]),
+                pq.read_table(inputs.trunk_nodes, columns=["node_id"]),
+                pq.read_table(grid), pq.read_table(inputs.links),
+                pq.read_table(connectors),
+                energy_kj_per_s=rate, reference_mass_kg=energy.reference_mass_kg,
+                bike_mass_kg=energy.bike.bike_mass_kg,
+            )
+            outputs[0].parent.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(
+                prefix=".combined-", dir=inputs.base
+            ) as tmp:
+                temporary_graph = Path(tmp) / outputs[0].name
+                save_graph(graph, temporary_graph)
+                temporary_nodes = Path(tmp) / outputs[1].name
+                temporary_outside = Path(tmp) / outputs[2].name
+                pq.write_table(node_table, temporary_nodes, compression="zstd")
+                pq.write_table(outside, temporary_outside, compression="zstd")
+                for source, target in zip(
+                    (temporary_graph, temporary_nodes, temporary_outside),
+                    outputs, strict=True,
+                ):
+                    source.replace(target)
+            write_point_checkpoint(marker, fingerprint, outputs)
+            status = "written"
+        outside_cells = outside.num_rows - outside.column("cell_id").null_count
+        cell_count = node_table.num_rows - node_table.column("cell_id").null_count
+        coverage = (cell_count - outside_cells) / cell_count
+        detail = (
+            f"- Nodes: {len(graph.node_ids)}\n- Edges: {len(graph.indices)}\n"
+            f"- Memory: {graph_memory_bytes(graph)} bytes\n"
+            f"- Cell SCC coverage: {coverage:.6%}\n"
+            f"- Cells outside SCC: {outside_cells}\n"
+            f"- Trunk nodes outside SCC: {outside.num_rows - outside_cells}\n"
+        )
+        _append_log(log, f"{status}: {len(graph.node_ids)} nodes, "
+                    f"{len(graph.indices)} edges; cell coverage {coverage:.6%}")
+    except Exception as exc:
+        _append_log(log, f"ERROR {type(exc).__name__}: {exc}")
+        raise
+    finally:
+        summary.write_text(
+            f"# Combined car graph: {state} / {area}\n\n- Status: {status}\n"
+            + (detail if status != "failed" else "")
+            + f"- Total: {time.perf_counter() - started:.3f} s\n"
+            + f"- Inputs: {', '.join(str(path) for path in source_paths)}\n"
+            + f"- Warnings: see {log}\n"
+            + f"- Outputs: {', '.join(str(path) for path in outputs)}\n",
             encoding="utf-8",
         )
     return status, summary
@@ -1687,6 +1896,10 @@ def main(argv: list[str] | None = None, *, root: Path | None = None) -> int:
     connectors.add_argument("--state", type=int, required=True)
     connectors.add_argument("--area", required=True)
     connectors.add_argument("--force", action="store_true")
+    combined = commands.add_parser("combined", help="build the combined car graph")
+    combined.add_argument("--state", type=int, required=True)
+    combined.add_argument("--area", required=True)
+    combined.add_argument("--force", action="store_true")
     report = commands.add_parser("report", help="write the Gironde/halo report")
     report.add_argument("--state", type=int, required=True)
     report.add_argument("--area", required=True)
@@ -1701,11 +1914,6 @@ def main(argv: list[str] | None = None, *, root: Path | None = None) -> int:
                 f"trunk links: skipped; links={result.link_count:,}; "
                 f"nodes={result.node_count:,}"
             )
-        elif args.command == "connectors":
-            status, summary = run_trunk_connectors(
-                args.state, args.area, force=args.force, root=workspace
-            )
-            print(f"trunk connectors: {status}; summary: {summary}")
         else:
             print(
                 f"trunk links: written; car={result.car_edge_count:,}; "
@@ -1716,6 +1924,16 @@ def main(argv: list[str] | None = None, *, root: Path | None = None) -> int:
         for name, seconds in result.stage_seconds:
             print(f"{name}: {seconds:.3f} s")
         print(f"summary: {result.summary_path}")
+    elif args.command == "connectors":
+        status, summary = run_trunk_connectors(
+            args.state, args.area, force=args.force, root=workspace
+        )
+        print(f"trunk connectors: {status}; summary: {summary}")
+    elif args.command == "combined":
+        status, summary = run_combined_car(
+            args.state, args.area, force=args.force, root=workspace
+        )
+        print(f"combined car: {status}; summary: {summary}")
     else:
         report_path = run_trunk_report(
             args.state, args.area, root=workspace
