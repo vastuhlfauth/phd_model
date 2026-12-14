@@ -34,7 +34,7 @@ from mobgrid.osm.config import GridGraphConfig, load_network_config
 
 ComparisonMode = Literal["car", "bike"]
 StrayRule = Literal["keep_all", "drop_threshold"]
-CombinedCarVariant = Literal["own_cell", "block5"]
+CombinedCarVariant = Literal["own_cell", "block5", "block5_transit"]
 
 _RING_ORDER = {"adjacent": 1, "knight": 2, "outer": 3}
 _TIME_COLUMN = {"car": "time_ff_s", "bike": "time_s"}
@@ -725,7 +725,10 @@ def _density_candidates(
     population_path: Path,
     boundary_path: Path,
     resolution_m: int,
+    node_column: str,
 ) -> pa.Table:
+    if node_column not in {"node_id", "bike_node_id"}:
+        raise ValueError(f"unsupported representative-point node column: {node_column}")
     with duckdb.connect() as connection:
         connection.execute("LOAD spatial")
         connection.execute("""
@@ -746,6 +749,8 @@ def _density_candidates(
             JOIN read_parquet(?) o USING (cell_id)
             CROSS JOIN _compare_boundary b
             WHERE p.residents AND coalesce(o.individuals, 0) > 0
+              AND p.role = 'destination'
+            AND p.{node_column} IS NOT NULL
               AND ST_Covers(
                   b.geom,
                   ST_Point(
@@ -784,7 +789,9 @@ def _comparison_pair_table(
     point_x: npt.NDArray[np.float64],
     point_y: npt.NDArray[np.float64],
 ) -> pa.Table:
-    pair_cells = np.union1d(reference_cells, grid_result.cells)
+    pair_cells = np.intersect1d(
+        np.union1d(reference_cells, grid_result.cells), point_cells
+    )
     pair_cells = pair_cells[pair_cells != origin_cell]
     reference_values = _align_values(reference_cells, reference_times, pair_cells)
     grid_times = _align_values(grid_result.cells, grid_result.time_s, pair_cells)
@@ -1144,7 +1151,7 @@ def run_compare(
     run_date = date.today().isoformat()
     log_path = log_directory / f"{run_date}_gridgraph_compare.log"
     summary_path = log_directory / f"{run_date}_gridgraph_compare_summary.md"
-    sample_path = interim / settings.compare_sample_pattern.format(
+    sample_base_path = interim / settings.compare_sample_pattern.format(
         state=state, area=area
     )
     required_inputs = [
@@ -1160,6 +1167,8 @@ def run_compare(
 
     timings: dict[str, float] = {}
     outputs: dict[str, str] = {}
+    sample_paths: dict[str, Path] = {}
+    sample_counts: dict[str, int] = {}
     sample_count = 0
     candidate_count = 0
     status = "failed"
@@ -1171,47 +1180,81 @@ def run_compare(
         started = time.perf_counter()
         points = pq.read_table(
             points_path,
-            columns=["cell_id", "node_id", "bike_node_id", "x", "y", "residents"],
+            columns=[
+                "cell_id", "node_id", "bike_node_id", "x", "y", "bike_x",
+                "bike_y", "role", "residents",
+            ],
         ).sort_by("cell_id")
-        point_cells = np.asarray(
+        point_cells_all = np.asarray(
             points.column("cell_id").to_numpy(zero_copy_only=False), dtype=np.int64
         )
-        point_x = np.asarray(
-            points.column("x").to_numpy(zero_copy_only=False), dtype=np.float64
-        )
-        point_y = np.asarray(
-            points.column("y").to_numpy(zero_copy_only=False), dtype=np.float64
-        )
-        if (
-            points.column("cell_id").null_count
-            or len(np.unique(point_cells)) != len(point_cells)
-            or np.any(~np.isfinite(point_x))
-            or np.any(~np.isfinite(point_y))
-        ):
+        if points.column("cell_id").null_count or len(
+            np.unique(point_cells_all)
+        ) != len(point_cells_all):
             raise ValueError(
-                "representative points have invalid cell IDs or coordinates"
+                "representative points have invalid or duplicate cell IDs"
             )
-        candidates = _density_candidates(
-            points_path,
-            population_path,
-            boundary_path,
-            settings.car_grid_resolution_m,
-        )
-        candidate_count = len(candidates)
-        sample = sample_origin_cells(
-            candidates,
-            sample_per_third=settings.compare_sample_per_tertile,
-            seed=settings.compare_seed,
-        )
-        sample_count = len(sample)
-        _write_arrow_table(sample, sample_path)
-        timings["sample selection"] = time.perf_counter() - started
-        _append_compare_log(
-            log_path,
-            f"Selected {sample_count} origins from {candidate_count} Gironde cells",
-        )
-
         for mode in ("car", "bike"):
+            node_column = "node_id" if mode == "car" else "bike_node_id"
+            coordinate_columns = ("x", "y") if mode == "car" else (
+                "bike_x", "bike_y"
+            )
+            mode_points = points.filter(points.column(node_column).is_valid())
+            destination_points = mode_points.filter(
+                pc.equal(mode_points.column("role"), "destination")
+            )
+            candidates = _density_candidates(
+                points_path,
+                population_path,
+                boundary_path,
+                settings.car_grid_resolution_m,
+                node_column,
+            )
+            candidate_count += len(candidates)
+            sample = sample_origin_cells(
+                candidates,
+                sample_per_third=settings.compare_sample_per_tertile,
+                seed=settings.compare_seed,
+            )
+            sample_count = len(sample)
+            sample_counts[mode] = sample_count
+            sample_path = sample_base_path.with_name(
+                f"{sample_base_path.stem}_{mode}{sample_base_path.suffix}"
+            )
+            sample_paths[mode] = sample_path
+            _write_arrow_table(sample, sample_path)
+            timings[f"{mode} sample selection"] = time.perf_counter() - started
+            _append_compare_log(
+                log_path,
+                f"Selected {sample_count} {mode} origins from "
+                f"{len(candidates)} Gironde cells",
+            )
+            point_cells = np.asarray(
+                destination_points.column("cell_id").to_numpy(
+                    zero_copy_only=False
+                ),
+                dtype=np.int64,
+            )
+            point_x = np.asarray(
+                destination_points.column(coordinate_columns[0]).to_numpy(
+                    zero_copy_only=False
+                ),
+                dtype=np.float64,
+            )
+            point_y = np.asarray(
+                destination_points.column(coordinate_columns[1]).to_numpy(
+                    zero_copy_only=False
+                ),
+                dtype=np.float64,
+            )
+            if (
+                not len(point_cells)
+                or np.any(~np.isfinite(point_x))
+                or np.any(~np.isfinite(point_y))
+            ):
+                raise ValueError(
+                    f"{mode} has no destination points with finite coordinates"
+                )
             graph_path = base / "graph" / f"{_GRAPH_MODE[mode]}.npz"
             edge_name = (
                 settings.car_grid_edges_pattern if mode == "car"
@@ -1295,13 +1338,10 @@ def run_compare(
                     f"{graph_path} contains {full_graph.mode}, "
                     f"expected {_GRAPH_MODE[mode]}"
                 )
-            node_column = "node_id" if mode == "car" else "bike_node_id"
-            if points.column(node_column).null_count:
-                raise ValueError(
-                    f"representative points contain null {node_column}"
-                )
             point_node_ids = np.asarray(
-                points.column(node_column).to_numpy(zero_copy_only=False),
+                destination_points.column(node_column).to_numpy(
+                    zero_copy_only=False
+                ),
                 dtype=np.int64,
             )
             point_node_indices = _point_indices(full_graph, point_node_ids)
@@ -1344,7 +1384,7 @@ def run_compare(
             all_stats_parts: list[Path] = []
             for variant in _variants(settings):
                 variant_graph = build_grid_graph(
-                    points,
+                    mode_points.select(["cell_id"]),
                     grid_edges,
                     mode,
                     variant,
@@ -1395,8 +1435,13 @@ def run_compare(
             "",
             f"- State / area: {state} / {area}",
             f"- Status: {status}",
-            f"- Origins: {sample_count or 'not selected'}",
-            f"- Candidates: {candidate_count or 'not loaded'}",
+            "- Origins: "
+            + ", ".join(
+                f"{mode}={sample_counts[mode]}"
+                for mode in ("car", "bike")
+                if mode in sample_counts
+            ),
+            f"- Candidates across modes: {candidate_count or 'not loaded'}",
             "- Car reference: the car-local graph only; no trunk layer is included.",
             f"- Cutoffs (car-local / bike): "
             f"{settings.compare_car_cutoff_s} / {settings.compare_bike_cutoff_s} s",
@@ -1405,7 +1450,7 @@ def run_compare(
             "## Outputs",
             "",
             *(f"- {mode}: `{path}`" for mode, path in outputs.items()),
-            f"- Sample: `{sample_path}`",
+            *(f"- {mode} sample: `{path}`" for mode, path in sample_paths.items()),
             "",
             "## Stage timings (seconds)",
             "",
@@ -1416,7 +1461,7 @@ def run_compare(
     return {
         "status": status,
         "outputs": outputs,
-        "sample": sample_path,
+        "samples": sample_paths,
         "log": log_path,
         "summary": summary_path,
         "timings": timings,
@@ -1517,7 +1562,9 @@ def _combined_pair_table(
     outside_cells: npt.NDArray[np.int64],
 ) -> pa.Table:
     """Build one graph's cell-pair times in seconds (section 13)."""
-    pair_cells = np.union1d(reference.cells, comparison.cells)
+    pair_cells = np.intersect1d(
+        np.union1d(reference.cells, comparison.cells), point_cells
+    )
     pair_cells = pair_cells[pair_cells != origin_cell]
     reference_times = _align_values(reference.cells, reference.time_s, pair_cells)
     comparison_times = _align_values(comparison.cells, comparison.time_s, pair_cells)
@@ -1598,8 +1645,11 @@ def _combined_graphs_by_period(
     bike_mass_kg: float,
 ) -> tuple[dict[str, tuple[CombinedGraphSearch, ...]], npt.NDArray[np.int64]]:
     """Prepare full, combined and local-grid searches for both periods."""
+    destination_points = points.filter(
+        pc.equal(points.column("role"), "destination")
+    )
     full_point_nodes = np.asarray(
-        points.column("node_id").to_numpy(zero_copy_only=False),
+        destination_points.column("node_id").to_numpy(zero_copy_only=False),
         dtype=np.int64,
     )
     full_point_indices = _point_indices(full_graph, full_point_nodes)
@@ -1613,12 +1663,18 @@ def _combined_graphs_by_period(
         cell_nodes.column("cell_id").to_numpy(zero_copy_only=False),
         dtype=np.int64,
     )
+    destination_positions = np.searchsorted(combined_cells, point_cells)
+    if (
+        np.any(destination_positions >= len(combined_cells))
+        or not np.array_equal(combined_cells[destination_positions], point_cells)
+    ):
+        raise ValueError("combined graph omits destination representative cells")
     combined_point_indices = np.asarray(
-        cell_nodes.column("index").to_numpy(zero_copy_only=False),
+        cell_nodes.column("index").to_numpy(zero_copy_only=False)[
+            destination_positions
+        ],
         dtype=np.int32,
     )
-    if not np.array_equal(combined_cells, point_cells):
-        raise ValueError("combined graph cells differ from representative points")
     outside_table = pq.read_table(outside_path, columns=["kind", "cell_id"])
     outside_cells = np.sort(np.asarray(
         outside_table.filter(
@@ -2006,7 +2062,7 @@ def run_combined_car_compare(
     if state not in pilot.years or state not in network.states:
         raise ValueError(f"unsupported network state: {state}")
     variant = variant or settings.trunk_connector_neighbourhood
-    if variant not in ("own_cell", "block5"):
+    if variant not in ("own_cell", "block5", "block5_transit"):
         raise ValueError(f"unsupported combined-car variant: {variant!r}")
     if settings.compare_neighbourhoods[-1] != 24:
         raise ValueError("combined-car comparison requires 24-neighbour grid edges")
@@ -2032,7 +2088,7 @@ def run_combined_car_compare(
         origin_stats_name = settings.combined_compare_origin_stats_pattern
         compare_marker_name = settings.combined_compare_checkpoint_pattern
         parts_name = settings.combined_compare_parts_directory
-    else:
+    elif variant == "block5":
         graph_name = settings.combined_car_graph_block5_pattern
         nodes_name = settings.combined_car_nodes_block5_pattern
         outside_name = settings.combined_car_outside_block5_pattern
@@ -2040,6 +2096,22 @@ def run_combined_car_compare(
         origin_stats_name = settings.combined_compare_origin_stats_block5_pattern
         compare_marker_name = settings.combined_compare_checkpoint_block5_pattern
         parts_name = settings.combined_compare_parts_block5_directory
+    else:
+        graph_name = settings.combined_car_graph_block5_transit_pattern
+        nodes_name = settings.combined_car_nodes_block5_transit_pattern
+        outside_name = settings.combined_car_outside_block5_transit_pattern
+        compare_output_name = (
+            settings.combined_compare_output_block5_transit_pattern
+        )
+        origin_stats_name = (
+            settings.combined_compare_origin_stats_block5_transit_pattern
+        )
+        compare_marker_name = (
+            settings.combined_compare_checkpoint_block5_transit_pattern
+        )
+        parts_name = (
+            settings.combined_compare_parts_block5_transit_directory
+        )
     combined_graph_path = base / "graph" / graph_name
     combined_nodes_path = base / nodes_name
     outside_path = base / outside_name
@@ -2080,23 +2152,44 @@ def run_combined_car_compare(
         population_path,
         boundary_path,
     ]
-    if variant == "block5":
-        if not own_marker.is_file():
-            raise FileNotFoundError(
-                "block5 comparison requires a completed own_cell comparison "
-                f"checkpoint: {own_marker}"
+    if variant in ("block5", "block5_transit"):
+        baseline_marker = own_marker
+        baseline_pair_path = own_pair_path
+        baseline_origin_path = own_origin_path
+        baseline_name = "own_cell"
+        if variant == "block5_transit":
+            baseline_marker = (
+                interim / settings.combined_compare_checkpoint_block5_pattern
             )
-        own_checkpoint = json.loads(own_marker.read_text(encoding="utf-8"))
+            baseline_pair_path = (
+                interim / settings.combined_compare_output_block5_pattern
+            )
+            baseline_origin_path = (
+                interim / settings.combined_compare_origin_stats_block5_pattern
+            )
+            baseline_name = "block5"
+        if not baseline_marker.is_file():
+            raise FileNotFoundError(
+                f"{variant} comparison requires a completed {baseline_name} "
+                f"comparison checkpoint: {baseline_marker}"
+            )
+        baseline_checkpoint = json.loads(
+            baseline_marker.read_text(encoding="utf-8")
+        )
         if (
-            own_checkpoint.get("complete") is not True
-            or own_checkpoint.get("state") != state
-            or own_checkpoint.get("area") != area
+            baseline_checkpoint.get("complete") is not True
+            or baseline_checkpoint.get("state") != state
+            or baseline_checkpoint.get("area") != area
         ):
             raise ValueError(
-                f"block5 comparison requires a matching own_cell comparison: "
-                f"{own_marker}"
+                f"{variant} comparison requires a matching {baseline_name} "
+                f"comparison: {baseline_marker}"
             )
-        required_inputs.extend((reference_path, own_pair_path, own_origin_path))
+        required_inputs.extend(
+            (reference_path, baseline_pair_path, baseline_origin_path)
+        )
+        if variant == "block5_transit":
+            required_inputs.append(sample_path)
     missing = [path for path in required_inputs if not path.is_file()]
     if missing:
         raise FileNotFoundError(
@@ -2167,17 +2260,23 @@ def run_combined_car_compare(
     try:
         points = pq.read_table(
             points_path,
-            columns=["cell_id", "node_id", "x", "y", "residents"],
+            columns=["cell_id", "node_id", "x", "y", "role", "residents"],
         ).sort_by("cell_id")
+        points = points.filter(points.column("node_id").is_valid())
+        destination_points = points.filter(
+            pc.equal(points.column("role"), "destination")
+        )
         point_cells = np.asarray(
-            points.column("cell_id").to_numpy(zero_copy_only=False),
+            destination_points.column("cell_id").to_numpy(zero_copy_only=False),
             dtype=np.int64,
         )
         point_x = np.asarray(
-            points.column("x").to_numpy(zero_copy_only=False), dtype=np.float64
+            destination_points.column("x").to_numpy(zero_copy_only=False),
+            dtype=np.float64,
         )
         point_y = np.asarray(
-            points.column("y").to_numpy(zero_copy_only=False), dtype=np.float64
+            destination_points.column("y").to_numpy(zero_copy_only=False),
+            dtype=np.float64,
         )
         if (
             points.column("cell_id").null_count
@@ -2189,14 +2288,40 @@ def run_combined_car_compare(
         candidates = _density_candidates(
             points_path, population_path, boundary_path,
             settings.car_grid_resolution_m,
+            "node_id",
         )
-        sample = sample_origin_cells(
-            candidates,
-            sample_per_third=settings.compare_sample_per_tertile,
-            seed=settings.compare_seed,
-        )
+        if variant == "block5_transit":
+            if not sample_path.is_file():
+                raise FileNotFoundError(
+                    "block5_transit comparison requires the stored block5 "
+                    f"origin sample: {sample_path}"
+                )
+            sample = pq.read_table(sample_path)
+            sample_cells = np.asarray(
+                sample.column("cell_id").to_numpy(zero_copy_only=False),
+                dtype=np.int64,
+            )
+            candidate_cells = np.asarray(
+                candidates.column("cell_id").to_numpy(zero_copy_only=False),
+                dtype=np.int64,
+            )
+            if (
+                sample.column("cell_id").null_count
+                or len(np.unique(sample_cells)) != len(sample_cells)
+                or not np.all(np.isin(sample_cells, candidate_cells))
+            ):
+                raise ValueError(
+                    "stored block5 origin sample is not a valid destination sample"
+                )
+        else:
+            sample = sample_origin_cells(
+                candidates,
+                sample_per_third=settings.compare_sample_per_tertile,
+                seed=settings.compare_seed,
+            )
         sample_count = len(sample)
-        _write_arrow_table(sample, sample_path)
+        if variant != "block5_transit":
+            _write_arrow_table(sample, sample_path)
         density = sample.column("density_third").to_pylist()
         origins = np.asarray(
             sample.column("cell_id").to_numpy(zero_copy_only=False),
@@ -2264,16 +2389,32 @@ def run_combined_car_compare(
             _combine_parquet_parts(pair_parts, output_path)
             _combine_parquet_parts(stats_parts, origin_path)
         else:
+            baseline_origin_path = (
+                own_origin_path
+                if variant == "block5"
+                else interim / settings.combined_compare_origin_stats_block5_pattern
+            )
             with duckdb.connect() as connection:
                 cached_stats = connection.execute("""
                     SELECT * FROM read_parquet(?)
                     WHERE graph IN ('full_network', 'local_grid')
-                """, [str(own_origin_path)]).to_arrow_table()
+                """, [str(baseline_origin_path)]).to_arrow_table()
             expected_cached_rows = len(origins) * len(graph_rows_by_period) * 2
-            if cached_stats.num_rows != expected_cached_rows:
+            cached_origins = np.unique(
+                np.asarray(
+                    cached_stats.column("origin_cell").to_numpy(
+                        zero_copy_only=False
+                    ),
+                    dtype=np.int64,
+                )
+            )
+            if (
+                cached_stats.num_rows != expected_cached_rows
+                or not np.array_equal(cached_origins, np.sort(origins))
+            ):
                 raise ValueError(
-                    "own_cell comparison does not contain complete reference and "
-                    "local-grid search statistics"
+                    f"{baseline_name} comparison lacks complete "
+                    "reference/local-grid search statistics"
                 )
             pair_parts, stats_parts = _save_combined_variant_batches(
                 origins,
@@ -2630,7 +2771,7 @@ def _combined_graph_size_rows(
     state: int,
     area: str,
 ) -> list[tuple[object, ...]]:
-    """Return connector counts and combined-graph sizes for both variants."""
+    """Return connector counts and combined-graph sizes for all variants."""
     pilot = load_pilot_config(root / "config" / "pilot.yaml")
     base = (
         gridgraph._rooted_path(root, pilot.paths["base"])
@@ -2647,6 +2788,11 @@ def _combined_graph_size_rows(
             "block5",
             settings.trunk_connectors_block5_pattern,
             settings.combined_car_graph_block5_pattern,
+        ),
+        (
+            "block5_transit",
+            settings.trunk_connectors_block5_transit_pattern,
+            settings.combined_car_graph_block5_transit_pattern,
         ),
     ):
         connector_path = base / connector_name
@@ -2669,6 +2815,122 @@ def _combined_graph_size_rows(
     return rows
 
 
+def _transit_point_counts(
+    points_path: Path, boundary_path: Path, resolution_m: int
+) -> dict[tuple[str, str], int]:
+    """Count car-only, bike-only and shared transit cells by Gironde/halo."""
+    with duckdb.connect() as connection:
+        connection.execute("LOAD spatial")
+        connection.execute(f"""
+            CREATE TEMP TABLE _transit_count_boundary AS
+            SELECT ST_Union_Agg(ST_GeomFromWKB(geometry_wkb)) AS geom
+            FROM read_parquet('{gridgraph._sql_path(boundary_path)}')
+        """)
+        boundary_count = connection.execute("""
+            SELECT count(*) FROM _transit_count_boundary
+            WHERE geom IS NOT NULL AND NOT ST_IsEmpty(geom)
+        """).fetchone()
+        if boundary_count is None or boundary_count[0] != 1:
+            raise ValueError(
+                f"Gironde boundary file has no usable geometry: {boundary_path}"
+            )
+        rows = connection.execute(f"""
+            WITH classified AS (
+                SELECT CASE WHEN ST_Covers(
+                           b.geom,
+                           ST_Point(
+                               ((p.cell_id % {_CELL_ID_BASE}) + 0.5)
+                                   * {resolution_m},
+                               ((p.cell_id // {_CELL_ID_BASE}) + 0.5)
+                                   * {resolution_m}
+                           )
+                       ) THEN 'Gironde' ELSE 'halo' END AS scope,
+                       CASE
+                           WHEN p.node_id IS NOT NULL
+                            AND p.bike_node_id IS NOT NULL THEN 'both'
+                           WHEN p.node_id IS NOT NULL THEN 'car-only'
+                           WHEN p.bike_node_id IS NOT NULL THEN 'bike-only'
+                           ELSE NULL
+                       END AS mode
+                FROM read_parquet('{gridgraph._sql_path(points_path)}') p
+                CROSS JOIN _transit_count_boundary b
+                WHERE p.role = 'transit'
+            )
+            SELECT scope, mode, count(*)
+            FROM classified
+            WHERE mode IS NOT NULL
+            GROUP BY scope, mode
+        """).fetchall()
+    return {(str(scope), str(mode)): int(count) for scope, mode, count in rows}
+
+
+def _slow_combined_pair_count(path: Path) -> int:
+    """Count reached free-flow pairs over 600 seconds slower than reference."""
+    with duckdb.connect() as connection:
+        result = connection.execute("""
+            SELECT count(*)
+            FROM read_parquet(?)
+            WHERE period = 'free_flow'
+              AND graph = 'combined_car'
+              AND reference_reached
+              AND comparison_reached
+              AND comparison_time_s - reference_time_s > 600
+        """, [str(path)]).fetchone()
+    if result is None:
+        raise ValueError(f"no slow-pair count returned for {path}")
+    return int(result[0])
+
+
+def _previous_grid_graph_sizes(report_path: Path) -> dict[str, tuple[int, float]]:
+    """Read the pre-transit n24_keep_all sizes from the stored grid report."""
+    if not report_path.is_file():
+        raise FileNotFoundError(
+            f"pre-transit grid comparison report is missing: {report_path}"
+        )
+    text = report_path.read_text(encoding="utf-8")
+    result: dict[str, tuple[int, float]] = {}
+    for mode, heading in (
+        ("car", "### Car runtime, graph size and overall error"),
+        ("bike", "### Bike runtime, graph size and overall error"),
+    ):
+        try:
+            section = text.split(heading, 1)[1].split("\n### ", 1)[0]
+            row = next(
+                line for line in section.splitlines()
+                if line.startswith("| n24_keep_all |")
+            )
+            fields = [field.strip() for field in row.strip("|").split("|")]
+            result[mode] = (int(fields[6]), float(fields[7]))
+        except (IndexError, StopIteration, ValueError) as exc:
+            raise ValueError(
+                f"cannot read the pre-transit {mode} graph size from "
+                f"{report_path}"
+            ) from exc
+    return result
+
+
+def _current_grid_graph_sizes(
+    interim: Path, settings: GridGraphConfig
+) -> dict[str, tuple[int, float]]:
+    """Read current 24-neighbour keep-all graph sizes from comparison stats."""
+    result = {}
+    for mode in ("car", "bike"):
+        path = interim / settings.compare_origin_stats_pattern.format(mode=mode)
+        with duckdb.connect() as connection:
+            rows = connection.execute("""
+                SELECT DISTINCT grid_graph_edges, grid_graph_memory_bytes
+                FROM read_parquet(?)
+                WHERE variant = 'n24_keep_all'
+            """, [str(path)]).fetchall()
+        if len(rows) != 1:
+            raise ValueError(
+                f"expected one current n24_keep_all size for {mode}, found "
+                f"{len(rows)} in {path}"
+            )
+        result[mode] = (int(rows[0][0]), int(rows[0][1]) / (1024 * 1024))
+    return result
+
+
 def run_combined_car_compare_report(root: Path = Path(".")) -> Path:
     """Write section 13 routing metrics from completed comparison outputs."""
     root = root.resolve()
@@ -2686,6 +2948,12 @@ def run_combined_car_compare_report(root: Path = Path(".")) -> Path:
             settings.combined_compare_checkpoint_block5_pattern,
             settings.combined_compare_output_block5_pattern,
             settings.combined_compare_origin_stats_block5_pattern,
+        ),
+        (
+            "block5_transit",
+            settings.combined_compare_checkpoint_block5_transit_pattern,
+            settings.combined_compare_output_block5_transit_pattern,
+            settings.combined_compare_origin_stats_block5_transit_pattern,
         ),
     )
     checkpoints: dict[str, dict[str, object]] = {}
@@ -2749,6 +3017,24 @@ def run_combined_car_compare_report(root: Path = Path(".")) -> Path:
     graph_size_rows = _combined_graph_size_rows(
         root, settings, int(state), str(area)
     )
+    pilot = load_pilot_config(root / "config" / "pilot.yaml")
+    network_base = (
+        gridgraph._rooted_path(root, pilot.paths["base"])
+        / "network" / str(state) / str(area)
+    )
+    transit_counts = _transit_point_counts(
+        network_base / settings.points_1000m_pattern,
+        gridgraph._rooted_path(root, settings.car_grid_gironde_boundary_path),
+        settings.car_grid_resolution_m,
+    )
+    previous_grid_sizes = _previous_grid_graph_sizes(
+        gridgraph._rooted_path(root, settings.compare_report_path)
+    )
+    current_grid_sizes = _current_grid_graph_sizes(interim, settings)
+    slow_pair_counts = {
+        variant: _slow_combined_pair_count(pair_paths[variant])
+        for variant in ("block5", "block5_transit")
+    }
     worst_rows = [
         (variant, _combined_worst_pairs(pair_path))
         for variant, pair_path in pair_paths.items()
@@ -2763,8 +3049,8 @@ def run_combined_car_compare_report(root: Path = Path(".")) -> Path:
         f"- Cutoff: {settings.combined_compare_cutoff_s / 60:g} minutes.",
         "- Reference: exact heap searches on the full `car.npz` graph, including "
         "motorways, between the same 1 km representative points.",
-        "- `block5` reuses the stored full-network reference and local-grid "
-        "control; only combined-car searches are rerun.",
+        "- `block5` and `block5_transit` reuse the stored full-network reference "
+        "and local-grid control; only combined-car searches are rerun.",
         f"- Peak period: `{settings.combined_compare_period}`; each graph "
         "minimises its period-specific edge times.",
         "- Distances are straight-line between cell representative points. "
@@ -2860,6 +3146,51 @@ def run_combined_car_compare_report(root: Path = Path(".")) -> Path:
             f"| {variant} | {connectors} | {nodes} | {edges} | "
             f"{_format_metric(float(memory) / (1024 ** 2))} |"
         )
+    lines.extend([
+        "",
+        "## Transit points by mode and geography",
+        "",
+        "Transit cells are routing-only; Gironde uses cell-centroid membership, "
+        "and halo counts are the remaining cells in the pilot network area.",
+        "",
+        "| Scope | Car only | Bike only | Both |",
+        "|---|---:|---:|---:|",
+    ])
+    for scope in ("Gironde", "halo"):
+        counts = [
+            transit_counts.get((scope, mode), 0)
+            for mode in ("car-only", "bike-only", "both")
+        ]
+        lines.append(
+            f"| {scope} | {counts[0]} | {counts[1]} | {counts[2]} |"
+        )
+    lines.extend([
+        "",
+        "## Grid-edge and memory change from transit points",
+        "",
+        "| Mode | Previous edges | Current edges | Change | Previous memory (MiB) | "
+        "Current memory (MiB) | Change (MiB) |",
+        "|---|---:|---:|---:|---:|---:|---:|",
+    ])
+    for mode in ("car", "bike"):
+        old_edges, old_memory = previous_grid_sizes[mode]
+        new_edges, new_memory = current_grid_sizes[mode]
+        lines.append(
+            f"| {mode} | {old_edges} | {new_edges} | "
+            f"{new_edges - old_edges:+d} | {old_memory:.3f} | {new_memory:.3f} | "
+            f"{new_memory - old_memory:+.3f} |"
+        )
+    lines.extend([
+        "",
+        "## Pairs more than 10 minutes slower than the full network",
+        "",
+        "| Variant | Pairs |",
+        "|---|---:|",
+        *(
+            f"| {variant} | {slow_pair_counts[variant]} |"
+            for variant in ("block5", "block5_transit")
+        ),
+    ])
     lines.extend([
         "",
         "## Twenty largest shared-reach time differences at free flow",

@@ -1,5 +1,19 @@
 ## Decisions taken while coding
 
+- 2026-12-14, step 9a G9e: make `block5` the configured trunk-connector
+  neighbourhood; keep `own_cell` as an explicit comparison option, following
+  sections 8.3 and 8.5 and the T4 pilot result.
+- 2026-12-14, section 4.2 G9e: add routing-only `transit` points to empty 1 km
+  cells crossed by whitelisted local-car SCC or bike-main-component edges.
+  Select the longest crossing road per cell, placing the point at its nearest
+  in-cell vertex to the centre or projecting the centre. Reuse the car point
+  for bike when accessible; otherwise select on bike edges. Bike-only rows have
+  a null car `node_id`; every point remains mode-specific for edge splitting.
+- 2026-12-14, sections 4.2 and 8.5 G9e: transit points can be settled for
+  routing but are never origins or destinations, including in step 10 outputs.
+  Comparison pairs use destination-role cells only; `block5_transit` reuses
+  the stored block5 origin sample and full-network reference. No step 5 table
+  changes.
 - 2026-12-14, step 9a T4: keep `own_cell` as the configured connector default
   while testing `block5`. For `block5`, attach each ramp to every reached
   representative point in its 5 × 5 block with one directed 600 s local search;

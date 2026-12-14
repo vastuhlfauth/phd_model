@@ -85,6 +85,128 @@ def test_configured_bike_cutoff_reaches_longer_detour():
     assert [row["to_cell"] for row in origin.unreached] == [2]
 
 
+def test_transit_points_cover_empty_cells_and_allow_bike_only_rows(tmp_path):
+    from shapely import to_wkb
+    from shapely.geometry import LineString
+
+    nodes = tmp_path / "nodes.parquet"
+    existing_points = tmp_path / "existing_points.parquet"
+    pq.write_table(
+        pa.table({
+            "node_id": pa.array([1, 2, 3, 4], type=pa.int64()),
+            "x": [500.0, 4500.0, 500.0, 4500.0],
+            "y": [500.0, 500.0, 1500.0, 1500.0],
+        }),
+        nodes,
+    )
+    pq.write_table(
+        pa.table({
+            "cell_id": pa.array([0, 4, 100000, 100004], type=pa.int64())
+        }),
+        existing_points,
+    )
+    edges = pa.Table.from_pylist([
+        {
+            "edge_key": "1:car:f",
+            "way_id": 1,
+            "segment_index": 0,
+            "is_forward": True,
+            "from_node_id": 1,
+            "to_node_id": 2,
+            "node_ids": [1, 2],
+            "geometry_wkb": to_wkb(LineString([(500, 500), (4500, 500)])),
+        },
+        {
+            "edge_key": "2:bike:f",
+            "way_id": 2,
+            "segment_index": 0,
+            "is_forward": True,
+            "from_node_id": 3,
+            "to_node_id": 4,
+            "node_ids": [3, 4],
+            "geometry_wkb": to_wkb(LineString([(500, 1500), (4500, 1500)])),
+        },
+    ])
+    with duckdb.connect() as connection:
+        connection.execute("LOAD spatial")
+        connection.register("_candidate_edges_car", edges.slice(0, 1))
+        connection.register("_candidate_edges_bike", edges.slice(1, 1))
+        transit = gridgraph._candidate_transit_points(
+            connection,
+            nodes,
+            1000,
+            existing_points,
+        )
+
+    rows = {row["cell_id"]: row for row in transit.to_pylist()}
+    assert set(rows) == {1, 2, 3, 100001, 100002, 100003}
+    assert [rows[cell]["node_id"] for cell in (1, 2, 3)] == [-2, -3, -4]
+    assert [rows[cell]["node_id"] for cell in (100001, 100002, 100003)] == [
+        None, None, None,
+    ]
+    assert [rows[cell]["bike_node_id"] for cell in (100001, 100002, 100003)] == [
+        -100002, -100003, -100004,
+    ]
+    assert all(row["role"] == "transit" for row in rows.values())
+
+
+def test_grid_comparison_pairs_exclude_transit_cells():
+    origin, destination, transit = 100001, 100002, 100003
+    result = gridgraph_compare.GridSearchResult(
+        cells=np.asarray([destination, transit], dtype=np.int64),
+        time_s=np.asarray([60.0, 20.0]),
+        distance_m=np.asarray([1000.0, 500.0]),
+        grid_edges=np.asarray([1.0, 1.0]),
+        settled_nodes=3,
+        search_seconds=0.01,
+        graph_edges=2,
+        graph_memory_bytes=128,
+    )
+
+    pairs = gridgraph_compare._comparison_pair_table(
+        "car",
+        gridgraph_compare.GridVariant(24, "keep_all"),
+        origin,
+        "sparse",
+        np.asarray([destination], dtype=np.int64),
+        np.asarray([60.0]),
+        result,
+        np.asarray([origin, destination], dtype=np.int64),
+        np.asarray([500.0, 1500.0]),
+        np.asarray([500.0, 500.0]),
+    )
+
+    assert pairs.column("destination_cell").to_pylist() == [destination]
+
+
+def test_combined_comparison_pairs_exclude_transit_cells():
+    origin, destination, transit = 100001, 100002, 100003
+    result = gridgraph_compare._combined_pair_table(
+        period="free_flow",
+        graph_name="combined_car",
+        origin_cell=origin,
+        density_third="sparse",
+        reference=gridgraph_compare.ReferenceSearchResult(
+            np.asarray([destination, transit], dtype=np.int64),
+            np.asarray([60.0, 20.0]),
+            3,
+            0.01,
+        ),
+        comparison=gridgraph_compare.ReferenceSearchResult(
+            np.asarray([destination, transit], dtype=np.int64),
+            np.asarray([70.0, 30.0]),
+            3,
+            0.01,
+        ),
+        point_cells=np.asarray([origin, destination], dtype=np.int64),
+        point_x=np.asarray([500.0, 1500.0]),
+        point_y=np.asarray([500.0, 500.0]),
+        outside_cells=np.asarray([], dtype=np.int64),
+    )
+
+    assert result.column("destination_cell").to_pylist() == [destination]
+
+
 def test_comparison_requires_grid_edges_to_cover_reference_cutoffs():
     settings = gridgraph.load_network_config("config/network.yaml").gridgraph
     gridgraph_compare._validate_edge_cutoffs(settings)
@@ -92,6 +214,51 @@ def test_comparison_requires_grid_edges_to_cover_reference_cutoffs():
         gridgraph_compare._validate_edge_cutoffs(
             settings.model_copy(update={"car_grid_cutoff_s": 600})
         )
+
+
+def test_previous_grid_sizes_read_the_saved_keep_all_rows(tmp_path):
+    report = tmp_path / "grid-report.md"
+    report.write_text(
+    "### Car runtime, graph size and overall error\n"
+    "| Variant | Mean grid ms | Mean ref ms | Ratio | Settled | Ref | "
+    "Grid edges | Grid memory |\n"
+    "|---|---:|---:|---:|---:|---:|---:|---:|\n"
+    "| n24_keep_all | 1 | 2 | 0.5 | 3 | 4 | 510882 | 21.040 |\n"
+    "### Bike runtime, graph size and overall error\n"
+    "| Variant | Mean grid ms | Mean ref ms | Ratio | Settled | Ref | "
+    "Grid edges | Grid memory |\n"
+    "|---|---:|---:|---:|---:|---:|---:|---:|\n"
+    "| n24_keep_all | 1 | 2 | 0.5 | 3 | 4 | 504620 | 20.789 |\n",
+    encoding="utf-8",
+    )
+
+    assert gridgraph_compare._previous_grid_graph_sizes(report) == {
+        "car": (510882, 21.040),
+        "bike": (504620, 20.789),
+    }
+
+
+def test_transit_point_counts_split_mode_and_gironde_scope(tmp_path):
+    points = tmp_path / "points.parquet"
+    boundary = tmp_path / "gironde.parquet"
+    pq.write_table(pa.table({
+        "cell_id": pa.array([0, 1, 100000, 100001, 2], type=pa.int64()),
+        "node_id": pa.array([10, None, 12, 13, 14], type=pa.int64()),
+        "bike_node_id": pa.array([None, 21, 22, None, 24], type=pa.int64()),
+        "role": ["transit", "transit", "transit", "transit", "destination"],
+    }), points)
+    pq.write_table(pa.table({
+        "geometry_wkb": [shapely.to_wkb(shapely.box(0, 0, 2000, 1000))],
+    }), boundary)
+
+    assert gridgraph_compare._transit_point_counts(
+        points, boundary, 1000
+    ) == {
+        ("Gironde", "car-only"): 1,
+        ("Gironde", "bike-only"): 1,
+        ("halo", "car-only"): 1,
+        ("halo", "both"): 1,
+    }
 
 
 def test_comparison_rejects_grid_edges_without_current_checkpoint(tmp_path):
@@ -481,6 +648,7 @@ def test_combined_car_compare_writes_both_periods_and_three_graph_timings(
         "node_id": np.array([101, 102, 103], dtype=np.int64),
         "x": np.array([500.0, 1500.0, 2500.0]),
         "y": np.array([500.0, 500.0, 500.0]),
+        "role": ["destination", "destination", "destination"],
         "residents": np.array([True, True, True]),
     })
     pq.write_table(points, base / settings.points_1000m_pattern)
@@ -619,7 +787,7 @@ def test_combined_car_compare_writes_both_periods_and_three_graph_timings(
     )
 
     result = gridgraph_compare.run_combined_car_compare(
-        2021, "pilot", root=tmp_path
+        2021, "pilot", variant="own_cell", root=tmp_path
     )
 
     assert result["status"] == "complete"
@@ -691,6 +859,33 @@ def test_combined_car_compare_writes_both_periods_and_three_graph_timings(
         interim / settings.combined_compare_origin_stats_block5_pattern
     )
     assert block5_stats.num_rows == 18
+    save_graph(
+        combined_graph,
+        graph_directory / settings.combined_car_graph_block5_transit_pattern,
+    )
+    pq.write_table(
+        pq.read_table(base / settings.combined_car_nodes_pattern),
+        base / settings.combined_car_nodes_block5_transit_pattern,
+    )
+    pq.write_table(
+        pq.read_table(base / settings.combined_car_outside_pattern),
+        base / settings.combined_car_outside_block5_transit_pattern,
+    )
+    transit_result = gridgraph_compare.run_combined_car_compare(
+        2021, "pilot", variant="block5_transit", root=tmp_path
+    )
+    assert transit_result["status"] == "complete"
+    assert searched_graphs == ["combined_car"] * 12
+    assert pq.read_table(
+        interim / settings.combined_compare_reference_pattern
+    ).to_pylist() == reference_rows
+    transit_pairs = pq.read_table(
+        interim / settings.combined_compare_output_block5_transit_pattern
+    )
+    assert set(transit_pairs.column("graph").to_pylist()) == {"combined_car"}
+    assert set(transit_pairs.column("destination_cell").to_pylist()) == set(
+        block5_pairs.column("destination_cell").to_pylist()
+    )
 
 
 def test_combined_car_checkpoint_uses_build_output_locations(tmp_path, monkeypatch):
@@ -753,7 +948,40 @@ def test_combined_car_report_includes_open_band_and_scc_diagnostics(
         lambda *_args: [
             ("own_cell", 4, 3, 6, 1024),
             ("block5", 8, 3, 8, 2048),
+            ("block5_transit", 9, 6, 12, 4096),
         ],
+    )
+    monkeypatch.setattr(
+        gridgraph_compare,
+        "load_pilot_config",
+        lambda _path: SimpleNamespace(paths={"base": "data/base"}),
+    )
+    monkeypatch.setattr(
+        gridgraph_compare,
+        "_transit_point_counts",
+        lambda *_args: {
+            ("Gironde", "car-only"): 2,
+            ("Gironde", "bike-only"): 3,
+            ("Gironde", "both"): 4,
+            ("halo", "car-only"): 5,
+            ("halo", "bike-only"): 6,
+            ("halo", "both"): 7,
+        },
+    )
+    monkeypatch.setattr(
+        gridgraph_compare,
+        "_previous_grid_graph_sizes",
+        lambda *_args: {"car": (10, 1.0), "bike": (20, 2.0)},
+    )
+    monkeypatch.setattr(
+        gridgraph_compare,
+        "_current_grid_graph_sizes",
+        lambda *_args: {"car": (12, 1.25), "bike": (25, 2.5)},
+    )
+    monkeypatch.setattr(
+        gridgraph_compare,
+        "_slow_combined_pair_count",
+        lambda path: 0 if "transit" in path.name else 3,
     )
     gridgraph_compare._write_arrow_table(
         gridgraph_compare._arrow_from_arrays(
@@ -823,6 +1051,20 @@ def test_combined_car_report_includes_open_band_and_scc_diagnostics(
         json.dumps({"state": 2021, "area": "pilot", "complete": True}),
         encoding="utf-8",
     )
+    for path in (
+        interim / settings.combined_compare_output_block5_transit_pattern,
+        interim / settings.combined_compare_origin_stats_block5_transit_pattern,
+    ):
+        source = (
+            interim / settings.combined_compare_output_pattern
+            if path.name == settings.combined_compare_output_block5_transit_pattern
+            else interim / settings.combined_compare_origin_stats_pattern
+        )
+        pq.write_table(pq.read_table(source), path)
+    (interim / settings.combined_compare_checkpoint_block5_transit_pattern).write_text(
+        json.dumps({"state": 2021, "area": "pilot", "complete": True}),
+        encoding="utf-8",
+    )
 
     report_path = gridgraph_compare.run_combined_car_compare_report(root=tmp_path)
 
@@ -836,6 +1078,12 @@ def test_combined_car_report_includes_open_band_and_scc_diagnostics(
     assert (
         "| block5 | 10 | 11 | 1.67 | 1.50 | 1.50 | no | no |" in report
     )
+    assert "| block5_transit | 10 | 11 |" in report
+    assert "| Gironde | 2 | 3 | 4 |" in report
+    assert "| halo | 5 | 6 | 7 |" in report
+    assert "| car | 10 | 12 | +2 | 1.000 | 1.250 | +0.250 |" in report
+    assert "| block5 | 3 |" in report
+    assert "| block5_transit | 0 |" in report
     assert "| own_cell | 10 | 12 |" not in report
 
 
@@ -964,6 +1212,9 @@ def test_compare_command_writes_reference_variant_pairs_and_checkpoints(
         "bike_node_id": np.array([201, 202, 203], dtype=np.int64),
         "x": np.array([1500.0, 2500.0, 3500.0]),
         "y": np.array([2500.0, 2500.0, 2500.0]),
+        "bike_x": np.array([1500.0, 2500.0, 3500.0]),
+        "bike_y": np.array([2500.0, 2500.0, 2500.0]),
+        "role": ["destination", "destination", "destination"],
         "residents": np.array([True, True, True]),
     })
     points_path = network_dir / settings.points_1000m_pattern
@@ -1047,8 +1298,8 @@ def test_compare_command_writes_reference_variant_pairs_and_checkpoints(
 
     result = gridgraph_compare.run_compare(2021, "pilot", root=tmp_path)
     assert result["status"] == "complete"
-    assert pq.read_table(result["sample"]).num_rows == 3
     for mode in ("car", "bike"):
+        assert pq.read_table(result["samples"][mode]).num_rows == 3
         output = pq.read_table(interim / settings.compare_output_pattern.format(
             mode=mode
         ))
@@ -3040,6 +3291,9 @@ def test_points_command_builds_outputs_and_honours_checkpoint(
     }
     assert set(output_1000) == set(output_200) | {
         "bike_node_id",
+        "bike_x",
+        "bike_y",
+        "role",
         "bike_split_edge_key",
         "bike_split_reverse_edge_key",
         "bike_split_fraction",

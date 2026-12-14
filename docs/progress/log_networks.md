@@ -3,6 +3,23 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Step 9a G9e: transit points and block5 comparison (2026-12-14)
+
+- Recorded the T4 choice: `block5` default, with `own_cell` retained; added
+  1 km routing-only transit points on crossing local-car SCC and bike-main
+  roads. Bike-only transit rows have null car IDs and mode-specific split
+  coordinates; endpoint vertices split correctly.
+- Filtered car/bike searches, trunk connectors, combined graphs and comparison
+  pairs by valid mode nodes; comparisons report destination-role cells only.
+  Added `block5_transit` outputs, reusing the block5 sample and full reference.
+- Compare-report adds transit counts by mode and Gironde/halo, edge/memory
+  changes against the saved pre-transit grid report, and >10-minute slow-pair
+  counts before/after. Transit cells are routing-only, including step 10.
+- Synthetic validation: 123 tests passed across the four touched modules;
+  Ruff clean. No real-data jobs run; config changes require rebuilding inputs.
+- User run order: graph build, check, car edges, bike edges, block5 connectors,
+  block5 combined graph, block5_transit compare, gridgraph compare, compare-report.
+
 ### Step 9a T4: grid checkpoint failure (2026-12-14)
 
 - User ran block5 connectors (17,639; 30.792 s) and combined graph

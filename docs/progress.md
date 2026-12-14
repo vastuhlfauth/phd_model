@@ -126,7 +126,7 @@ decisions in `decisions.md`, and the step row, assumptions and open points below
 | 7 | `mobgrid/energy` | review | `step/mobgrid-energy` | Notes moved to `docs/progress/log_networks.md` (Step 7: notes from the steps table) |
 | 8 | `mobgrid/graph` | merged | `step/mobgrid-osm` | Compact CSR, bounded heap/Dial searches and three products tested synthetically; pilot benchmark favours Dial for all modes |
 | 9 | `mobgrid/layers/gridgraph.py` | merged | `step/mobgrid-gridgraph` | Merged on 2026-12-13; 24 neighbours, all edges kept, no correction factor; 2700 s car edge cutoff. |
-| 9a | `mobgrid/layers/trunk.py` | in progress | `step/mobgrid-trunk` | T3 reports 5.7% free-flow bias; T4 block5 connectors and combined graph were built, but A/B comparison is blocked by the grid-edge checkpoint after config changes. Rebuild grid and dependent graphs/comparison; default remains `own_cell`. |
+| 9a | `mobgrid/layers/trunk.py` | in progress | `step/mobgrid-trunk` | T4 selected `block5` (+3.2% bias, 2.3% median error) over `own_cell` (+5.7%, 4.7%); `own_cell` remains available. G9e transit points and comparison variants pass synthetic tests; the rebuilt chain, two comparisons and report remain to run. |
 | 10 | `mobgrid/od` | not started | | Car trip matrix uses the trunk layer and connectors. |
 | 11 | `mobgrid/budget` | review | `step/mobgrid-budget-entd2008` | Notes moved to `docs/progress/log_time_budget.md` (Step 11: notes from the tables); budget test repairs preserve deliberate labels, scope, roster-key and fixture changes; real EMP 2019 remains pilot. |
 | 12 | `mobgrid/congestion` P4 | merged | `step/mobgrid-peak-factors` | Merged on 2026-12-08 in `0d35359`; refit and reapply are still needed for smeared results. Route runtime exceeds the two-minute target. |
@@ -159,10 +159,11 @@ Status values: not started, in progress, review, merged.
   307 bridges, 99.4% cell and 95.9% trunk-node SCC coverage, and 13 unlinked
   boundary nodes; retain those nodes as diagnostics. T3 reports 5.7% free-flow
   bias for combined-car pairs.
-- 2026-12-14, step 9a T4: `own_cell` remains default; `block5` adds connectors
-  to every reached point in a boundary node's 5 × 5 cell block. Bridges are
-  shared unchanged; compare the variants before changing the default. The
-  block5 comparison reuses own_cell reference and local-grid outputs.
+- 2026-12-14, step 9a T4/G9e: configure `block5` by default and retain
+  `own_cell`; T4 reports +3.2% bias and 2.3% median error for block5 versus
+  +5.7% and 4.7% for own_cell. Add 1 km `transit` points to empty cells crossed
+  by candidate roads; settle them for routing only, never as step 10 origins
+  or destinations. `block5_transit` reuses the stored block5 sample/reference.
 - 2026-12-13, step 9 G9d: keep 24 neighbours and all stray edges; defer the
   correction factor until the trunk layer is assessed. The pilot car reference
   used local roads only. Current edge checkpoints include the whole config
@@ -482,11 +483,10 @@ Each item stays open until a value is decided; the value goes into `config/`.
 - [x] Step 9a T3: user ran the full-car comparison and generated
   `docs/data/step09_combined_comparison_pilot.md`; combined-car free-flow bias
   was 5.7%.
-- [ ] Step 9a T4: run block5 connectors, combined graph and comparison, then
-  compare its error with own_cell before changing the default. Block5 connectors
-  and graph are built; comparison is blocked by the grid-edge checkpoint after
-  T4 config changes. Rebuild grid edges, both combined graphs and the own-cell
-  comparison before retrying block5 comparison and report.
+- [ ] Step 9a G9e: run the graph build/check, car and bike grid edges,
+  block5 connectors and combined graph, then the block5_transit and bike/car
+  grid comparisons and compare-report. Do not run these real-data jobs here;
+  config changes invalidate prior grid-edge and graph checkpoints.
 - [ ] Step 5: run S5d for both states and regenerate the destination report;
   verify the full-halo runtime and population checks.
 - [x] Step 6: implement the selected intersection-density context rule,
