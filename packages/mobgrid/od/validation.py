@@ -25,6 +25,7 @@ from mobgrid.od.compute import (
     Mode,
     ProductInputs,
     TerminalValues,
+    _driving_energy_params,
     _load_search_inputs,
     _period_graph,
     _source_secondary,
@@ -72,6 +73,7 @@ def _compare_origin(
     terminal: TerminalValues | None = None,
     cutoff_s: float = float("inf"),
     source_offset_s: float = 0.0,
+    driving_energy_params: tuple[float, float, float] | None = None,
 ) -> dict[str, int]:
     if any(int(row["origin_cell"]) != origin_cell for row in (
         *od_rows,
@@ -98,6 +100,22 @@ def _compare_origin(
         workspace.secondary[nodes, energy_index]
         + terminal.destination_energy_kj[nodes]
     )
+    if driving_energy_params is not None:
+        free_flow_time_index = workspace.secondary_names.index("time_ff_s")
+        free_flow_times = workspace.secondary[nodes, free_flow_time_index]
+        ratios = np.divide(
+            network_times,
+            free_flow_times,
+            out=np.where(network_times > 0, np.inf, 1.0),
+            where=free_flow_times > 0,
+        )
+        congestion = np.clip(
+            (ratios - 1.0) / (driving_energy_params[2] - 1.0), 0.0, 1.0
+        )
+        energy_values += (
+            driving_energy_params[0]
+            + (driving_energy_params[1] - driving_energy_params[0]) * congestion
+        ) * network_times / 60.0
     eligible = time_values <= cutoff_s
     node_positions = {int(node): index for index, node in enumerate(nodes)}
 
@@ -394,6 +412,11 @@ def validate_od(
             terminal = _terminal_values(
                 mode, inputs.product_inputs.density_class_ids, energy_config
             )
+            driving_energy_params = (
+                _driving_energy_params(energy_config)
+                if mode == "car"
+                else None
+            )
             output_base = (
                 root
                 / od_config.results_directory
@@ -411,7 +434,7 @@ def validate_od(
                 secondary_names = (
                     ("distance_m", "energy_kj", "energy_body_kj", "energy_fixed_kj")
                     if mode == "bike"
-                    else ("distance_m", "energy_kj")
+                    else ("distance_m", "energy_kj", "time_ff_s")
                 )
                 workspace = SearchWorkspace(graph, secondary_names)
                 od_rows, curve_rows, nearest_rows, energy_unit = _partition_rows(
@@ -459,6 +482,7 @@ def validate_od(
                         terminal=terminal,
                         cutoff_s=od_config.cutoff_s_by_mode[mode],
                         source_offset_s=source_offset_s,
+                        driving_energy_params=driving_energy_params,
                     )
                     for product, count in checked.items():
                         totals[product] += count

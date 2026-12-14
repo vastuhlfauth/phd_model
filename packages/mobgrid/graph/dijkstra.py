@@ -97,6 +97,7 @@ def _run(
     product_arrays,
     distance_index,
     energy_index,
+    free_flow_index,
 ):
     size = 0
     entries = 0
@@ -171,6 +172,11 @@ def _run(
                 time * resolution - source_offsets[node],
                 secondary[node, distance_index],
                 secondary[node, energy_index],
+                (
+                    secondary[node, free_flow_index]
+                    if free_flow_index >= 0
+                    else 0.0
+                ),
                 product_arrays,
             )
         if target_count and target_stamps[node] == generation:
@@ -405,6 +411,7 @@ def search(
     product_arrays = None
     distance_index = -1
     energy_index = -1
+    free_flow_index = -1
     if products is not None:
         if len(products.od_flags) != len(graph.node_ids):
             raise ValueError("destination arrays must align with graph nodes")
@@ -425,6 +432,15 @@ def search(
             )
         ):
             raise ValueError("product distance and energy must be non-negative")
+        if products.use_driving_energy[0]:
+            try:
+                free_flow_index = workspace.secondary_names.index("time_ff_s")
+            except ValueError as exc:
+                raise ValueError(
+                    "congestion energy products require time_ff_s"
+                ) from exc
+            if not workspace.nonnegative_secondary[free_flow_index]:
+                raise ValueError("free-flow time must be non-negative")
         products.reset()
         products.set_cutoff(cutoff_s)
         product_arrays = products.arrays
@@ -473,6 +489,7 @@ def search(
         product_arrays,
         distance_index,
         energy_index,
+        free_flow_index,
     )
     if products is not None and products._overflow[0]:
         raise ValueError("product bin capacity is insufficient")

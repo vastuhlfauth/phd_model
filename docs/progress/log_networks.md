@@ -3,6 +3,17 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Step 10 S10b: path-dependent car energy (2026-12-14)
+
+- Added accumulated `time_ff_s` to car period searches. Driving energy now
+  uses the configured linear rate interpolation on the full path's
+  period/free-flow time ratio, clamped at `rho_max`; free flow uses `r_free`.
+- Product energy bins, nearest costs and O-D rows include the path-dependent
+  drive energy. Validation independently recomputes the ratio and energy from
+  period and free-flow labels.
+- Synthetic tests distinguish whole-path from per-edge ratios and verify rho
+  clamping. Focused tests: 37 passed; Ruff clean. No real-data runs.
+
 ### Step 10 S10b: terminal legs in O-D products (2026-12-14)
 
 - Added the configured local-class car walk split and destination parking

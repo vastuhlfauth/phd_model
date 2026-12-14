@@ -19,6 +19,7 @@ from mobgrid.od.compute import (
     RunPaths,
     _density_classes_by_node,
     _load_origins,
+    _period_graph,
     _product_rows,
     _read_product_tables,
     _terminal_values,
@@ -72,6 +73,30 @@ def test_density_classes_align_to_graph_cells_and_terminal_values_are_local(tmp_
     np.testing.assert_array_equal(bike.source_time_s, [60, 60, 60, 60])
     np.testing.assert_array_equal(bike.destination_time_s, [60, 60, 60, 60])
     np.testing.assert_allclose(bike.source_energy_kj, bike.destination_energy_kj)
+
+
+def test_period_car_graph_retains_free_flow_time_and_drops_edge_energy():
+    graph = csr_from_indexed_edges(
+        "car",
+        np.arange(2, dtype=np.int64),
+        np.array([0]),
+        np.array([1]),
+        {
+            "time_s": np.array([2], dtype=np.float32),
+            "time_ff_s": np.array([1], dtype=np.float32),
+            "time_am_school_term_weekday_s": np.array([3], dtype=np.float32),
+            "distance_m": np.array([100], dtype=np.float32),
+            "energy_kj": np.array([7], dtype=np.float32),
+        },
+        reference_mass_kg=74,
+        bike_mass_kg=15,
+    )
+
+    period = _period_graph(graph, "am_school_term_weekday")
+
+    np.testing.assert_array_equal(period.weights["time_s"], [3])
+    np.testing.assert_array_equal(period.weights["time_ff_s"], [1])
+    np.testing.assert_array_equal(period.weights["energy_kj"], [0])
 
 
 @pytest.mark.parametrize("mode", ["bike", "car"])

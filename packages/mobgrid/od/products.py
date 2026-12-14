@@ -25,6 +25,7 @@ class SearchProducts:
         nearest_sizes: np.ndarray | None = None,
         destination_time_s: np.ndarray | None = None,
         destination_energy_kj: np.ndarray | None = None,
+        driving_energy_params: tuple[float, float, float] | None = None,
         bin_widths: tuple[float, float, float],
         bin_counts: tuple[int, int, int],
     ) -> None:
@@ -46,6 +47,12 @@ class SearchProducts:
             destination_energy_kj = np.asarray(
                 destination_energy_kj, dtype=np.float64
             )
+        if driving_energy_params is None:
+            driving_energy = np.zeros(3, dtype=np.float64)
+            use_driving_energy = np.zeros(1, dtype=np.bool_)
+        else:
+            driving_energy = np.asarray(driving_energy_params, dtype=np.float64)
+            use_driving_energy = np.ones(1, dtype=np.bool_)
         if (
             od_flags.ndim != 1
             or od_flags.dtype != np.bool_
@@ -63,6 +70,16 @@ class SearchProducts:
             or destination_energy_kj.shape != od_flags.shape
             or not np.isfinite(destination_energy_kj).all()
             or np.any(destination_energy_kj < 0)
+            or driving_energy.shape != (3,)
+            or not np.isfinite(driving_energy).all()
+            or (
+                use_driving_energy[0]
+                and (
+                    driving_energy[0] <= 0
+                    or driving_energy[1] < driving_energy[0]
+                    or driving_energy[2] <= 1
+                )
+            )
             or nearest_sizes.shape != nearest_flags.shape
             or not np.issubdtype(nearest_sizes.dtype, np.number)
             or not np.isfinite(nearest_sizes).all()
@@ -89,6 +106,8 @@ class SearchProducts:
         self.nearest_limits = required.astype(np.int64) + nearest_extra
         self.destination_time_s = destination_time_s
         self.destination_energy_kj = destination_energy_kj
+        self.driving_energy = driving_energy
+        self.use_driving_energy = use_driving_energy
         self._cutoff_s = np.full(1, np.inf, dtype=np.float64)
         self.bin_widths = np.asarray(bin_widths, dtype=np.float64)
         self.od_nodes = np.empty(n, dtype=np.int32)
@@ -126,6 +145,8 @@ class SearchProducts:
             self.destination_time_s,
             self.destination_energy_kj,
             self._cutoff_s,
+            self.driving_energy,
+            self.use_driving_energy,
         )
 
     @property
@@ -147,7 +168,15 @@ class SearchProducts:
 
 
 @njit(cache=True)
-def record_settled(node, time_s, network_time_s, distance_m, energy_kj, arrays):
+def record_settled(
+    node,
+    time_s,
+    network_time_s,
+    distance_m,
+    energy_kj,
+    free_flow_time_s,
+    arrays,
+):
     """Update all flagged products when a destination settles."""
     (
         od_flags,
@@ -171,11 +200,27 @@ def record_settled(node, time_s, network_time_s, distance_m, energy_kj, arrays):
         destination_time_s,
         destination_energy_kj,
         cutoff_s,
+        driving_energy,
+        use_driving_energy,
     ) = arrays
     total_time_s = time_s + destination_time_s[node]
     if total_time_s > cutoff_s[0]:
         return
-    total_energy_kj = energy_kj + destination_energy_kj[node]
+    driving_energy_kj = 0.0
+    if use_driving_energy[0]:
+        if free_flow_time_s > 0:
+            rho = network_time_s / free_flow_time_s
+        elif network_time_s > 0:
+            rho = np.inf
+        else:
+            rho = 1.0
+        congestion = (rho - 1.0) / (driving_energy[2] - 1.0)
+        congestion = min(max(congestion, 0.0), 1.0)
+        rate = driving_energy[0] + (driving_energy[1] - driving_energy[0]) * congestion
+        driving_energy_kj = rate * network_time_s / 60.0
+    total_energy_kj = (
+        energy_kj + driving_energy_kj + destination_energy_kj[node]
+    )
     if od_flags[node]:
         position = od_count[0]
         od_nodes[position] = node

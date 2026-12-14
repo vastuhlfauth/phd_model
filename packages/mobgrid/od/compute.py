@@ -659,10 +659,29 @@ def _period_graph(graph: CSRGraph, period: str) -> CSRGraph:
         time_name = f"time_{period}_s"
     if time_name not in graph.weights:
         raise ValueError(f"combined car graph has no {period} period weight")
+    if "time_ff_s" not in graph.weights:
+        raise ValueError("combined car graph has no free-flow time weight")
     return replace(
         graph,
-        weights={**graph.weights, "time_s": graph.weights[time_name]},
+        weights={
+            **graph.weights,
+            "time_s": graph.weights[time_name],
+            "energy_kj": np.zeros_like(graph.weights["energy_kj"]),
+        },
     )
+
+
+def _driving_energy_params(config: EnergyConfig) -> tuple[float, float, float]:
+    """Return free/congested kJ/min and rho cap from section 9.6 config."""
+    free_flow = activity_rate_kj_per_min(
+        config.activity_rates["driving_free_flow"],
+        config.rate_set,
+        config.reference_mass_kg,
+    )
+    congested = config.car.r_congested_cap_kj_per_min
+    if congested < free_flow:
+        raise ValueError("congested driving rate must not be below free-flow rate")
+    return free_flow, congested, config.car.congestion_rho_max
 
 
 def _max_accumulated(
@@ -773,6 +792,7 @@ def _bin_counts(
     distance_width_m: float,
     energy_width_kj: float,
     terminal_energy_kj: float = 0.0,
+    maximum_driving_energy_kj: float = 0.0,
 ) -> tuple[int, int, int]:
     time_bins = int(np.floor(cutoff_s / time_width_s)) + 1
     distance_max = _max_accumulated(
@@ -786,7 +806,7 @@ def _bin_counts(
         graph.weights["time_s"],
         cutoff_s,
         len(graph.node_ids),
-    ) + terminal_energy_kj
+    ) + terminal_energy_kj + maximum_driving_energy_kj
     return (
         time_bins,
         int(np.floor(distance_max / distance_width_m)) + 1,
@@ -1138,10 +1158,20 @@ def run_od(
                 workspace_names = (
                     ("distance_m", "energy_kj", "energy_body_kj", "energy_fixed_kj")
                     if mode == "bike"
-                    else ("distance_m", "energy_kj")
+                    else ("distance_m", "energy_kj", "time_ff_s")
                 )
                 workspace = SearchWorkspace(period_graph, workspace_names)
                 cutoff_s = od_config.cutoff_s_by_mode[mode]
+                driving_energy_params = (
+                    _driving_energy_params(energy_config)
+                    if mode == "car"
+                    else None
+                )
+                maximum_driving_energy_kj = (
+                    max(driving_energy_params[:2]) * cutoff_s / 60.0
+                    if driving_energy_params is not None
+                    else 0.0
+                )
                 bin_counts = _bin_counts(
                     period_graph,
                     cutoff_s,
@@ -1152,6 +1182,7 @@ def run_od(
                         terminal.source_energy_kj.max(initial=0.0)
                         + terminal.destination_energy_kj.max(initial=0.0)
                     ),
+                    maximum_driving_energy_kj,
                 )
                 products = Products(
                     product_inputs.od_flags,
@@ -1162,6 +1193,7 @@ def run_od(
                     nearest_sizes=product_inputs.nearest_sizes,
                     destination_time_s=terminal.destination_time_s,
                     destination_energy_kj=terminal.destination_energy_kj,
+                    driving_energy_params=driving_energy_params,
                     bin_widths=(
                         search_config.time_bin_s,
                         search_config.distance_bin_m,

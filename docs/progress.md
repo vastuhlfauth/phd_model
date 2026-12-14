@@ -506,8 +506,9 @@ Each item stays open until a value is decided; the value goes into `config/`.
   `config/energy.yaml`; 2,200 and 435 are the activity-scaled Eurostat
   references, while 50 is provisional. The car access split and
   class-to-Shoup parking mapping also remain `TODO(confirm)` pending the
-  section 9.9 table. Build the state density table; bike and car reruns,
-  intra-cell trips and the expanded report remain pending.
+  section 9.9 table. Density classes, terminal legs and path-dependent car
+  energy are implemented; build the state density table and rerun bike and
+  car locally. Intra-cell trips and the expanded report remain pending.
 - [x] Step 9 G9d: run car and bike edge builds and comparison, and record
   the pilot's 24-neighbour keep-all choice.
 - [ ] Step 9a T1: run trunk links and the Gironde/halo report; confirm the

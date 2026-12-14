@@ -226,8 +226,9 @@ def test_validation_checks_terminal_legs_against_network_costs_and_brute_order()
         np.array([1, 2]),
         {
             "time_s": np.array([10, 30], dtype=np.float32),
+            "time_ff_s": np.array([5, 90], dtype=np.float32),
             "distance_m": np.array([100, 300], dtype=np.float32),
-            "energy_kj": np.array([1, 3], dtype=np.float32),
+            "energy_kj": np.zeros(2, dtype=np.float32),
         },
         reference_mass_kg=74,
         bike_mass_kg=15,
@@ -246,11 +247,11 @@ def test_validation_checks_terminal_legs_against_network_costs_and_brute_order()
     source_offset_s = 20.0
     result = search(
         graph,
-        SearchWorkspace(graph, ("distance_m", "energy_kj")),
+        SearchWorkspace(graph, ("distance_m", "energy_kj", "time_ff_s")),
         np.array([0]),
         np.array([source_offset_s]),
         130.0,
-        source_secondary=np.array([[0.0, 1.0]]),
+        source_secondary=np.array([[0.0, 1.0, 0.0]]),
     )
     terminal = TerminalValues(
         source_time_s=np.array([20.0, 20.0, 20.0]),
@@ -266,7 +267,7 @@ def test_validation_checks_terminal_legs_against_network_costs_and_brute_order()
             "time_10s": 12,
             "network_time_10s": 1,
             "distance_10m": 10,
-            "energy_100j": 70,
+            "energy_100j": 73,
         },
         {
             "origin_cell": 100,
@@ -275,7 +276,7 @@ def test_validation_checks_terminal_legs_against_network_costs_and_brute_order()
             "time_10s": 5,
             "network_time_10s": 3,
             "distance_10m": 30,
-            "energy_100j": 40,
+            "energy_100j": 31,
         },
     ]
     curves = [
@@ -311,7 +312,7 @@ def test_validation_checks_terminal_legs_against_network_costs_and_brute_order()
             "destination_cell": 300,
             "time_10s": 5,
             "distance_10m": 30,
-            "energy_100j": 40,
+            "energy_100j": 31,
             "count": 1,
         },
         {
@@ -321,7 +322,7 @@ def test_validation_checks_terminal_legs_against_network_costs_and_brute_order()
             "destination_cell": 200,
             "time_10s": 12,
             "distance_10m": 10,
-            "energy_100j": 70,
+            "energy_100j": 73,
             "count": 1,
         },
     ]
@@ -341,5 +342,6 @@ def test_validation_checks_terminal_legs_against_network_costs_and_brute_order()
         terminal=terminal,
         cutoff_s=130.0,
         source_offset_s=source_offset_s,
+        driving_energy_params=(4.2, 8.0, 2.0),
     )
     assert totals == {"od_rows": 2, "curve_rows": 5, "nearest_rows": 2}

@@ -275,3 +275,45 @@ def test_terminal_times_shift_bins_apply_cutoff_and_reorder_nearest():
     np.testing.assert_array_equal(products.od_nodes[: products.od_count], [2])
     assert products.od_costs[0, 0] == 50.0
     np.testing.assert_array_equal(products.curves[0][0], [2.0, 0.0, 0.0])
+
+
+def test_car_energy_uses_path_congestion_ratio_not_edge_ratios():
+    graph = csr_from_indexed_edges(
+        "car",
+        np.arange(3, dtype=np.int64),
+        np.array([0, 1]),
+        np.array([1, 2]),
+        {
+            "time_s": np.array([40, 60], dtype=np.float32),
+            "time_ff_s": np.array([10, 90], dtype=np.float32),
+            "distance_m": np.array([100, 100], dtype=np.float32),
+            "energy_kj": np.zeros(2, dtype=np.float32),
+        },
+        reference_mass_kg=74,
+        bike_mass_kg=15,
+    )
+    products = SearchProducts(
+        np.array([False, True, True]),
+        np.zeros((3, 0)),
+        np.zeros((3, 0), dtype=np.bool_),
+        np.zeros(0, dtype=np.int64),
+        nearest_extra=0,
+        driving_energy_params=(4.2, 8.0, 2.0),
+        bin_widths=(60.0, 250.0, 10.0),
+        bin_counts=(2, 1, 2),
+    )
+    search(
+        graph,
+        SearchWorkspace(graph, ("distance_m", "energy_kj", "time_ff_s")),
+        np.array([0]),
+        np.array([0.0]),
+        120.0,
+        products=products,
+    )
+
+    energies = {
+        int(node): float(products.od_costs[index, 2])
+        for index, node in enumerate(products.od_nodes[: products.od_count])
+    }
+    assert energies[1] == pytest.approx(8.0 * 40 / 60)
+    assert energies[2] == pytest.approx(4.2 * 100 / 60)

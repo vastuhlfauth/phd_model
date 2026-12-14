@@ -1,5 +1,10 @@
 ## Decisions taken while coding
 
+- 2026-12-14, step 10 S10b congestion energy: compute the car driving rate
+  from the ratio of accumulated period time to accumulated free-flow time on
+  each path, clamp it at configured `congestion_rho_max`, and multiply by the
+  path's period driving time. Keep `time_ff_s` as a secondary search weight;
+  free flow has rho=1. Use the configured free-flow and congested rates.
 - 2026-12-14, step 10 S10b terminal legs: use the section 9.6 car walk
   total by local class (dense 1.7, intermediate 1.1, sparse/very sparse 1.2
   minutes), split equally between the trip ends; add destination-class
