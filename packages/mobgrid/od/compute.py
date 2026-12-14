@@ -1141,128 +1141,21 @@ def _product_rows(
     return od_rows, curves, nearest_rows
 
 
-def _replace_intra_origin(
-    products: Products,
+def _set_intra_bike_components(
     result: SearchResult,
     origin_node: int,
     trip: IntraCellTrip,
     terminal: TerminalValues,
-    mode: Mode,
-    cutoff_s: float,
 ) -> None:
-    """Replace the zero-network origin product with its intra-cell trip."""
-    origin_offset_s = result.workspace.source_offsets[origin_node]
-    old_time_s = origin_offset_s + terminal.destination_time_s[origin_node]
-    old_energy_kj = (
-        terminal.source_energy_kj[origin_node]
-        + terminal.destination_energy_kj[origin_node]
+    """Set bike self-trip energy components for O-D serialization, in kJ."""
+    if trip.energy_body_kj is None or trip.energy_fixed_kj is None:
+        raise ValueError("bike intra-cell trip lacks energy components")
+    body_index = result.workspace.secondary_names.index("energy_body_kj")
+    fixed_index = result.workspace.secondary_names.index("energy_fixed_kj")
+    result.workspace.secondary[origin_node, body_index] = trip.energy_body_kj
+    result.workspace.secondary[origin_node, fixed_index] = (
+        trip.energy_fixed_kj - terminal.destination_energy_kj[origin_node]
     )
-    old_values = (old_time_s, 0.0, old_energy_kj)
-    new_values = (trip.time_s, trip.distance_m, trip.energy_kj)
-    widths = products.bin_widths
-    for type_index, count in enumerate(products.counts[origin_node]):
-        if count == 0:
-            continue
-        for curve, old_value, new_value, width in zip(
-            products.curves, old_values, new_values, widths, strict=True
-        ):
-            if old_time_s <= cutoff_s:
-                old_bin = int(np.floor(old_value / width))
-                curve[type_index, old_bin] -= count
-                if curve[type_index, old_bin] < -1e-8:
-                    raise ValueError("intra-cell curve replacement underflowed")
-                if curve[type_index, old_bin] < 0:
-                    curve[type_index, old_bin] = 0
-            if trip.time_s <= cutoff_s:
-                new_bin = int(np.floor(new_value / width))
-                if new_bin >= curve.shape[1]:
-                    raise ValueError("intra-cell curve bin capacity is insufficient")
-                curve[type_index, new_bin] += count
-
-    od_matches = np.flatnonzero(
-        products.od_nodes[: products.od_count] == origin_node
-    )
-    if trip.time_s <= cutoff_s:
-        if len(od_matches):
-            position = int(od_matches[0])
-        else:
-            position = products.od_count
-            products.od_nodes[position] = origin_node
-            products._od_count[0] += 1
-        products.od_costs[position] = (
-            trip.time_s,
-            trip.distance_m,
-            trip.energy_kj,
-            trip.network_time_s,
-        )
-    elif len(od_matches):
-        position = int(od_matches[0])
-        count = products.od_count
-        products.od_nodes[position : count - 1] = products.od_nodes[
-            position + 1 : count
-        ]
-        products.od_costs[position : count - 1] = products.od_costs[
-            position + 1 : count
-        ]
-        products._od_count[0] -= 1
-
-    if mode == "bike":
-        if trip.energy_body_kj is None or trip.energy_fixed_kj is None:
-            raise ValueError("bike intra-cell trip lacks energy components")
-        body_index = result.workspace.secondary_names.index("energy_body_kj")
-        fixed_index = result.workspace.secondary_names.index("energy_fixed_kj")
-        result.workspace.secondary[origin_node, body_index] = trip.energy_body_kj
-        result.workspace.secondary[origin_node, fixed_index] = (
-            trip.energy_fixed_kj - terminal.destination_energy_kj[origin_node]
-        )
-
-    for kind in range(products.nearest_flags.shape[1]):
-        if not products.nearest_flags[origin_node, kind]:
-            continue
-        limit = int(products.nearest_limits[kind])
-        if limit == 0:
-            continue
-        count = int(products.nearest_counts[kind])
-        records = [
-            (
-                float(products.nearest_costs[kind, position, 0]),
-                int(products.nearest_nodes[kind, position]),
-                int(products.nearest_values[kind, position]),
-                float(products.nearest_costs[kind, position, 1]),
-                float(products.nearest_costs[kind, position, 2]),
-            )
-            for position in range(count)
-            if products.nearest_nodes[kind, position] != origin_node
-        ]
-        if trip.time_s <= cutoff_s:
-            records.append(
-                (
-                    trip.time_s,
-                    origin_node,
-                    int(products.nearest_sizes[origin_node, kind]),
-                    trip.distance_m,
-                    trip.energy_kj,
-                )
-            )
-        records.sort(key=lambda row: row[0])
-        retained = 0
-        total = 0
-        for time_s, node, size, distance_m, energy_kj in records:
-            if retained >= limit:
-                break
-            products.nearest_nodes[kind, retained] = node
-            products.nearest_values[kind, retained] = size
-            products.nearest_costs[kind, retained] = (
-                time_s,
-                distance_m,
-                energy_kj,
-            )
-            retained += 1
-            total += size
-            if total >= limit:
-                break
-        products.nearest_counts[kind] = retained
-        products.nearest_totals[kind] = total
 
 
 def _table(rows: list[dict[str, object]], schema: pa.Schema) -> pa.Table:
@@ -1636,6 +1529,14 @@ def run_od(
                         for index, (cell, source) in enumerate(
                             zip(tile_cells, tile_nodes, strict=True), start=1
                         ):
+                            trip = intra_trips[int(cell)]
+                            products.set_intra_cell(
+                                int(source),
+                                trip.time_s,
+                                trip.network_time_s,
+                                trip.distance_m,
+                                trip.energy_kj,
+                            )
                             result = search(
                                 period_graph,
                                 workspace,
@@ -1656,15 +1557,10 @@ def run_od(
                             tile_hits += int(result.cutoff_hit)
                             cutoff_hits += int(result.cutoff_hit)
                             search_count += 1
-                            _replace_intra_origin(
-                                products,
-                                result,
-                                int(source),
-                                intra_trips[int(cell)],
-                                terminal,
-                                mode,
-                                cutoff_s,
-                            )
+                            if mode == "bike":
+                                _set_intra_bike_components(
+                                    result, int(source), trip, terminal
+                                )
                             od_rows, curve_rows, nearest_rows = _product_rows(
                                 int(cell),
                                 products,

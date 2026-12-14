@@ -1,5 +1,8 @@
 ## Decisions taken while coding
 
+- 2026-12-14, step 10 S10b nearest repair: record intra-cell costs as the
+  source settles, before nearest candidate pruning. Post-search substitution
+  cannot recover candidates discarded because the source's count filled k+2.
 - 2026-12-14, step 10 S10b repair: include all graph representative points
   in the density targets and evaluate at their `x`, `y`; retain cell centres
   for source cells without a graph point. If an origin has no usable outgoing

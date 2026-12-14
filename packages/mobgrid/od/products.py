@@ -109,6 +109,8 @@ class SearchProducts:
         self.driving_energy = driving_energy
         self.use_driving_energy = use_driving_energy
         self._cutoff_s = np.full(1, np.inf, dtype=np.float64)
+        self._intra_node = np.full(1, -1, dtype=np.int64)
+        self._intra_costs = np.zeros(4, dtype=np.float64)
         self.bin_widths = np.asarray(bin_widths, dtype=np.float64)
         self.od_nodes = np.empty(n, dtype=np.int32)
         self.od_costs = np.empty((n, 4), dtype=np.float64)
@@ -147,6 +149,8 @@ class SearchProducts:
             self._cutoff_s,
             self.driving_energy,
             self.use_driving_energy,
+            self._intra_node,
+            self._intra_costs,
         )
 
     @property
@@ -165,6 +169,28 @@ class SearchProducts:
     def set_cutoff(self, cutoff_s: float) -> None:
         """Set the total door-to-door cutoff for the next search."""
         self._cutoff_s[0] = cutoff_s
+
+    def set_intra_cell(
+        self,
+        node: int,
+        time_s: float,
+        network_time_s: float,
+        distance_m: float,
+        energy_kj: float,
+    ) -> None:
+        """Set the origin's intra-cell costs, in s, m and kJ, until replaced."""
+        costs = np.asarray(
+            (time_s, network_time_s, distance_m, energy_kj), dtype=np.float64
+        )
+        if (
+            not 0 <= node < len(self.od_flags)
+            or not np.isfinite(costs).all()
+            or np.any(costs < 0)
+            or network_time_s > time_s
+        ):
+            raise ValueError("invalid intra-cell node or costs")
+        self._intra_node[0] = node
+        self._intra_costs[:] = costs
 
 
 @njit(cache=True)
@@ -202,12 +228,19 @@ def record_settled(
         cutoff_s,
         driving_energy,
         use_driving_energy,
+        intra_node,
+        intra_costs,
     ) = arrays
-    total_time_s = time_s + destination_time_s[node]
+    is_intra = node == intra_node[0]
+    total_time_s = intra_costs[0] if is_intra else time_s + destination_time_s[node]
     if total_time_s > cutoff_s[0]:
         return
+    if is_intra:
+        network_time_s = intra_costs[1]
+        distance_m = intra_costs[2]
+        total_energy_kj = intra_costs[3]
     driving_energy_kj = 0.0
-    if use_driving_energy[0]:
+    if use_driving_energy[0] and not is_intra:
         if free_flow_time_s > 0:
             rho = network_time_s / free_flow_time_s
         elif network_time_s > 0:
@@ -218,10 +251,9 @@ def record_settled(
         congestion = min(max(congestion, 0.0), 1.0)
         rate = driving_energy[0] + (driving_energy[1] - driving_energy[0]) * congestion
         driving_energy_kj = rate * network_time_s / 60.0
-    total_energy_kj = (
-        energy_kj + driving_energy_kj + destination_energy_kj[node]
-    )
-    if od_flags[node]:
+    if not is_intra:
+        total_energy_kj = energy_kj + driving_energy_kj + destination_energy_kj[node]
+    if od_flags[node] or is_intra:
         position = od_count[0]
         od_nodes[position] = node
         od_costs[position, 0] = total_time_s

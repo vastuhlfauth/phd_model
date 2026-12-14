@@ -28,7 +28,7 @@ from mobgrid.od.compute import (
     _period_graph,
     _product_rows,
     _read_product_tables,
-    _replace_intra_origin,
+    _set_intra_bike_components,
     _terminal_values,
     _tile_names,
     build_product_inputs,
@@ -288,7 +288,8 @@ def test_intra_cell_replaces_self_curve_od_and_nearest_costs():
         bin_counts=(4, 2, 2),
     )
     workspace = SearchWorkspace(graph, ("distance_m", "energy_kj"))
-    result = search(
+    products.set_intra_cell(0, 100.0, 100.0, 100.0, 3.0)
+    search(
         graph,
         workspace,
         np.array([0]),
@@ -296,25 +297,64 @@ def test_intra_cell_replaces_self_curve_od_and_nearest_costs():
         200.0,
         products=products,
     )
-    terminal = TerminalValues(
-        np.zeros(2), np.zeros(2), np.zeros(2), np.zeros(2)
-    )
-    trip = IntraCellTrip(
-        distance_m=100.0,
-        network_time_s=100.0,
-        time_s=100.0,
-        energy_kj=3.0,
-    )
-
-    _replace_intra_origin(products, result, 0, trip, terminal, "car", 200.0)
-
-    assert products.od_nodes[: products.od_count].tolist() == [1, 0]
-    np.testing.assert_array_equal(products.od_costs[1], [100.0, 100.0, 3.0, 100.0])
+    assert products.od_nodes[: products.od_count].tolist() == [0, 1]
+    np.testing.assert_array_equal(products.od_costs[0], [100.0, 100.0, 3.0, 100.0])
     np.testing.assert_array_equal(products.curves[0][0], [0.0, 1.0, 0.0, 0.0])
     np.testing.assert_array_equal(products.nearest_nodes[0, :2], [1, 0])
     np.testing.assert_array_equal(
         products.nearest_costs[0, :2, 0], [10.0, 100.0]
     )
+
+
+def test_intra_bike_row_keeps_body_and_fixed_energy_components():
+    graph = csr_from_indexed_edges(
+        "bike",
+        np.array([0], dtype=np.int64),
+        np.array([], dtype=np.int32),
+        np.array([], dtype=np.int32),
+        {
+            "time_s": np.array([], dtype=np.float32),
+            "distance_m": np.array([], dtype=np.float32),
+            "energy_kj": np.array([], dtype=np.float32),
+            "energy_body_kj": np.array([], dtype=np.float32),
+            "energy_fixed_kj": np.array([], dtype=np.float32),
+        },
+        reference_mass_kg=74,
+        bike_mass_kg=15,
+    )
+    products = SearchProducts(
+        np.array([False]),
+        np.zeros((1, 0)),
+        np.zeros((1, 0), dtype=np.bool_),
+        np.zeros(0, dtype=np.int64),
+        nearest_extra=0,
+        destination_energy_kj=np.array([2.0]),
+        bin_widths=(60.0, 250.0, 10.0),
+        bin_counts=(4, 2, 2),
+    )
+    trip = IntraCellTrip(100.0, 30.0, 150.0, 7.0, 4.0, 3.0)
+    products.set_intra_cell(0, trip.time_s, trip.network_time_s,
+                            trip.distance_m, trip.energy_kj)
+    result = search(
+        graph,
+        SearchWorkspace(
+            graph, ("distance_m", "energy_kj", "energy_body_kj", "energy_fixed_kj")
+        ),
+        np.array([0]),
+        np.array([0.0]),
+        200.0,
+        products=products,
+    )
+    terminal = TerminalValues(
+        np.zeros(1), np.zeros(1), np.zeros(1), np.array([2.0])
+    )
+    _set_intra_bike_components(result, 0, trip, terminal)
+    rows, _, _ = _product_rows(
+        10, products, result, np.array([10]), (), (), "bike", 1000
+    )
+    assert rows[0]["energy_body_kj"] == 4.0
+    assert rows[0]["energy_fixed_kj"] == 3.0
+    assert rows[0]["energy_kj"] == 7.0
 
 
 @pytest.mark.parametrize("mode", ["bike", "car"])

@@ -3,6 +3,18 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Step 10 S10b: intra-cell nearest-ranking repair (2026-12-14)
+
+- The user's density, bike and car runs completed; validation failed for car
+  origin 241503494. The origin's forest count exhausted k+2 before its
+  intra-cell time was substituted, discarding a faster neighbouring forest.
+- Apply self-trip time, distance and energy during product recording, before
+  nearest candidates are pruned. Preserve bike energy-component serialization.
+- Bounded searches of the failing origin match brute-force nearest rankings
+  in both car periods; the nearest forest is cell 241603494.
+- Focused O-D tests: 30 passed; Ruff clean. No full pilot job run here.
+- Regenerate bike and car products, then rerun validation and the report.
+
 ### Step 10 S10b: density coverage and stale-report repair (2026-12-14)
 
 - The user's density build succeeded, but bike, car and validation stopped:

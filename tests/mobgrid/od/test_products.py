@@ -317,3 +317,49 @@ def test_car_energy_uses_path_congestion_ratio_not_edge_ratios():
     }
     assert energies[1] == pytest.approx(8.0 * 40 / 60)
     assert energies[2] == pytest.approx(4.2 * 100 / 60)
+
+
+@pytest.mark.parametrize("cutoff", [200.0, 100.0])
+def test_intra_cell_is_ranked_before_nearest_candidates_are_discarded(cutoff):
+    graph = csr_from_indexed_edges(
+        "car",
+        np.arange(2, dtype=np.int64),
+        np.array([0]),
+        np.array([1]),
+        {
+            "time_s": np.array([80], dtype=np.float32),
+            "distance_m": np.array([100], dtype=np.float32),
+            "energy_kj": np.array([1], dtype=np.float32),
+        },
+        reference_mass_kg=74,
+        bike_mass_kg=15,
+    )
+    products = SearchProducts(
+        np.array([False, True]),
+        np.array([[1], [2]]),
+        np.array([[True], [True]]),
+        np.array([1]),
+        nearest_extra=2,
+        nearest_sizes=np.array([[72], [72]]),
+        bin_widths=(60.0, 250.0, 10.0),
+        bin_counts=(4, 2, 2),
+    )
+    products.set_intra_cell(0, 110.0, 80.0, 150.0, 3.0)
+    search(
+        graph,
+        SearchWorkspace(graph, ("distance_m", "energy_kj")),
+        np.array([0]),
+        np.array([0.0]),
+        cutoff,
+        products=products,
+    )
+
+    assert products.nearest_nodes[0, 0] == 1
+    assert products.nearest_values[0, 0] == 72
+    if cutoff > 110:
+        assert products.od_nodes[: products.od_count].tolist() == [0, 1]
+        assert products.od_costs[0].tolist() == [110.0, 150.0, 3.0, 80.0]
+        np.testing.assert_array_equal(products.curves[0][0], [0, 3, 0, 0])
+    else:
+        assert products.od_nodes[: products.od_count].tolist() == [1]
+        np.testing.assert_array_equal(products.curves[0][0], [0, 2, 0, 0])
