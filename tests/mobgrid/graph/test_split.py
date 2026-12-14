@@ -7,7 +7,7 @@ import pyarrow.parquet as pq
 import pytest
 from mobgrid.graph.build import build_graphs
 from mobgrid.graph.csr import load_graph, validate_edge_cost_join
-from mobgrid.graph.split import split_graph_inputs
+from mobgrid.graph.split import _split_rows, split_graph_inputs
 from mobgrid.layers.gridgraph import check_point_graph_membership
 from shapely import from_wkb, to_wkb
 from shapely.geometry import LineString
@@ -209,6 +209,81 @@ def test_split_rejects_nonexistent_explicit_reverse_edge(tmp_path):
                 connection, edges, costs, nodes,
                 points_200m=points_200m, points_1000m=points_1000m,
             )
+
+
+def test_split_accepts_vertex_point_at_edge_endpoint(tmp_path):
+    edges, costs, nodes, points_200m, points_1000m = _write_inputs(tmp_path)
+    table = pq.read_table(points_1000m)
+    rows = table.to_pylist()
+    rows[0]["x"] = 0.0
+    rows[0]["split_fraction"] = 0.0
+    rows[0]["split_vertex_index"] = 0
+    pq.write_table(pa.Table.from_pylist(rows, schema=table.schema), points_1000m)
+
+    with duckdb.connect() as connection:
+        split = split_graph_inputs(
+            connection, edges, costs, nodes,
+            points_200m=points_200m, points_1000m=points_1000m,
+        )
+
+    car_parts = {
+        row["edge_key"]: row
+        for row in pq.read_table(split.edges_path).to_pylist()
+        if row["edge_key"].startswith("car:f#")
+    }
+    assert car_parts["car:f#1"]["from_node_id"] == 1
+    assert car_parts["car:f#1"]["to_node_id"] == -200
+
+
+@pytest.mark.parametrize("end_y", [0.1, 1.5])
+@pytest.mark.parametrize("endpoint", [0, 1])
+def test_diagonal_endpoint_splits_preserve_order_and_zero_costs(end_y, endpoint):
+    """Section 4.2: endpoint splits share the geometry's distance scale."""
+    edges, costs = _input_rows()
+    edges = [row for row in edges if row["mode"] == "bike"]
+    costs = [row for row in costs if row["edge_key"].startswith("bike:")]
+    for edge in edges:
+        coordinates = [(0.0, 0.0), (0.05, end_y / 2), (0.1, end_y)]
+        if not edge["is_forward"]:
+            coordinates.reverse()
+        edge["geometry_wkb"] = to_wkb(LineString(coordinates))
+    events = [
+        {
+            "mode": "bike", "edge_key": key, "reverse_edge_key": reverse,
+            "fraction": 1 - fraction if is_reverse else fraction,
+            "vertex_index": vertex_index, "node_id": node_id,
+            "is_reverse": is_reverse,
+        }
+        for key, reverse, is_reverse in (
+            ("bike:f", "bike:r", False), ("bike:r", "bike:f", True),
+        )
+        for fraction, vertex_index, node_id in (
+            (float(endpoint), endpoint * 2, -300), (0.5, None, -301),
+        )
+    ]
+    split_edges, split_costs = _split_rows(
+        edges, costs, events, {},
+        pa.Table.from_pylist(edges).schema, pa.Table.from_pylist(costs).schema,
+    )
+    edge_rows = split_edges.to_pylist()
+    cost_rows = {row["edge_key"]: row for row in split_costs.to_pylist()}
+    for key in ("bike:f", "bike:r"):
+        parts = [row for row in edge_rows if row["edge_key"].startswith(key)]
+        assert len(parts) == 3
+        assert [row["to_node_id"] for row in parts[:-1]] == [
+            row["from_node_id"] for row in parts[1:]
+        ]
+        zero_parts = [row for row in parts if row["length_m"] == 0]
+        assert len(zero_parts) == 1
+        zero = zero_parts[0]
+        assert -300 in (zero["from_node_id"], zero["to_node_id"])
+        assert isinstance(from_wkb(zero["geometry_wkb"]), LineString)
+        assert from_wkb(zero["geometry_wkb"]).length == 0
+        assert all(cost_rows[zero["edge_key"]][field] == 0 for field in ADDITIVE_COSTS)
+        for field in ADDITIVE_COSTS:
+            assert all(cost_rows[row["edge_key"]][field] >= 0 for row in parts)
+            assert sum(cost_rows[row["edge_key"]][field] for row in parts) \
+                == pytest.approx(10.0)
 
 
 @pytest.mark.parametrize("one_way", [False, True])

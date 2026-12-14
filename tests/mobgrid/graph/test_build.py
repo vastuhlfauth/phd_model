@@ -150,6 +150,40 @@ def test_car_local_build_keeps_points_without_changing_other_graph_bytes(
     assert 2 in local.node_ids
 
 
+def test_car_local_keeps_boundary_nodes_and_lists_nodes_outside_scc(tmp_path):
+    edges, costs, nodes = _pilot_inputs(tmp_path)
+    trunk_nodes = tmp_path / "trunk_nodes.parquet"
+    pq.write_table(
+        pa.table({
+            "node_id": pa.array([2, 999, 1], type=pa.int64()),
+            "is_boundary": [True, True, False],
+        }),
+        trunk_nodes,
+    )
+    kwargs: GraphWeights = {
+        "reference_mass_kg": 74.0,
+        "bike_mass_kg": 15.0,
+        "car_energy_kj_per_s": 0.1,
+    }
+    with duckdb.connect() as connection:
+        build_graphs(connection, edges, costs, nodes, tmp_path / "default", **kwargs)
+        result = build_graphs(
+            connection, edges, costs, nodes, tmp_path / "trunk",
+            trunk_nodes=trunk_nodes, **kwargs,
+        )
+    assert 2 not in load_graph(tmp_path / "default" / "car_local.npz").node_ids
+    assert 2 in load_graph(tmp_path / "trunk" / "car_local.npz").node_ids
+    assert result.trunk_nodes_outside_scc == (999,)
+    report = tmp_path / "report.md"
+    report.write_text("# Report\n", encoding="utf-8")
+    write_graph_report(report, result, state=2021, area="pilot")
+    assert "999" in report.read_text(encoding="utf-8")
+    for mode in ("car", "bike", "foot"):
+        assert (tmp_path / "default" / f"{mode}.npz").read_bytes() == (
+            tmp_path / "trunk" / f"{mode}.npz"
+        ).read_bytes()
+
+
 def test_car_local_rejects_points_outside_its_largest_component(tmp_path):
     edges, costs, nodes = _pilot_inputs(tmp_path)
     rows = pq.read_table(edges).to_pylist()
@@ -287,8 +321,10 @@ def test_build_cli_uses_configured_base_and_updates_pilot_report(
     assert "Wrote " in capsys.readouterr().out
     points_1000 = tmp_path / "points_1000m.parquet"
     points_200 = tmp_path / "points_200m.parquet"
+    trunk_nodes = tmp_path / "trunk_nodes.parquet"
     pq.write_table(pa.table({"node_id": [1], "bike_node_id": [2]}), points_1000)
     pq.write_table(pa.table({"node_id": [2]}), points_200)
+    pq.write_table(pa.table({"node_id": [2], "is_boundary": [True]}), trunk_nodes)
     assert main(
         [
             "--state",
@@ -303,11 +339,14 @@ def test_build_cli_uses_configured_base_and_updates_pilot_report(
             str(points_200),
             "--points-1000m",
             str(points_1000),
+            "--trunk-nodes",
+            str(trunk_nodes),
         ]
     ) == 0
     assert 2 not in load_graph(base / "graph" / "car.npz").node_ids
     assert 2 in load_graph(base / "graph" / "bike.npz").node_ids
     assert 2 in load_graph(base / "graph" / "foot.npz").node_ids
+    assert 2 in load_graph(base / "graph" / "car_local.npz").node_ids
 
 
 def test_build_keeps_mode_specific_point_nodes_and_default_is_unchanged(tmp_path):
@@ -363,6 +402,26 @@ def test_build_keeps_mode_specific_point_nodes_and_default_is_unchanged(tmp_path
     )
     np.testing.assert_array_equal(
         load_graph(tmp_path / "points" / "foot.npz").node_ids, [1, 2, 3, 4]
+    )
+
+
+def test_point_nodes_ignore_null_car_node_for_bike_only_transit(tmp_path):
+    points = tmp_path / "points.parquet"
+    pq.write_table(
+        pa.table({
+            "node_id": pa.array([None, -11], type=pa.int64()),
+            "bike_node_id": pa.array([-10, -11], type=pa.int64()),
+        }),
+        points,
+    )
+
+    np.testing.assert_array_equal(
+        graph_build._read_point_nodes(points, "node_id", allow_null=True), [-11]
+    )
+    np.testing.assert_array_equal(
+        graph_build._read_point_nodes(
+            points, "bike_node_id", allow_null=True
+        ), [-11, -10]
     )
 
 

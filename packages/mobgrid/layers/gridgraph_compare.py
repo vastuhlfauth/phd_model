@@ -6,7 +6,7 @@ import inspect
 import json
 import os
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime
 from pathlib import Path
 from typing import Literal
@@ -15,11 +15,13 @@ import duckdb
 import numpy as np
 import numpy.typing as npt
 import pyarrow as pa
+import pyarrow.compute as pc
 import pyarrow.parquet as pq
 from common.config import PilotConfig, load_pilot_config
 from common.grid import _CELL_ID_BASE
 from landgrid.origins.fichiers_fonciers import load_origins_config
 
+from mobgrid.energy.rates import load_energy_config
 from mobgrid.graph.csr import (
     CSRGraph,
     csr_from_indexed_edges,
@@ -32,6 +34,7 @@ from mobgrid.osm.config import GridGraphConfig, load_network_config
 
 ComparisonMode = Literal["car", "bike"]
 StrayRule = Literal["keep_all", "drop_threshold"]
+CombinedCarVariant = Literal["own_cell", "block5", "block5_transit"]
 
 _RING_ORDER = {"adjacent": 1, "knight": 2, "outer": 3}
 _TIME_COLUMN = {"car": "time_ff_s", "bike": "time_s"}
@@ -78,6 +81,39 @@ _ORIGIN_STATS_SCHEMA = pa.schema([
     ("grid_graph_edges", pa.int64()),
     ("grid_graph_memory_bytes", pa.int64()),
 ])
+_COMBINED_REFERENCE_SCHEMA = pa.schema([
+    ("period", pa.string()),
+    ("origin_cell", pa.int64()),
+    ("destination_cell", pa.int64()),
+    ("density_third", pa.string()),
+    ("straight_m", pa.float64()),
+    ("reference_time_s", pa.float64()),
+])
+_COMBINED_PAIR_SCHEMA = pa.schema([
+    ("period", pa.string()),
+    ("graph", pa.string()),
+    ("origin_cell", pa.int64()),
+    ("destination_cell", pa.int64()),
+    ("density_third", pa.string()),
+    ("straight_m", pa.float64()),
+    ("reference_time_s", pa.float64()),
+    ("comparison_time_s", pa.float64()),
+    ("reference_reached", pa.bool_()),
+    ("comparison_reached", pa.bool_()),
+    ("origin_outside_scc", pa.bool_()),
+    ("destination_outside_scc", pa.bool_()),
+])
+_COMBINED_ORIGIN_SCHEMA = pa.schema([
+    ("period", pa.string()),
+    ("graph", pa.string()),
+    ("origin_cell", pa.int64()),
+    ("density_third", pa.string()),
+    ("search_s", pa.float64()),
+    ("settled_nodes", pa.int64()),
+    ("graph_nodes", pa.int64()),
+    ("graph_edges", pa.int64()),
+    ("graph_memory_bytes", pa.int64()),
+])
 
 
 @dataclass(frozen=True)
@@ -121,6 +157,16 @@ class ReferenceSearchResult:
     time_s: npt.NDArray[np.float64]
     settled_nodes: int
     search_seconds: float
+
+
+@dataclass(frozen=True)
+class CombinedGraphSearch:
+    """A graph, its cell-point indices and reusable exact-search workspace."""
+
+    name: str
+    graph: CSRGraph
+    point_indices: npt.NDArray[np.int32]
+    workspace: SearchWorkspace
 
 
 @dataclass(frozen=True)
@@ -217,21 +263,119 @@ def pair_metrics(
 def distance_band_mask(
     straight_distance_m: npt.NDArray[np.float64],
     lower_km: float,
-    upper_km: float,
+    upper_km: float | None,
 ) -> npt.NDArray[np.bool_]:
-    """Select a half-open straight-distance band in kilometres."""
+    """Select a half-open straight-distance band in km (section 13)."""
     distance = np.asarray(straight_distance_m, dtype=np.float64)
     if (
         distance.ndim != 1
         or np.any(~np.isfinite(distance))
         or np.any(distance < 0)
         or not np.isfinite(lower_km)
-        or not np.isfinite(upper_km)
         or lower_km < 0
-        or upper_km <= lower_km
+        or (
+            upper_km is not None
+            and (not np.isfinite(upper_km) or upper_km <= lower_km)
+        )
     ):
         raise ValueError("invalid straight distances or band limits")
-    return (distance >= lower_km * 1000) & (distance < upper_km * 1000)
+    selected = distance >= lower_km * 1000
+    if upper_km is not None:
+        selected &= distance < upper_km * 1000
+    return selected
+
+
+def _with_time_weight(graph: CSRGraph, weight_name: str) -> CSRGraph:
+    """Search with an aligned edge-time weight in seconds (sections 8.5, 13)."""
+    if weight_name not in graph.weights:
+        raise ValueError(f"{graph.mode} graph has no {weight_name!r} time weight")
+    values = np.asarray(graph.weights[weight_name], dtype=np.float64)
+    if (
+        values.shape != (len(graph.indices),)
+        or np.any(~np.isfinite(values))
+        or np.any(values < 0)
+    ):
+        raise ValueError(f"{graph.mode} graph has invalid {weight_name!r} costs")
+    return replace(
+        graph, weights={**graph.weights, "time_s": graph.weights[weight_name]}
+    )
+
+
+def _load_contracted_period_times(
+    connection: duckdb.DuckDBPyConnection,
+    graph: CSRGraph,
+    split_edges_path: Path,
+    split_costs_path: Path,
+    original_costs_path: Path,
+    period_costs_path: Path,
+) -> npt.NDArray[np.float64]:
+    """Align period seconds with a contracted full car graph (sections 8.5, 13)."""
+    if graph.mode != "car" or not len(graph.member_edge_rows):
+        raise ValueError("period alignment requires a nonempty full car graph")
+    members = np.unique(graph.member_edge_rows)
+    connection.register("_compare_car_members", pa.table({
+        "row_id": members,
+    }))
+    try:
+        table = connection.execute(f"""
+            WITH numbered AS (
+                SELECT row_number() OVER () - 1 AS row_id, edge_key
+                FROM read_parquet('{gridgraph._sql_path(split_edges_path)}')
+            )
+            SELECT m.row_id, c.car_time_s AS split_time,
+                   c.length_m AS split_length, o.car_time_s AS original_time,
+                   o.length_m AS original_length, p.time_s AS period_time
+            FROM _compare_car_members m
+            LEFT JOIN numbered e USING (row_id)
+            LEFT JOIN read_parquet('{gridgraph._sql_path(split_costs_path)}') c
+                ON c.edge_key = e.edge_key
+            LEFT JOIN read_parquet('{gridgraph._sql_path(original_costs_path)}') o
+                ON o.edge_key = split_part(e.edge_key, '#', 1)
+            LEFT JOIN read_parquet('{gridgraph._sql_path(period_costs_path)}') p
+                ON p.edge_key = split_part(e.edge_key, '#', 1)
+            ORDER BY m.row_id
+        """).to_arrow_table()
+    finally:
+        connection.unregister("_compare_car_members")
+    if (
+        len(table) != len(members)
+        or any(table.column(name).null_count for name in table.column_names)
+        or not np.array_equal(
+            table.column("row_id").to_numpy(), members
+        )
+    ):
+        raise ValueError("full car period edge joins are incomplete or duplicated")
+    split_time = table.column("split_time").to_numpy()
+    split_length = table.column("split_length").to_numpy()
+    original_time = table.column("original_time").to_numpy()
+    original_length = table.column("original_length").to_numpy()
+    period_time = table.column("period_time").to_numpy()
+    if any(
+        not np.isfinite(values).all() or np.any(values < 0)
+        for values in (
+            split_time, split_length, original_time, original_length, period_time
+        )
+    ):
+        raise ValueError("full car period edge costs are invalid")
+    fraction = np.zeros(len(members), dtype=np.float64)
+    has_time = original_time > 0
+    fraction[has_time] = split_time[has_time] / original_time[has_time]
+    has_length = ~has_time & (original_length > 0)
+    fraction[has_length] = split_length[has_length] / original_length[has_length]
+    ambiguous = ~has_time & ~has_length
+    if np.any(ambiguous & ((split_time != 0) | (period_time != 0))):
+        raise ValueError("cannot apportion costs to a zero-length full car edge")
+    positions = np.searchsorted(members, graph.member_edge_rows)
+    aligned_free_flow = np.add.reduceat(
+        split_time[positions], graph.member_offsets[:-1]
+    )
+    if not np.allclose(
+        aligned_free_flow, graph.weights["time_s"], rtol=1e-6, atol=1e-4
+    ):
+        raise ValueError("full graph costs are misaligned with split car edges")
+    return np.add.reduceat(
+        (period_time * fraction)[positions], graph.member_offsets[:-1]
+    )
 
 
 def sample_origin_cells(
@@ -581,7 +725,10 @@ def _density_candidates(
     population_path: Path,
     boundary_path: Path,
     resolution_m: int,
+    node_column: str,
 ) -> pa.Table:
+    if node_column not in {"node_id", "bike_node_id"}:
+        raise ValueError(f"unsupported representative-point node column: {node_column}")
     with duckdb.connect() as connection:
         connection.execute("LOAD spatial")
         connection.execute("""
@@ -602,6 +749,8 @@ def _density_candidates(
             JOIN read_parquet(?) o USING (cell_id)
             CROSS JOIN _compare_boundary b
             WHERE p.residents AND coalesce(o.individuals, 0) > 0
+              AND p.role = 'destination'
+            AND p.{node_column} IS NOT NULL
               AND ST_Covers(
                   b.geom,
                   ST_Point(
@@ -640,7 +789,9 @@ def _comparison_pair_table(
     point_x: npt.NDArray[np.float64],
     point_y: npt.NDArray[np.float64],
 ) -> pa.Table:
-    pair_cells = np.union1d(reference_cells, grid_result.cells)
+    pair_cells = np.intersect1d(
+        np.union1d(reference_cells, grid_result.cells), point_cells
+    )
     pair_cells = pair_cells[pair_cells != origin_cell]
     reference_values = _align_values(reference_cells, reference_times, pair_cells)
     grid_times = _align_values(grid_result.cells, grid_result.time_s, pair_cells)
@@ -1000,7 +1151,7 @@ def run_compare(
     run_date = date.today().isoformat()
     log_path = log_directory / f"{run_date}_gridgraph_compare.log"
     summary_path = log_directory / f"{run_date}_gridgraph_compare_summary.md"
-    sample_path = interim / settings.compare_sample_pattern.format(
+    sample_base_path = interim / settings.compare_sample_pattern.format(
         state=state, area=area
     )
     required_inputs = [
@@ -1016,6 +1167,8 @@ def run_compare(
 
     timings: dict[str, float] = {}
     outputs: dict[str, str] = {}
+    sample_paths: dict[str, Path] = {}
+    sample_counts: dict[str, int] = {}
     sample_count = 0
     candidate_count = 0
     status = "failed"
@@ -1027,47 +1180,81 @@ def run_compare(
         started = time.perf_counter()
         points = pq.read_table(
             points_path,
-            columns=["cell_id", "node_id", "bike_node_id", "x", "y", "residents"],
+            columns=[
+                "cell_id", "node_id", "bike_node_id", "x", "y", "bike_x",
+                "bike_y", "role", "residents",
+            ],
         ).sort_by("cell_id")
-        point_cells = np.asarray(
+        point_cells_all = np.asarray(
             points.column("cell_id").to_numpy(zero_copy_only=False), dtype=np.int64
         )
-        point_x = np.asarray(
-            points.column("x").to_numpy(zero_copy_only=False), dtype=np.float64
-        )
-        point_y = np.asarray(
-            points.column("y").to_numpy(zero_copy_only=False), dtype=np.float64
-        )
-        if (
-            points.column("cell_id").null_count
-            or len(np.unique(point_cells)) != len(point_cells)
-            or np.any(~np.isfinite(point_x))
-            or np.any(~np.isfinite(point_y))
-        ):
+        if points.column("cell_id").null_count or len(
+            np.unique(point_cells_all)
+        ) != len(point_cells_all):
             raise ValueError(
-                "representative points have invalid cell IDs or coordinates"
+                "representative points have invalid or duplicate cell IDs"
             )
-        candidates = _density_candidates(
-            points_path,
-            population_path,
-            boundary_path,
-            settings.car_grid_resolution_m,
-        )
-        candidate_count = len(candidates)
-        sample = sample_origin_cells(
-            candidates,
-            sample_per_third=settings.compare_sample_per_tertile,
-            seed=settings.compare_seed,
-        )
-        sample_count = len(sample)
-        _write_arrow_table(sample, sample_path)
-        timings["sample selection"] = time.perf_counter() - started
-        _append_compare_log(
-            log_path,
-            f"Selected {sample_count} origins from {candidate_count} Gironde cells",
-        )
-
         for mode in ("car", "bike"):
+            node_column = "node_id" if mode == "car" else "bike_node_id"
+            coordinate_columns = ("x", "y") if mode == "car" else (
+                "bike_x", "bike_y"
+            )
+            mode_points = points.filter(points.column(node_column).is_valid())
+            destination_points = mode_points.filter(
+                pc.equal(mode_points.column("role"), "destination")
+            )
+            candidates = _density_candidates(
+                points_path,
+                population_path,
+                boundary_path,
+                settings.car_grid_resolution_m,
+                node_column,
+            )
+            candidate_count += len(candidates)
+            sample = sample_origin_cells(
+                candidates,
+                sample_per_third=settings.compare_sample_per_tertile,
+                seed=settings.compare_seed,
+            )
+            sample_count = len(sample)
+            sample_counts[mode] = sample_count
+            sample_path = sample_base_path.with_name(
+                f"{sample_base_path.stem}_{mode}{sample_base_path.suffix}"
+            )
+            sample_paths[mode] = sample_path
+            _write_arrow_table(sample, sample_path)
+            timings[f"{mode} sample selection"] = time.perf_counter() - started
+            _append_compare_log(
+                log_path,
+                f"Selected {sample_count} {mode} origins from "
+                f"{len(candidates)} Gironde cells",
+            )
+            point_cells = np.asarray(
+                destination_points.column("cell_id").to_numpy(
+                    zero_copy_only=False
+                ),
+                dtype=np.int64,
+            )
+            point_x = np.asarray(
+                destination_points.column(coordinate_columns[0]).to_numpy(
+                    zero_copy_only=False
+                ),
+                dtype=np.float64,
+            )
+            point_y = np.asarray(
+                destination_points.column(coordinate_columns[1]).to_numpy(
+                    zero_copy_only=False
+                ),
+                dtype=np.float64,
+            )
+            if (
+                not len(point_cells)
+                or np.any(~np.isfinite(point_x))
+                or np.any(~np.isfinite(point_y))
+            ):
+                raise ValueError(
+                    f"{mode} has no destination points with finite coordinates"
+                )
             graph_path = base / "graph" / f"{_GRAPH_MODE[mode]}.npz"
             edge_name = (
                 settings.car_grid_edges_pattern if mode == "car"
@@ -1151,13 +1338,10 @@ def run_compare(
                     f"{graph_path} contains {full_graph.mode}, "
                     f"expected {_GRAPH_MODE[mode]}"
                 )
-            node_column = "node_id" if mode == "car" else "bike_node_id"
-            if points.column(node_column).null_count:
-                raise ValueError(
-                    f"representative points contain null {node_column}"
-                )
             point_node_ids = np.asarray(
-                points.column(node_column).to_numpy(zero_copy_only=False),
+                destination_points.column(node_column).to_numpy(
+                    zero_copy_only=False
+                ),
                 dtype=np.int64,
             )
             point_node_indices = _point_indices(full_graph, point_node_ids)
@@ -1200,7 +1384,7 @@ def run_compare(
             all_stats_parts: list[Path] = []
             for variant in _variants(settings):
                 variant_graph = build_grid_graph(
-                    points,
+                    mode_points.select(["cell_id"]),
                     grid_edges,
                     mode,
                     variant,
@@ -1251,8 +1435,13 @@ def run_compare(
             "",
             f"- State / area: {state} / {area}",
             f"- Status: {status}",
-            f"- Origins: {sample_count or 'not selected'}",
-            f"- Candidates: {candidate_count or 'not loaded'}",
+            "- Origins: "
+            + ", ".join(
+                f"{mode}={sample_counts[mode]}"
+                for mode in ("car", "bike")
+                if mode in sample_counts
+            ),
+            f"- Candidates across modes: {candidate_count or 'not loaded'}",
             "- Car reference: the car-local graph only; no trunk layer is included.",
             f"- Cutoffs (car-local / bike): "
             f"{settings.compare_car_cutoff_s} / {settings.compare_bike_cutoff_s} s",
@@ -1261,7 +1450,7 @@ def run_compare(
             "## Outputs",
             "",
             *(f"- {mode}: `{path}`" for mode, path in outputs.items()),
-            f"- Sample: `{sample_path}`",
+            *(f"- {mode} sample: `{path}`" for mode, path in sample_paths.items()),
             "",
             "## Stage timings (seconds)",
             "",
@@ -1269,6 +1458,1004 @@ def run_compare(
         ]
         summary_path.parent.mkdir(parents=True, exist_ok=True)
         summary_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return {
+        "status": status,
+        "outputs": outputs,
+        "samples": sample_paths,
+        "log": log_path,
+        "summary": summary_path,
+        "timings": timings,
+    }
+
+
+def _validate_combined_car_checkpoint(
+    root: Path,
+    base: Path,
+    settings: GridGraphConfig,
+    state: int,
+    area: str,
+    variant: CombinedCarVariant = "own_cell",
+) -> None:
+    """Require the combined graph to match its current section 8.5 inputs."""
+    from mobgrid.graph.csr import csr_from_indexed_edges
+    from mobgrid.layers.trunk import _combined_patterns, _connector_patterns
+
+    trunk_nodes = base / settings.trunk_nodes_pattern
+    grid = base / settings.car_grid_edges_pattern
+    links = base / settings.trunk_links_pattern
+    connectors_name, _, _ = _connector_patterns(settings, variant)
+    connectors = base / connectors_name
+    bridges = base / settings.trunk_bridges_pattern
+    graph_name, nodes_name, outside_name, before_name, checkpoint_name = (
+        _combined_patterns(settings, variant)
+    )
+    outputs = (
+        base / "graph" / graph_name,
+        base / nodes_name,
+        base / outside_name,
+        base / before_name,
+    )
+    source_paths = [
+        base / settings.points_1000m_pattern,
+        trunk_nodes,
+        grid,
+        links,
+        connectors,
+        bridges,
+        root / "config" / "network.yaml",
+        root / "config" / "energy.yaml",
+        root / "config" / "pilot.yaml",
+    ]
+    pilot = load_pilot_config(root / "config" / "pilot.yaml")
+    marker = (
+        gridgraph._rooted_path(root, pilot.paths["interim"])
+        / "network" / str(state) / area / checkpoint_name
+    )
+    fingerprint = gridgraph.point_fingerprint(
+        [
+            *source_paths,
+            Path(__file__).with_name("trunk.py"),
+            Path(inspect.getfile(csr_from_indexed_edges)),
+        ],
+        (
+            f"combined:{state}:{area}"
+            if variant == "own_cell"
+            else f"combined:{state}:{area}:{variant}"
+        ).encode(),
+    )
+    if not gridgraph.checkpoint_matches(marker, fingerprint, outputs):
+        raise ValueError(
+            "combined car graph is stale or incomplete; rerun "
+            f"`python -m mobgrid.layers.trunk combined --state {state} "
+            f"--area {area} --variant {variant} --force`"
+        )
+
+
+def _combined_pair_table(
+    *,
+    period: str,
+    graph_name: str,
+    origin_cell: int,
+    density_third: str,
+    reference: ReferenceSearchResult,
+    comparison: ReferenceSearchResult,
+    point_cells: npt.NDArray[np.int64],
+    point_x: npt.NDArray[np.float64],
+    point_y: npt.NDArray[np.float64],
+    outside_cells: npt.NDArray[np.int64],
+) -> pa.Table:
+    """Build one graph's cell-pair times in seconds (section 13)."""
+    pair_cells = np.intersect1d(
+        np.union1d(reference.cells, comparison.cells), point_cells
+    )
+    pair_cells = pair_cells[pair_cells != origin_cell]
+    reference_times = _align_values(reference.cells, reference.time_s, pair_cells)
+    comparison_times = _align_values(comparison.cells, comparison.time_s, pair_cells)
+    origin_index = int(np.searchsorted(point_cells, origin_cell))
+    destination_indices = np.searchsorted(point_cells, pair_cells)
+    if (
+        origin_index >= len(point_cells)
+        or point_cells[origin_index] != origin_cell
+        or np.any(destination_indices >= len(point_cells))
+        or not np.array_equal(point_cells[destination_indices], pair_cells)
+    ):
+        raise ValueError("comparison pair cells are missing representative points")
+    straight = np.hypot(
+        point_x[destination_indices] - point_x[origin_index],
+        point_y[destination_indices] - point_y[origin_index],
+    )
+    outside_flags = np.isin(
+        np.concatenate(([origin_cell], pair_cells)), outside_cells
+    )
+    return _arrow_from_arrays(_COMBINED_PAIR_SCHEMA, {
+        "period": np.repeat(period, len(pair_cells)),
+        "graph": np.repeat(graph_name, len(pair_cells)),
+        "origin_cell": np.full(len(pair_cells), origin_cell, dtype=np.int64),
+        "destination_cell": pair_cells,
+        "density_third": np.repeat(density_third, len(pair_cells)),
+        "straight_m": straight,
+        "reference_time_s": reference_times,
+        "comparison_time_s": comparison_times,
+        "reference_reached": np.isfinite(reference_times),
+        "comparison_reached": np.isfinite(comparison_times),
+        "origin_outside_scc": np.full(
+            len(pair_cells), outside_flags[0], dtype=np.bool_
+        ),
+        "destination_outside_scc": outside_flags[1:],
+    })
+
+
+def _combined_reference_table(
+    result: ReferenceSearchResult,
+    period: str,
+    origin_cell: int,
+    density_third: str,
+    point_cells: npt.NDArray[np.int64],
+    point_x: npt.NDArray[np.float64],
+    point_y: npt.NDArray[np.float64],
+) -> pa.Table:
+    """Build full-network cell-pair times in seconds (section 13)."""
+    origin_index = int(np.searchsorted(point_cells, origin_cell))
+    destination_indices = np.searchsorted(point_cells, result.cells)
+    return _arrow_from_arrays(_COMBINED_REFERENCE_SCHEMA, {
+        "period": np.repeat(period, len(result.cells)),
+        "origin_cell": np.full(len(result.cells), origin_cell, dtype=np.int64),
+        "destination_cell": result.cells,
+        "density_third": np.repeat(density_third, len(result.cells)),
+        "straight_m": np.hypot(
+            point_x[destination_indices] - point_x[origin_index],
+            point_y[destination_indices] - point_y[origin_index],
+        ),
+        "reference_time_s": result.time_s,
+    })
+
+
+def _combined_graphs_by_period(
+    points: pa.Table,
+    point_cells: npt.NDArray[np.int64],
+    grid_edges: pa.Table,
+    full_graph: CSRGraph,
+    combined_graph_base: CSRGraph,
+    combined_nodes_path: Path,
+    outside_path: Path,
+    split_edges_path: Path,
+    split_costs_path: Path,
+    original_costs_path: Path,
+    period_costs_path: Path,
+    settings: GridGraphConfig,
+    *,
+    reference_mass_kg: float,
+    bike_mass_kg: float,
+) -> tuple[dict[str, tuple[CombinedGraphSearch, ...]], npt.NDArray[np.int64]]:
+    """Prepare full, combined and local-grid searches for both periods."""
+    destination_points = points.filter(
+        pc.equal(points.column("role"), "destination")
+    )
+    full_point_nodes = np.asarray(
+        destination_points.column("node_id").to_numpy(zero_copy_only=False),
+        dtype=np.int64,
+    )
+    full_point_indices = _point_indices(full_graph, full_point_nodes)
+    combined_nodes = pq.read_table(
+        combined_nodes_path, columns=["index", "kind", "cell_id"]
+    )
+    cell_nodes = combined_nodes.filter(
+        pc.equal(combined_nodes.column("kind"), "cell")
+    ).sort_by("cell_id")
+    combined_cells = np.asarray(
+        cell_nodes.column("cell_id").to_numpy(zero_copy_only=False),
+        dtype=np.int64,
+    )
+    destination_positions = np.searchsorted(combined_cells, point_cells)
+    if (
+        np.any(destination_positions >= len(combined_cells))
+        or not np.array_equal(combined_cells[destination_positions], point_cells)
+    ):
+        raise ValueError("combined graph omits destination representative cells")
+    combined_point_indices = np.asarray(
+        cell_nodes.column("index").to_numpy(zero_copy_only=False)[
+            destination_positions
+        ],
+        dtype=np.int32,
+    )
+    outside_table = pq.read_table(outside_path, columns=["kind", "cell_id"])
+    outside_cells = np.sort(np.asarray(
+        outside_table.filter(
+            pc.and_(
+                pc.equal(outside_table.column("kind"), "cell"),
+                pc.is_valid(outside_table.column("cell_id")),
+            )
+        ).column("cell_id").to_numpy(zero_copy_only=False),
+        dtype=np.int64,
+    ))
+    with duckdb.connect() as connection:
+        period_times = _load_contracted_period_times(
+            connection,
+            full_graph,
+            split_edges_path,
+            split_costs_path,
+            original_costs_path,
+            period_costs_path,
+        )
+    period_weight = f"time_{settings.combined_compare_period}_s"
+    peak_reference_base = replace(
+        full_graph,
+        weights={**full_graph.weights, period_weight: period_times},
+    )
+    graph_rows_by_period: dict[str, tuple[CombinedGraphSearch, ...]] = {}
+    for period_name, reference_base, weight_name in (
+        ("free_flow", full_graph, "time_ff_s"),
+        (
+            settings.combined_compare_period,
+            peak_reference_base,
+            period_weight,
+        ),
+    ):
+        reference_graph = (
+            reference_base
+            if period_name == "free_flow"
+            else _with_time_weight(reference_base, weight_name)
+        )
+        combined_graph = _with_time_weight(combined_graph_base, weight_name)
+        selected_column = (
+            "time_ff_s" if period_name == "free_flow" else period_weight
+        )
+        local_edges = grid_edges
+        if selected_column != "time_ff_s":
+            time_column_index = local_edges.schema.get_field_index("time_ff_s")
+            local_edges = local_edges.set_column(
+                time_column_index,
+                "time_ff_s",
+                local_edges.column(selected_column),
+            )
+        local_graph = build_grid_graph(
+            points.select(["cell_id"]),
+            local_edges,
+            "car",
+            GridVariant(24, "keep_all"),
+            reference_mass_kg=reference_mass_kg,
+            bike_mass_kg=bike_mass_kg,
+        )
+        graph_rows_by_period[period_name] = (
+            CombinedGraphSearch(
+                "full_network",
+                reference_graph,
+                full_point_indices,
+                SearchWorkspace(reference_graph, ()),
+            ),
+            CombinedGraphSearch(
+                "combined_car",
+                combined_graph,
+                combined_point_indices,
+                SearchWorkspace(combined_graph, ()),
+            ),
+            CombinedGraphSearch(
+                "local_grid",
+                local_graph,
+                _point_indices(local_graph, point_cells),
+                SearchWorkspace(local_graph, ()),
+            ),
+        )
+    return graph_rows_by_period, outside_cells
+
+
+def _save_combined_compare_batches(
+    origins: npt.NDArray[np.int64],
+    density: list[str],
+    point_cells: npt.NDArray[np.int64],
+    point_x: npt.NDArray[np.float64],
+    point_y: npt.NDArray[np.float64],
+    outside_cells: npt.NDArray[np.int64],
+    graph_rows_by_period: dict[str, tuple[CombinedGraphSearch, ...]],
+    settings: GridGraphConfig,
+    parts_directory: Path,
+    checkpoint: dict[str, object],
+    checkpoint_path: Path,
+    force: bool,
+    log_path: Path,
+) -> tuple[list[Path], list[Path], list[Path]]:
+    """Write resumable reference, pair and origin-stat batches (section 13)."""
+    batch_size = settings.compare_batch_size
+    batch_count = (len(origins) + batch_size - 1) // batch_size
+    completed = checkpoint["completed_batches"]
+    if not isinstance(completed, list):
+        raise ValueError("combined comparison checkpoint has invalid batches")
+    reference_parts: list[Path] = []
+    pair_parts: list[Path] = []
+    stats_parts: list[Path] = []
+    for batch in range(batch_count):
+        reference_part = parts_directory / f"reference_{batch:04d}.parquet"
+        pair_part = parts_directory / f"pairs_{batch:04d}.parquet"
+        stats_part = parts_directory / f"stats_{batch:04d}.parquet"
+        reference_parts.append(reference_part)
+        pair_parts.append(pair_part)
+        stats_parts.append(stats_part)
+        if (
+            not force
+            and batch in completed
+            and all(path.is_file()
+                    for path in (reference_part, pair_part, stats_part))
+        ):
+            continue
+        reference_tables: list[pa.Table] = []
+        pair_tables: list[pa.Table] = []
+        stats_rows: list[dict[str, object]] = []
+        batch_start = batch * batch_size
+        batch_stop = min(batch_start + batch_size, len(origins))
+        for index in range(batch_start, batch_stop):
+            origin_cell = int(origins[index])
+            origin_point_index = int(np.searchsorted(point_cells, origin_cell))
+            for period_name, graph_rows in graph_rows_by_period.items():
+                results: dict[str, ReferenceSearchResult] = {}
+                for item in graph_rows:
+                    result = search_full_network(
+                        item.graph,
+                        item.workspace,
+                        origin_cell,
+                        int(item.point_indices[origin_point_index]),
+                        point_cells,
+                        item.point_indices,
+                        settings.combined_compare_cutoff_s,
+                    )
+                    results[item.name] = result
+                    stats_rows.append({
+                        "period": period_name,
+                        "graph": item.name,
+                        "origin_cell": origin_cell,
+                        "density_third": density[index],
+                        "search_s": result.search_seconds,
+                        "settled_nodes": result.settled_nodes,
+                        "graph_nodes": len(item.graph.node_ids),
+                        "graph_edges": len(item.graph.indices),
+                        "graph_memory_bytes": graph_memory_bytes(item.graph),
+                    })
+                reference = results["full_network"]
+                reference_tables.append(_combined_reference_table(
+                    reference,
+                    period_name,
+                    origin_cell,
+                    density[index],
+                    point_cells,
+                    point_x,
+                    point_y,
+                ))
+                for graph_name in ("combined_car", "local_grid"):
+                    pair_tables.append(_combined_pair_table(
+                        period=period_name,
+                        graph_name=graph_name,
+                        origin_cell=origin_cell,
+                        density_third=density[index],
+                        reference=reference,
+                        comparison=results[graph_name],
+                        point_cells=point_cells,
+                        point_x=point_x,
+                        point_y=point_y,
+                        outside_cells=outside_cells,
+                    ))
+        _write_arrow_table(
+            pa.concat_tables(reference_tables)
+            if reference_tables
+            else pa.Table.from_pylist([], schema=_COMBINED_REFERENCE_SCHEMA),
+            reference_part,
+        )
+        _write_arrow_table(
+            pa.concat_tables(pair_tables)
+            if pair_tables
+            else pa.Table.from_pylist([], schema=_COMBINED_PAIR_SCHEMA),
+            pair_part,
+        )
+        _write_arrow_table(
+            pa.Table.from_pylist(stats_rows, schema=_COMBINED_ORIGIN_SCHEMA),
+            stats_part,
+        )
+        if batch not in completed:
+            completed.append(batch)
+        _write_compare_checkpoint(checkpoint_path, checkpoint)
+        _append_compare_log(
+            log_path, f"Comparison batch {batch + 1}/{batch_count} complete"
+        )
+    return reference_parts, pair_parts, stats_parts
+
+
+def _load_cached_reference_batch(
+    reference_path: Path,
+    origins: npt.NDArray[np.int64],
+    period_names: tuple[str, ...],
+) -> dict[tuple[str, int], ReferenceSearchResult]:
+    """Load stored full-network cell times for one origin batch."""
+    references = {
+        (period, int(origin)): ReferenceSearchResult(
+            np.empty(0, dtype=np.int64),
+            np.empty(0, dtype=np.float64),
+            0,
+            0.0,
+        )
+        for period in period_names
+        for origin in origins
+    }
+    selected = pa.table({"origin_cell": origins})
+    with duckdb.connect() as connection:
+        connection.register("_selected_origins", selected)
+        try:
+            table = connection.execute("""
+                SELECT r.period, r.origin_cell, r.destination_cell,
+                       r.reference_time_s
+                FROM read_parquet(?) r
+                INNER JOIN _selected_origins o USING (origin_cell)
+                ORDER BY r.period, r.origin_cell, r.destination_cell
+            """, [str(reference_path)]).to_arrow_table()
+        finally:
+            connection.unregister("_selected_origins")
+    if not table.num_rows:
+        return references
+    periods = table.column("period").to_numpy(zero_copy_only=False)
+    origin_cells = table.column("origin_cell").to_numpy(zero_copy_only=False)
+    boundaries = (
+        (periods[1:] != periods[:-1])
+        | (origin_cells[1:] != origin_cells[:-1])
+    )
+    starts = np.concatenate((np.array([0], dtype=np.int64),
+                             np.flatnonzero(boundaries) + 1))
+    stops = np.concatenate((starts[1:], [table.num_rows]))
+    destinations = table.column("destination_cell").to_numpy(
+        zero_copy_only=False
+    )
+    times = table.column("reference_time_s").to_numpy(zero_copy_only=False)
+    for start, stop in zip(starts, stops, strict=True):
+        key = (str(periods[start]), int(origin_cells[start]))
+        if key not in references:
+            raise ValueError("stored full-network reference has an unknown period")
+        references[key] = ReferenceSearchResult(
+            np.asarray(destinations[start:stop], dtype=np.int64),
+            np.asarray(times[start:stop], dtype=np.float64),
+            0,
+            0.0,
+        )
+    return references
+
+
+def _save_combined_variant_batches(
+    origins: npt.NDArray[np.int64],
+    density: list[str],
+    point_cells: npt.NDArray[np.int64],
+    point_x: npt.NDArray[np.float64],
+    point_y: npt.NDArray[np.float64],
+    outside_cells: npt.NDArray[np.int64],
+    graph_rows_by_period: dict[str, tuple[CombinedGraphSearch, ...]],
+    reference_path: Path,
+    settings: GridGraphConfig,
+    parts_directory: Path,
+    checkpoint: dict[str, object],
+    checkpoint_path: Path,
+    force: bool,
+    log_path: Path,
+) -> tuple[list[Path], list[Path]]:
+    """Search only the selected combined graph against a stored reference."""
+    batch_size = settings.compare_batch_size
+    batch_count = (len(origins) + batch_size - 1) // batch_size
+    completed = checkpoint["completed_batches"]
+    if not isinstance(completed, list):
+        raise ValueError("combined comparison checkpoint has invalid batches")
+    pair_parts: list[Path] = []
+    stats_parts: list[Path] = []
+    for batch in range(batch_count):
+        pair_part = parts_directory / f"pairs_{batch:04d}.parquet"
+        stats_part = parts_directory / f"stats_{batch:04d}.parquet"
+        pair_parts.append(pair_part)
+        stats_parts.append(stats_part)
+        if (
+            not force
+            and batch in completed
+            and pair_part.is_file()
+            and stats_part.is_file()
+        ):
+            continue
+        batch_start = batch * batch_size
+        batch_stop = min(batch_start + batch_size, len(origins))
+        batch_origins = origins[batch_start:batch_stop]
+        batch_references = _load_cached_reference_batch(
+            reference_path,
+            batch_origins,
+            tuple(graph_rows_by_period),
+        )
+        pair_tables: list[pa.Table] = []
+        stats_rows: list[dict[str, object]] = []
+        for index in range(batch_start, batch_stop):
+            origin_cell = int(origins[index])
+            origin_point_index = int(np.searchsorted(point_cells, origin_cell))
+            for period_name, graph_rows in graph_rows_by_period.items():
+                combined = [item for item in graph_rows if item.name == "combined_car"]
+                if len(combined) != 1:
+                    raise ValueError("comparison must have one combined-car graph")
+                item = combined[0]
+                result = search_full_network(
+                    item.graph,
+                    item.workspace,
+                    origin_cell,
+                    int(item.point_indices[origin_point_index]),
+                    point_cells,
+                    item.point_indices,
+                    settings.combined_compare_cutoff_s,
+                )
+                stats_rows.append({
+                    "period": period_name,
+                    "graph": item.name,
+                    "origin_cell": origin_cell,
+                    "density_third": density[index],
+                    "search_s": result.search_seconds,
+                    "settled_nodes": result.settled_nodes,
+                    "graph_nodes": len(item.graph.node_ids),
+                    "graph_edges": len(item.graph.indices),
+                    "graph_memory_bytes": graph_memory_bytes(item.graph),
+                })
+                reference = batch_references[(period_name, origin_cell)]
+                pair_tables.append(_combined_pair_table(
+                    period=period_name,
+                    graph_name="combined_car",
+                    origin_cell=origin_cell,
+                    density_third=density[index],
+                    reference=reference,
+                    comparison=result,
+                    point_cells=point_cells,
+                    point_x=point_x,
+                    point_y=point_y,
+                    outside_cells=outside_cells,
+                ))
+        _write_arrow_table(
+            pa.concat_tables(pair_tables)
+            if pair_tables
+            else pa.Table.from_pylist([], schema=_COMBINED_PAIR_SCHEMA),
+            pair_part,
+        )
+        _write_arrow_table(
+            pa.Table.from_pylist(stats_rows, schema=_COMBINED_ORIGIN_SCHEMA),
+            stats_part,
+        )
+        if batch not in completed:
+            completed.append(batch)
+        _write_compare_checkpoint(checkpoint_path, checkpoint)
+        _append_compare_log(
+            log_path,
+            f"Combined-only comparison batch {batch + 1}/{batch_count} complete",
+        )
+    return pair_parts, stats_parts
+
+
+def run_combined_car_compare(
+    state: int,
+    area: str,
+    *,
+    variant: CombinedCarVariant | None = None,
+    force: bool = False,
+    root: Path = Path("."),
+) -> dict[str, object]:
+    """Compare car graphs in seconds against the full network (sections 8.5, 13)."""
+    root = root.resolve()
+    if Path(area).name != area or area in {"", ".", ".."}:
+        raise ValueError(f"invalid network area: {area!r}")
+    pilot_path = root / "config" / "pilot.yaml"
+    network_path = root / "config" / "network.yaml"
+    origins_config_path = root / "config" / "origins.yaml"
+    energy_config_path = root / "config" / "energy.yaml"
+    pilot = load_pilot_config(pilot_path)
+    network = load_network_config(network_path)
+    origins_config = load_origins_config(origins_config_path)
+    energy = load_energy_config(energy_config_path)
+    settings = network.gridgraph
+    if state not in pilot.years or state not in network.states:
+        raise ValueError(f"unsupported network state: {state}")
+    variant = variant or settings.trunk_connector_neighbourhood
+    if variant not in ("own_cell", "block5", "block5_transit"):
+        raise ValueError(f"unsupported combined-car variant: {variant!r}")
+    if settings.compare_neighbourhoods[-1] != 24:
+        raise ValueError("combined-car comparison requires 24-neighbour grid edges")
+
+    base = (
+        gridgraph._rooted_path(root, pilot.paths["base"])
+        / "network" / str(state) / area
+    )
+    points_path = base / settings.points_1000m_pattern
+    grid_edges_path = base / settings.car_grid_edges_pattern
+    period_costs_path = (
+        base / settings.car_grid_period_files[settings.combined_compare_period]
+    )
+    split_edges_path = base / "_split" / "edges.parquet"
+    split_costs_path = base / "_split" / "edge_costs.parquet"
+    original_costs_path = base / "edge_costs.parquet"
+    full_graph_path = base / "graph" / "car.npz"
+    if variant == "own_cell":
+        graph_name = settings.combined_car_graph_pattern
+        nodes_name = settings.combined_car_nodes_pattern
+        outside_name = settings.combined_car_outside_pattern
+        compare_output_name = settings.combined_compare_output_pattern
+        origin_stats_name = settings.combined_compare_origin_stats_pattern
+        compare_marker_name = settings.combined_compare_checkpoint_pattern
+        parts_name = settings.combined_compare_parts_directory
+    elif variant == "block5":
+        graph_name = settings.combined_car_graph_block5_pattern
+        nodes_name = settings.combined_car_nodes_block5_pattern
+        outside_name = settings.combined_car_outside_block5_pattern
+        compare_output_name = settings.combined_compare_output_block5_pattern
+        origin_stats_name = settings.combined_compare_origin_stats_block5_pattern
+        compare_marker_name = settings.combined_compare_checkpoint_block5_pattern
+        parts_name = settings.combined_compare_parts_block5_directory
+    else:
+        graph_name = settings.combined_car_graph_block5_transit_pattern
+        nodes_name = settings.combined_car_nodes_block5_transit_pattern
+        outside_name = settings.combined_car_outside_block5_transit_pattern
+        compare_output_name = (
+            settings.combined_compare_output_block5_transit_pattern
+        )
+        origin_stats_name = (
+            settings.combined_compare_origin_stats_block5_transit_pattern
+        )
+        compare_marker_name = (
+            settings.combined_compare_checkpoint_block5_transit_pattern
+        )
+        parts_name = (
+            settings.combined_compare_parts_block5_transit_directory
+        )
+    combined_graph_path = base / "graph" / graph_name
+    combined_nodes_path = base / nodes_name
+    outside_path = base / outside_name
+    population_path = (
+        gridgraph._rooted_path(root, origins_config.report.output_directory)
+        / origins_config.downscale.output_1km_pattern.format(year=state)
+    )
+    boundary_path = gridgraph._rooted_path(
+        root, settings.car_grid_gironde_boundary_path
+    )
+    interim = gridgraph._rooted_path(root, settings.compare_interim_directory)
+    sample_path = interim / settings.compare_sample_pattern.format(
+        state=state, area=area
+    )
+    output_path = interim / compare_output_name
+    reference_path = interim / settings.combined_compare_reference_pattern
+    origin_path = interim / origin_stats_name
+    marker = interim / compare_marker_name
+    own_pair_path = interim / settings.combined_compare_output_pattern
+    own_origin_path = interim / settings.combined_compare_origin_stats_pattern
+    own_marker = interim / settings.combined_compare_checkpoint_pattern
+    required_inputs = [
+        pilot_path,
+        network_path,
+        origins_config_path,
+        energy_config_path,
+        points_path,
+        grid_edges_path,
+        period_costs_path,
+        split_edges_path,
+        split_costs_path,
+        base / "edges.parquet",
+        original_costs_path,
+        full_graph_path,
+        combined_graph_path,
+        combined_nodes_path,
+        outside_path,
+        population_path,
+        boundary_path,
+    ]
+    if variant in ("block5", "block5_transit"):
+        baseline_marker = own_marker
+        baseline_pair_path = own_pair_path
+        baseline_origin_path = own_origin_path
+        baseline_name = "own_cell"
+        if variant == "block5_transit":
+            baseline_marker = (
+                interim / settings.combined_compare_checkpoint_block5_pattern
+            )
+            baseline_pair_path = (
+                interim / settings.combined_compare_output_block5_pattern
+            )
+            baseline_origin_path = (
+                interim / settings.combined_compare_origin_stats_block5_pattern
+            )
+            baseline_name = "block5"
+        if not baseline_marker.is_file():
+            raise FileNotFoundError(
+                f"{variant} comparison requires a completed {baseline_name} "
+                f"comparison checkpoint: {baseline_marker}"
+            )
+        baseline_checkpoint = json.loads(
+            baseline_marker.read_text(encoding="utf-8")
+        )
+        if (
+            baseline_checkpoint.get("complete") is not True
+            or baseline_checkpoint.get("state") != state
+            or baseline_checkpoint.get("area") != area
+        ):
+            raise ValueError(
+                f"{variant} comparison requires a matching {baseline_name} "
+                f"comparison: {baseline_marker}"
+            )
+        required_inputs.extend(
+            (reference_path, baseline_pair_path, baseline_origin_path)
+        )
+        if variant == "block5_transit":
+            required_inputs.append(sample_path)
+    missing = [path for path in required_inputs if not path.is_file()]
+    if missing:
+        raise FileNotFoundError(
+            "combined-car comparison inputs are missing: "
+            + ", ".join(str(path) for path in missing)
+        )
+    _validate_edge_checkpoint(root, pilot, settings, state, area, "car")
+    _validate_combined_car_checkpoint(root, base, settings, state, area, variant)
+    gridgraph.check_graph_freshness(
+        [full_graph_path],
+        [
+            points_path,
+            split_edges_path,
+            split_costs_path,
+            base / "edges.parquet",
+            original_costs_path,
+        ],
+    )
+
+    fingerprint = gridgraph.point_fingerprint(
+        [
+            *required_inputs,
+            root / "config" / "network.yaml",
+            Path(__file__),
+            Path(inspect.getfile(search)),
+            Path(inspect.getfile(CSRGraph)),
+        ],
+        (
+            f"combined-car-compare-v1:{state}:{area}:"
+            f"{settings.model_dump_json()}"
+            + ("" if variant == "own_cell" else f":{variant}")
+        ).encode(),
+    )
+    log_directory = gridgraph._rooted_path(
+        root, settings.compare_log_directory
+    )
+    run_date = date.today().isoformat()
+    suffix = "" if variant == "own_cell" else f"_{variant}"
+    log_path = log_directory / f"{run_date}_combined_car_compare{suffix}.log"
+    summary_path = log_directory / (
+        f"{run_date}_combined_car_compare{suffix}_summary.md"
+    )
+    outputs = (reference_path, output_path, origin_path)
+    if (
+        not force
+        and gridgraph.checkpoint_matches(marker, fingerprint, outputs)
+    ):
+        _append_compare_log(log_path, "Combined car comparison checkpoint matched")
+        return {
+            "status": "skipped",
+            "outputs": outputs,
+            "sample": sample_path,
+            "log": log_path,
+            "summary": summary_path,
+            "timings": {},
+        }
+
+    started = time.perf_counter()
+    status = "failed"
+    sample_count = 0
+    warning = ""
+    timings: dict[str, float] = {}
+    _append_compare_log(
+        log_path,
+        f"Started combined car comparison ({variant}) "
+        f"state={state} area={area} force={force}",
+    )
+    try:
+        points = pq.read_table(
+            points_path,
+            columns=["cell_id", "node_id", "x", "y", "role", "residents"],
+        ).sort_by("cell_id")
+        points = points.filter(points.column("node_id").is_valid())
+        destination_points = points.filter(
+            pc.equal(points.column("role"), "destination")
+        )
+        point_cells = np.asarray(
+            destination_points.column("cell_id").to_numpy(zero_copy_only=False),
+            dtype=np.int64,
+        )
+        point_x = np.asarray(
+            destination_points.column("x").to_numpy(zero_copy_only=False),
+            dtype=np.float64,
+        )
+        point_y = np.asarray(
+            destination_points.column("y").to_numpy(zero_copy_only=False),
+            dtype=np.float64,
+        )
+        if (
+            points.column("cell_id").null_count
+            or len(np.unique(point_cells)) != len(point_cells)
+            or np.any(~np.isfinite(point_x))
+            or np.any(~np.isfinite(point_y))
+        ):
+            raise ValueError("representative points have invalid cells or coordinates")
+        candidates = _density_candidates(
+            points_path, population_path, boundary_path,
+            settings.car_grid_resolution_m,
+            "node_id",
+        )
+        if variant == "block5_transit":
+            if not sample_path.is_file():
+                raise FileNotFoundError(
+                    "block5_transit comparison requires the stored block5 "
+                    f"origin sample: {sample_path}"
+                )
+            sample = pq.read_table(sample_path)
+            sample_cells = np.asarray(
+                sample.column("cell_id").to_numpy(zero_copy_only=False),
+                dtype=np.int64,
+            )
+            candidate_cells = np.asarray(
+                candidates.column("cell_id").to_numpy(zero_copy_only=False),
+                dtype=np.int64,
+            )
+            if (
+                sample.column("cell_id").null_count
+                or len(np.unique(sample_cells)) != len(sample_cells)
+                or not np.all(np.isin(sample_cells, candidate_cells))
+            ):
+                raise ValueError(
+                    "stored block5 origin sample is not a valid destination sample"
+                )
+        else:
+            sample = sample_origin_cells(
+                candidates,
+                sample_per_third=settings.compare_sample_per_tertile,
+                seed=settings.compare_seed,
+            )
+        sample_count = len(sample)
+        if variant != "block5_transit":
+            _write_arrow_table(sample, sample_path)
+        density = sample.column("density_third").to_pylist()
+        origins = np.asarray(
+            sample.column("cell_id").to_numpy(zero_copy_only=False),
+            dtype=np.int64,
+        )
+
+        full_graph = load_graph(full_graph_path)
+        combined_graph_base = load_graph(combined_graph_path)
+        if full_graph.mode != "car" or combined_graph_base.mode != "combined_car":
+            raise ValueError("comparison graph files contain unexpected graph modes")
+        grid_columns = [
+            "from_cell", "to_cell", "ring", "stray_share", "time_ff_s",
+            f"time_{settings.combined_compare_period}_s", "distance_m",
+        ]
+        grid_edges = pq.read_table(grid_edges_path, columns=grid_columns)
+        graph_rows_by_period, outside_cells = _combined_graphs_by_period(
+            points,
+            point_cells,
+            grid_edges,
+            full_graph,
+            combined_graph_base,
+            combined_nodes_path,
+            outside_path,
+            split_edges_path,
+            split_costs_path,
+            original_costs_path,
+            period_costs_path,
+            settings,
+            reference_mass_kg=energy.reference_mass_kg,
+            bike_mass_kg=energy.bike.bike_mass_kg,
+        )
+        parts_directory = interim / parts_name / f"{state}_{area}_{fingerprint[:16]}"
+        parts_directory.mkdir(parents=True, exist_ok=True)
+        checkpoint: dict[str, object] = {
+            "state": state,
+            "area": area,
+            "fingerprint": fingerprint,
+            "complete": False,
+            "completed_batches": [],
+        }
+        if marker.is_file() and not force:
+            previous = json.loads(marker.read_text(encoding="utf-8"))
+            if previous.get("fingerprint") == fingerprint:
+                checkpoint.update(previous)
+                checkpoint["complete"] = False
+        if variant == "own_cell":
+            reference_parts, pair_parts, stats_parts = (
+                _save_combined_compare_batches(
+                    origins,
+                    density,
+                    point_cells,
+                    point_x,
+                    point_y,
+                    outside_cells,
+                    graph_rows_by_period,
+                    settings,
+                    parts_directory,
+                    checkpoint,
+                    marker,
+                    force,
+                    log_path,
+                )
+            )
+            _combine_parquet_parts(reference_parts, reference_path)
+            _combine_parquet_parts(pair_parts, output_path)
+            _combine_parquet_parts(stats_parts, origin_path)
+        else:
+            baseline_origin_path = (
+                own_origin_path
+                if variant == "block5"
+                else interim / settings.combined_compare_origin_stats_block5_pattern
+            )
+            with duckdb.connect() as connection:
+                cached_stats = connection.execute("""
+                    SELECT * FROM read_parquet(?)
+                    WHERE graph IN ('full_network', 'local_grid')
+                """, [str(baseline_origin_path)]).to_arrow_table()
+            expected_cached_rows = len(origins) * len(graph_rows_by_period) * 2
+            cached_origins = np.unique(
+                np.asarray(
+                    cached_stats.column("origin_cell").to_numpy(
+                        zero_copy_only=False
+                    ),
+                    dtype=np.int64,
+                )
+            )
+            if (
+                cached_stats.num_rows != expected_cached_rows
+                or not np.array_equal(cached_origins, np.sort(origins))
+            ):
+                raise ValueError(
+                    f"{baseline_name} comparison lacks complete "
+                    "reference/local-grid search statistics"
+                )
+            pair_parts, stats_parts = _save_combined_variant_batches(
+                origins,
+                density,
+                point_cells,
+                point_x,
+                point_y,
+                outside_cells,
+                graph_rows_by_period,
+                reference_path,
+                settings,
+                parts_directory,
+                checkpoint,
+                marker,
+                force,
+                log_path,
+            )
+            _combine_parquet_parts(pair_parts, output_path)
+            combined_stats = pa.concat_tables(
+                [pq.read_table(path) for path in stats_parts]
+            )
+            pq.write_table(
+                pa.concat_tables([cached_stats, combined_stats]),
+                origin_path,
+                compression="zstd",
+            )
+        checkpoint["complete"] = True
+        checkpoint["outputs"] = [str(path) for path in outputs]
+        _write_compare_checkpoint(marker, checkpoint)
+        status = "complete"
+        timings["total"] = time.perf_counter() - started
+        _append_compare_log(
+            log_path, f"Combined car comparison complete in {timings['total']:.3f} s"
+        )
+    except Exception as exc:
+        warning = f"{type(exc).__name__}: {exc}"
+        _append_compare_log(log_path, f"ERROR: {warning}")
+        raise
+    finally:
+        summary_path.parent.mkdir(parents=True, exist_ok=True)
+        summary_path.write_text(
+            f"# Combined car comparison ({variant})\n\n"
+            f"- State / area: {state} / {area}\n"
+            f"- Status: {status}\n"
+            f"- Variant: {variant}\n"
+            f"- Origins: {sample_count or 'not selected'}\n"
+            f"- Cutoff: {settings.combined_compare_cutoff_s:g} s\n"
+            "- Reference: exact full car graph including motorways.\n"
+            f"- Warning: {warning or 'none'}\n"
+            f"- Outputs: {', '.join(str(path) for path in outputs)}\n"
+            f"- Log: {log_path}\n\n"
+            "## Stage timings (seconds)\n\n"
+            + "\n".join(
+                f"- {name}: {seconds:.3f}" for name, seconds in timings.items()
+            )
+            + "\n",
+            encoding="utf-8",
+        )
     return {
         "status": status,
         "outputs": outputs,
@@ -1410,6 +2597,616 @@ def _format_metric(value: object, *, percent: bool = False) -> str:
     if not np.isfinite(number):
         return "n/a"
     return f"{number * 100:.2f}%" if percent else f"{number:.3f}"
+
+
+def _combined_distance_bands(
+    settings: GridGraphConfig,
+) -> tuple[tuple[str, float, float | None], ...]:
+    edges = settings.combined_compare_distance_band_edges_km
+    bands = [
+        (f"{lower:g}-{upper:g} km", lower, upper)
+        for lower, upper in zip(edges[:-1], edges[1:], strict=True)
+    ]
+    bands.extend(((f"{edges[-1]:g}+ km", edges[-1], None), ("all", 0.0, None)))
+    return tuple(bands)
+
+
+def _combined_metric_rows(
+    pair_path: Path,
+    settings: GridGraphConfig,
+    *,
+    by_density: bool = False,
+) -> list[tuple[str, str, str | None, str, PairMetrics]]:
+    """Compute section 13 routing metrics by period, graph, band and density."""
+    density_column = ", density_third" if by_density else ""
+    density_order = ", density_third" if by_density else ""
+    graph_filter = "WHERE graph = 'combined_car'" if by_density else ""
+    query = f"""
+        SELECT period, graph{density_column}, straight_m,
+               reference_time_s, comparison_time_s
+        FROM read_parquet(?)
+        {graph_filter}
+        ORDER BY period, graph{density_order}, origin_cell, destination_cell
+    """
+    rows: list[tuple[str, str, str | None, str, PairMetrics]] = []
+    current_key: tuple[str, str, str | None] | None = None
+    distances: list[npt.NDArray[np.float64]] = []
+    reference_times: list[npt.NDArray[np.float64]] = []
+    comparison_times: list[npt.NDArray[np.float64]] = []
+
+    def append_metrics() -> None:
+        if current_key is None:
+            return
+        distance_array = np.concatenate(distances)
+        reference_array = np.concatenate(reference_times)
+        comparison_array = np.concatenate(comparison_times)
+        for band, lower, upper in _combined_distance_bands(settings):
+            mask = (
+                np.ones(len(distance_array), dtype=np.bool_)
+                if band == "all"
+                else distance_band_mask(distance_array, lower, upper)
+            )
+            metrics = pair_metrics(
+                reference_array[mask],
+                comparison_array[mask],
+                time_tolerances_min=settings.compare_error_tolerances_min,
+            )
+            rows.append((*current_key, band, metrics))
+
+    with duckdb.connect() as connection:
+        reader = connection.execute(
+            query, [str(pair_path)]
+        ).to_arrow_reader(batch_size=65536)
+        for batch in reader:
+            period_values = batch.column("period").to_numpy(
+                zero_copy_only=False
+            )
+            graph_values = batch.column("graph").to_numpy(
+                zero_copy_only=False
+            )
+            density_values = (
+                batch.column("density_third").to_numpy(zero_copy_only=False)
+                if by_density
+                else None
+            )
+            distance_values = batch.column("straight_m").to_numpy(
+                zero_copy_only=False
+            )
+            reference_values = batch.column("reference_time_s").to_numpy(
+                zero_copy_only=False
+            )
+            comparison_values = batch.column("comparison_time_s").to_numpy(
+                zero_copy_only=False
+            )
+            boundaries = (
+                (period_values[1:] != period_values[:-1])
+                | (graph_values[1:] != graph_values[:-1])
+            )
+            if density_values is not None:
+                boundaries |= density_values[1:] != density_values[:-1]
+            starts = np.concatenate((
+                np.array([0], dtype=np.int64),
+                np.flatnonzero(boundaries) + 1,
+            ))
+            stops = np.concatenate((starts[1:], [len(batch)]))
+            for start, stop in zip(starts, stops, strict=True):
+                key = (
+                    str(period_values[start]),
+                    str(graph_values[start]),
+                    str(density_values[start]) if density_values is not None else None,
+                )
+                if current_key is not None and key != current_key:
+                    append_metrics()
+                    distances.clear()
+                    reference_times.clear()
+                    comparison_times.clear()
+                current_key = key
+                distances.append(distance_values[start:stop])
+                reference_times.append(reference_values[start:stop])
+                comparison_times.append(comparison_values[start:stop])
+    append_metrics()
+    return rows
+
+
+def _combined_runtime_rows(origin_path: Path) -> list[tuple[object, ...]]:
+    with duckdb.connect() as connection:
+        return connection.execute("""
+            SELECT period, graph, count(DISTINCT origin_cell) AS origins,
+                   avg(search_s) AS mean_search_s,
+                   avg(settled_nodes) AS mean_settled_nodes,
+                   first(graph_nodes) AS graph_nodes,
+                   first(graph_edges) AS graph_edges,
+                   first(graph_memory_bytes) AS graph_memory_bytes
+            FROM read_parquet(?)
+            GROUP BY period, graph
+            ORDER BY period, graph
+        """, [str(origin_path)]).fetchall()
+
+
+def _combined_worst_pairs(pair_path: Path) -> list[tuple[object, ...]]:
+    with duckdb.connect() as connection:
+        return connection.execute("""
+            SELECT origin_cell, destination_cell, reference_time_s,
+                   comparison_time_s, straight_m, origin_outside_scc,
+                   destination_outside_scc
+            FROM read_parquet(?)
+            WHERE period = 'free_flow'
+              AND graph = 'combined_car'
+              AND reference_reached
+              AND comparison_reached
+              AND isfinite(reference_time_s)
+              AND isfinite(comparison_time_s)
+            ORDER BY abs(comparison_time_s - reference_time_s) DESC,
+                     origin_cell, destination_cell
+            LIMIT 20
+        """, [str(pair_path)]).fetchall()
+
+
+def _format_seconds_as_minutes(value: object) -> str:
+    if value is None or not np.isfinite(float(value)):
+        return "n/a"
+    return f"{float(value) / 60:.2f}"
+
+
+def _combined_graph_size_rows(
+    root: Path,
+    settings: GridGraphConfig,
+    state: int,
+    area: str,
+) -> list[tuple[object, ...]]:
+    """Return connector counts and combined-graph sizes for all variants."""
+    pilot = load_pilot_config(root / "config" / "pilot.yaml")
+    base = (
+        gridgraph._rooted_path(root, pilot.paths["base"])
+        / "network" / str(state) / area
+    )
+    rows = []
+    for variant, connector_name, graph_name in (
+        (
+            "own_cell",
+            settings.trunk_connectors_pattern,
+            settings.combined_car_graph_pattern,
+        ),
+        (
+            "block5",
+            settings.trunk_connectors_block5_pattern,
+            settings.combined_car_graph_block5_pattern,
+        ),
+        (
+            "block5_transit",
+            settings.trunk_connectors_block5_transit_pattern,
+            settings.combined_car_graph_block5_transit_pattern,
+        ),
+    ):
+        connector_path = base / connector_name
+        graph_path = base / "graph" / graph_name
+        missing = [
+            path for path in (connector_path, graph_path) if not path.is_file()
+        ]
+        if missing:
+            raise FileNotFoundError(
+                f"{variant} graph-size input is missing: {missing[0]}"
+            )
+        graph = load_graph(graph_path)
+        rows.append((
+            variant,
+            pq.ParquetFile(connector_path).metadata.num_rows,
+            len(graph.node_ids),
+            len(graph.indices),
+            graph_memory_bytes(graph),
+        ))
+    return rows
+
+
+def _transit_point_counts(
+    points_path: Path, boundary_path: Path, resolution_m: int
+) -> dict[tuple[str, str], int]:
+    """Count car-only, bike-only and shared transit cells by Gironde/halo."""
+    with duckdb.connect() as connection:
+        connection.execute("LOAD spatial")
+        connection.execute(f"""
+            CREATE TEMP TABLE _transit_count_boundary AS
+            SELECT ST_Union_Agg(ST_GeomFromWKB(geometry_wkb)) AS geom
+            FROM read_parquet('{gridgraph._sql_path(boundary_path)}')
+        """)
+        boundary_count = connection.execute("""
+            SELECT count(*) FROM _transit_count_boundary
+            WHERE geom IS NOT NULL AND NOT ST_IsEmpty(geom)
+        """).fetchone()
+        if boundary_count is None or boundary_count[0] != 1:
+            raise ValueError(
+                f"Gironde boundary file has no usable geometry: {boundary_path}"
+            )
+        rows = connection.execute(f"""
+            WITH classified AS (
+                SELECT CASE WHEN ST_Covers(
+                           b.geom,
+                           ST_Point(
+                               ((p.cell_id % {_CELL_ID_BASE}) + 0.5)
+                                   * {resolution_m},
+                               ((p.cell_id // {_CELL_ID_BASE}) + 0.5)
+                                   * {resolution_m}
+                           )
+                       ) THEN 'Gironde' ELSE 'halo' END AS scope,
+                       CASE
+                           WHEN p.node_id IS NOT NULL
+                            AND p.bike_node_id IS NOT NULL THEN 'both'
+                           WHEN p.node_id IS NOT NULL THEN 'car-only'
+                           WHEN p.bike_node_id IS NOT NULL THEN 'bike-only'
+                           ELSE NULL
+                       END AS mode
+                FROM read_parquet('{gridgraph._sql_path(points_path)}') p
+                CROSS JOIN _transit_count_boundary b
+                WHERE p.role = 'transit'
+            )
+            SELECT scope, mode, count(*)
+            FROM classified
+            WHERE mode IS NOT NULL
+            GROUP BY scope, mode
+        """).fetchall()
+    return {(str(scope), str(mode)): int(count) for scope, mode, count in rows}
+
+
+def _slow_combined_pair_count(path: Path) -> int:
+    """Count reached free-flow pairs over 600 seconds slower than reference."""
+    with duckdb.connect() as connection:
+        result = connection.execute("""
+            SELECT count(*)
+            FROM read_parquet(?)
+            WHERE period = 'free_flow'
+              AND graph = 'combined_car'
+              AND reference_reached
+              AND comparison_reached
+              AND comparison_time_s - reference_time_s > 600
+        """, [str(path)]).fetchone()
+    if result is None:
+        raise ValueError(f"no slow-pair count returned for {path}")
+    return int(result[0])
+
+
+def _previous_grid_graph_sizes(report_path: Path) -> dict[str, tuple[int, float]]:
+    """Read the pre-transit n24_keep_all sizes from the stored grid report."""
+    if not report_path.is_file():
+        raise FileNotFoundError(
+            f"pre-transit grid comparison report is missing: {report_path}"
+        )
+    text = report_path.read_text(encoding="utf-8")
+    result: dict[str, tuple[int, float]] = {}
+    for mode, heading in (
+        ("car", "### Car runtime, graph size and overall error"),
+        ("bike", "### Bike runtime, graph size and overall error"),
+    ):
+        try:
+            section = text.split(heading, 1)[1].split("\n### ", 1)[0]
+            row = next(
+                line for line in section.splitlines()
+                if line.startswith("| n24_keep_all |")
+            )
+            fields = [field.strip() for field in row.strip("|").split("|")]
+            result[mode] = (int(fields[6]), float(fields[7]))
+        except (IndexError, StopIteration, ValueError) as exc:
+            raise ValueError(
+                f"cannot read the pre-transit {mode} graph size from "
+                f"{report_path}"
+            ) from exc
+    return result
+
+
+def _current_grid_graph_sizes(
+    interim: Path, settings: GridGraphConfig
+) -> dict[str, tuple[int, float]]:
+    """Read current 24-neighbour keep-all graph sizes from comparison stats."""
+    result = {}
+    for mode in ("car", "bike"):
+        path = interim / settings.compare_origin_stats_pattern.format(mode=mode)
+        with duckdb.connect() as connection:
+            rows = connection.execute("""
+                SELECT DISTINCT grid_graph_edges, grid_graph_memory_bytes
+                FROM read_parquet(?)
+                WHERE variant = 'n24_keep_all'
+            """, [str(path)]).fetchall()
+        if len(rows) != 1:
+            raise ValueError(
+                f"expected one current n24_keep_all size for {mode}, found "
+                f"{len(rows)} in {path}"
+            )
+        result[mode] = (int(rows[0][0]), int(rows[0][1]) / (1024 * 1024))
+    return result
+
+
+def run_combined_car_compare_report(root: Path = Path(".")) -> Path:
+    """Write section 13 routing metrics from completed comparison outputs."""
+    root = root.resolve()
+    settings = load_network_config(root / "config" / "network.yaml").gridgraph
+    interim = gridgraph._rooted_path(root, settings.compare_interim_directory)
+    variants = (
+        (
+            "own_cell",
+            settings.combined_compare_checkpoint_pattern,
+            settings.combined_compare_output_pattern,
+            settings.combined_compare_origin_stats_pattern,
+        ),
+        (
+            "block5",
+            settings.combined_compare_checkpoint_block5_pattern,
+            settings.combined_compare_output_block5_pattern,
+            settings.combined_compare_origin_stats_block5_pattern,
+        ),
+        (
+            "block5_transit",
+            settings.combined_compare_checkpoint_block5_transit_pattern,
+            settings.combined_compare_output_block5_transit_pattern,
+            settings.combined_compare_origin_stats_block5_transit_pattern,
+        ),
+    )
+    checkpoints: dict[str, dict[str, object]] = {}
+    pair_paths: dict[str, Path] = {}
+    origin_paths: dict[str, Path] = {}
+    for variant, marker_name, output_name, stats_name in variants:
+        marker = interim / marker_name
+        if not marker.is_file():
+            raise FileNotFoundError(
+                f"{variant} comparison checkpoint is missing: {marker}"
+            )
+        checkpoint = json.loads(marker.read_text(encoding="utf-8"))
+        if checkpoint.get("complete") is not True:
+            raise ValueError(f"{variant} comparison is incomplete: {marker}")
+        checkpoints[variant] = checkpoint
+        pair_paths[variant] = interim / output_name
+        origin_paths[variant] = interim / stats_name
+    reference_path = interim / settings.combined_compare_reference_pattern
+    missing = [
+        path for path in (
+            *pair_paths.values(), reference_path, *origin_paths.values(),
+        )
+        if not path.is_file()
+    ]
+    if missing:
+        raise FileNotFoundError(
+            "combined comparison outputs are missing: "
+            + ", ".join(str(path) for path in missing)
+        )
+    state_areas = {
+        (checkpoint.get("state"), checkpoint.get("area"))
+        for checkpoint in checkpoints.values()
+    }
+    if len(state_areas) != 1:
+        raise ValueError("combined comparison variants use different inputs")
+    state, area = next(iter(state_areas))
+    metric_rows: list[tuple[object, ...]] = []
+    density_rows: list[tuple[object, ...]] = []
+    runtime_rows: list[tuple[object, ...]] = []
+    for variant, pair_path in pair_paths.items():
+        for row in _combined_metric_rows(pair_path, settings):
+            if row[1] == "combined_car":
+                metric_rows.append((variant, *row))
+            elif variant == "own_cell" and row[1] == "local_grid":
+                metric_rows.append(("control", *row))
+        density_rows.extend(
+            (variant, *row)
+            for row in _combined_metric_rows(
+                pair_path, settings, by_density=True
+            )
+        )
+    for variant, origin_path in origin_paths.items():
+        for row in _combined_runtime_rows(origin_path):
+            graph = row[1]
+            if graph == "combined_car":
+                runtime_rows.append((variant, *row))
+            elif variant == "own_cell" and graph == "local_grid":
+                runtime_rows.append(("control", *row))
+            elif variant == "own_cell" and graph == "full_network":
+                runtime_rows.append(("reference", *row))
+    graph_size_rows = _combined_graph_size_rows(
+        root, settings, int(state), str(area)
+    )
+    pilot = load_pilot_config(root / "config" / "pilot.yaml")
+    network_base = (
+        gridgraph._rooted_path(root, pilot.paths["base"])
+        / "network" / str(state) / str(area)
+    )
+    transit_counts = _transit_point_counts(
+        network_base / settings.points_1000m_pattern,
+        gridgraph._rooted_path(root, settings.car_grid_gironde_boundary_path),
+        settings.car_grid_resolution_m,
+    )
+    previous_grid_sizes = _previous_grid_graph_sizes(
+        gridgraph._rooted_path(root, settings.compare_report_path)
+    )
+    current_grid_sizes = _current_grid_graph_sizes(interim, settings)
+    slow_pair_counts = {
+        variant: _slow_combined_pair_count(pair_paths[variant])
+        for variant in ("block5", "block5_transit")
+    }
+    worst_rows = [
+        (variant, _combined_worst_pairs(pair_path))
+        for variant, pair_path in pair_paths.items()
+    ]
+    tolerances = settings.compare_error_tolerances_min
+    lines = [
+        "# Trunk connector variants against the full network",
+        "",
+        f"- State / area: {state} / {area}",
+        f"- Origins: {settings.compare_sample_per_tertile} per residents tertile "
+        f"(seed {settings.compare_seed}), using the G9d population sample.",
+        f"- Cutoff: {settings.combined_compare_cutoff_s / 60:g} minutes.",
+        "- Reference: exact heap searches on the full `car.npz` graph, including "
+        "motorways, between the same 1 km representative points.",
+        "- `block5` and `block5_transit` reuse the stored full-network reference "
+        "and local-grid control; only combined-car searches are rerun.",
+        f"- Peak period: `{settings.combined_compare_period}`; each graph "
+        "minimises its period-specific edge times.",
+        "- Distances are straight-line between cell representative points. "
+        "Each graph's pair denominator is the union of its reached pairs and "
+        "the full-reference reached pairs.",
+        "- Bias and relative error use commonly reached pairs with positive "
+        "reference time. Search times are measured per origin.",
+        "",
+        "## Pair metrics by graph, period and distance band",
+        "",
+        "| Variant | Graph | Period | Band | Reference pairs | Graph reached | "
+        "Bias | Median abs. relative error | Median abs. error (min) | "
+        + " | ".join(f"±{value:g} min" for value in tolerances)
+        + " | Ref missed (n) | Ref missed (%) | Extra (n) | Extra (%) |",
+        "|---|---|---|---|---:|---:|---:|---:|---:|"
+        + "---:|" * len(tolerances)
+        + "---:|---:|---:|---:|",
+    ]
+    for variant, period, graph, _, band, metrics in metric_rows:
+        within = " | ".join(
+            _format_metric(metrics.within_tolerance_share[value], percent=True)
+            for value in tolerances
+        )
+        lines.append(
+            f"| {variant} | {graph} | {period} | {band} | "
+            f"{metrics.reference_pairs} | "
+            f"{metrics.grid_reached_pairs} | "
+            f"{_format_metric(metrics.bias, percent=True)} | "
+            f"{_format_metric(metrics.median_abs_relative_error, percent=True)} | "
+            f"{_format_metric(metrics.median_abs_error_min)} | {within} | "
+            f"{metrics.reference_pairs - metrics.common_pairs} | "
+            f"{_format_metric(metrics.reference_missed_share, percent=True)} | "
+            f"{metrics.grid_reached_pairs - metrics.common_pairs} | "
+            f"{_format_metric(metrics.grid_extra_share, percent=True)} |"
+        )
+    lines.extend([
+        "",
+        "## Combined-graph error by residents tertile",
+        "",
+        "| Variant | Period | Tertile | Band | Reference pairs | Graph reached | "
+        "Bias | "
+        "Median abs. relative error | Median abs. error (min) | "
+        + " | ".join(f"±{value:g} min" for value in tolerances)
+        + " | Ref missed (n) | Ref missed (%) | Extra (n) | Extra (%) |",
+        "|---|---|---|---|---:|---:|---:|---:|---:|"
+        + "---:|" * len(tolerances)
+        + "---:|---:|---:|---:|",
+    ])
+    for variant, period, _, density, band, metrics in density_rows:
+        within = " | ".join(
+            _format_metric(metrics.within_tolerance_share[value], percent=True)
+            for value in tolerances
+        )
+        lines.append(
+            f"| {variant} | {period} | {density} | {band} | "
+            f"{metrics.reference_pairs} | "
+            f"{metrics.grid_reached_pairs} | "
+            f"{_format_metric(metrics.bias, percent=True)} | "
+            f"{_format_metric(metrics.median_abs_relative_error, percent=True)} | "
+            f"{_format_metric(metrics.median_abs_error_min)} | {within} | "
+            f"{metrics.reference_pairs - metrics.common_pairs} | "
+            f"{_format_metric(metrics.reference_missed_share, percent=True)} | "
+            f"{metrics.grid_reached_pairs - metrics.common_pairs} | "
+            f"{_format_metric(metrics.grid_extra_share, percent=True)} |"
+        )
+    lines.extend([
+        "",
+        "## Runtime and settled nodes per origin",
+        "",
+        "| Variant | Graph | Period | Origins | Mean ms/origin | "
+        "Mean settled nodes | "
+        "Graph nodes | Directed edges | Graph memory (MiB) |",
+        "|---|---|---|---:|---:|---:|---:|---:|---:|",
+    ])
+    for (
+        variant, period, graph, origins, search_s, settled, nodes, edges, memory,
+    ) in runtime_rows:
+        lines.append(
+            f"| {variant} | {graph} | {period} | {origins} | "
+            f"{_format_metric(float(search_s) * 1000)} | "
+            f"{_format_metric(settled)} | {nodes} | {edges} | "
+            f"{_format_metric(float(memory) / (1024 ** 2))} |"
+        )
+    lines.extend([
+        "",
+        "## Graph size",
+        "",
+        "| Variant | Connectors | Nodes | Directed edges | Memory (MiB) |",
+        "|---|---:|---:|---:|---:|",
+    ])
+    for variant, connectors, nodes, edges, memory in graph_size_rows:
+        lines.append(
+            f"| {variant} | {connectors} | {nodes} | {edges} | "
+            f"{_format_metric(float(memory) / (1024 ** 2))} |"
+        )
+    lines.extend([
+        "",
+        "## Transit points by mode and geography",
+        "",
+        "Transit cells are routing-only; Gironde uses cell-centroid membership, "
+        "and halo counts are the remaining cells in the pilot network area.",
+        "",
+        "| Scope | Car only | Bike only | Both |",
+        "|---|---:|---:|---:|",
+    ])
+    for scope in ("Gironde", "halo"):
+        counts = [
+            transit_counts.get((scope, mode), 0)
+            for mode in ("car-only", "bike-only", "both")
+        ]
+        lines.append(
+            f"| {scope} | {counts[0]} | {counts[1]} | {counts[2]} |"
+        )
+    lines.extend([
+        "",
+        "## Grid-edge and memory change from transit points",
+        "",
+        "| Mode | Previous edges | Current edges | Change | Previous memory (MiB) | "
+        "Current memory (MiB) | Change (MiB) |",
+        "|---|---:|---:|---:|---:|---:|---:|",
+    ])
+    for mode in ("car", "bike"):
+        old_edges, old_memory = previous_grid_sizes[mode]
+        new_edges, new_memory = current_grid_sizes[mode]
+        lines.append(
+            f"| {mode} | {old_edges} | {new_edges} | "
+            f"{new_edges - old_edges:+d} | {old_memory:.3f} | {new_memory:.3f} | "
+            f"{new_memory - old_memory:+.3f} |"
+        )
+    lines.extend([
+        "",
+        "## Pairs more than 10 minutes slower than the full network",
+        "",
+        "| Variant | Pairs |",
+        "|---|---:|",
+        *(
+            f"| {variant} | {slow_pair_counts[variant]} |"
+            for variant in ("block5", "block5_transit")
+        ),
+    ])
+    lines.extend([
+        "",
+        "## Twenty largest shared-reach time differences at free flow",
+        "",
+        "Only pairs reached by both the full network and the compared graph are "
+        "ranked, by absolute time difference. Misses are counted by band above. "
+        "Times are minutes; SCC flags identify cell endpoints outside the "
+        "combined largest SCC.",
+        "",
+        "| Variant | Origin cell | Destination cell | Full-network min | "
+        "Combined min | "
+        "Straight km | Origin outside SCC | Destination outside SCC |",
+        "|---|---:|---:|---:|---:|---:|---|---|",
+    ])
+    for variant, rows in worst_rows:
+        for (
+            origin, destination, reference, combined, straight,
+            origin_outside, destination_outside,
+        ) in rows:
+            lines.append(
+                f"| {variant} | {origin} | {destination} | "
+                f"{_format_seconds_as_minutes(reference)} | "
+                f"{_format_seconds_as_minutes(combined)} | "
+                f"{float(straight) / 1000:.2f} | "
+                f"{'yes' if origin_outside else 'no'} | "
+                f"{'yes' if destination_outside else 'no'} |"
+            )
+    report_path = gridgraph._rooted_path(
+        root, settings.combined_compare_report_path
+    )
+    report_path.parent.mkdir(parents=True, exist_ok=True)
+    report_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return report_path
 
 
 def run_compare_report(root: Path = Path(".")) -> Path:

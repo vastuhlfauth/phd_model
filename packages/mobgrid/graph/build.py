@@ -56,6 +56,7 @@ class GraphBuildResult:
 
     validation_seconds: float
     modes: tuple[ModeGraphBuild, ...]
+    trunk_nodes_outside_scc: tuple[int, ...] | None = None
 
 
 def _sql_path(path: str | Path) -> str:
@@ -130,18 +131,24 @@ def build_graphs(
     car_energy_kj_per_s: float,
     points_200m: str | Path | None = None,
     points_1000m: str | Path | None = None,
+    trunk_nodes: str | Path | None = None,
 ) -> GraphBuildResult:
-    """Build contracted graphs, optionally preserving section 4.2 point nodes."""
+    """Build contracted graphs, optionally preserving points and trunk boundaries."""
     point_nodes: dict[GraphMode, npt.NDArray[np.int64]] = {}
+    boundary_nodes = _read_trunk_boundary_nodes(trunk_nodes) if trunk_nodes else None
     if points_200m is not None:
         point_nodes["foot"] = _read_point_nodes(points_200m, "node_id")
     if points_1000m is not None:
-        point_nodes["car"] = _read_point_nodes(points_1000m, "node_id")
+        point_nodes["car"] = _read_point_nodes(
+            points_1000m, "node_id", allow_null=True
+        )
         if "car_local" in GRAPH_MODES:
             point_nodes["car_local"] = point_nodes["car"]
-        point_nodes["bike"] = _read_point_nodes(points_1000m, "bike_node_id")
+        point_nodes["bike"] = _read_point_nodes(
+            points_1000m, "bike_node_id", allow_null=True
+        )
     destination = Path(output_directory)
-    if not point_nodes:
+    if not point_nodes and boundary_nodes is None:
         return _build_graphs(
             connection,
             edges_path,
@@ -154,6 +161,7 @@ def build_graphs(
             point_nodes=point_nodes,
             points_200m=points_200m,
             points_1000m=points_1000m,
+            boundary_nodes=boundary_nodes,
         )
     destination.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix=".points-build-", dir=destination) as tmp:
@@ -170,6 +178,7 @@ def build_graphs(
             point_nodes=point_nodes,
             points_200m=points_200m,
             points_1000m=points_1000m,
+            boundary_nodes=boundary_nodes,
         )
         for mode, selected in point_nodes.items():
             with np.load(stage / f"{mode}.npz", allow_pickle=False) as archive:
@@ -178,6 +187,18 @@ def build_graphs(
                 )
             if len(missing):
                 raise ValueError(f"{mode} saved graph is missing {len(missing)} points")
+        if boundary_nodes is not None:
+            if result.trunk_nodes_outside_scc is None:
+                raise ValueError("car_local boundary SCC validation was not performed")
+            expected = np.setdiff1d(boundary_nodes, result.trunk_nodes_outside_scc)
+            with np.load(stage / "car_local.npz", allow_pickle=False) as archive:
+                missing = np.setdiff1d(
+                    expected, archive["node_ids"], assume_unique=True
+                )
+            if len(missing):
+                raise ValueError(
+                    f"car_local saved graph is missing {len(missing)} boundaries"
+                )
         for mode in GRAPH_MODES:
             (stage / f"{mode}.npz").replace(destination / f"{mode}.npz")
     return GraphBuildResult(
@@ -186,16 +207,38 @@ def build_graphs(
             replace(summary, output_path=destination / f"{summary.mode}.npz")
             for summary in result.modes
         ),
+        result.trunk_nodes_outside_scc,
     )
 
 
-def _read_point_nodes(path: str | Path, column: str) -> npt.NDArray[np.int64]:
-    """Read distinct, non-null int64 point-node identifiers (section 4.2)."""
+def _read_trunk_boundary_nodes(path: str | Path) -> npt.NDArray[np.int64]:
+    """Read boundary node identifiers from section 8.5 trunk nodes."""
+    table = pq.read_table(path, columns=["node_id", "is_boundary"])
+    ids, boundary = table.column("node_id"), table.column("is_boundary")
+    if (
+        not pa.types.is_int64(ids.type)
+        or not pa.types.is_boolean(boundary.type)
+        or ids.null_count
+        or boundary.null_count
+    ):
+        raise ValueError(f"{path}: invalid trunk node IDs or boundary flags")
+    return np.unique(table.filter(boundary).column("node_id").to_numpy())
+
+
+def _read_point_nodes(
+    path: str | Path, column: str, *, allow_null: bool = False
+) -> npt.NDArray[np.int64]:
+    """Read distinct point-node identifiers, allowing absent mode nodes (4.2)."""
     table = pq.read_table(path, columns=[column])
     values = table.column(column)
-    if not pa.types.is_int64(values.type) or values.null_count or not len(values):
-        raise ValueError(f"{path}: {column} must contain non-null int64 node ids")
-    return np.unique(values.to_numpy(zero_copy_only=False))
+    if not pa.types.is_int64(values.type) or (
+        values.null_count and not allow_null
+    ):
+        raise ValueError(f"{path}: {column} must contain int64 node ids")
+    selected = values.filter(values.is_valid())
+    if not len(selected):
+        raise ValueError(f"{path}: {column} has no point node ids")
+    return np.unique(selected.to_numpy(zero_copy_only=False))
 
 
 def _build_graphs(
@@ -211,6 +254,7 @@ def _build_graphs(
     point_nodes: dict[GraphMode, npt.NDArray[np.int64]],
     points_200m: str | Path | None = None,
     points_1000m: str | Path | None = None,
+    boundary_nodes: npt.NDArray[np.int64] | None = None,
 ) -> GraphBuildResult:
     """Build SCC-filtered graphs, preserving validated point IDs when supplied."""
     graph_edges_path: str | Path = edges_path
@@ -236,6 +280,7 @@ def _build_graphs(
     destination = Path(output_directory)
     destination.mkdir(parents=True, exist_ok=True)
     summaries = []
+    outside_scc: tuple[int, ...] | None = None
 
     for mode in GRAPH_MODES:
         stages: list[tuple[str, float]] = []
@@ -253,6 +298,10 @@ def _build_graphs(
 
         stage_started = time.perf_counter()
         component = largest_strong_component(graph)
+        if mode == "car_local" and boundary_nodes is not None:
+            outside_scc = tuple(
+                int(node) for node in np.setdiff1d(boundary_nodes, component.node_ids)
+            )
         stages.append(("largest SCC", time.perf_counter() - stage_started))
         selected = point_nodes.get(mode)
         if selected is not None:
@@ -276,6 +325,8 @@ def _build_graphs(
         )
         if selected is not None:
             kept_nodes |= np.isin(component.node_ids, selected)
+        if mode == "car_local" and boundary_nodes is not None:
+            kept_nodes |= np.isin(component.node_ids, boundary_nodes)
         stages.append(("kept-node flags", time.perf_counter() - stage_started))
 
         stage_started = time.perf_counter()
@@ -307,7 +358,7 @@ def _build_graphs(
             )
         )
 
-    return GraphBuildResult(validation_seconds, tuple(summaries))
+    return GraphBuildResult(validation_seconds, tuple(summaries), outside_scc)
 
 
 def _memory_mib(byte_count: int) -> str:
@@ -344,6 +395,14 @@ def _graph_report_section(
             f"{_memory_mib(summary.memory_after_bytes)} | "
             f"{_memory_mib(summary.legacy_contracted_memory_bytes)} |"
         )
+    if result.trunk_nodes_outside_scc is not None:
+        nodes = ", ".join(str(node) for node in result.trunk_nodes_outside_scc)
+        lines.extend([
+            "",
+            f"- Trunk boundary nodes outside the car-local largest SCC: "
+            f"{len(result.trunk_nodes_outside_scc)}",
+            f"- Node IDs: {nodes or 'none'}",
+        ])
     lines.extend(
         [
             "",
@@ -404,6 +463,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--report", type=Path)
     parser.add_argument("--points-200m", type=Path)
     parser.add_argument("--points-1000m", type=Path)
+    parser.add_argument("--trunk-nodes", type=Path)
     return parser
 
 
@@ -451,6 +511,7 @@ def main(argv: list[str] | None = None) -> int:
             car_energy_kj_per_s=car_rate / 60.0,
             points_200m=args.points_200m,
             points_1000m=args.points_1000m,
+            trunk_nodes=args.trunk_nodes,
         )
     finally:
         connection.close()

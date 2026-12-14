@@ -1,5 +1,77 @@
 ## Decisions taken while coding
 
+- 2026-12-14, section 8.5 G9e checkpoint repair: comparison validation reuses
+  the trunk builder's connector and combined artifact selectors for all three
+  variants. Keep existing fingerprint and output freshness checks unchanged;
+  a fresh block5_transit graph must not be tested against block5 artifacts.
+- 2026-12-14, section 4.2 G9e endpoint repair: normalise accumulated vertex
+  distances to the geometry length used for projected cuts and endpoints.
+  Preserve exact zero-length endpoint links and strict split-order validation;
+  do not mask roundoff with negative-length parts or relaxed ordering checks.
+- 2026-12-14, section 4.2 G9e repair: when bike reuses the car-road point,
+  preserve that bike edge's nullable reverse key and vertex index. A null means
+  one-way access or a projected point, not permission to borrow split metadata
+  from a different road. Keep reverse-edge validation in the graph builder.
+- 2026-12-14, step 9a G9e: make `block5` the configured trunk-connector
+  neighbourhood; keep `own_cell` as an explicit comparison option, following
+  sections 8.3 and 8.5 and the T4 pilot result.
+- 2026-12-14, section 4.2 G9e: add routing-only `transit` points to empty 1 km
+  cells crossed by whitelisted local-car SCC or bike-main-component edges.
+  Select the longest crossing road per cell, placing the point at its nearest
+  in-cell vertex to the centre or projecting the centre. Reuse the car point
+  for bike when accessible; otherwise select on bike edges. Bike-only rows have
+  a null car `node_id`; every point remains mode-specific for edge splitting.
+- 2026-12-14, sections 4.2 and 8.5 G9e: transit points can be settled for
+  routing but are never origins or destinations, including in step 10 outputs.
+  Comparison pairs use destination-role cells only; `block5_transit` reuses
+  the stored block5 origin sample and full-network reference. No step 5 table
+  changes.
+- 2026-12-14, step 9a T4: keep `own_cell` as the configured connector default
+  while testing `block5`. For `block5`, attach each ramp to every reached
+  representative point in its 5 × 5 block with one directed 600 s local search;
+  keep bridges shared and unchanged, and write connector/combined outputs apart.
+  Adopt the variant only if the comparison reduces full-network error.
+- 2026-12-14, step 9a T4 comparison: reuse the completed `own_cell` full-network
+  reference and local-grid control for `block5`; rerun only its combined graph
+  searches. Report both connector variants together and retain miss counts by
+  distance band.
+- 2026-12-13, step 9a T3 repair: consume the combined build's existing metadata
+  and interim checkpoint locations without moving outputs or bypassing freshness
+  validation. Stale pilot checkpoints must be rebuilt before comparison.
+- 2026-12-13, step 9a T3: assess the combined graph against exact heap searches
+  on full `car.npz` (including motorways), using the 600 G9d origin sample,
+  3600 s cutoff, free flow and `am_school_term_weekday`. Compare the 24-neighbour
+  local grid as the control. Keep the 13 reported unlinked boundary nodes in
+  diagnostics; do not extend or filter the graph to hide them. Align reference
+  peak costs through split-edge membership and contraction, leaving the default
+  graph build unchanged (sections 8.5, 10.1 and 13).
+- 2026-12-13, section 8.5 bridge links: search the uncontracted local graph
+  for directed exit-to-entry paths up to 300 s when either endpoint lacks its
+  corresponding connector. Retain every reached pair, deduplicate across
+  searches, and record its local classes and bottleneck capacity; unknown
+  edge capacities make the bridge capacity unknown. Report class groups as
+  overlapping path membership (service, trunk/trunk_link, and all others);
+  missing population is counted separately rather than assumed to be zero.
+- 2026-12-13, step 9a T2: combined CSR node IDs are contiguous indices;
+  the node table distinguishes cell IDs from trunk IDs. Preserve all grid
+  edges and compute their driving energy from free-flow time and the
+  configured energy rate. Store every node outside the largest SCC.
+- 2026-12-13, step 9a T2: search connectors on the uncontracted local graph
+  without SCC filtering. An entry uses a reverse search from the ramp; an exit
+  uses a forward search. An existing own-cell point takes precedence; otherwise
+  choose the fastest directed 3-by-3 neighbour, breaking ties by cell ID.
+  The local-SCC boundary list is informational, not a connectivity failure.
+- 2026-12-13, step 9a T2: preserve trunk boundaries in the existing largest
+  `car_local` SCC; list boundaries outside it rather than extending the graph
+  with disconnected components. Those boundaries need connector diagnostics.
+- 2026-12-13, step 9a T1: define trunk as the exact complement of the
+  `car_local` predicate, including `trunk_link` regardless of `motorroad` and
+  every `motorroad=yes` edge. Keep boundaries, directed in/out-degree
+  exceptions, and traffic signals; contract only directed 1-in/1-out chains,
+  retaining unanchored cycles and never filtering an SCC. Sum classes and
+  costs along each chain; `main_class` is the largest free-flow-time share
+  (lexical tie-break). Use provisional per-lane values from section 12 in
+  config, marked `TODO(confirm)`.
 - 2026-12-13, step 9 G9d: the user chose 24 neighbours, keep all edges and
   no correction factor for now (section 8.3). The 2026-12-11 provisional
   `stray_share > 0.5` drop is superseded: dropping stray edges increased

@@ -326,10 +326,11 @@ class AvatarConfig(BaseModel):
 
 
 class GridGraphConfig(BaseModel):
-    """Point and bike/car-grid settings for sections 4.2, 8.3 and 8.4."""
+    """Grid, point and trunk settings for sections 4.2, 8.3, 8.4 and 8.5."""
 
     model_config = ConfigDict(extra="forbid")
 
+    trunk_connector_neighbourhood: Literal["own_cell", "block5"]
     car_grid_cutoff_s: float = Field(gt=0, allow_inf_nan=False)
     car_grid_resolution_m: int = Field(gt=0)
     car_grid_stray_threshold: float | None = Field(ge=0, le=1, allow_inf_nan=False)
@@ -342,6 +343,39 @@ class GridGraphConfig(BaseModel):
     car_grid_report_path: str
     car_grid_gironde_boundary_path: str
     car_grid_period_files: dict[str, str]
+    trunk_links_pattern: str
+    trunk_nodes_pattern: str
+    trunk_checkpoint_pattern: str
+    trunk_report_path: str
+    trunk_connector_cutoff_s: float = Field(gt=0, allow_inf_nan=False)
+    trunk_connector_batch_size: int = Field(gt=0)
+    trunk_connectors_pattern: str
+    trunk_connector_unreached_pattern: str
+    trunk_connector_checkpoint_pattern: str
+    trunk_connector_parts_directory: str
+    trunk_connectors_block5_pattern: str
+    trunk_connector_unreached_block5_pattern: str
+    trunk_connector_checkpoint_block5_pattern: str
+    trunk_connectors_block5_transit_pattern: str
+    trunk_connector_unreached_block5_transit_pattern: str
+    trunk_connector_checkpoint_block5_transit_pattern: str
+    trunk_bridge_cutoff_s: float = Field(gt=0, allow_inf_nan=False)
+    trunk_bridges_pattern: str
+    combined_car_graph_pattern: str
+    combined_car_nodes_pattern: str
+    combined_car_outside_pattern: str
+    combined_car_before_bridges_outside_pattern: str
+    combined_car_checkpoint_pattern: str
+    combined_car_graph_block5_pattern: str
+    combined_car_nodes_block5_pattern: str
+    combined_car_outside_block5_pattern: str
+    combined_car_before_bridges_outside_block5_pattern: str
+    combined_car_checkpoint_block5_pattern: str
+    combined_car_graph_block5_transit_pattern: str
+    combined_car_nodes_block5_transit_pattern: str
+    combined_car_outside_block5_transit_pattern: str
+    combined_car_before_bridges_outside_block5_transit_pattern: str
+    combined_car_checkpoint_block5_transit_pattern: str
     bike_grid_cutoff_s: float = Field(gt=0, allow_inf_nan=False)
     bike_grid_edges_pattern: str
     bike_grid_unreached_pattern: str
@@ -367,6 +401,23 @@ class GridGraphConfig(BaseModel):
     compare_output_pattern: str
     compare_log_directory: Path
     compare_report_path: str
+    combined_compare_cutoff_s: float = Field(gt=0, allow_inf_nan=False)
+    combined_compare_period: str
+    combined_compare_distance_band_edges_km: tuple[float, ...]
+    combined_compare_output_pattern: str
+    combined_compare_reference_pattern: str
+    combined_compare_origin_stats_pattern: str
+    combined_compare_checkpoint_pattern: str
+    combined_compare_parts_directory: str
+    combined_compare_output_block5_pattern: str
+    combined_compare_origin_stats_block5_pattern: str
+    combined_compare_checkpoint_block5_pattern: str
+    combined_compare_parts_block5_directory: str
+    combined_compare_output_block5_transit_pattern: str
+    combined_compare_origin_stats_block5_transit_pattern: str
+    combined_compare_checkpoint_block5_transit_pattern: str
+    combined_compare_parts_block5_transit_directory: str
+    combined_compare_report_path: str
     capacity_per_lane_vph: dict[
         str, dict[Literal["urban", "rural"], PositiveSpeed]
     ]
@@ -411,12 +462,39 @@ class GridGraphConfig(BaseModel):
             != len(self.compare_error_tolerances_min)
         ):
             raise ValueError("comparison time tolerances must be unique and positive")
+        if self.combined_compare_period not in self.car_grid_period_files:
+            raise ValueError(
+                "combined car comparison period must have configured grid costs"
+            )
+        if (
+            len(self.combined_compare_distance_band_edges_km) < 2
+            or any(bound <= 0
+                   for bound in self.combined_compare_distance_band_edges_km)
+            or tuple(sorted(set(self.combined_compare_distance_band_edges_km)))
+            != self.combined_compare_distance_band_edges_km
+        ):
+            raise ValueError(
+                "combined comparison distance bands must increase strictly"
+            )
         required_capacity_classes = {
             "trunk", "primary", "secondary", "tertiary", "unclassified",
             "road", "residential", "living_street", "service", "track",
         }
         if not required_capacity_classes.issubset(self.capacity_per_lane_vph):
             raise ValueError("capacity per lane must define every section 12 class")
+        required_trunk_capacity_classes = {
+            "motorway",
+            "motorway_link",
+            "motorroad_trunk",
+            "motorroad_primary",
+            "trunk_link",
+        }
+        if not required_trunk_capacity_classes.issubset(
+            self.capacity_per_lane_vph
+        ):
+            raise ValueError(
+                "capacity per lane must define every section 8.5 trunk class"
+            )
         if any(set(contexts) != {"urban", "rural"}
                for contexts in self.capacity_per_lane_vph.values()):
             raise ValueError("capacity per lane needs urban and rural values")
@@ -436,6 +514,19 @@ class GridGraphConfig(BaseModel):
             self.car_grid_unreached_pattern,
             self.car_grid_checkpoint_pattern,
             self.car_grid_parts_directory,
+            self.trunk_links_pattern,
+            self.trunk_nodes_pattern,
+            self.trunk_checkpoint_pattern,
+            self.trunk_connectors_pattern,
+            self.trunk_connector_unreached_pattern,
+            self.trunk_connector_checkpoint_pattern,
+            self.trunk_connector_parts_directory,
+            self.trunk_bridges_pattern,
+            self.combined_car_graph_pattern,
+            self.combined_car_nodes_pattern,
+            self.combined_car_outside_pattern,
+            self.combined_car_before_bridges_outside_pattern,
+            self.combined_car_checkpoint_pattern,
             self.bike_grid_edges_pattern,
             self.bike_grid_unreached_pattern,
             self.bike_grid_checkpoint_pattern,
@@ -449,7 +540,7 @@ class GridGraphConfig(BaseModel):
             *self.car_grid_period_files.values(),
         ):
             if Path(pattern).name != pattern:
-                raise ValueError("gridgraph point patterns must be local filenames")
+                raise ValueError("gridgraph file patterns must be local filenames")
         return self
 
 

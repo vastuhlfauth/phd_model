@@ -608,6 +608,40 @@ gridgraph:
     interpeak_school_holiday_weekday: car_costs_interpeak_school-holiday-weekday.parquet
     pm_school_term_weekday: car_costs_pm_school-term-weekday.parquet
     pm_school_holiday_weekday: car_costs_pm_school-holiday-weekday.parquet
+  trunk_links_pattern: trunk_links.parquet
+  trunk_nodes_pattern: trunk_nodes.parquet
+  trunk_checkpoint_pattern: .trunk.checkpoint.json
+  trunk_report_path: docs/data/step09_trunk_pilot.md
+  trunk_connector_neighbourhood: block5
+  trunk_connector_cutoff_s: 600
+  trunk_connector_batch_size: 50
+  trunk_connectors_pattern: trunk_connectors.parquet
+  trunk_connector_unreached_pattern: trunk_connector_unreached.parquet
+  trunk_connector_checkpoint_pattern: .trunk_connectors.checkpoint.json
+  trunk_connector_parts_directory: trunk_connectors.parts
+  trunk_connectors_block5_pattern: trunk_connectors_block5.parquet
+  trunk_connector_unreached_block5_pattern: trunk_connector_unreached_block5.parquet
+  trunk_connector_checkpoint_block5_pattern: .trunk_connectors_block5.checkpoint.json
+  trunk_connectors_block5_transit_pattern: trunk_connectors_block5_transit.parquet
+  trunk_connector_unreached_block5_transit_pattern: trunk_connector_unreached_block5_transit.parquet
+  trunk_connector_checkpoint_block5_transit_pattern: .trunk_connectors_block5_transit.checkpoint.json
+  trunk_bridge_cutoff_s: 300
+  trunk_bridges_pattern: trunk_bridges.parquet
+  combined_car_graph_pattern: combined_car.npz
+  combined_car_nodes_pattern: combined_car_nodes.parquet
+  combined_car_outside_pattern: combined_car_outside_scc.parquet
+  combined_car_before_bridges_outside_pattern: combined_car_before_bridges_outside_scc.parquet
+  combined_car_checkpoint_pattern: .combined_car.checkpoint.json
+  combined_car_graph_block5_pattern: combined_car_block5.npz
+  combined_car_nodes_block5_pattern: combined_car_block5_nodes.parquet
+  combined_car_outside_block5_pattern: combined_car_block5_outside_scc.parquet
+  combined_car_before_bridges_outside_block5_pattern: combined_car_block5_before_bridges_outside_scc.parquet
+  combined_car_checkpoint_block5_pattern: .combined_car_block5.checkpoint.json
+  combined_car_graph_block5_transit_pattern: combined_car_block5_transit.npz
+  combined_car_nodes_block5_transit_pattern: combined_car_block5_transit_nodes.parquet
+  combined_car_outside_block5_transit_pattern: combined_car_block5_transit_outside_scc.parquet
+  combined_car_before_bridges_outside_block5_transit_pattern: combined_car_block5_transit_before_bridges_outside_scc.parquet
+  combined_car_checkpoint_block5_transit_pattern: .combined_car_block5_transit.checkpoint.json
   bike_grid_cutoff_s: 2400
   bike_grid_edges_pattern: grid_bike_1000m.parquet
   bike_grid_unreached_pattern: grid_bike_1000m_unreached.parquet
@@ -633,9 +667,31 @@ gridgraph:
   compare_output_pattern: compare_{mode}.parquet
   compare_log_directory: logs
   compare_report_path: docs/data/step09_grid_comparison_pilot.md
+  combined_compare_cutoff_s: 3600
+  combined_compare_period: am_school_term_weekday
+  combined_compare_distance_band_edges_km: [1.0, 2.0, 5.0, 10.0, 20.0, 40.0, 80.0]
+  combined_compare_output_pattern: compare_combined_car.parquet
+  combined_compare_reference_pattern: reference_combined_car.parquet
+  combined_compare_origin_stats_pattern: compare_combined_car_origins.parquet
+  combined_compare_checkpoint_pattern: .compare_combined_car.checkpoint.json
+  combined_compare_parts_directory: compare_combined_car.parts
+  combined_compare_output_block5_pattern: compare_combined_car_block5.parquet
+  combined_compare_origin_stats_block5_pattern: compare_combined_car_block5_origins.parquet
+  combined_compare_checkpoint_block5_pattern: .compare_combined_car_block5.checkpoint.json
+  combined_compare_parts_block5_directory: compare_combined_car_block5.parts
+  combined_compare_output_block5_transit_pattern: compare_combined_car_block5_transit.parquet
+  combined_compare_origin_stats_block5_transit_pattern: compare_combined_car_block5_transit_origins.parquet
+  combined_compare_checkpoint_block5_transit_pattern: .compare_combined_car_block5_transit.checkpoint.json
+  combined_compare_parts_block5_transit_directory: compare_combined_car_block5_transit.parts
+  combined_compare_report_path: docs/data/step09_combined_comparison_pilot.md
   # TODO(confirm): provisional order-of-magnitude capacities; step 12 calibrates
   # a scale factor per edge group.
   capacity_per_lane_vph:
+    motorway: {rural: 2000, urban: 1800} # TODO(confirm)
+    motorway_link: {rural: 1500, urban: 1200} # TODO(confirm)
+    motorroad_trunk: {rural: 1900, urban: 1700} # TODO(confirm)
+    motorroad_primary: {rural: 1900, urban: 1700} # TODO(confirm)
+    trunk_link: {rural: 1400, urban: 1200} # TODO(confirm)
     trunk: {rural: 1800, urban: 1000} # TODO(confirm)
     primary: {rural: 1600, urban: 900} # TODO(confirm)
     secondary: {rural: 1400, urban: 800} # TODO(confirm)

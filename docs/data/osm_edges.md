@@ -34,6 +34,11 @@ paths. It keeps `node_id` for foot and car respectively, and `bike_node_id`
 for bike, rejecting IDs absent from the corresponding main component. All
 three graphs are staged and checked before replacing the existing graphs.
 Omitting both options preserves the previous graph-build behavior.
+An optional `--trunk-nodes` Parquet input also preserves boundary nodes in
+`car_local` when they belong to its largest SCC. The graph-build report lists
+boundary node IDs outside that SCC; those nodes cannot be retained in it.
+This list is informational: one-way ramps may still have directed local
+connectors, which are searched on an unfiltered local graph.
 
 ## Resumable edge-cost stage
 

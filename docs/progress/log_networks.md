@@ -3,6 +3,178 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Step 9a G9e: combined checkpoint variant repair (2026-12-14)
+
+- User completed the rebuild through block5_transit combined: 30,135 nodes,
+  629,207 directed edges, 44,767,754 bytes, 100% cell SCC coverage; 1.837 s.
+  Trunk compare then rejected the freshly written combined checkpoint.
+- The validator's two-variant selection incorrectly used block5 connectors,
+  graph outputs and marker for block5_transit. Reuse the trunk builder's existing
+  artifact selectors rather than adding another copy of the selection logic.
+- Extended the existing regression to all three variants, asserting input,
+  output and marker paths plus rejection of stale checkpoints. Both transit
+  cases failed before the fix. Module validation: 89 passed, 0 failed; Ruff clean.
+- The real block5_transit combined checkpoint passes read-only validation now.
+  No data files or checkpoints changed; no comparison or real-data build run.
+- Resume the script at 6a trunk compare, then grid compare and compare-report.
+  No upstream rebuild is needed; preserve the user's step 6 report changes.
+
+### Step 9a G9e: endpoint split roundoff repair (2026-12-14)
+
+- After regenerating points, graph build rejected `738673205:5:bike:f`.
+  Its endpoint's accumulated vertex distance exceeded Shapely's geometry
+  length by 5.684e-14 m, producing an unordered final cut.
+- Normalise cumulative vertex distances to the geometry length, so vertex,
+  projection and endpoint cuts share one scale. Strict ordering stays enabled;
+  endpoint links retain zero length and cost instead of becoming tiny slivers.
+- Four new synthetic cases cover both endpoints and both roundoff directions;
+  all failed before the fix. Split module: 11 passed, 0 failed; Ruff clean.
+- Read-only replay of just the reported edge and reverse produced four valid
+  parts, including two zero-length endpoint links; no data files were changed.
+- Resume the existing script at 1b graph build; no points regeneration needed.
+  No full graph build or other real-data job was run.
+
+### Step 9a G9e: bike transit split metadata repair (2026-12-14)
+
+- User's points run completed in 6.8 minutes; the output contains 25,189
+  destination and 6,694 transit rows (the printed count excludes transit rows).
+  Graph build then rejected bike edge `126628007:0:bike:f`.
+- Read-only inspection confirmed that its transit row borrowed the reverse key
+  `97971823:0:bike:r` from a different road. Field-wise SQL coalescing also
+  borrowed vertex indices when the selected point was a projection.
+- Select nullable reverse keys and vertex indices by the chosen road, retaining
+  null for one-way roads and projections. Graph reverse-edge checks are unchanged.
+- Added four synthetic cases covering one-/two-way roads and vertex/projection
+  points; three failed before the fix. Module validation: 84 passed, 0 failed;
+  Ruff clean; Pylance syntax checks clean.
+- No real-data jobs run. Rerun points (`--force`, about 7 minutes from the user's
+  run), then resume the existing script at graph build; keep the saved reference
+  and pre-transit comparison outputs.
+
+### Step 9a G9e: transit points and block5 comparison (2026-12-14)
+
+- Recorded the T4 choice: `block5` default, with `own_cell` retained; added
+  1 km routing-only transit points on crossing local-car SCC and bike-main
+  roads. Bike-only transit rows have null car IDs and mode-specific split
+  coordinates; endpoint vertices split correctly.
+- Filtered car/bike searches, trunk connectors, combined graphs and comparison
+  pairs by valid mode nodes; comparisons report destination-role cells only.
+  Added `block5_transit` outputs, reusing the block5 sample and full reference.
+- Compare-report adds transit counts by mode and Gironde/halo, edge/memory
+  changes against the saved pre-transit grid report, and >10-minute slow-pair
+  counts before/after. Transit cells are routing-only, including step 10.
+- Synthetic validation: 123 tests passed across the four touched modules;
+  Ruff clean. No real-data jobs run; config changes require rebuilding inputs.
+- User run order: graph build, check, car edges, bike edges, block5 connectors,
+  block5 combined graph, block5_transit compare, gridgraph compare, compare-report.
+
+### Step 9a T4: grid checkpoint failure (2026-12-14)
+
+- User ran block5 connectors (17,639; 30.792 s) and combined graph
+  (530,838 edges; 2.038 s); comparison stopped at grid checkpoint validation.
+- The grid output fingerprint still matches its checkpoint. Of its recorded
+  input paths, only `config/network.yaml` is newer than that checkpoint; T4
+  added connector and comparison settings there, changing its fingerprint.
+- The old checkpoint stores only a combined fingerprint, not per-input
+  provenance, so it cannot independently verify the old config contents.
+  Keep the freshness guard; do not rewrite or bypass the checkpoint.
+- Safe recovery: rebuild car grid edges, then both combined graphs and the
+  own-cell comparison before retrying block5 comparison and report.
+  The prior grid build took about 17 minutes; no jobs were run here.
+
+### Step 9a T4: 5 × 5 ramp connector experiment (2026-12-14)
+
+- Added the configured `own_cell` default and opt-in `block5` connectors; the
+  latter attaches every reached cell point within the 5 × 5 block and records
+  signed cell offsets. Existing own-cell connector/combined filenames remain.
+- Bridges are shared unchanged. `block5` combined graph, node/SCC files,
+  comparison outputs and checkpoints have separate names.
+- `block5` comparison reuses the stored full-network reference and local-grid
+  control, rerunning only its combined searches. Report both variants by band
+  and residents tertile, including reach counts, runtimes and graph sizes.
+- Worst-pairs list now ranks the 20 largest absolute differences among pairs
+  reached by both graphs, at free flow, independently for each variant.
+- Synthetic corner-ramp test: own-cell 38 s; block5 and full network 12 s.
+  Trunk tests: 24 passed; focused gridgraph comparison/report tests: 3 passed.
+  Ruff clean; Pylance reports no diagnostics. No pilot jobs were run.
+- Run connectors, combined, compare and compare-report with `--variant block5`;
+  leave the configured default as `own_cell` until the A/B report is reviewed.
+
+### Step 9a T3: comparison input-path repair (2026-12-13)
+
+- Fixed comparison metadata paths to match the combined build: Parquet tables
+  beside `graph/`, with only the CSR inside it; build checkpoint under the
+  configured interim network directory.
+- Corrected the synthetic runner fixture and added a checkpoint-location
+  regression; both failed before the fix. Module validation: 75 passed,
+  0 failed; Ruff clean.
+- Read-only pilot checks find existing car-grid and combined checkpoints stale.
+  No real search or rebuild was run; retain freshness checks.
+- Run `python -m mobgrid.layers.gridgraph car-edges --state 2021 --area pilot
+  --force`, then `python -m mobgrid.layers.trunk combined --state 2021 --area
+  pilot --force`, then the T3 comparison and report commands below.
+
+### Step 9a T3: combined car comparison (2026-12-13)
+
+- Added a checkpointed comparison of exact full-car, combined-car and
+  24-neighbour local-grid searches on the same 600 G9d origins, at 3600 s.
+- Compared free flow and the configured school-term AM period; reference peak
+  costs follow split-edge and contraction membership without changing defaults.
+- Report metrics by distance band and density third, runtime and settled nodes,
+  plus the 20 worst free-flow pairs with combined-SCC endpoint flags.
+- Synthetic motorway/ramp, period-alignment, 80+ km band, report and CLI tests
+  pass; Ruff clean. No real-data comparison was run.
+- Run `python -m mobgrid.layers.trunk compare --state 2021 --area pilot
+  --force`, then `python -m mobgrid.layers.trunk compare-report`; review the
+  generated report before closing T3.
+
+### Step 9a T2: local bridge links (2026-12-13)
+
+- Added checkpointed five-minute exit-to-entry searches on the unfiltered local
+  graph for missing connector directions, with path classes and capacities.
+- The combined CSR includes bridges and checkpoints the pre-bridge SCC
+  exclusion table alongside the post-bridge result.
+- Report bridge classes, remaining unlinked boundary directions and nodes,
+  before/after SCC coverage and scoped outside-cell population availability.
+- Synthetic trunk tests pass; pilot bridge and combined runs remain for user.
+
+### Step 9a T2: connectors (2026-12-13)
+
+- The user reports 348 of 1,019 boundary nodes outside the local SCC;
+  sampled nodes are one-way entries or exits. This is informational.
+- Added exact directed connector searches on an unfiltered local CSR, with
+  six same-path period costs, 10-minute cutoff and batch checkpoints.
+- Added the combined CSR and node table, plus a list of all cell and trunk
+  nodes outside its largest SCC. The report includes connector distributions,
+  missing directions, graph size, memory and SCC coverage.
+- Synthetic connector, combined-graph, report and CSR tests: 18 passed;
+  Ruff clean.
+  pilot connector and combined runs remain for the user's terminal.
+
+### Step 9a T2: trunk report partition (2026-12-13)
+
+- Corrected the local/trunk class-table labels and added directional class
+  regression checks. Clarified AVATAR coverage and boundary-crossing links.
+- The graph build optionally retains trunk boundaries in the car-local largest
+  SCC and lists excluded boundary IDs in its report.
+- Connector and combined-graph implementation remains pending.
+
+### Step 9a T1: car trunk links (2026-12-13)
+
+- Brought the section 8.5 trunk layer forward from the later section 14.5 list,
+  before the step 10 car trip matrix.
+- The trunk selection is the complement of `car_local`; split edges keep graph
+  keys aligned. Directed chains retain boundaries, degree exceptions and
+  traffic signals, without SCC filtering.
+- Added link costs, six AVATAR-period times, lane ranges, bottleneck capacities,
+  `trunk_nodes`, output fingerprints and an aggregate Gironde/halo report CLI.
+- Added provisional trunk capacities per lane as `TODO(confirm)` in config.
+- Focused graph/gridgraph/trunk tests: 113 passed, 1 deselected; Ruff clean.
+  Pylance reports no diagnostics in the new trunk code or tests; two existing
+  unused-variable warnings remain elsewhere in `gridgraph.py`.
+- The full pilot layer build/report are intentionally left for the user's
+  terminal; provisional capacities still need confirmation from the report.
+
 ### Step 9 G9d: pilot choice (2026-12-13)
 
 - The user chose 24 neighbours, keep all edges, no correction factor; the

@@ -16,10 +16,16 @@ IndexArray = npt.NDArray[np.int32]
 OffsetArray = npt.NDArray[np.int64]
 NodeIdArray = npt.NDArray[np.int64]
 WeightMap = Mapping[str, FloatArray]
-GraphMode = Literal["car", "bike", "foot", "car_local"]
+GraphMode = Literal["car", "bike", "foot", "car_local", "combined_car"]
 MODES: tuple[GraphMode, ...] = ("car", "bike", "foot")
 GRAPH_MODES: tuple[GraphMode, ...] = (*MODES, "car_local")
+ARCHIVE_MODES: tuple[GraphMode, ...] = (*GRAPH_MODES, "combined_car")
 GRAPH_BUILD_VERSION = 2
+CAR_LOCAL_EDGE_PREDICATE_SQL = (
+    "coalesce(e.highway, '') NOT IN ('motorway', 'motorway_link', 'trunk_link') "
+    "AND NOT coalesce(e.motorroad, false)"
+)
+CAR_TRUNK_EDGE_PREDICATE_SQL = f"NOT ({CAR_LOCAL_EDGE_PREDICATE_SQL})"
 
 
 @dataclass(frozen=True)
@@ -264,10 +270,7 @@ def build_csr_graph(
     costs_source = _sql_path(edge_costs_path)
     source_mode = "car" if mode == "car_local" else mode
     local_filter = (
-        "AND coalesce(e.highway, '') NOT IN ('motorway', 'motorway_link', "
-        "'trunk_link') AND NOT coalesce(e.motorroad, false)"
-        if mode == "car_local"
-        else ""
+        f"AND {CAR_LOCAL_EDGE_PREDICATE_SQL}" if mode == "car_local" else ""
     )
     class_values = _category_values(
         connection, edges_source, "highway", source_mode, "(no highway)"
@@ -491,9 +494,9 @@ def load_graph(path: str | Path) -> CSRGraph:
             raise ValueError("graph build version is obsolete; rebuild the graph")
         names = tuple(str(value) for value in archive["weight_names"])
         mode_value = str(archive["mode"].item())
-        if mode_value not in GRAPH_MODES:
+        if mode_value not in ARCHIVE_MODES:
             raise ValueError(f"unsupported mode in graph archive: {mode_value}")
-        mode = next(value for value in GRAPH_MODES if value == mode_value)
+        mode = next(value for value in ARCHIVE_MODES if value == mode_value)
         weights = {
             name: archive[f"weight_{index}"].copy() for index, name in enumerate(names)
         }

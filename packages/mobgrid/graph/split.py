@@ -102,6 +102,11 @@ def _point_sources(
             "x",
             "y",
         )
+        available = _parquet_columns(connection, points_1000m)
+        if ("bike_x" in available) != ("bike_y" in available):
+            raise ValueError(f"{points_1000m}: incomplete bike point coordinates")
+        bike_x = "bike_x" if "bike_x" in available else "x"
+        bike_y = "bike_y" if "bike_y" in available else "y"
         bike_columns = (
             "bike_split_edge_key",
             "bike_split_reverse_edge_key",
@@ -127,7 +132,7 @@ def _point_sources(
                        bike_split_reverse_edge_key AS reverse_edge_key,
                        bike_split_fraction AS fraction,
                        bike_split_vertex_index AS vertex_index,
-                       bike_node_id AS node_id, x, y
+                       bike_node_id AS node_id, {bike_x} AS x, {bike_y} AS y
                 FROM read_parquet('{_sql_path(points_1000m)}')
                 WHERE bike_split_edge_key IS NOT NULL
             """)
@@ -139,13 +144,7 @@ def _has_split_columns(
     path: str | Path,
     required: tuple[str, ...],
 ) -> bool:
-    source = _sql_path(path)
-    available = {
-        row[0]
-        for row in connection.execute(
-            f"DESCRIBE SELECT * FROM read_parquet('{source}')"
-        ).fetchall()
-    }
+    available = _parquet_columns(connection, path)
     key_columns = {
         name for name in required if name.endswith("_edge_key")
     }
@@ -156,6 +155,18 @@ def _has_split_columns(
     if missing:
         raise ValueError(f"{path}: split-point table is missing {sorted(missing)}")
     return True
+
+
+def _parquet_columns(
+    connection: duckdb.DuckDBPyConnection, path: str | Path
+) -> set[str]:
+    source = _sql_path(path)
+    return {
+        row[0]
+        for row in connection.execute(
+            f"DESCRIBE SELECT * FROM read_parquet('{source}')"
+        ).fetchall()
+    }
 
 
 def _split_points(
@@ -183,7 +194,8 @@ def _split_points(
         SELECT count(*) FROM _graph_split_points
         WHERE edge_key IS NULL OR node_id IS NULL OR node_id >= 0
            OR fraction IS NULL OR NOT isfinite(fraction)
-           OR fraction <= 0 OR fraction >= 1
+           OR (vertex_index IS NULL AND (fraction <= 0 OR fraction >= 1))
+           OR (vertex_index IS NOT NULL AND (fraction < 0 OR fraction > 1))
            OR x IS NULL OR y IS NULL OR NOT isfinite(x) OR NOT isfinite(y)
            OR (vertex_index IS NOT NULL AND vertex_index < 0)
     """).fetchone()[0]
@@ -377,8 +389,18 @@ def _count_part_allocations(
 def _fallback_part(splits: list[_Split]) -> int:
     """First nonzero part after the first cut, for unlocated counts."""
     fractions = [0.0, *(split.fraction for split in splits), 1.0]
+    internal_part = next(
+        (
+            index
+            for index in range(1, len(fractions) - 1)
+            if fractions[index + 1] > fractions[index]
+        ),
+        None,
+    )
+    if internal_part is not None:
+        return internal_part
     return next(
-        index for index in range(1, len(fractions) - 1)
+        index for index in range(len(fractions) - 1)
         if fractions[index + 1] > fractions[index]
     )
 
@@ -437,6 +459,11 @@ def _split_rows(
             distances.append(distances[-1] + segment_length)
         if len(distances) != len(edge["node_ids"]):
             raise ValueError(f"{key}: geometry and node sequence lengths differ")
+        # Vertex and projected cuts must use the same geometry-length scale.
+        geometry_length = geometry.length
+        distances = [
+            distance / distances[-1] * geometry_length for distance in distances
+        ]
 
         edge_splits.sort(
             key=lambda event: (

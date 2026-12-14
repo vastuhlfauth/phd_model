@@ -1,4 +1,8 @@
-"""Grid graph construction for sections 4.2 and 8.3."""
+"""Grid graph construction for sections 4.2 and 8.3.
+
+Cells with role ``transit`` are routing-only: step 10 searches may settle them,
+but they must not be recorded as origins or destinations.
+"""
 
 from __future__ import annotations
 
@@ -182,6 +186,40 @@ def capacity_per_lane_vph(
         ) from exc
 
 
+def _normalized_capacity_class_sql(highway: str) -> str:
+    class_cases = " ".join(
+        f"WHEN '{name}_link' THEN '{name}'"
+        for name in sorted(_CAPACITY_CLASSES)
+        if name in {"trunk", "primary", "secondary", "tertiary"}
+    )
+    return f"CASE lower({highway}) {class_cases} ELSE lower({highway}) END"
+
+
+def lanes_per_direction_sql(
+    highway: str,
+    direction_count: str,
+    lanes: str,
+    lanes_bus: str,
+    lanes_psv: str,
+) -> str:
+    """Build the G9b2 usable lanes-per-direction expression (section 12)."""
+    normalized_class = _normalized_capacity_class_sql(highway)
+    one_way_lanes = (
+        f"CASE WHEN {direction_count} = 1 "
+        f"AND {normalized_class} IN ('trunk', 'primary') THEN 2 ELSE 1 END"
+    )
+    total_lanes = f"try_cast({lanes} AS DOUBLE)"
+    directional_lanes = (
+        f"CASE WHEN {total_lanes} IS NULL THEN {one_way_lanes} "
+        f"WHEN {direction_count} = 1 "
+        f"THEN greatest(1, floor({total_lanes})) "
+        f"ELSE greatest(1, floor(floor({total_lanes}) / 2)) END"
+    )
+    bus_lanes = f"coalesce(floor(try_cast({lanes_bus} AS DOUBLE)), 0)"
+    psv_lanes = f"coalesce(floor(try_cast({lanes_psv} AS DOUBLE)), 0)"
+    return f"greatest(1, {directional_lanes} - {bus_lanes} - {psv_lanes})"
+
+
 def edge_capacity_vph(
     highway: str,
     lanes: str | None,
@@ -207,28 +245,10 @@ def _capacity_sql(
     capacities: Mapping[str, Mapping[str, float]],
 ) -> str:
     """Build the DuckDB expression matching the section 12 capacity rules."""
-    class_cases = " ".join(
-        f"WHEN '{name}_link' THEN '{name}'"
-        for name in sorted(_CAPACITY_CLASSES)
-        if name in {"trunk", "primary", "secondary", "tertiary"}
+    normalized_class = _normalized_capacity_class_sql(highway)
+    usable_lanes = lanes_per_direction_sql(
+        highway, direction_count, lanes, lanes_bus, lanes_psv
     )
-    normalized_class = (
-        f"CASE lower({highway}) {class_cases} ELSE lower({highway}) END"
-    )
-    one_way_lanes = (
-        f"CASE WHEN {direction_count} = 1 "
-        f"AND {normalized_class} IN ('trunk', 'primary') THEN 2 ELSE 1 END"
-    )
-    total_lanes = f"try_cast({lanes} AS DOUBLE)"
-    directional_lanes = (
-        f"CASE WHEN {total_lanes} IS NULL THEN {one_way_lanes} "
-        f"WHEN {direction_count} = 1 "
-        f"THEN greatest(1, floor({total_lanes})) "
-        f"ELSE greatest(1, floor(floor({total_lanes}) / 2)) END"
-    )
-    bus_lanes = f"coalesce(floor(try_cast({lanes_bus} AS DOUBLE)), 0)"
-    psv_lanes = f"coalesce(floor(try_cast({lanes_psv} AS DOUBLE)), 0)"
-    usable_lanes = f"greatest(1, {directional_lanes} - {bus_lanes} - {psv_lanes})"
     lane_capacity_cases = " ".join(
         f"WHEN '{name}' THEN CASE WHEN {is_urban} "
         f"THEN {float(values['urban'])} ELSE {float(values['rural'])} END"
@@ -789,13 +809,21 @@ def iter_grid_paths(
     elif attributes is not None:
         raise ValueError("grid path attributes do not match the search mode")
     node_column = "bike_node_id" if mode == "bike" else "node_id"
-    for column in ("cell_id", node_column, "x", "y"):
+    if node_column not in points.column_names:
+        raise ValueError(f"point column {node_column} must be present")
+    points = points.filter(points.column(node_column).is_valid())
+    x_column, y_column = (
+        ("bike_x", "bike_y")
+        if mode == "bike" and {"bike_x", "bike_y"}.issubset(points.column_names)
+        else ("x", "y")
+    )
+    for column in ("cell_id", node_column, x_column, y_column):
         if column not in points.column_names or points.column(column).null_count:
             raise ValueError(f"point column {column} must be present and non-null")
     cells = points.column("cell_id").to_numpy(zero_copy_only=False)
     nodes = points.column(node_column).to_numpy(zero_copy_only=False)
-    x = points.column("x").to_numpy(zero_copy_only=False)
-    y = points.column("y").to_numpy(zero_copy_only=False)
+    x = points.column(x_column).to_numpy(zero_copy_only=False)
+    y = points.column(y_column).to_numpy(zero_copy_only=False)
     if (
         cells.dtype != np.int64
         or nodes.dtype != np.int64
@@ -1679,16 +1707,16 @@ def check_point_graph_membership(
 ) -> dict[str, int]:
     """Verify point node IDs in their rebuilt mode graphs (section 4.2)."""
     paths = {
-        "car": (points_1000m, "node_id"),
-        "bike": (points_1000m, "bike_node_id"),
-        "foot": (points_200m, "node_id"),
-        "car_local": (points_1000m, "node_id"),
+        "car": (points_1000m, "node_id", True),
+        "bike": (points_1000m, "bike_node_id", True),
+        "foot": (points_200m, "node_id", False),
+        "car_local": (points_1000m, "node_id", True),
     }
-    for mode, (points, _) in paths.items():
+    for mode, (points, _, _) in paths.items():
         check_graph_freshness([graph_directory / f"{mode}.npz"], [points])
     counts: dict[str, int] = {}
-    for mode, (points, column) in paths.items():
-        selected = _read_point_nodes(points, column)
+    for mode, (points, column, allow_null) in paths.items():
+        selected = _read_point_nodes(points, column, allow_null=allow_null)
         with np.load(graph_directory / f"{mode}.npz", allow_pickle=False) as archive:
             if (
                 "build_version" not in archive
@@ -2065,6 +2093,265 @@ def _create_candidate_vertex_crossings(
         """,
         [str(nodes_path)],
     )
+
+
+def _candidate_transit_points(
+    connection: duckdb.DuckDBPyConnection,
+    nodes_path: Path,
+    resolution: int,
+    existing_points_path: Path,
+) -> pa.Table:
+    """Place EPSG:3035 routing-only through points in empty cells (section 4.2)."""
+    if resolution <= 0:
+        raise ValueError("transit-point resolution must be positive")
+    connection.execute(f"""
+        CREATE OR REPLACE TEMP TABLE _transit_segments_{resolution} AS
+        WITH directed AS (
+            SELECT 'car' AS mode, e.edge_key, r.edge_key AS reverse_edge_key,
+                   e.way_id, e.segment_index, e.is_forward, e.from_node_id,
+                   e.to_node_id, e.node_ids, e.geometry_wkb
+            FROM _candidate_edges_car e
+            LEFT JOIN _candidate_edges_car r
+              ON r.way_id = e.way_id
+             AND r.segment_index = e.segment_index
+             AND r.is_forward <> e.is_forward
+            QUALIFY row_number() OVER (
+                PARTITION BY e.way_id, e.segment_index
+                ORDER BY e.edge_key
+            ) = 1
+            UNION ALL
+            SELECT 'bike' AS mode, e.edge_key, r.edge_key AS reverse_edge_key,
+                   e.way_id, e.segment_index, e.is_forward, e.from_node_id,
+                   e.to_node_id, e.node_ids, e.geometry_wkb
+            FROM _candidate_edges_bike e
+            LEFT JOIN _candidate_edges_bike r
+              ON r.way_id = e.way_id
+             AND r.segment_index = e.segment_index
+             AND r.is_forward <> e.is_forward
+            QUALIFY row_number() OVER (
+                PARTITION BY e.way_id, e.segment_index
+                ORDER BY e.edge_key
+            ) = 1
+        )
+        SELECT *, ST_GeomFromWKB(geometry_wkb) AS geom
+        FROM directed
+    """)
+    connection.execute(f"""
+        CREATE OR REPLACE TEMP TABLE _transit_crossings_{resolution} AS
+        WITH bounds AS (
+            SELECT *,
+                   floor(ST_XMin(geom) / {resolution})::BIGINT AS min_x,
+                   floor(ST_XMax(geom) / {resolution})::BIGINT AS max_x,
+                   floor(ST_YMin(geom) / {resolution})::BIGINT AS min_y,
+                   floor(ST_YMax(geom) / {resolution})::BIGINT AS max_y
+            FROM _transit_segments_{resolution}
+        ), cells AS (
+            SELECT e.mode, e.edge_key, e.reverse_edge_key, e.way_id,
+                   e.segment_index, e.node_ids, e.geometry_wkb, e.geom,
+                   (ys.y * {_CELL_ID_BASE} + xs.x)::BIGINT AS cell_id,
+                   xs.x * {resolution}::DOUBLE AS lower_x,
+                   ys.y * {resolution}::DOUBLE AS lower_y
+            FROM bounds e
+            CROSS JOIN LATERAL generate_series(e.min_x, e.max_x) AS xs(x)
+            CROSS JOIN LATERAL generate_series(e.min_y, e.max_y) AS ys(y)
+        ), intersections AS (
+            SELECT c.*,
+                   ST_Intersection(
+                       c.geom,
+                       ST_MakeEnvelope(
+                           c.lower_x, c.lower_y,
+                           c.lower_x + {resolution}, c.lower_y + {resolution}
+                       )
+                   ) AS clipped_geom
+            FROM cells c
+            WHERE NOT EXISTS (
+                SELECT 1
+                FROM read_parquet(?) p
+                WHERE p.cell_id = c.cell_id
+            )
+        )
+        SELECT * FROM intersections
+        WHERE ST_Length(clipped_geom) > 0
+    """, [str(existing_points_path)])
+    connection.execute(f"""
+        CREATE OR REPLACE TEMP TABLE _transit_mode_points_{resolution} AS
+        WITH road_lengths AS (
+            SELECT mode, cell_id, way_id, sum(ST_Length(clipped_geom)) AS length_m
+            FROM _transit_crossings_{resolution}
+            GROUP BY mode, cell_id, way_id
+        ), main_roads AS (
+            SELECT mode, cell_id, way_id
+            FROM road_lengths
+            QUALIFY row_number() OVER (
+                PARTITION BY mode, cell_id
+                ORDER BY length_m DESC, way_id
+            ) = 1
+        ), road_segments AS (
+            SELECT c.*
+            FROM _transit_crossings_{resolution} c
+            JOIN main_roads r USING (mode, cell_id, way_id)
+        ), vertex_candidates AS (
+            SELECT s.mode, s.cell_id, s.way_id, s.edge_key,
+                   s.reverse_edge_key, s.geometry_wkb,
+                   n.node_id AS osm_node_id, n.x::DOUBLE AS x, n.y::DOUBLE AS y,
+                   (v.vertex_index - 1)::INTEGER AS vertex_index,
+                   s.lower_x, s.lower_y,
+                   row_number() OVER (
+                       PARTITION BY s.mode, s.cell_id
+                       ORDER BY ST_Distance(
+                           ST_Point(n.x, n.y),
+                           ST_Point(s.lower_x + {resolution} / 2.0,
+                                    s.lower_y + {resolution} / 2.0)
+                       ), n.node_id, s.edge_key
+                   ) AS rank
+            FROM road_segments s
+            CROSS JOIN UNNEST(s.node_ids) WITH ORDINALITY
+                AS v(node_id, vertex_index)
+            JOIN read_parquet(?) n ON n.node_id = v.node_id
+            WHERE floor(n.x / {resolution})::BIGINT
+                      = floor(s.lower_x / {resolution})::BIGINT
+              AND floor(n.y / {resolution})::BIGINT
+                      = floor(s.lower_y / {resolution})::BIGINT
+        ), chosen_vertices AS (
+            SELECT * EXCLUDE (rank)
+            FROM vertex_candidates
+            WHERE rank = 1
+        ), projection_candidates AS (
+            SELECT s.mode, s.cell_id, s.way_id, s.edge_key,
+                   s.reverse_edge_key, s.geometry_wkb,
+                   NULL::BIGINT AS osm_node_id,
+                   ST_X(ST_ClosestPoint(
+                       s.clipped_geom,
+                       ST_Point(s.lower_x + {resolution} / 2.0,
+                                s.lower_y + {resolution} / 2.0)
+                   ))::DOUBLE AS x,
+                   ST_Y(ST_ClosestPoint(
+                       s.clipped_geom,
+                       ST_Point(s.lower_x + {resolution} / 2.0,
+                                s.lower_y + {resolution} / 2.0)
+                   ))::DOUBLE AS y,
+                   NULL::INTEGER AS vertex_index,
+                   s.lower_x, s.lower_y,
+                   row_number() OVER (
+                       PARTITION BY s.mode, s.cell_id
+                       ORDER BY ST_Distance(
+                           s.clipped_geom,
+                           ST_Point(s.lower_x + {resolution} / 2.0,
+                                    s.lower_y + {resolution} / 2.0)
+                       ), s.edge_key
+                   ) AS rank
+            FROM road_segments s
+            WHERE NOT EXISTS (
+                SELECT 1 FROM chosen_vertices v
+                WHERE v.mode = s.mode AND v.cell_id = s.cell_id
+            )
+        ), chosen_projections AS (
+            SELECT * EXCLUDE (rank)
+            FROM projection_candidates
+            WHERE rank = 1
+        ), selected AS (
+            SELECT * FROM chosen_vertices
+            UNION ALL
+            SELECT * FROM chosen_projections
+        )
+        SELECT mode, cell_id, way_id, edge_key, reverse_edge_key,
+               osm_node_id, x, y, vertex_index,
+               ST_LineLocatePoint(
+                   ST_GeomFromWKB(geometry_wkb), ST_Point(x, y)
+               )::DOUBLE AS fraction
+        FROM selected
+    """, [str(nodes_path)])
+    connection.execute(f"""
+        CREATE OR REPLACE TEMP TABLE _transit_bike_on_car_{resolution} AS
+        SELECT c.cell_id, b.edge_key, b.reverse_edge_key,
+               c.x::DOUBLE AS x, c.y::DOUBLE AS y,
+               ST_LineLocatePoint(
+                   b.geom, ST_Point(c.x, c.y)
+               )::DOUBLE AS fraction,
+               v.vertex_index::INTEGER AS vertex_index
+        FROM _transit_mode_points_{resolution} c
+        JOIN _transit_crossings_{resolution} b
+          ON b.mode = 'bike'
+         AND b.cell_id = c.cell_id
+         AND b.way_id = c.way_id
+         AND ST_Distance(b.geom, ST_Point(c.x, c.y)) < 1e-7
+        LEFT JOIN LATERAL (
+            SELECT (u.vertex_index - 1)::INTEGER AS vertex_index
+            FROM UNNEST(b.node_ids) WITH ORDINALITY
+                AS u(node_id, vertex_index)
+            JOIN read_parquet(?) n ON n.node_id = u.node_id
+            WHERE c.osm_node_id IS NOT NULL
+              AND n.node_id = c.osm_node_id
+            ORDER BY u.vertex_index
+            LIMIT 1
+        ) v ON TRUE
+        WHERE c.mode = 'car'
+        QUALIFY row_number() OVER (
+            PARTITION BY c.cell_id ORDER BY b.edge_key
+        ) = 1
+    """, [str(nodes_path)])
+    return connection.execute(f"""
+        WITH car AS (
+            SELECT * FROM _transit_mode_points_{resolution}
+            WHERE mode = 'car'
+        ), bike AS (
+            SELECT b.cell_id, b.edge_key, b.reverse_edge_key,
+                   b.x, b.y, b.fraction, b.vertex_index
+            FROM _transit_mode_points_{resolution} b
+            WHERE b.mode = 'bike'
+        ), bike_choice AS (
+            SELECT coalesce(c.cell_id, b.cell_id) AS cell_id,
+                   coalesce(on_car.edge_key, b.edge_key) AS edge_key,
+                   CASE WHEN on_car.edge_key IS NOT NULL
+                        THEN on_car.reverse_edge_key
+                        ELSE b.reverse_edge_key END AS reverse_edge_key,
+                   coalesce(on_car.x, b.x) AS x,
+                   coalesce(on_car.y, b.y) AS y,
+                   coalesce(on_car.fraction, b.fraction) AS fraction,
+                   CASE WHEN on_car.edge_key IS NOT NULL
+                        THEN on_car.vertex_index
+                        ELSE b.vertex_index END AS vertex_index
+            FROM car c
+            FULL OUTER JOIN bike b USING (cell_id)
+            LEFT JOIN _transit_bike_on_car_{resolution} on_car
+              ON on_car.cell_id = c.cell_id
+        )
+        SELECT coalesce(c.cell_id, b.cell_id)::BIGINT AS cell_id,
+               CASE WHEN c.cell_id IS NULL THEN NULL
+                    ELSE -(c.cell_id + 1)::BIGINT END AS node_id,
+               CASE WHEN b.edge_key IS NULL THEN NULL
+                    ELSE -(b.cell_id + 1)::BIGINT END AS bike_node_id,
+               coalesce(c.x, b.x)::DOUBLE AS x,
+               coalesce(c.y, b.y)::DOUBLE AS y,
+               b.x::DOUBLE AS bike_x,
+               b.y::DOUBLE AS bike_y,
+               'transit'::VARCHAR AS role,
+               'transit'::VARCHAR AS weight_source,
+               CASE WHEN c.cell_id IS NULL THEN 'transit_bike'
+                    WHEN b.edge_key IS NULL THEN 'transit_car'
+                    ELSE 'transit' END::VARCHAR AS method,
+               TRUE AS in_cell,
+               0::INTEGER AS n_candidates,
+               0.0::DOUBLE AS total_weight,
+               0.0::DOUBLE AS distance_to_weighted_centre_m,
+               TRUE AS crossed_by_candidate_edge,
+               c.edge_key::VARCHAR AS split_edge_key,
+               c.reverse_edge_key::VARCHAR AS split_reverse_edge_key,
+               c.fraction::DOUBLE AS split_fraction,
+               c.vertex_index::INTEGER AS split_vertex_index,
+               b.edge_key::VARCHAR AS bike_split_edge_key,
+               b.reverse_edge_key::VARCHAR AS bike_split_reverse_edge_key,
+               b.fraction::DOUBLE AS bike_split_fraction,
+               b.vertex_index::INTEGER AS bike_split_vertex_index,
+               FALSE AS residents,
+               FALSE AS jobs_ge1,
+               FALSE AS jobs_lt1_only,
+               FALSE AS services,
+               FALSE AS nature
+        FROM car c
+        FULL OUTER JOIN bike_choice b USING (cell_id)
+        ORDER BY cell_id
+    """).to_arrow_table()
 
 
 def _build_point_pilot_halo(
@@ -2492,11 +2779,18 @@ def _point_output_schema(include_bike: bool) -> pa.Schema:
         ("node_id", pa.int64()),
     ]
     if include_bike:
-        columns.append(("bike_node_id", pa.int64()))
+        columns.extend(
+            [
+                ("bike_node_id", pa.int64()),
+                ("bike_x", pa.float64()),
+                ("bike_y", pa.float64()),
+            ]
+        )
     columns.extend(
         [
             ("x", pa.float64()),
             ("y", pa.float64()),
+            *([("role", pa.string())] if include_bike else []),
             ("weight_source", pa.string()),
             ("method", pa.string()),
             ("in_cell", pa.bool_()),
@@ -3054,6 +3348,10 @@ def _write_point_resolution(
                         zero_copy_only=False
                     )[kept],
                 }
+                if resolution == 1000:
+                    selected_points["role"] = np.full(
+                        np.count_nonzero(kept), "destination"
+                    )
                 if include_bike:
                     if bike_xy is None or bike_tree is None or bike_node_ids is None:
                         raise ValueError("bike candidates are missing")
@@ -3084,6 +3382,8 @@ def _write_point_resolution(
                     selected_points.update(
                         {
                             "bike_node_id": bike_point_ids[kept],
+                            "bike_x": point_xy[kept, 0],
+                            "bike_y": point_xy[kept, 1],
                             "bike_split_edge_key": split_bike_keys[kept],
                             "bike_split_reverse_edge_key":
                                 split_bike_reverse_keys[kept],
@@ -3364,6 +3664,7 @@ def run_points(
         _select_weighted_medians,
         _selected_weights,
         _point_projection_rows,
+        _candidate_transit_points,
         _build_point_pilot_halo,
         _pilot_halo_fingerprint,
         _load_or_build_point_pilot_halo,
@@ -3644,6 +3945,31 @@ def run_points(
                     bike_xy=candidate_data.bike_xy,
                     bike_tree=candidate_data.bike_tree,
                 )
+                transit = _candidate_transit_points(
+                    connection,
+                    nodes_path,
+                    parent_resolution,
+                    temporary_outputs[parent_resolution],
+                )
+                merged_output = working / (
+                    f"{temporary_outputs[parent_resolution].stem}_with_transit.parquet"
+                )
+                connection.register("_transit_point_rows", transit)
+                try:
+                    connection.execute(f"""
+                        COPY (
+                            SELECT * FROM read_parquet(
+                                '{_sql_path(temporary_outputs[parent_resolution])}'
+                            )
+                            UNION ALL BY NAME
+                            SELECT * FROM _transit_point_rows
+                            ORDER BY cell_id
+                        ) TO '{_sql_path(merged_output)}'
+                        (FORMAT PARQUET, COMPRESSION ZSTD)
+                    """)
+                finally:
+                    connection.unregister("_transit_point_rows")
+                merged_output.replace(temporary_outputs[parent_resolution])
                 for resolution in resolutions:
                     temporary_outputs[resolution].replace(outputs[resolution])
                     temporary_dropped[resolution].replace(
@@ -4035,6 +4361,7 @@ def run_car_edges(
             points = pq.read_table(
                 points_path, columns=["cell_id", "node_id", "x", "y"]
             )
+            points = points.filter(points.column("node_id").is_valid())
             timings["load graph and points"] = time.perf_counter() - started
             elapsed = timings["load graph and points"]
             _append_point_stage_log(log_path, f"load graph and points: {elapsed:.3f} s")
@@ -4144,9 +4471,17 @@ def run_bike_edges(
         else:
             started = time.perf_counter()
             graph = load_graph(graph_path)
-            points = pq.read_table(
-                points_path, columns=["cell_id", "bike_node_id", "x", "y"]
+            point_columns = set(pq.read_schema(points_path).names)
+            bike_coordinates = (
+                ["bike_x", "bike_y"]
+                if {"bike_x", "bike_y"}.issubset(point_columns)
+                else ["x", "y"]
             )
+            points = pq.read_table(
+                points_path,
+                columns=["cell_id", "bike_node_id", *bike_coordinates],
+            )
+            points = points.filter(points.column("bike_node_id").is_valid())
             timings["load graph and points"] = time.perf_counter() - started
             _append_point_stage_log(
                 log_path,
