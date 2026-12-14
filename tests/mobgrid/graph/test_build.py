@@ -405,6 +405,26 @@ def test_build_keeps_mode_specific_point_nodes_and_default_is_unchanged(tmp_path
     )
 
 
+def test_point_nodes_ignore_null_car_node_for_bike_only_transit(tmp_path):
+    points = tmp_path / "points.parquet"
+    pq.write_table(
+        pa.table({
+            "node_id": pa.array([None, -11], type=pa.int64()),
+            "bike_node_id": pa.array([-10, -11], type=pa.int64()),
+        }),
+        points,
+    )
+
+    np.testing.assert_array_equal(
+        graph_build._read_point_nodes(points, "node_id", allow_null=True), [-11]
+    )
+    np.testing.assert_array_equal(
+        graph_build._read_point_nodes(
+            points, "bike_node_id", allow_null=True
+        ), [-11, -10]
+    )
+
+
 def test_build_rejects_missing_point_without_replacing_existing_graphs(tmp_path):
     edges, costs, nodes = _pilot_inputs(tmp_path)
     points_1000 = tmp_path / "points_1000m.parquet"

@@ -211,6 +211,30 @@ def test_split_rejects_nonexistent_explicit_reverse_edge(tmp_path):
             )
 
 
+def test_split_accepts_vertex_point_at_edge_endpoint(tmp_path):
+    edges, costs, nodes, points_200m, points_1000m = _write_inputs(tmp_path)
+    table = pq.read_table(points_1000m)
+    rows = table.to_pylist()
+    rows[0]["x"] = 0.0
+    rows[0]["split_fraction"] = 0.0
+    rows[0]["split_vertex_index"] = 0
+    pq.write_table(pa.Table.from_pylist(rows, schema=table.schema), points_1000m)
+
+    with duckdb.connect() as connection:
+        split = split_graph_inputs(
+            connection, edges, costs, nodes,
+            points_200m=points_200m, points_1000m=points_1000m,
+        )
+
+    car_parts = {
+        row["edge_key"]: row
+        for row in pq.read_table(split.edges_path).to_pylist()
+        if row["edge_key"].startswith("car:f#")
+    }
+    assert car_parts["car:f#1"]["from_node_id"] == 1
+    assert car_parts["car:f#1"]["to_node_id"] == -200
+
+
 @pytest.mark.parametrize("one_way", [False, True])
 def test_coincident_split_points_are_distinct_zero_cost_nodes(tmp_path, one_way):
     edges, costs, nodes, points_200m, points_1000m = _write_inputs(tmp_path)

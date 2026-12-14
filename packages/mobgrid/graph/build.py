@@ -139,10 +139,14 @@ def build_graphs(
     if points_200m is not None:
         point_nodes["foot"] = _read_point_nodes(points_200m, "node_id")
     if points_1000m is not None:
-        point_nodes["car"] = _read_point_nodes(points_1000m, "node_id")
+        point_nodes["car"] = _read_point_nodes(
+            points_1000m, "node_id", allow_null=True
+        )
         if "car_local" in GRAPH_MODES:
             point_nodes["car_local"] = point_nodes["car"]
-        point_nodes["bike"] = _read_point_nodes(points_1000m, "bike_node_id")
+        point_nodes["bike"] = _read_point_nodes(
+            points_1000m, "bike_node_id", allow_null=True
+        )
     destination = Path(output_directory)
     if not point_nodes and boundary_nodes is None:
         return _build_graphs(
@@ -221,13 +225,20 @@ def _read_trunk_boundary_nodes(path: str | Path) -> npt.NDArray[np.int64]:
     return np.unique(table.filter(boundary).column("node_id").to_numpy())
 
 
-def _read_point_nodes(path: str | Path, column: str) -> npt.NDArray[np.int64]:
-    """Read distinct, non-null int64 point-node identifiers (section 4.2)."""
+def _read_point_nodes(
+    path: str | Path, column: str, *, allow_null: bool = False
+) -> npt.NDArray[np.int64]:
+    """Read distinct point-node identifiers, allowing absent mode nodes (4.2)."""
     table = pq.read_table(path, columns=[column])
     values = table.column(column)
-    if not pa.types.is_int64(values.type) or values.null_count or not len(values):
-        raise ValueError(f"{path}: {column} must contain non-null int64 node ids")
-    return np.unique(values.to_numpy(zero_copy_only=False))
+    if not pa.types.is_int64(values.type) or (
+        values.null_count and not allow_null
+    ):
+        raise ValueError(f"{path}: {column} must contain int64 node ids")
+    selected = values.filter(values.is_valid())
+    if not len(selected):
+        raise ValueError(f"{path}: {column} has no point node ids")
+    return np.unique(selected.to_numpy(zero_copy_only=False))
 
 
 def _build_graphs(
