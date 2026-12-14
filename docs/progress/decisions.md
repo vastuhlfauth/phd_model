@@ -1,5 +1,10 @@
 ## Decisions taken while coding
 
+- 2026-12-14, step 10 S10a input repair: reuse step 5's destination input
+  resolver for jobs, services and nature, preserving the `1km` jobs suffix
+  versus `1000m` service/nature suffixes. Read the upstream 1 km origins
+  column `individuals`; alias it to `ind` only in the internal product table.
+  No upstream data renaming, copies or permissive missing-column fallbacks.
 - 2026-12-14, step 10 S10a validation/report: compare saved Parquet products
   with plain heap searches for 50 origins per mode/period, using configured
   seed 2021. Report residents tertiles by the G9d population/cell-id ranking;

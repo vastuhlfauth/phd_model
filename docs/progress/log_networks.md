@@ -3,6 +3,21 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Step 10 S10a: upstream input filename and population repair (2026-12-14)
+
+- Bike startup requested nonexistent `jobs_2021_1000.parquet`; the actual
+  configured step 4/5 output is `jobs_2021_1km.parquet`.
+- Reused the step 5 destination input resolver for jobs, services and nature.
+  Schema-only inspection also confirmed that 1 km origins store `individuals`,
+  not `ind`; repaired both resident selection and population curve loading.
+- Added synthetic path checks for both modes and resident-selection tests
+  covering zero population, transit roles, absent nodes and outside centroids.
+  Updated the product-loading fixture to the upstream population schema.
+- Tests first: 5 failed, 3 passed before repair; 8 passed, 0 failed after.
+  Ruff clean. Read-only path checks pass for all inputs in both modes.
+- No real searches, downloads or upstream writes. Rerun the same bike command
+  without `--force`; real timings and the aggregate report remain pending.
+
 ### Step 10 S10a: O-D pilot implementation (2026-12-14)
 
 - Implemented checkpointed exact heap searches for 2021 Gironde car

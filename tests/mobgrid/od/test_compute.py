@@ -1,17 +1,99 @@
+import shutil
+from pathlib import Path
+
 import duckdb
 import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
+import pytest
+from common.config import load_pilot_config
+from landgrid.destinations import input_paths, load_config
 from mobgrid.graph.csr import csr_from_indexed_edges
 from mobgrid.graph.dijkstra import SearchWorkspace, search
 from mobgrid.od.compute import (
     RunPaths,
+    _load_origins,
     _product_rows,
     _read_product_tables,
     _tile_names,
     build_product_inputs,
+    resolve_run_paths,
 )
 from mobgrid.od.products import SearchProducts
+from mobgrid.osm.config import load_network_config
+
+
+@pytest.mark.parametrize("mode", ["bike", "car"])
+def test_run_paths_use_step5_resolution_names(tmp_path, mode):
+    """Section 10.1 reads the existing step 5 1 km products."""
+    root = Path(__file__).resolve().parents[3]
+    shutil.copytree(root / "config", tmp_path / "config")
+    pilot = load_pilot_config(tmp_path / "config" / "pilot.yaml")
+    settings = load_network_config(tmp_path / "config" / "network.yaml").gridgraph
+    destinations = load_config(tmp_path / "config" / "destinations.yaml")
+    sources = input_paths(tmp_path, destinations, 2021)
+    base = tmp_path / pilot.paths["base"] / "network" / "2021" / "pilot"
+    files = [
+        *(
+            sources[f"{kind}_1000"]
+            for kind in ("jobs", "origins", "services", "nature")
+        ),
+        tmp_path / destinations.destinations_pattern.format(year=2021),
+        tmp_path / settings.car_grid_gironde_boundary_path,
+        base / settings.points_1000m_pattern,
+        base / settings.bike_grid_edges_pattern,
+        base / "graph" / "bike.npz",
+        base / "graph" / settings.combined_car_graph_block5_transit_pattern,
+        base / settings.combined_car_nodes_block5_transit_pattern,
+    ]
+    for path in files:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+
+    paths = resolve_run_paths(tmp_path, 2021, "pilot", mode, 1000)
+
+    for kind in ("jobs", "origins", "services", "nature"):
+        assert getattr(paths, kind) == sources[f"{kind}_1000"]
+
+
+@pytest.mark.parametrize("mode", ["bike", "car"])
+def test_resident_origins_read_1km_individuals(tmp_path, mode):
+    """Section 10.1 retains resident Gironde destination points only."""
+    files = {name: tmp_path / f"{name}.parquet" for name in RunPaths.__annotations__}
+    paths = RunPaths(**files)
+    cells = [500_004_000 + i for i in range(5)]
+    pq.write_table(
+        pa.table({"cell_id": cells, "individuals": [3.0, 0.0, 9.0, 10.0, 5.0]}),
+        paths.origins,
+    )
+    pq.write_table(
+        pa.table(
+            {
+                "cell_id": cells,
+                "role": [
+                    "destination",
+                    "destination",
+                    "transit",
+                    "destination",
+                    "destination",
+                ],
+                "node_id": [1, 2, 3, None, 5],
+                "bike_node_id": [1, 2, 3, None, 5],
+            }
+        ),
+        paths.points,
+    )
+    with duckdb.connect() as connection:
+        connection.execute("LOAD spatial")
+        boundary = connection.execute(
+            "SELECT ST_AsWKB(ST_MakeEnvelope(4000000, 5000000, 4004000, 5001000)) "
+            "AS geometry_wkb"
+        ).to_arrow_table()
+        pq.write_table(boundary, paths.boundary)
+
+        origins = _load_origins(connection, paths, mode, 1000)
+
+    assert origins.to_pydict() == {"cell_id": cells[:1], "population": [3.0]}
 
 
 def test_product_inputs_include_unflagged_counts_and_exclude_transit_and_trunk():
@@ -35,9 +117,7 @@ def test_product_inputs_include_unflagged_counts_and_exclude_transit_and_trunk()
             "jobs_az": [1.0, 2.0, 0.0, 10.0],
         }
     )
-    origins = pa.table(
-        {"cell_id": [100, 200, 300, 400], "ind": [2.0, 3.0, 4.0, 10.0]}
-    )
+    origins = pa.table({"cell_id": [100, 200, 300, 400], "ind": [2.0, 3.0, 4.0, 10.0]})
     services = pa.table(
         {
             "cell_id": [100, 200, 400],
@@ -160,7 +240,7 @@ def test_product_tables_are_filtered_to_graph_cells(tmp_path):
         "jobs": pa.table(
             {"cell_id": [10, 20], "jobs": [1.0, 2.0], "jobs_az": [1.0, 2.0]}
         ),
-        "origins": pa.table({"cell_id": [10, 20], "ind": [3.0, 4.0]}),
+        "origins": pa.table({"cell_id": [10, 20], "individuals": [3.0, 4.0]}),
         "destinations": pa.table(
             {
                 "cell_id": [10, 20],
@@ -217,3 +297,4 @@ def test_product_tables_are_filtered_to_graph_cells(tmp_path):
 
     for table in products:
         assert table.column("cell_id").to_pylist() == [10]
+    assert products[2].column("ind").to_pylist() == [3.0]

@@ -23,6 +23,9 @@ from landgrid.destinations import (
     DestinationsConfig,
 )
 from landgrid.destinations import (
+    input_paths as destination_input_paths,
+)
+from landgrid.destinations import (
     load_config as load_destinations_config,
 )
 from landgrid.origins.fichiers_fonciers import load_origins_config
@@ -278,6 +281,7 @@ def resolve_run_paths(
     pilot = load_pilot_config(root / "config" / "pilot.yaml")
     network = load_network_config(root / "config" / "network.yaml")
     destinations = load_destinations_config(root / "config" / "destinations.yaml")
+    destination_sources = destination_input_paths(root, destinations, state)
     origins = load_origins_config(root / "config" / "origins.yaml")
     settings = network.gridgraph
     base = _rooted(root, pilot.paths["base"]) / "network" / str(state) / area
@@ -290,16 +294,12 @@ def resolve_run_paths(
         car_nodes=base / settings.combined_car_nodes_block5_transit_pattern,
         points=base / settings.points_1000m_pattern,
         boundary=root / settings.car_grid_gironde_boundary_path,
-        jobs=root
-        / destinations.jobs_pattern.format(year=state, resolution=resolution_m),
+        jobs=destination_sources[f"jobs_{resolution_m}"],
         origins=destination_directory
         / origins.downscale.output_1km_pattern.format(year=state),
         destinations=root / destinations.destinations_pattern.format(year=state),
-        services=root / destinations.services_pattern.format(
-            year=state, resolution=resolution_m
-        ),
-        nature=root
-        / destinations.nature_pattern.format(year=state, resolution=resolution_m),
+        services=destination_sources[f"services_{resolution_m}"],
+        nature=destination_sources[f"nature_{resolution_m}"],
     )
     required_paths = (
         paths.points,
@@ -348,7 +348,7 @@ def _read_product_tables(
     ).to_arrow_table()
     origins = connection.execute(
         """
-        SELECT o.cell_id, o.ind FROM read_parquet(?) o
+        SELECT o.cell_id, o.individuals AS ind FROM read_parquet(?) o
         INNER JOIN _od_graph_cells c USING (cell_id)
         """,
         [str(paths.origins)],
@@ -418,11 +418,11 @@ def _load_origins(
     if boundary_count != 1:
         raise ValueError("Gironde boundary file has no usable geometry")
     result = connection.execute(f"""
-        SELECT o.cell_id, o.ind AS population
+        SELECT o.cell_id, o.individuals AS population
         FROM read_parquet(?) o
         JOIN read_parquet(?) p USING (cell_id)
         CROSS JOIN _od_boundary b
-        WHERE o.ind > 0
+        WHERE o.individuals > 0
           AND p.role = 'destination'
           AND p.{node_column} IS NOT NULL
           AND ST_Covers(
