@@ -3,6 +3,19 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Step 10 S10a: bike pilot completed (2026-12-14)
+
+- Read the user's completed `2026-12-14_od_2021_pilot_bike_summary.md` only.
+- Bike free flow: 6,883 origins; 96.304 s search time, 13.992 ms/origin.
+  All 6,883 searches hit the configured cutoff.
+- Energy unit stays at 0.1 kJ; zero overflow rows. Maximum curve-bin indices:
+  time 59, distance 60, energy 163.
+- Outputs: O-D 1,259,112 rows / 11.651 MB; curves 13,394,897 rows / 55.587 MB;
+  nearest 253,460 rows / 1.702 MB.
+- Car free flow and AM, seeded product validation and aggregate report remain
+  pending. Next: `python -m mobgrid.od run --state 2021 --area pilot --mode car`.
+- Documentation only; no tests or real-data jobs run by the assistant.
+
 ### Step 10 S10a: signed bike energy-component storage repair (2026-12-14)
 
 - The user's bike search finished its raw tiles but failed on finalization:
