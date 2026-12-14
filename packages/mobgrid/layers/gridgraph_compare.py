@@ -1478,33 +1478,16 @@ def _validate_combined_car_checkpoint(
 ) -> None:
     """Require the combined graph to match its current section 8.5 inputs."""
     from mobgrid.graph.csr import csr_from_indexed_edges
+    from mobgrid.layers.trunk import _combined_patterns, _connector_patterns
 
     trunk_nodes = base / settings.trunk_nodes_pattern
     grid = base / settings.car_grid_edges_pattern
     links = base / settings.trunk_links_pattern
-    connectors_name = (
-        settings.trunk_connectors_pattern
-        if variant == "own_cell"
-        else settings.trunk_connectors_block5_pattern
-    )
+    connectors_name, _, _ = _connector_patterns(settings, variant)
     connectors = base / connectors_name
     bridges = base / settings.trunk_bridges_pattern
     graph_name, nodes_name, outside_name, before_name, checkpoint_name = (
-        (
-            settings.combined_car_graph_pattern,
-            settings.combined_car_nodes_pattern,
-            settings.combined_car_outside_pattern,
-            settings.combined_car_before_bridges_outside_pattern,
-            settings.combined_car_checkpoint_pattern,
-        )
-        if variant == "own_cell"
-        else (
-            settings.combined_car_graph_block5_pattern,
-            settings.combined_car_nodes_block5_pattern,
-            settings.combined_car_outside_block5_pattern,
-            settings.combined_car_before_bridges_outside_block5_pattern,
-            settings.combined_car_checkpoint_block5_pattern,
-        )
+        _combined_patterns(settings, variant)
     )
     outputs = (
         base / "graph" / graph_name,

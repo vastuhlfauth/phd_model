@@ -3,6 +3,22 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Step 9a G9e: combined checkpoint variant repair (2026-12-14)
+
+- User completed the rebuild through block5_transit combined: 30,135 nodes,
+  629,207 directed edges, 44,767,754 bytes, 100% cell SCC coverage; 1.837 s.
+  Trunk compare then rejected the freshly written combined checkpoint.
+- The validator's two-variant selection incorrectly used block5 connectors,
+  graph outputs and marker for block5_transit. Reuse the trunk builder's existing
+  artifact selectors rather than adding another copy of the selection logic.
+- Extended the existing regression to all three variants, asserting input,
+  output and marker paths plus rejection of stale checkpoints. Both transit
+  cases failed before the fix. Module validation: 89 passed, 0 failed; Ruff clean.
+- The real block5_transit combined checkpoint passes read-only validation now.
+  No data files or checkpoints changed; no comparison or real-data build run.
+- Resume the script at 6a trunk compare, then grid compare and compare-report.
+  No upstream rebuild is needed; preserve the user's step 6 report changes.
+
 ### Step 9a G9e: endpoint split roundoff repair (2026-12-14)
 
 - After regenerating points, graph build rejected `738673205:5:bike:f`.

@@ -957,7 +957,11 @@ def test_combined_car_compare_writes_both_periods_and_three_graph_timings(
     )
 
 
-def test_combined_car_checkpoint_uses_build_output_locations(tmp_path, monkeypatch):
+@pytest.mark.parametrize("variant", ["own_cell", "block5", "block5_transit"])
+@pytest.mark.parametrize("fresh", [True, False])
+def test_combined_car_checkpoint_uses_build_output_locations(
+    tmp_path, monkeypatch, variant, fresh
+):
     """Section 8.5: comparison validates the combined build's actual paths."""
     settings = gridgraph.load_network_config("config/network.yaml").gridgraph
     base = tmp_path / "data" / "base" / "network" / "2021" / "pilot"
@@ -966,30 +970,47 @@ def test_combined_car_checkpoint_uses_build_output_locations(tmp_path, monkeypat
         gridgraph_compare, "load_pilot_config",
         lambda _path: SimpleNamespace(paths={"interim": str(interim)}),
     )
-    monkeypatch.setattr(
-        gridgraph_compare.gridgraph, "point_fingerprint", lambda *_args: "current"
-    )
+    suffix = "" if variant == "own_cell" else f"_{variant}"
+    connectors = base / getattr(settings, f"trunk_connectors{suffix}_pattern")
+
+    def fingerprint(sources, logic):
+        assert connectors in sources
+        assert logic == (
+            b"combined:2021:pilot" if variant == "own_cell"
+            else f"combined:2021:pilot:{variant}".encode()
+        )
+        return "current"
+
+    monkeypatch.setattr(gridgraph_compare.gridgraph, "point_fingerprint", fingerprint)
     expected_marker = (
         interim / "network" / "2021" / "pilot"
-        / settings.combined_car_checkpoint_pattern
+        / getattr(settings, f"combined_car_checkpoint{suffix}_pattern")
     )
     expected_outputs = (
-        base / "graph" / settings.combined_car_graph_pattern,
-        base / settings.combined_car_nodes_pattern,
-        base / settings.combined_car_outside_pattern,
-        base / settings.combined_car_before_bridges_outside_pattern,
+        base / "graph" / getattr(settings, f"combined_car_graph{suffix}_pattern"),
+        base / getattr(settings, f"combined_car_nodes{suffix}_pattern"),
+        base / getattr(settings, f"combined_car_outside{suffix}_pattern"),
+        base / getattr(
+            settings, f"combined_car_before_bridges_outside{suffix}_pattern"
+        ),
     )
 
     def matches(marker, fingerprint, outputs):
         assert marker == expected_marker
         assert fingerprint == "current"
         assert outputs == expected_outputs
-        return True
+        return fresh
 
     monkeypatch.setattr(gridgraph_compare.gridgraph, "checkpoint_matches", matches)
-    gridgraph_compare._validate_combined_car_checkpoint(
-        tmp_path, base, settings, 2021, "pilot"
-    )
+    if fresh:
+        gridgraph_compare._validate_combined_car_checkpoint(
+            tmp_path, base, settings, 2021, "pilot", variant
+        )
+    else:
+        with pytest.raises(ValueError, match="stale or incomplete"):
+            gridgraph_compare._validate_combined_car_checkpoint(
+                tmp_path, base, settings, 2021, "pilot", variant
+            )
 
 
 def test_combined_car_report_includes_open_band_and_scc_diagnostics(

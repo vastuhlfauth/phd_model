@@ -1,5 +1,9 @@
 ## Decisions taken while coding
 
+- 2026-12-14, section 8.5 G9e checkpoint repair: comparison validation reuses
+  the trunk builder's connector and combined artifact selectors for all three
+  variants. Keep existing fingerprint and output freshness checks unchanged;
+  a fresh block5_transit graph must not be tested against block5 artifacts.
 - 2026-12-14, section 4.2 G9e endpoint repair: normalise accumulated vertex
   distances to the geometry length used for projected cuts and endpoints.
   Preserve exact zero-length endpoint links and strict split-order validation;
