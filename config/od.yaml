@@ -1,0 +1,26 @@
+# Step 10 O-D pilot settings (sections 10.1-10.3, 7.3 and 7.6).
+od_car_periods:
+  - free_flow
+  - am_school_term_weekday
+od_counted_types:
+  - jobs
+  - jobs_az
+  - jobs_be
+  - jobs_fz
+  - jobs_gz
+  - jobs_hz
+  - jobs_iz
+  - jobs_jz_nz
+  - jobs_oz
+  - jobs_pz
+  - jobs_qa
+  - jobs_qb
+  - jobs_rz_uz
+  - population
+cutoff_s_by_mode:
+  car: 7200 # TODO(confirm): 120 min aligns with section 10.2's 120 one-minute bins.
+  bike: 3600 # TODO(confirm): 60 min; section 10.1 gives no bike cutoff.
+results_directory: data/results/od
+interim_directory: data/interim/od
+report_path: docs/data/step10_od_pilot.md
+log_directory: logs

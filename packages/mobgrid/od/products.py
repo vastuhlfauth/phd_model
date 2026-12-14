@@ -22,6 +22,7 @@ class SearchProducts:
         required: np.ndarray,
         *,
         nearest_extra: int,
+        nearest_sizes: np.ndarray | None = None,
         bin_widths: tuple[float, float, float],
         bin_counts: tuple[int, int, int],
     ) -> None:
@@ -29,6 +30,10 @@ class SearchProducts:
         counts = np.asarray(counts)
         nearest_flags = np.asarray(nearest_flags)
         required = np.asarray(required)
+        if nearest_sizes is None:
+            nearest_sizes = nearest_flags.astype(np.int64)
+        else:
+            nearest_sizes = np.asarray(nearest_sizes)
         if (
             od_flags.ndim != 1
             or od_flags.dtype != np.bool_
@@ -40,6 +45,13 @@ class SearchProducts:
             or nearest_flags.ndim != 2
             or nearest_flags.shape[0] != len(od_flags)
             or nearest_flags.dtype != np.bool_
+            or nearest_sizes.shape != nearest_flags.shape
+            or not np.issubdtype(nearest_sizes.dtype, np.number)
+            or not np.isfinite(nearest_sizes).all()
+            or np.any(nearest_sizes < 0)
+            or np.any(nearest_sizes != np.floor(nearest_sizes))
+            or np.any(nearest_sizes > np.iinfo(np.int64).max)
+            or np.any(nearest_flags != (nearest_sizes > 0))
             or required.shape != (nearest_flags.shape[1],)
             or not np.issubdtype(required.dtype, np.integer)
             or np.any(required < 0)
@@ -55,6 +67,7 @@ class SearchProducts:
         self.od_flags = od_flags
         self.counts = counts.astype(np.float64, copy=False)
         self.nearest_flags = nearest_flags
+        self.nearest_sizes = nearest_sizes.astype(np.int64, copy=False)
         self.nearest_limits = required.astype(np.int64) + nearest_extra
         self.bin_widths = np.asarray(bin_widths, dtype=np.float64)
         self.od_nodes = np.empty(n, dtype=np.int32)
@@ -65,13 +78,16 @@ class SearchProducts:
         )
         maximum = int(self.nearest_limits.max(initial=0))
         self.nearest_nodes = np.empty((len(required), maximum), dtype=np.int32)
+        self.nearest_values = np.empty((len(required), maximum), dtype=np.int64)
         self.nearest_costs = np.empty((len(required), maximum, 3), dtype=np.float64)
         self.nearest_counts = np.zeros(len(required), dtype=np.int64)
+        self.nearest_totals = np.zeros(len(required), dtype=np.int64)
         self._overflow = np.zeros(1, dtype=np.int8)
         self.arrays = (
             self.od_flags,
             self.counts,
             self.nearest_flags,
+            self.nearest_sizes,
             self.nearest_limits,
             self.bin_widths,
             self.od_nodes,
@@ -81,8 +97,10 @@ class SearchProducts:
             self.curves[1],
             self.curves[2],
             self.nearest_nodes,
+            self.nearest_values,
             self.nearest_costs,
             self.nearest_counts,
+            self.nearest_totals,
             self._overflow,
         )
 
@@ -94,6 +112,7 @@ class SearchProducts:
         """Clear product counts and bins before a search."""
         self._od_count.fill(0)
         self.nearest_counts.fill(0)
+        self.nearest_totals.fill(0)
         self._overflow.fill(0)
         for curve in self.curves:
             curve.fill(0)
@@ -106,6 +125,7 @@ def record_settled(node, time_s, distance_m, energy_kj, arrays):
         od_flags,
         counts,
         nearest_flags,
+        nearest_sizes,
         limits,
         widths,
         od_nodes,
@@ -115,8 +135,10 @@ def record_settled(node, time_s, distance_m, energy_kj, arrays):
         distance_curve,
         energy_curve,
         nearest_nodes,
+        nearest_values,
         nearest_costs,
         nearest_counts,
+        nearest_totals,
         overflow,
     ) = arrays
     if od_flags[node]:
@@ -148,9 +170,11 @@ def record_settled(node, time_s, distance_m, energy_kj, arrays):
             energy_curve[kind, energy_bin] += value
     for kind in range(nearest_flags.shape[1]):
         position = nearest_counts[kind]
-        if nearest_flags[node, kind] and position < limits[kind]:
+        if nearest_flags[node, kind] and nearest_totals[kind] < limits[kind]:
             nearest_nodes[kind, position] = node
+            nearest_values[kind, position] = nearest_sizes[node, kind]
             nearest_costs[kind, position, 0] = time_s
             nearest_costs[kind, position, 1] = distance_m
             nearest_costs[kind, position, 2] = energy_kj
             nearest_counts[kind] += 1
+            nearest_totals[kind] += nearest_sizes[node, kind]

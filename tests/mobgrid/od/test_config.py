@@ -1,0 +1,36 @@
+from pathlib import Path
+
+import pytest
+from mobgrid.od.config import OdConfig, load_od_config
+
+
+def test_pilot_config_has_requested_periods_counts_and_todo_cutoffs():
+    config = load_od_config(Path("config/od.yaml"))
+
+    assert config.od_car_periods == [
+        "free_flow",
+        "am_school_term_weekday",
+    ]
+    assert len(config.od_counted_types) == 14
+    assert config.od_counted_types[0] == "jobs"
+    assert config.od_counted_types[-1] == "population"
+    assert config.cutoff_s_by_mode == {"car": 7200, "bike": 3600}
+
+
+def test_od_config_rejects_duplicate_or_missing_mode_values():
+    raw = {
+        "od_car_periods": ["free_flow", "free_flow"],
+        "od_counted_types": ["jobs"],
+        "cutoff_s_by_mode": {"car": 7200, "bike": 3600},
+        "results_directory": "data/results/od",
+        "interim_directory": "data/interim/od",
+        "report_path": "docs/data/step10_od_pilot.md",
+        "log_directory": "logs",
+    }
+
+    with pytest.raises(ValueError, match="unique"):
+        OdConfig.model_validate(raw)
+    raw["od_car_periods"] = ["free_flow"]
+    raw["cutoff_s_by_mode"] = {"car": 7200}
+    with pytest.raises(ValueError, match="car and bike"):
+        OdConfig.model_validate(raw)

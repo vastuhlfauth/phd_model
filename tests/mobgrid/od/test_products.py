@@ -174,3 +174,43 @@ def test_accessibility_thresholds_and_first_three_nearest():
         4,
     ]
     np.testing.assert_array_equal(products.nearest_nodes[0, :3], [1, 2, 3])
+
+
+def test_nearest_records_cells_until_cumulative_equipment_count_reaches_limit():
+    graph, od, counts, nearest = _fixture()
+    sizes = np.array(
+        [
+            [0, 0],
+            [1, 0],
+            [0, 3],
+            [3, 2],
+            [1, 4],
+            [2, 3],
+        ]
+    )
+    products = SearchProducts(
+        od,
+        counts,
+        nearest,
+        np.array([1, 2]),
+        nearest_extra=2,
+        nearest_sizes=sizes,
+        bin_widths=(60.0, 250.0, 10.0),
+        bin_counts=(8, 8, 8),
+    )
+    search(
+        graph,
+        SearchWorkspace(graph, ("distance_m", "energy_kj")),
+        np.array([0]),
+        np.array([0.0]),
+        180.0,
+        products=products,
+    )
+
+    # Kind 0 needs three equipment: one at cell 1, then two at cell 3.
+    np.testing.assert_array_equal(products.nearest_nodes[0, :2], [1, 3])
+    np.testing.assert_array_equal(products.nearest_values[0, :2], [1, 3])
+    # Kind 1 needs four: cell 2 contributes three and cell 3 contributes two.
+    np.testing.assert_array_equal(products.nearest_nodes[1, :2], [2, 3])
+    np.testing.assert_array_equal(products.nearest_values[1, :2], [3, 2])
+    np.testing.assert_array_equal(products.nearest_totals, [4, 5])
