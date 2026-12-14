@@ -3,6 +3,7 @@ import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
+from mobgrid.od import store
 from mobgrid.od.store import (
     RawTileWriter,
     checkpoint_matches,
@@ -27,6 +28,21 @@ def test_uint16_conversion_checks_bounds_before_cast():
     )
     with pytest.raises(OverflowError, match="uint16"):
         quantize_uint16(np.array([6553.6]), 0.1)
+
+
+def test_signed_bike_parts_preserve_descents_and_reject_overflow():
+    """Sections 9.7 and 10.3 retain signed climbing work in 16-bit parts."""
+    np.testing.assert_array_equal(
+        store.quantize_int16(np.array([-3276.8, -5.2, 0.0, 3276.7]), 0.1),
+        [-32768, -52, 0, 32767],
+    )
+    for value in (-3276.9, 3276.8):
+        with pytest.raises(OverflowError, match="int16"):
+            store.quantize_int16(np.array([value]), 0.1)
+    with pytest.raises(ValueError, match="finite"):
+        store.quantize_int16(np.array([np.nan]), 0.1)
+    with pytest.raises(ValueError, match="non-negative"):
+        quantize_uint16(np.array([-0.01]), 0.1)
 
 
 def test_tile_checkpoint_requires_all_atomically_written_products(tmp_path):
@@ -123,7 +139,19 @@ def test_finalize_uses_one_energy_unit_across_tile_products(tmp_path):
     assert pq.read_schema(output).metadata[b"energy_unit_kj"] == b"1"
 
 
-def test_bike_finalization_records_mass_rescaling_parts(tmp_path):
+@pytest.mark.parametrize(
+    ("body", "fixed", "unit", "overflow"),
+    [
+        (7.4, 2.6, 0.1, 0),
+        (-5.2, 18.3, 0.1, 0),
+        (3276.8, -3275.8, 1.0, 1),
+        (-3276.9, 3277.9, 1.0, 1),
+    ],
+)
+def test_bike_finalization_records_mass_rescaling_parts(
+    tmp_path, body, fixed, unit, overflow
+):
+    """Sections 9.7/10.3 preserve signed parts and size their shared unit."""
     raw_directory = tmp_path / "raw" / "tile=N0E0"
     raw_directory.mkdir(parents=True)
     writer = RawTileWriter(raw_directory, "bike")
@@ -136,9 +164,9 @@ def test_bike_finalization_records_mass_rescaling_parts(tmp_path):
                     "level": 1000,
                     "time_s": 20.0,
                     "distance_m": 40.0,
-                    "energy_kj": 10.0,
-                    "energy_body_kj": 7.4,
-                    "energy_fixed_kj": 2.6,
+                    "energy_kj": body + fixed,
+                    "energy_body_kj": body,
+                    "energy_fixed_kj": fixed,
                 }
             ],
             schema=raw_od_schema("bike"),
@@ -149,7 +177,7 @@ def test_bike_finalization_records_mass_rescaling_parts(tmp_path):
     writer.commit()
 
     with duckdb.connect() as connection:
-        finalize_run(
+        finalized = finalize_run(
             connection,
             (("N0E0", raw_directory),),
             tmp_path / "final",
@@ -162,6 +190,11 @@ def test_bike_finalization_records_mass_rescaling_parts(tmp_path):
 
     output = tmp_path / "final" / "tile=N0E0" / "od.parquet"
     table = pq.read_table(output)
-    assert table.column("energy_body_100j").to_pylist() == [74]
-    assert table.column("energy_fixed_100j").to_pylist() == [26]
+    assert finalized.energy_unit_kj == unit
+    assert finalized.overflow_rows_at_100j == overflow
+    assert table.schema.field("energy_100j").type == pa.uint16()
+    for field, value in (("energy_body_100j", body), ("energy_fixed_100j", fixed)):
+        assert table.schema.field(field).type == pa.int16()
+        stored = table.column(field).to_pylist()[0]
+        assert abs(stored * unit - value) <= unit / 2
     assert pq.read_schema(output).metadata[b"bike_reference_mass_kg"] == b"74"

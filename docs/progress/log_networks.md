@@ -3,6 +3,25 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Step 10 S10a: signed bike energy-component storage repair (2026-12-14)
+
+- The user's bike search finished its raw tiles but failed on finalization:
+  unsigned conversion rejected a negative body-energy component.
+- Read-only inspection of 12 saved tiles (1,259,112 O-D rows) found 298
+  negative-component rows, minimum -22.866 kJ, with no non-finite components.
+  This is valid signed downhill work under section 9.7, not rounding noise.
+- Store both bike parts as signed int16; retain unsigned total energy and the
+  shared Parquet energy-unit metadata. Include both signed bounds in unit
+  selection and component-overflow rows in the reported overflow count.
+- Synthetic regressions cover signed downhill parts, both int16 bounds,
+  invalid values and unit widening when total energy alone would fit.
+- Before repair: 5 failed, 4 passed; after: 9 passed, 0 failed. Ruff and
+  Pylance syntax checks clean. Three real failing rows finalized correctly
+  at 0.1 kJ in temporary storage; temporary outputs were removed.
+- No real searches or upstream writes; saved checkpoints are untouched.
+  Storage-source fingerprints change, so the normal rerun regenerates tiles.
+  Rerun bike without `--force`, then continue car, validation and report.
+
 ### Step 10 S10a: upstream input filename and population repair (2026-12-14)
 
 - Bike startup requested nonexistent `jobs_2021_1000.parquet`; the actual

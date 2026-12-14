@@ -1,5 +1,13 @@
 ## Decisions taken while coding
 
+- 2026-12-14, step 10 S10a bike storage: section 9.7's signed downhill work
+  can make a mass-rescaling component negative while total energy stays
+  non-negative. Store both bike component columns as signed int16, keeping
+  total energy, time and distance unsigned. Choose the shared energy unit to
+  fit total uint16 and both signed component ranges; count each overflowing
+  O-D row once at 0.1 kJ, including component overflow. Never clip a component.
+  Preserve checkpoint fingerprint checks; the storage source change triggers
+  raw-tile regeneration on the next normal run, without `--force`.
 - 2026-12-14, step 10 S10a input repair: reuse step 5's destination input
   resolver for jobs, services and nature, preserving the `1km` jobs suffix
   versus `1000m` service/nature suffixes. Read the upstream 1 km origins

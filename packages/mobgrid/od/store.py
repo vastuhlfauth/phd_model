@@ -16,6 +16,8 @@ import pyarrow.parquet as pq
 
 Mode = Literal["car", "bike"]
 _UINT16_MAX = np.iinfo(np.uint16).max
+_INT16_MIN = np.iinfo(np.int16).min
+_INT16_MAX = np.iinfo(np.int16).max
 _BASE_ENERGY_UNIT_KJ = 0.1
 
 
@@ -69,7 +71,7 @@ def raw_nearest_schema() -> pa.Schema:
 
 
 def output_od_schema(mode: Mode) -> pa.Schema:
-    """Section 10.3 O-D rows in fixed integer units."""
+    """Section 10.3 costs; bike parts are signed for section 9.7 downhill work."""
     fields = [
         ("origin_cell", pa.int64()),
         ("destination_cell", pa.int64()),
@@ -81,8 +83,8 @@ def output_od_schema(mode: Mode) -> pa.Schema:
     if mode == "bike":
         fields.extend(
             [
-                ("energy_body_100j", pa.uint16()),
-                ("energy_fixed_100j", pa.uint16()),
+                ("energy_body_100j", pa.int16()),
+                ("energy_fixed_100j", pa.int16()),
             ]
         )
     return pa.schema(fields)
@@ -109,18 +111,34 @@ def output_nearest_schema() -> pa.Schema:
 
 def quantize_uint16(values: np.ndarray, unit: float) -> np.ndarray:
     """Round non-negative SI values to a declared unit, rejecting uint16 overflow."""
+    return _quantize_integer(values, unit, np.uint16)
+
+
+def quantize_int16(values: np.ndarray, unit: float) -> np.ndarray:
+    """Round signed section 9.7 bike energy parts, rejecting int16 overflow."""
+    return _quantize_integer(values, unit, np.int16)
+
+
+def _quantize_integer(
+    values: np.ndarray, unit: float, dtype: type[np.uint16] | type[np.int16]
+) -> np.ndarray:
+    """Convert finite costs to integer units without wrapping or clipping."""
     values = np.asarray(values, dtype=np.float64)
     if (
         not np.isfinite(unit)
         or unit <= 0
         or not np.isfinite(values).all()
-        or np.any(values < 0)
     ):
-        raise ValueError("values and storage unit must be finite and non-negative")
+        raise ValueError("values must be finite and storage unit finite and positive")
+    if dtype is np.uint16 and np.any(values < 0):
+        raise ValueError("unsigned values must be non-negative")
     quantized = np.rint(values / unit)
-    if np.any(quantized > _UINT16_MAX):
-        raise OverflowError("quantized value exceeds uint16 storage range")
-    return quantized.astype(np.uint16)
+    limits = np.iinfo(dtype)
+    if np.any(quantized < limits.min) or np.any(quantized > limits.max):
+        raise OverflowError(
+            f"quantized value exceeds {np.dtype(dtype).name} storage range"
+        )
+    return quantized.astype(dtype)
 
 
 def energy_unit_for(max_energy_kj: float) -> float:
@@ -279,7 +297,7 @@ class FinalizedTile:
 
 @dataclass(frozen=True)
 class FinalizedRun:
-    """Run-wide energy scale, overflow counts and finalized tile summaries."""
+    """Run-wide scale and rows overflowing total or component storage at 0.1 kJ."""
 
     energy_unit_kj: float
     overflow_rows_at_100j: int
@@ -301,6 +319,7 @@ def _energy_run_metrics(
     od_paths: tuple[Path, ...],
     nearest_paths: tuple[Path, ...],
     curve_paths: tuple[Path, ...],
+    mode: Mode,
 ) -> tuple[float, int, dict[str, int]]:
     od_source = _parquet_sources(od_paths)
     nearest_source = _parquet_sources(nearest_paths)
@@ -311,12 +330,34 @@ def _energy_run_metrics(
         ).fetchone()[0])
         for source in (od_source, nearest_source)
     ]
+    energy_unit_kj = energy_unit_for(max(maxima))
+    od_overflow = ""
+    if mode == "bike":
+        minimum, maximum = connection.execute(f"""
+            SELECT coalesce(min(least(energy_body_kj, energy_fixed_kj)), 0),
+                   coalesce(max(greatest(energy_body_kj, energy_fixed_kj)), 0)
+            FROM read_parquet({od_source})
+        """).fetchone()
+        if not math.isfinite(minimum) or not math.isfinite(maximum):
+            raise ValueError("bike energy components must be finite")
+        while (
+            np.rint(minimum / energy_unit_kj) < _INT16_MIN
+            or np.rint(maximum / energy_unit_kj) > _INT16_MAX
+        ):
+            energy_unit_kj *= 10
+        od_overflow = (
+            f" OR round_even(energy_body_kj / {_BASE_ENERGY_UNIT_KJ}, 0)"
+            f" NOT BETWEEN {_INT16_MIN} AND {_INT16_MAX}"
+            f" OR round_even(energy_fixed_kj / {_BASE_ENERGY_UNIT_KJ}, 0)"
+            f" NOT BETWEEN {_INT16_MIN} AND {_INT16_MAX}"
+        )
     overflow_counts = [
         int(connection.execute(
             f"SELECT count(*) FROM read_parquet({source}) "
-            "WHERE round(energy_kj / 0.1) > 65535"
+            f"WHERE round_even(energy_kj / {_BASE_ENERGY_UNIT_KJ}, 0) > {_UINT16_MAX}"
+            f"{od_overflow if index == 0 else ''}"
         ).fetchone()[0])
-        for source in (od_source, nearest_source)
+        for index, source in enumerate((od_source, nearest_source))
     ]
     curve_source = _parquet_sources(curve_paths)
     maximum_bins = {
@@ -328,7 +369,7 @@ def _energy_run_metrics(
         """).fetchall()
     }
     return (
-        energy_unit_for(max(maxima)),
+        energy_unit_kj,
         sum(overflow_counts),
         maximum_bins,
     )
@@ -360,10 +401,10 @@ def _write_final_tile(
         ),
     }
     if mode == "bike":
-        od_columns["energy_body_100j"] = quantize_uint16(
+        od_columns["energy_body_100j"] = quantize_int16(
             raw_od.column("energy_body_kj").to_numpy(), energy_unit_kj
         )
-        od_columns["energy_fixed_100j"] = quantize_uint16(
+        od_columns["energy_fixed_100j"] = quantize_int16(
             raw_od.column("energy_fixed_kj").to_numpy(), energy_unit_kj
         )
     od_table = pa.Table.from_pydict(
@@ -434,7 +475,7 @@ def finalize_run(
     nearest_paths = tuple(path / "nearest_raw.parquet" for _, path in raw_tiles)
     curve_paths = tuple(path / "curves_raw.parquet" for _, path in raw_tiles)
     energy_unit_kj, overflow, maximum_bins = _energy_run_metrics(
-        connection, od_paths, nearest_paths, curve_paths
+        connection, od_paths, nearest_paths, curve_paths, mode
     )
     tiles = tuple(
         _write_final_tile(
