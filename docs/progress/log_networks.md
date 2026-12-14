@@ -3,6 +3,22 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Step 10 S10b: terminal legs in O-D products (2026-12-14)
+
+- Added the configured local-class car walk split and destination parking
+  search, and one-minute bike handling legs at both ends. Retained the
+  rejected household/apartment times under `legacy` for sensitivity checks.
+- O-D rows, curves and nearest rankings use door-to-door time and energy;
+  cutoffs apply to total time. O-D output stores `network_time_10s` alongside
+  total time. Nearest products re-sort destinations by total time, preserving
+  exact rankings after destination offsets.
+- Validation independently adds terminal offsets to settled network labels
+  and brute-sorts nearest destinations; focused synthetic tests cover shifted
+  bins, cutoff, reordering, density alignment and leg energies.
+- Focused OD and dependent tests: 73 passed; Ruff clean. No real-data jobs run.
+- Next: implement path congestion energy, intra-cell trips and the full report;
+  then build density and rerun bike and both car periods locally.
+
 ### Step 10 S10b: local density classes (2026-12-14)
 
 - Added the four-class 1 km density product using the step 6 4 km activity

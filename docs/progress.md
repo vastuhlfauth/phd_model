@@ -504,8 +504,10 @@ Each item stays open until a value is decided; the value goes into `config/`.
   passed and the pilot report is committed.
 - [ ] Step 10 S10b: confirm the local density thresholds in
   `config/energy.yaml`; 2,200 and 435 are the activity-scaled Eurostat
-  references, while 50 is provisional. Build the state density table and
-  continue the S10b pilot/report after implementation.
+  references, while 50 is provisional. The car access split and
+  class-to-Shoup parking mapping also remain `TODO(confirm)` pending the
+  section 9.9 table. Build the state density table; bike and car reruns,
+  intra-cell trips and the expanded report remain pending.
 - [x] Step 9 G9d: run car and bike edge builds and comparison, and record
   the pilot's 24-neighbour keep-all choice.
 - [ ] Step 9a T1: run trunk links and the Gironde/halo report; confirm the
@@ -687,11 +689,10 @@ Each item stays open until a value is decided; the value goes into `config/`.
   graph/layers steps can assign real bike edge speeds from slope alone;
   the leg-level speed solver itself (`mobgrid.energy.bike.solve_bike_speed_m_per_s`)
   does not need them, since it takes power as an explicit argument.
-- [ ] Step 7: walk-to-car time by apartment density class,
-  `config/energy.yaml` `car.walk_to_car.apartment_min_by_density`
-  [TO CONFIRM: per-density-class split]; section 9.6 gives only the
-  overall range (1-4 min), not a value per class; placeholder values are
-  spread evenly across that range.
+- [x] Step 7: rejected household/apartment walk times are retained only under
+  `config/energy.yaml` `car.walk_to_car.legacy`; S10b uses local density-class
+  trip totals split equally between ends (section 9.6). Confirm the configured
+  split against the section 9.9 table before treating it as final.
 - [ ] Step 7: bike stop time parameters (deceleration, acceleration,
   signal cycle, red time), `config/energy.yaml` `bike.stops`
   [TO CONFIRM: not yet calibrated against observed junction/signal

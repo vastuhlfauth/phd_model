@@ -1,5 +1,14 @@
 ## Decisions taken while coding
 
+- 2026-12-14, step 10 S10b terminal legs: use the section 9.6 car walk
+  total by local class (dense 1.7, intermediate 1.1, sparse/very sparse 1.2
+  minutes), split equally between the trip ends; add destination-class
+  Shoup parking times (5/2/0.5/0 minutes). Mark the split and class-to-Shoup
+  mapping `TODO(confirm)` as requested. Bike handling is one minute at each
+  end. Retain the rejected household/apartment timings only under `legacy`;
+  search products include source/destination times and energy, apply the
+  cutoff to total time, keep network time in O-D output, and rank nearest
+  destinations by exact total time.
 - 2026-12-14, step 10 S10b density: use step 6's exact residents-plus-jobs
   4 km activity density, at each 1 km cell's representative point, to assign
   the four locally computed classes. Keep the EMP 2019 class-calibrated values

@@ -97,7 +97,8 @@ def test_products_match_brute_force_and_reset_between_origins(queue):
         )
         for i, node in enumerate(expected_od):
             np.testing.assert_array_equal(
-                products.od_costs[i], [times[node], distances[node], energies[node]]
+                products.od_costs[i],
+                [times[node], distances[node], energies[node], times[node]],
             )
         for metric, width, values in (
             (0, 60, times),
@@ -214,3 +215,63 @@ def test_nearest_records_cells_until_cumulative_equipment_count_reaches_limit():
     np.testing.assert_array_equal(products.nearest_nodes[1, :2], [2, 3])
     np.testing.assert_array_equal(products.nearest_values[1, :2], [3, 2])
     np.testing.assert_array_equal(products.nearest_totals, [4, 5])
+
+
+def test_terminal_times_shift_bins_apply_cutoff_and_reorder_nearest():
+    graph = csr_from_indexed_edges(
+        "foot",
+        np.arange(3, dtype=np.int64),
+        np.array([0, 0]),
+        np.array([1, 2]),
+        {
+            "time_s": np.array([10, 30], dtype=np.float32),
+            "distance_m": np.array([100, 300], dtype=np.float32),
+            "energy_kj": np.array([1, 3], dtype=np.float32),
+        },
+        reference_mass_kg=74,
+        bike_mass_kg=15,
+    )
+    products = SearchProducts(
+        np.array([False, True, True]),
+        np.array([[0], [1], [2]]),
+        np.array([[False], [True], [True]]),
+        np.array([1]),
+        nearest_extra=1,
+        destination_time_s=np.array([0.0, 90.0, 0.0]),
+        destination_energy_kj=np.array([0.0, 5.0, 0.0]),
+        bin_widths=(60.0, 250.0, 10.0),
+        bin_counts=(3, 2, 2),
+    )
+    workspace = SearchWorkspace(graph, ("distance_m", "energy_kj"))
+    result = search(
+        graph,
+        workspace,
+        np.array([0]),
+        np.array([20.0]),
+        130.0,
+        source_secondary=np.array([[0.0, 1.0]]),
+        products=products,
+    )
+
+    assert result.count == 3
+    assert products.od_costs[: products.od_count, 0].tolist() == [120.0, 50.0]
+    assert products.od_costs[: products.od_count, 2].tolist() == [7.0, 4.0]
+    assert products.od_costs[: products.od_count, 3].tolist() == [10.0, 30.0]
+    np.testing.assert_array_equal(products.curves[0][0], [2.0, 0.0, 1.0])
+    np.testing.assert_array_equal(products.nearest_nodes[0, :2], [2, 1])
+    np.testing.assert_array_equal(
+        products.nearest_costs[0, :2, 0], [50.0, 120.0]
+    )
+
+    search(
+        graph,
+        workspace,
+        np.array([0]),
+        np.array([20.0]),
+        100.0,
+        source_secondary=np.array([[0.0, 1.0]]),
+        products=products,
+    )
+    np.testing.assert_array_equal(products.od_nodes[: products.od_count], [2])
+    assert products.od_costs[0, 0] == 50.0
+    np.testing.assert_array_equal(products.curves[0][0], [2.0, 0.0, 0.0])

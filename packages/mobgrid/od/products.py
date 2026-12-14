@@ -23,6 +23,8 @@ class SearchProducts:
         *,
         nearest_extra: int,
         nearest_sizes: np.ndarray | None = None,
+        destination_time_s: np.ndarray | None = None,
+        destination_energy_kj: np.ndarray | None = None,
         bin_widths: tuple[float, float, float],
         bin_counts: tuple[int, int, int],
     ) -> None:
@@ -34,6 +36,16 @@ class SearchProducts:
             nearest_sizes = nearest_flags.astype(np.int64)
         else:
             nearest_sizes = np.asarray(nearest_sizes)
+        if destination_time_s is None:
+            destination_time_s = np.zeros(len(od_flags), dtype=np.float64)
+        else:
+            destination_time_s = np.asarray(destination_time_s, dtype=np.float64)
+        if destination_energy_kj is None:
+            destination_energy_kj = np.zeros(len(od_flags), dtype=np.float64)
+        else:
+            destination_energy_kj = np.asarray(
+                destination_energy_kj, dtype=np.float64
+            )
         if (
             od_flags.ndim != 1
             or od_flags.dtype != np.bool_
@@ -45,6 +57,12 @@ class SearchProducts:
             or nearest_flags.ndim != 2
             or nearest_flags.shape[0] != len(od_flags)
             or nearest_flags.dtype != np.bool_
+            or destination_time_s.shape != od_flags.shape
+            or not np.isfinite(destination_time_s).all()
+            or np.any(destination_time_s < 0)
+            or destination_energy_kj.shape != od_flags.shape
+            or not np.isfinite(destination_energy_kj).all()
+            or np.any(destination_energy_kj < 0)
             or nearest_sizes.shape != nearest_flags.shape
             or not np.issubdtype(nearest_sizes.dtype, np.number)
             or not np.isfinite(nearest_sizes).all()
@@ -69,9 +87,12 @@ class SearchProducts:
         self.nearest_flags = nearest_flags
         self.nearest_sizes = nearest_sizes.astype(np.int64, copy=False)
         self.nearest_limits = required.astype(np.int64) + nearest_extra
+        self.destination_time_s = destination_time_s
+        self.destination_energy_kj = destination_energy_kj
+        self._cutoff_s = np.full(1, np.inf, dtype=np.float64)
         self.bin_widths = np.asarray(bin_widths, dtype=np.float64)
         self.od_nodes = np.empty(n, dtype=np.int32)
-        self.od_costs = np.empty((n, 3), dtype=np.float64)
+        self.od_costs = np.empty((n, 4), dtype=np.float64)
         self._od_count = np.zeros(1, dtype=np.int64)
         self.curves = tuple(
             np.zeros((counts.shape[1], bins), dtype=np.float64) for bins in bin_counts
@@ -102,6 +123,9 @@ class SearchProducts:
             self.nearest_counts,
             self.nearest_totals,
             self._overflow,
+            self.destination_time_s,
+            self.destination_energy_kj,
+            self._cutoff_s,
         )
 
     @property
@@ -117,9 +141,13 @@ class SearchProducts:
         for curve in self.curves:
             curve.fill(0)
 
+    def set_cutoff(self, cutoff_s: float) -> None:
+        """Set the total door-to-door cutoff for the next search."""
+        self._cutoff_s[0] = cutoff_s
+
 
 @njit(cache=True)
-def record_settled(node, time_s, distance_m, energy_kj, arrays):
+def record_settled(node, time_s, network_time_s, distance_m, energy_kj, arrays):
     """Update all flagged products when a destination settles."""
     (
         od_flags,
@@ -140,21 +168,29 @@ def record_settled(node, time_s, distance_m, energy_kj, arrays):
         nearest_counts,
         nearest_totals,
         overflow,
+        destination_time_s,
+        destination_energy_kj,
+        cutoff_s,
     ) = arrays
+    total_time_s = time_s + destination_time_s[node]
+    if total_time_s > cutoff_s[0]:
+        return
+    total_energy_kj = energy_kj + destination_energy_kj[node]
     if od_flags[node]:
         position = od_count[0]
         od_nodes[position] = node
-        od_costs[position, 0] = time_s
+        od_costs[position, 0] = total_time_s
         od_costs[position, 1] = distance_m
-        od_costs[position, 2] = energy_kj
+        od_costs[position, 2] = total_energy_kj
+        od_costs[position, 3] = network_time_s
         od_count[0] += 1
     for kind in range(counts.shape[1]):
         value = counts[node, kind]
         if value == 0:
             continue
-        time_bin = int(np.floor(time_s / widths[0]))
+        time_bin = int(np.floor(total_time_s / widths[0]))
         distance_bin = int(np.floor(distance_m / widths[1]))
-        energy_bin = int(np.floor(energy_kj / widths[2]))
+        energy_bin = int(np.floor(total_energy_kj / widths[2]))
         if (
             time_bin < 0
             or time_bin >= time_curve.shape[1]
@@ -169,12 +205,47 @@ def record_settled(node, time_s, distance_m, energy_kj, arrays):
             distance_curve[kind, distance_bin] += value
             energy_curve[kind, energy_bin] += value
     for kind in range(nearest_flags.shape[1]):
-        position = nearest_counts[kind]
-        if nearest_flags[node, kind] and nearest_totals[kind] < limits[kind]:
-            nearest_nodes[kind, position] = node
-            nearest_values[kind, position] = nearest_sizes[node, kind]
-            nearest_costs[kind, position, 0] = time_s
-            nearest_costs[kind, position, 1] = distance_m
-            nearest_costs[kind, position, 2] = energy_kj
-            nearest_counts[kind] += 1
-            nearest_totals[kind] += nearest_sizes[node, kind]
+        if not nearest_flags[node, kind]:
+            continue
+        count = nearest_counts[kind]
+        limit = limits[kind]
+        if count:
+            threshold_s = nearest_costs[kind, count - 1, 0]
+            if nearest_totals[kind] >= limit and network_time_s > threshold_s:
+                continue
+            if count >= limit and total_time_s >= threshold_s:
+                continue
+        insertion = count
+        while (
+            insertion > 0
+            and total_time_s < nearest_costs[kind, insertion - 1, 0]
+        ):
+            insertion -= 1
+        if insertion == count and count >= limit:
+            continue
+        new_count = count + 1
+        if new_count > limit:
+            new_count = limit
+        for position in range(new_count - 1, insertion, -1):
+            nearest_nodes[kind, position] = nearest_nodes[kind, position - 1]
+            nearest_values[kind, position] = nearest_values[kind, position - 1]
+            for cost_index in range(3):
+                nearest_costs[kind, position, cost_index] = (
+                    nearest_costs[kind, position - 1, cost_index]
+                )
+        if insertion >= new_count:
+            continue
+        nearest_nodes[kind, insertion] = node
+        nearest_values[kind, insertion] = nearest_sizes[node, kind]
+        nearest_costs[kind, insertion, 0] = total_time_s
+        nearest_costs[kind, insertion, 1] = distance_m
+        nearest_costs[kind, insertion, 2] = total_energy_kj
+        cumulative = 0
+        retained = 0
+        while retained < new_count:
+            cumulative += nearest_values[kind, retained]
+            retained += 1
+            if cumulative >= limit:
+                break
+        nearest_counts[kind] = retained
+        nearest_totals[kind] = cumulative

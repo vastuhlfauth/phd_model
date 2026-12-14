@@ -28,6 +28,7 @@ def raw_od_schema(mode: Mode) -> pa.Schema:
         ("destination_cell", pa.int64()),
         ("level", pa.uint16()),
         ("time_s", pa.float64()),
+        ("network_time_s", pa.float64()),
         ("distance_m", pa.float64()),
         ("energy_kj", pa.float64()),
     ]
@@ -77,6 +78,7 @@ def output_od_schema(mode: Mode) -> pa.Schema:
         ("destination_cell", pa.int64()),
         ("level", pa.uint16()),
         ("time_10s", pa.uint16()),
+        ("network_time_10s", pa.uint16()),
         ("distance_10m", pa.uint16()),
         ("energy_100j", pa.uint16()),
     ]
@@ -392,6 +394,9 @@ def _write_final_tile(
         "level": raw_od.column("level"),
         "time_10s": quantize_uint16(
             raw_od.column("time_s").to_numpy(), 10.0
+        ),
+        "network_time_10s": quantize_uint16(
+            raw_od.column("network_time_s").to_numpy(), 10.0
         ),
         "distance_10m": quantize_uint16(
             raw_od.column("distance_m").to_numpy(), 10.0

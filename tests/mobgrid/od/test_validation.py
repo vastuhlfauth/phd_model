@@ -2,7 +2,7 @@ import numpy as np
 import pytest
 from mobgrid.graph.csr import csr_from_indexed_edges
 from mobgrid.graph.dijkstra import SearchWorkspace, search
-from mobgrid.od.compute import ProductInputs
+from mobgrid.od.compute import ProductInputs, TerminalValues
 from mobgrid.od.validation import _compare_origin
 
 
@@ -31,6 +31,7 @@ def _plain_fixture():
         nearest_sizes=np.array([[0], [0], [2], [2]], dtype=np.int64),
         nearest_types=("A",),
         required=np.array([1], dtype=np.int64),
+        density_class_ids=np.full(4, 3, dtype=np.int8),
     )
     result = search(
         graph,
@@ -48,6 +49,7 @@ def _plain_fixture():
             "destination_cell": 200,
             "level": 1000,
             "time_10s": 3,
+            "network_time_10s": 3,
             "distance_10m": 10,
             "energy_100j": 40,
             "energy_body_100j": 30,
@@ -58,6 +60,7 @@ def _plain_fixture():
             "destination_cell": 400,
             "level": 1000,
             "time_10s": 6,
+            "network_time_10s": 6,
             "distance_10m": 20,
             "energy_100j": 60,
             "energy_body_100j": 40,
@@ -213,3 +216,130 @@ def test_validation_fails_on_a_nearest_rank_mismatch():
             curves,
             nearest,
         )
+
+
+def test_validation_checks_terminal_legs_against_network_costs_and_brute_order():
+    graph = csr_from_indexed_edges(
+        "car",
+        np.arange(3, dtype=np.int64),
+        np.array([0, 0]),
+        np.array([1, 2]),
+        {
+            "time_s": np.array([10, 30], dtype=np.float32),
+            "distance_m": np.array([100, 300], dtype=np.float32),
+            "energy_kj": np.array([1, 3], dtype=np.float32),
+        },
+        reference_mass_kg=74,
+        bike_mass_kg=15,
+    )
+    inputs = ProductInputs(
+        node_to_cell=np.array([100, 200, 300]),
+        recordable=np.ones(3, dtype=np.bool_),
+        od_flags=np.array([False, True, True]),
+        counts=np.array([[0], [1], [2]], dtype=np.float64),
+        nearest_flags=np.array([[False], [True], [True]]),
+        nearest_sizes=np.array([[0], [1], [1]], dtype=np.int64),
+        nearest_types=("A",),
+        required=np.array([1], dtype=np.int64),
+        density_class_ids=np.full(3, 3, dtype=np.int8),
+    )
+    source_offset_s = 20.0
+    result = search(
+        graph,
+        SearchWorkspace(graph, ("distance_m", "energy_kj")),
+        np.array([0]),
+        np.array([source_offset_s]),
+        130.0,
+        source_secondary=np.array([[0.0, 1.0]]),
+    )
+    terminal = TerminalValues(
+        source_time_s=np.array([20.0, 20.0, 20.0]),
+        destination_time_s=np.array([0.0, 90.0, 0.0]),
+        source_energy_kj=np.array([1.0, 1.0, 1.0]),
+        destination_energy_kj=np.array([0.0, 5.0, 0.0]),
+    )
+    od_rows = [
+        {
+            "origin_cell": 100,
+            "destination_cell": 200,
+            "level": 1000,
+            "time_10s": 12,
+            "network_time_10s": 1,
+            "distance_10m": 10,
+            "energy_100j": 70,
+        },
+        {
+            "origin_cell": 100,
+            "destination_cell": 300,
+            "level": 1000,
+            "time_10s": 5,
+            "network_time_10s": 3,
+            "distance_10m": 30,
+            "energy_100j": 40,
+        },
+    ]
+    curves = [
+        {"origin_cell": 100, "metric": "time", "type": "jobs", "bin": 0, "count": 2},
+        {"origin_cell": 100, "metric": "time", "type": "jobs", "bin": 2, "count": 1},
+        {
+            "origin_cell": 100,
+            "metric": "distance",
+            "type": "jobs",
+            "bin": 0,
+            "count": 1,
+        },
+        {
+            "origin_cell": 100,
+            "metric": "distance",
+            "type": "jobs",
+            "bin": 1,
+            "count": 2,
+        },
+        {
+            "origin_cell": 100,
+            "metric": "energy",
+            "type": "jobs",
+            "bin": 0,
+            "count": 3,
+        },
+    ]
+    nearest = [
+        {
+            "origin_cell": 100,
+            "type": "A",
+            "rank": 1,
+            "destination_cell": 300,
+            "time_10s": 5,
+            "distance_10m": 30,
+            "energy_100j": 40,
+            "count": 1,
+        },
+        {
+            "origin_cell": 100,
+            "type": "A",
+            "rank": 2,
+            "destination_cell": 200,
+            "time_10s": 12,
+            "distance_10m": 10,
+            "energy_100j": 70,
+            "count": 1,
+        },
+    ]
+
+    totals = _compare_origin(
+        100,
+        result,
+        inputs.node_to_cell,
+        inputs,
+        ("jobs",),
+        (60, 250, 10),
+        1000,
+        0.1,
+        od_rows,
+        curves,
+        nearest,
+        terminal=terminal,
+        cutoff_s=130.0,
+        source_offset_s=source_offset_s,
+    )
+    assert totals == {"od_rows": 2, "curve_rows": 5, "nearest_rows": 2}

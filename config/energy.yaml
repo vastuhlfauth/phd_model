@@ -162,25 +162,31 @@ car:
   r_congested_cap_kj_per_min: 8.0 # same test-drive cap as activity_rates.driving_congested_cap
   congestion_rho_max: 2.0
   walk_to_car:
-    house_min: 0.5
-    # "1-4 min by density class"; the spec gives only the overall range,
-    # not a value per class.
-    # TODO(confirm): [TO CONFIRM: per-density-class split], section 9.6.
-    apartment_min_by_density:
-      rural: 1.0
-      suburban: 2.0
-      urban: 3.0
-      dense: 4.0
+    total_min_by_density:
+      dense: 1.7
+      intermediate: 1.1
+      sparse: 1.2
+      very_sparse: 1.2
+    legacy:
+      house_min: 0.5
+      apartment_min_by_density:
+        rural: 1.0
+        suburban: 2.0
+        urban: 3.0
+        dense: 4.0
+      walk_from_car_min_by_density:
+        rural: 0.5
+        suburban: 2.0
+        urban: 3.5
+        dense: 5.0
+    # TODO(confirm): pending the section 9.9 table.
+    # TODO(confirm): per-class values are a split of section 9.6's trip total.
   parking_search_min_by_density:
-    rural: 0.0
-    suburban: 0.5
-    urban: 2.0
     dense: 5.0
-  walk_from_car_min_by_density:
-    rural: 0.5
-    suburban: 2.0
-    urban: 3.5
-    dense: 5.0
+    intermediate: 2.0
+    sparse: 0.5
+    very_sparse: 0.0
+  # TODO(confirm): class-to-Shoup mapping is provisional.
   # Carpool passenger: walk to a meeting point instead of a house/apartment
   # start, then wait standing for the car (section 9.6).
   # TODO(confirm): [TO CONFIRM: provisional, no survey or observed pattern].

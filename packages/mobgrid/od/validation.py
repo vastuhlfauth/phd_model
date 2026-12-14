@@ -17,14 +17,18 @@ from landgrid.destinations import (
 )
 from landgrid.services.code_list import load_config as load_services_config
 
+from mobgrid.energy.rates import load_energy_config
 from mobgrid.graph.config import load_search_config
 from mobgrid.graph.csr import CSRGraph
 from mobgrid.graph.dijkstra import SearchResult, SearchWorkspace, search
 from mobgrid.od.compute import (
     Mode,
     ProductInputs,
+    TerminalValues,
     _load_search_inputs,
     _period_graph,
+    _source_secondary,
+    _terminal_values,
     _tile_names,
     resolve_run_paths,
 )
@@ -52,43 +56,6 @@ def _read_rows(
     ).to_arrow_table().to_pylist()
 
 
-def _curve_rows(
-    result: SearchResult,
-    product_inputs: ProductInputs,
-    counted_types: tuple[str, ...],
-    widths: tuple[float, float, float],
-) -> dict[tuple[str, str, int], np.float32]:
-    nodes = result.settled
-    workspace = result.workspace
-    times = workspace.times[nodes] * result.scale
-    distance_index = workspace.secondary_names.index("distance_m")
-    energy_index = workspace.secondary_names.index("energy_kj")
-    values = (
-        times,
-        workspace.secondary[nodes, distance_index],
-        workspace.secondary[nodes, energy_index],
-    )
-    metrics = ("time", "distance", "energy")
-    expected: dict[tuple[str, str, int], np.float32] = {}
-    for metric, metric_values, width in zip(metrics, values, widths, strict=True):
-        bins = np.floor(metric_values / width).astype(np.int64)
-        for type_index, type_name in enumerate(counted_types):
-            counts = product_inputs.counts[nodes, type_index]
-            nonzero = counts != 0
-            if not np.any(nonzero):
-                continue
-            sums = np.bincount(
-                bins[nonzero],
-                weights=counts[nonzero],
-                minlength=int(bins[nonzero].max()) + 1,
-            )
-            for bin_index in np.flatnonzero(sums):
-                expected[(metric, type_name, int(bin_index))] = np.float32(
-                    sums[bin_index]
-                )
-    return expected
-
-
 def _compare_origin(
     origin_cell: int,
     result: SearchResult,
@@ -101,6 +68,10 @@ def _compare_origin(
     od_rows: list[dict[str, Any]],
     curve_rows: list[dict[str, Any]],
     nearest_rows: list[dict[str, Any]],
+    *,
+    terminal: TerminalValues | None = None,
+    cutoff_s: float = float("inf"),
+    source_offset_s: float = 0.0,
 ) -> dict[str, int]:
     if any(int(row["origin_cell"]) != origin_cell for row in (
         *od_rows,
@@ -111,19 +82,29 @@ def _compare_origin(
             f"partition returned rows for the wrong origin {origin_cell}"
         )
 
+    if terminal is None:
+        zeros = np.zeros(len(node_to_cell), dtype=np.float64)
+        terminal = TerminalValues(zeros, zeros, zeros, zeros)
     nodes = result.settled
     workspace = result.workspace
     distance_index = workspace.secondary_names.index("distance_m")
     energy_index = workspace.secondary_names.index("energy_kj")
-    time_values = workspace.times[nodes] * result.scale
+    network_times = workspace.times[nodes] * result.scale - source_offset_s
+    time_values = (
+        workspace.times[nodes] * result.scale + terminal.destination_time_s[nodes]
+    )
     distance_values = workspace.secondary[nodes, distance_index]
-    energy_values = workspace.secondary[nodes, energy_index]
+    energy_values = (
+        workspace.secondary[nodes, energy_index]
+        + terminal.destination_energy_kj[nodes]
+    )
+    eligible = time_values <= cutoff_s
     node_positions = {int(node): index for index, node in enumerate(nodes)}
 
     expected_od = {
         int(node_to_cell[node]): index
         for index, node in enumerate(nodes)
-        if product_inputs.od_flags[node]
+        if eligible[index] and product_inputs.od_flags[node]
     }
     actual_od = {int(row["destination_cell"]): row for row in od_rows}
     if len(actual_od) != len(od_rows) or set(actual_od) != set(expected_od):
@@ -135,19 +116,21 @@ def _compare_origin(
             raise AssertionError(f"O-D level mismatch for origin {origin_cell}")
         expected_costs = (
             time_values[index],
+            network_times[index],
             distance_values[index],
             energy_values[index],
         )
         stored_costs = (
             float(row["time_10s"]) * 10,
+            float(row["network_time_10s"]) * 10,
             float(row["distance_10m"]) * 10,
             float(row["energy_100j"]) * energy_unit_kj,
         )
         for name, actual, expected, unit in zip(
-            ("time", "distance", "energy"),
+            ("time", "network time", "distance", "energy"),
             stored_costs,
             expected_costs,
-            (10.0, 10.0, energy_unit_kj),
+            (10.0, 10.0, 10.0, energy_unit_kj),
             strict=True,
         ):
             if abs(actual - expected) > unit:
@@ -165,13 +148,39 @@ def _compare_origin(
                     body_index if field == "energy_body_kj" else fixed_index
                 )
                 expected = workspace.secondary[node, secondary_index]
+                if field == "energy_fixed_kj":
+                    expected += terminal.destination_energy_kj[node]
                 actual = float(row[column]) * energy_unit_kj
                 if abs(actual - expected) > energy_unit_kj:
                     raise AssertionError(
                         f"{field} mismatch for origin {origin_cell}, cell {cell}"
                     )
 
-    expected_curves = _curve_rows(result, product_inputs, counted_types, widths)
+    expected_curves: dict[tuple[str, str, int], np.float32] = {}
+    metric_values = (
+        time_values,
+        distance_values,
+        energy_values,
+    )
+    for metric, values, width in zip(
+        ("time", "distance", "energy"), metric_values, widths, strict=True
+    ):
+        bins = np.floor(values[eligible] / width).astype(np.int64)
+        eligible_nodes = nodes[eligible]
+        for type_index, type_name in enumerate(counted_types):
+            counts = product_inputs.counts[eligible_nodes, type_index]
+            nonzero = counts != 0
+            if not np.any(nonzero):
+                continue
+            sums = np.bincount(
+                bins[nonzero],
+                weights=counts[nonzero],
+                minlength=int(bins[nonzero].max()) + 1,
+            )
+            for bin_index in np.flatnonzero(sums):
+                expected_curves[(metric, type_name, int(bin_index))] = np.float32(
+                    sums[bin_index]
+                )
     actual_curves: dict[tuple[str, str, int], np.float32] = {}
     for row in curve_rows:
         key = (str(row["metric"]), str(row["type"]), int(row["bin"]))
@@ -185,15 +194,19 @@ def _compare_origin(
     for kind, name in enumerate(product_inputs.nearest_types):
         total = 0
         limit = int(product_inputs.required[kind]) + 2
-        for node in nodes:
+        candidates = np.flatnonzero(
+            eligible & product_inputs.nearest_flags[nodes, kind]
+        )
+        order = np.argsort(time_values[candidates], kind="stable")
+        for index in candidates[order]:
+            node = int(nodes[index])
             if total >= limit:
                 break
-            if product_inputs.nearest_flags[node, kind]:
-                count = int(product_inputs.nearest_sizes[node, kind])
-                expected_nearest.append(
-                    (name, total + 1, int(node_to_cell[node]), count, int(node))
-                )
-                total += count
+            count = int(product_inputs.nearest_sizes[node, kind])
+            expected_nearest.append(
+                (name, total + 1, int(node_to_cell[node]), count, node)
+            )
+            total += count
     actual_nearest = sorted(
         nearest_rows, key=lambda row: (str(row["type"]), int(row["rank"]))
     )
@@ -266,6 +279,7 @@ def _partition_rows(
         "destination_cell",
         "level",
         "time_10s",
+        "network_time_10s",
         "distance_10m",
         "energy_100j",
     )
@@ -327,6 +341,7 @@ def validate_od(
         root / "config" / "destinations.yaml"
     )
     service_config = load_services_config(root / "config" / "services.yaml")
+    energy_config = load_energy_config(root / "config" / "energy.yaml")
     if state not in od_config.od_states or state not in pilot.years:
         raise ValueError(f"unsupported O-D state: {state}")
     if destination_config.scenario != od_config.od_scenario:
@@ -376,6 +391,9 @@ def validate_od(
             periods = (
                 tuple(od_config.od_car_periods) if mode == "car" else ("free_flow",)
             )
+            terminal = _terminal_values(
+                mode, inputs.product_inputs.density_class_ids, energy_config
+            )
             output_base = (
                 root
                 / od_config.results_directory
@@ -408,13 +426,19 @@ def validate_od(
                 for origin_cell, source in zip(
                     sample_cells, sample_nodes, strict=True
                 ):
+                    source_offset_s = float(terminal.source_time_s[source])
                     result = search(
                         graph,
                         workspace,
                         np.asarray([source], dtype=np.int32),
-                        np.asarray([0.0], dtype=np.float64),
+                        np.asarray([source_offset_s], dtype=np.float64),
                         od_config.cutoff_s_by_mode[mode],
                         queue="heap",
+                        source_secondary=_source_secondary(
+                            mode,
+                            secondary_names,
+                            terminal.source_energy_kj[source],
+                        ),
                     )
                     checked = _compare_origin(
                         int(origin_cell),
@@ -432,6 +456,9 @@ def validate_od(
                         od_rows.get(int(origin_cell), []),
                         curve_rows.get(int(origin_cell), []),
                         nearest_rows.get(int(origin_cell), []),
+                        terminal=terminal,
+                        cutoff_s=od_config.cutoff_s_by_mode[mode],
+                        source_offset_s=source_offset_s,
                     )
                     for product, count in checked.items():
                         totals[product] += count

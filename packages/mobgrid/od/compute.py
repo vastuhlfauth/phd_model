@@ -36,6 +36,13 @@ from landgrid.services.code_list import (
     load_config as load_services_config,
 )
 
+from mobgrid.energy.rates import (
+    EnergyConfig,
+    activity_rate_kj_per_min,
+    load_energy_config,
+    sedentary_energy_kj,
+)
+from mobgrid.energy.walk import walking_time_and_energy
 from mobgrid.graph.config import load_search_config
 from mobgrid.graph.csr import CSRGraph, csr_from_indexed_edges, load_graph
 from mobgrid.graph.dijkstra import SearchResult, SearchWorkspace, search
@@ -58,6 +65,7 @@ Mode = Literal["car", "bike"]
 _SERVICE_BITS_START = 1
 _NATURE_BITS_START = 18
 _SOCIAL_BIT = 22
+_DENSITY_CLASSES = ("dense", "intermediate", "sparse", "very_sparse")
 
 
 @dataclass(frozen=True)
@@ -72,6 +80,7 @@ class ProductInputs:
     nearest_sizes: np.ndarray
     nearest_types: tuple[str, ...]
     required: np.ndarray
+    density_class_ids: np.ndarray
 
 
 @dataclass(frozen=True)
@@ -90,6 +99,7 @@ class RunPaths:
     destinations: Path
     services: Path
     nature: Path
+    cell_density: Path
 
 
 @dataclass(frozen=True)
@@ -101,6 +111,16 @@ class SearchInputs:
     product_inputs: ProductInputs
     origin_cells: np.ndarray
     origin_nodes: np.ndarray
+
+
+@dataclass(frozen=True)
+class TerminalValues:
+    """Source/destination legs indexed by graph node; times are seconds."""
+
+    source_time_s: np.ndarray
+    destination_time_s: np.ndarray
+    source_energy_kj: np.ndarray
+    destination_energy_kj: np.ndarray
 
 
 def _column(table: pa.Table, name: str, dtype: npt.DTypeLike) -> np.ndarray:
@@ -168,6 +188,7 @@ def build_product_inputs(
     service_groups: tuple[str, ...],
     nature_classes: tuple[str, ...],
     service_k: tuple[int, ...],
+    density_class_ids: np.ndarray | None = None,
 ) -> ProductInputs:
     """Align flags and opportunity sizes to graph nodes (sections 7.3, 7.6)."""
     node_to_cell = np.asarray(node_to_cell, dtype=np.int64)
@@ -181,6 +202,16 @@ def build_product_inputs(
     ):
         raise ValueError("invalid graph mapping or configured product types")
     nodes = len(node_to_cell)
+    if density_class_ids is None:
+        density_class_ids = np.full(nodes, len(_DENSITY_CLASSES) - 1, dtype=np.int8)
+    else:
+        density_class_ids = np.asarray(density_class_ids, dtype=np.int8)
+    if (
+        density_class_ids.shape != (nodes,)
+        or np.any(density_class_ids[node_to_cell >= 0] < 0)
+        or np.any(density_class_ids[node_to_cell >= 0] >= len(_DENSITY_CLASSES))
+    ):
+        raise ValueError("density classes must cover every graph cell")
     cell_index = _cell_node_index(node_to_cell)
     destinations_cells = _column(destinations, "cell_id", np.int64)
     destinations_flags = _column(destinations, "flags", np.int64)
@@ -265,6 +296,7 @@ def build_product_inputs(
         nearest_sizes,
         tuple(nearest_types),
         required,
+        density_class_ids,
     )
 
 
@@ -300,6 +332,10 @@ def resolve_run_paths(
         destinations=root / destinations.destinations_pattern.format(year=state),
         services=destination_sources[f"services_{resolution_m}"],
         nature=destination_sources[f"nature_{resolution_m}"],
+        cell_density=_rooted(
+            root, load_od_config(root / "config" / "od.yaml")
+            .cell_density_output_pattern.format(state=state)
+        ),
     )
     required_paths = (
         paths.points,
@@ -309,6 +345,7 @@ def resolve_run_paths(
         paths.destinations,
         paths.services,
         paths.nature,
+        paths.cell_density,
         *((paths.bike_edges, paths.bike_graph) if mode == "bike" else ()),
         *((paths.car_graph, paths.car_nodes) if mode == "car" else ()),
     )
@@ -528,6 +565,38 @@ def _load_graph(
     return graph, node_to_cell, recordable
 
 
+def _density_classes_by_node(
+    connection: duckdb.DuckDBPyConnection,
+    path: Path,
+    node_to_cell: np.ndarray,
+) -> np.ndarray:
+    """Align the state's configured local density classes with graph cells."""
+    graph_cells = np.unique(node_to_cell[node_to_cell >= 0])
+    connection.register("_od_density_graph_cells", pa.table({"cell_id": graph_cells}))
+    table = connection.execute(
+        """
+        SELECT c.cell_id, d.density_class
+        FROM _od_density_graph_cells c
+        LEFT JOIN read_parquet(?) d USING (cell_id)
+        ORDER BY c.cell_id
+        """,
+        [str(path)],
+    ).to_arrow_table()
+    cells = _column(table, "cell_id", np.int64)
+    _assert_unique(cells, "cell density output")
+    if table.column("density_class").null_count:
+        raise ValueError("cell density output lacks graph cells")
+    labels = np.asarray(table.column("density_class").to_pylist(), dtype=str)
+    if np.any(~np.isin(labels, _DENSITY_CLASSES)):
+        raise ValueError("cell density output has an unknown local class")
+    values = np.asarray(
+        [_DENSITY_CLASSES.index(label) for label in labels], dtype=np.int8
+    )
+    output = np.full(len(node_to_cell), -1, dtype=np.int8)
+    _assign(output, _cell_node_index(node_to_cell), cells, values)
+    return output
+
+
 def _load_search_inputs(
     connection: duckdb.DuckDBPyConnection,
     paths: RunPaths,
@@ -542,6 +611,9 @@ def _load_search_inputs(
     points = pq.read_table(paths.points)
     graph, node_to_cell, recordable = _load_graph(
         connection, paths, mode, points
+    )
+    density_class_ids = _density_classes_by_node(
+        connection, paths.cell_density, node_to_cell
     )
     product_tables = _read_product_tables(
         connection,
@@ -563,6 +635,7 @@ def _load_search_inputs(
             service_config.groups[name].k
             for name in destination_config.service_groups
         ),
+        density_class_ids=density_class_ids,
     )
     origin_table = _load_origins(connection, paths, mode, resolution_m)
     origin_cells = _column(origin_table, "cell_id", np.int64)
@@ -613,12 +686,93 @@ def _max_accumulated(
     return rate * cutoff_s + zero_bound
 
 
+def _terminal_values(
+    mode: Mode, density_class_ids: np.ndarray, config: EnergyConfig
+) -> TerminalValues:
+    """Build configured section 9.6/9.7 end legs for each local class."""
+    density_class_ids = np.asarray(density_class_ids, dtype=np.int8)
+    if density_class_ids.ndim != 1:
+        raise ValueError("density class IDs must be one-dimensional")
+    valid = density_class_ids >= 0
+    if np.any(density_class_ids[valid] >= len(_DENSITY_CLASSES)):
+        raise ValueError("density class ID is outside the configured classes")
+    source_time = np.zeros(len(density_class_ids), dtype=np.float64)
+    destination_time = np.zeros_like(source_time)
+    source_energy = np.zeros_like(source_time)
+    destination_energy = np.zeros_like(source_time)
+
+    if mode == "bike":
+        duration_s = config.bike.get_park_min * 60.0
+        energy_kj = sedentary_energy_kj(
+            activity_rate_kj_per_min(
+                config.activity_rates["standing_relaxed"],
+                config.rate_set,
+                config.reference_mass_kg,
+            ),
+            duration_s,
+        )
+        source_time[valid] = duration_s
+        destination_time[valid] = duration_s
+        source_energy[valid] = energy_kj
+        destination_energy[valid] = energy_kj
+        return TerminalValues(
+            source_time, destination_time, source_energy, destination_energy
+        )
+
+    walk_rate_set = config.rate_set
+    v0_m_per_s = config.walking.v0_kmh * 1000.0 / 3600.0
+
+    def flat_walk_energy(duration_s: float) -> float:
+        _, energy_kj = walking_time_and_energy(
+            [(duration_s * v0_m_per_s, 0.0)],
+            config.reference_mass_kg,
+            config.walking.v0_kmh,
+            config.walking.c0_j_per_kg_m[walk_rate_set],
+            config.walking.gradient_polynomial_j_per_kg_m,
+        )
+        return energy_kj
+
+    driving_rate = activity_rate_kj_per_min(
+        config.activity_rates["driving_free_flow"],
+        config.rate_set,
+        config.reference_mass_kg,
+    )
+    for class_id, name in enumerate(_DENSITY_CLASSES):
+        selected = density_class_ids == class_id
+        if not np.any(selected):
+            continue
+        walk_half_s = config.car.walk_to_car.total_min_by_density[name] * 30.0
+        parking_s = config.car.parking_search_min_by_density[name] * 60.0
+        source_time[selected] = walk_half_s
+        destination_time[selected] = walk_half_s + parking_s
+        source_energy[selected] = flat_walk_energy(walk_half_s)
+        destination_energy[selected] = (
+            flat_walk_energy(walk_half_s)
+            + sedentary_energy_kj(driving_rate, parking_s)
+        )
+    return TerminalValues(
+        source_time, destination_time, source_energy, destination_energy
+    )
+
+
+def _source_secondary(
+    mode: Mode, names: tuple[str, ...], source_energy_kj: float
+) -> np.ndarray:
+    """Place origin terminal energy in search totals and bike fixed energy."""
+    values = np.zeros((1, len(names)), dtype=np.float64)
+    values[0, names.index("energy_kj")] = source_energy_kj
+    if mode == "bike":
+        values[0, names.index("energy_fixed_kj")] = source_energy_kj
+    return values
+
+
 def _bin_counts(
     graph: CSRGraph,
     cutoff_s: float,
     time_width_s: float,
     distance_width_m: float,
     energy_width_kj: float,
+    terminal_energy_kj: float = 0.0,
 ) -> tuple[int, int, int]:
     time_bins = int(np.floor(cutoff_s / time_width_s)) + 1
     distance_max = _max_accumulated(
@@ -632,7 +786,7 @@ def _bin_counts(
         graph.weights["time_s"],
         cutoff_s,
         len(graph.node_ids),
-    )
+    ) + terminal_energy_kj
     return (
         time_bins,
         int(np.floor(distance_max / distance_width_m)) + 1,
@@ -692,10 +846,14 @@ def _product_rows(
                     "destination_cell": int(destination_cell),
                     "level": resolution_m,
                     "time_s": float(od_costs[index, 0]),
+                    "network_time_s": float(od_costs[index, 3]),
                     "distance_m": float(od_costs[index, 1]),
                     "energy_kj": float(od_costs[index, 2]),
                     "energy_body_kj": float(secondary[index, body_index]),
-                    "energy_fixed_kj": float(secondary[index, fixed_index]),
+                    "energy_fixed_kj": float(
+                        secondary[index, fixed_index]
+                        + products.destination_energy_kj[od_nodes[index]]
+                    ),
                 }
             )
     else:
@@ -705,6 +863,7 @@ def _product_rows(
                 "destination_cell": int(destination_cell),
                 "level": resolution_m,
                 "time_s": float(od_costs[index, 0]),
+                "network_time_s": float(od_costs[index, 3]),
                 "distance_m": float(od_costs[index, 1]),
                 "energy_kj": float(od_costs[index, 2]),
             }
@@ -861,6 +1020,7 @@ def run_od(
     od_config = load_od_config(od_path)
     search_config = load_search_config(search_path)
     network = load_network_config(network_path)
+    energy_config = load_energy_config(energy_path)
     pilot = load_pilot_config(pilot_config_path)
     destination_config = load_destinations_config(destinations_config_path)
     service_config = load_services_config(services_config_path)
@@ -914,6 +1074,7 @@ def run_od(
         paths.destinations,
         paths.services,
         paths.nature,
+        paths.cell_density,
         *config_values,
         *code_values,
     )
@@ -942,6 +1103,9 @@ def run_od(
             )
             graph = inputs.graph
             product_inputs = inputs.product_inputs
+            terminal = _terminal_values(
+                mode, product_inputs.density_class_ids, energy_config
+            )
             origin_cells = inputs.origin_cells
             origin_nodes = inputs.origin_nodes
             tile_size = network.tile_size_m
@@ -984,6 +1148,10 @@ def run_od(
                     search_config.time_bin_s,
                     search_config.distance_bin_m,
                     search_config.energy_bin_kj,
+                    float(
+                        terminal.source_energy_kj.max(initial=0.0)
+                        + terminal.destination_energy_kj.max(initial=0.0)
+                    ),
                 )
                 products = Products(
                     product_inputs.od_flags,
@@ -992,6 +1160,8 @@ def run_od(
                     product_inputs.required,
                     nearest_extra=search_config.nearest_extra,
                     nearest_sizes=product_inputs.nearest_sizes,
+                    destination_time_s=terminal.destination_time_s,
+                    destination_energy_kj=terminal.destination_energy_kj,
                     bin_widths=(
                         search_config.time_bin_s,
                         search_config.distance_bin_m,
@@ -1074,9 +1244,17 @@ def run_od(
                                 period_graph,
                                 workspace,
                                 np.asarray([source], dtype=np.int32),
-                                np.asarray([0.0], dtype=np.float64),
+                                np.asarray(
+                                    [terminal.source_time_s[source]],
+                                    dtype=np.float64,
+                                ),
                                 cutoff_s,
                                 queue="heap",
+                                source_secondary=_source_secondary(
+                                    mode,
+                                    workspace_names,
+                                    terminal.source_energy_kj[source],
+                                ),
                                 products=products,
                             )
                             tile_hits += int(result.cutoff_hit)

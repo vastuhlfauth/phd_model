@@ -86,6 +86,7 @@ def test_finalize_uses_one_energy_unit_across_tile_products(tmp_path):
                     "destination_cell": 20,
                     "level": 1000,
                     "time_s": 20.0,
+                    "network_time_s": 10.0,
                     "distance_m": 40.0,
                     "energy_kj": 6553.6,
                 }
@@ -136,6 +137,7 @@ def test_finalize_uses_one_energy_unit_across_tile_products(tmp_path):
     table = pq.read_table(output)
     assert table.schema.field("energy_100j").type == pa.uint16()
     assert table.column("energy_100j").to_pylist() == [6554]
+    assert table.column("network_time_10s").to_pylist() == [1]
     assert pq.read_schema(output).metadata[b"energy_unit_kj"] == b"1"
 
 
@@ -163,6 +165,7 @@ def test_bike_finalization_records_mass_rescaling_parts(
                     "destination_cell": 20,
                     "level": 1000,
                     "time_s": 20.0,
+                    "network_time_s": 20.0,
                     "distance_m": 40.0,
                     "energy_kj": body + fixed,
                     "energy_body_kj": body,

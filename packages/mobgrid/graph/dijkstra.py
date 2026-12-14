@@ -80,6 +80,7 @@ def _run(
     settled_stamps,
     source_stamps,
     times,
+    source_offsets,
     secondary,
     predecessor_node,
     predecessor_edge,
@@ -109,6 +110,7 @@ def _run(
         if stamps[node] != generation or time < times[node]:
             stamps[node] = generation
             times[node] = time
+            source_offsets[node] = time * resolution
             predecessor_node[node] = -1
             predecessor_edge[node] = -1
             for j in range(secondary.shape[1]):
@@ -166,6 +168,7 @@ def _run(
             record_settled(
                 node,
                 time * resolution,
+                time * resolution - source_offsets[node],
                 secondary[node, distance_index],
                 secondary[node, energy_index],
                 product_arrays,
@@ -188,6 +191,7 @@ def _run(
             ):
                 stamps[target] = generation
                 times[target] = candidate
+                source_offsets[target] = source_offsets[node]
                 predecessor_node[target] = node
                 predecessor_edge[target] = edge
                 for j in range(secondary.shape[1]):
@@ -254,6 +258,7 @@ class SearchWorkspace:
         self.source_stamps = np.zeros(n, dtype=np.int64)
         self.target_stamps = np.zeros(n, dtype=np.int64)
         self.times = np.empty(n, dtype=np.float64)
+        self.source_offsets = np.empty(n, dtype=np.float64)
         self.secondary = np.empty((n, len(secondary_names)), dtype=np.float64)
         self.predecessor_node = np.empty(n, dtype=np.int32)
         self.predecessor_edge = np.empty(n, dtype=np.int32)
@@ -421,6 +426,7 @@ def search(
         ):
             raise ValueError("product distance and energy must be non-negative")
         products.reset()
+        products.set_cutoff(cutoff_s)
         product_arrays = products.arrays
     if workspace.generation == np.iinfo(np.int64).max:
         workspace.stamps.fill(0)
@@ -450,6 +456,7 @@ def search(
         workspace.settled_stamps,
         workspace.source_stamps,
         workspace.times,
+        workspace.source_offsets,
         workspace.secondary,
         workspace.predecessor_node,
         workspace.predecessor_edge,

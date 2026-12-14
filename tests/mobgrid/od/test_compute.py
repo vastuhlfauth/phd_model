@@ -8,19 +8,70 @@ import pyarrow.parquet as pq
 import pytest
 from common.config import load_pilot_config
 from landgrid.destinations import input_paths, load_config
+from mobgrid.energy.rates import (
+    activity_rate_kj_per_min,
+    load_energy_config,
+    sedentary_energy_kj,
+)
 from mobgrid.graph.csr import csr_from_indexed_edges
 from mobgrid.graph.dijkstra import SearchWorkspace, search
 from mobgrid.od.compute import (
     RunPaths,
+    _density_classes_by_node,
     _load_origins,
     _product_rows,
     _read_product_tables,
+    _terminal_values,
     _tile_names,
     build_product_inputs,
     resolve_run_paths,
 )
+from mobgrid.od.config import load_od_config
 from mobgrid.od.products import SearchProducts
 from mobgrid.osm.config import load_network_config
+
+
+def test_density_classes_align_to_graph_cells_and_terminal_values_are_local(tmp_path):
+    root = Path(__file__).resolve().parents[3]
+    energy = load_energy_config(root / "config" / "energy.yaml")
+    node_to_cell = np.array([20, -1, 10], dtype=np.int64)
+    path = tmp_path / "cell-density.parquet"
+    pq.write_table(
+        pa.table(
+            {
+                "cell_id": [10, 20],
+                "density_class": ["dense", "intermediate"],
+            }
+        ),
+        path,
+    )
+    with duckdb.connect() as connection:
+        density_ids = _density_classes_by_node(connection, path, node_to_cell)
+    np.testing.assert_array_equal(density_ids, [1, -1, 0])
+
+    car = _terminal_values("car", np.arange(4, dtype=np.int8), energy)
+    np.testing.assert_array_equal(car.source_time_s, [51, 33, 36, 36])
+    np.testing.assert_array_equal(car.destination_time_s, [351, 153, 66, 36])
+    driving_rate = activity_rate_kj_per_min(
+        energy.activity_rates["driving_free_flow"],
+        energy.rate_set,
+        energy.reference_mass_kg,
+    )
+    expected_parking_energy = np.array(
+        [
+            sedentary_energy_kj(driving_rate, minutes * 60)
+            for minutes in (5, 2, 0.5, 0)
+        ]
+    )
+    np.testing.assert_allclose(
+        car.destination_energy_kj - car.source_energy_kj,
+        expected_parking_energy,
+    )
+
+    bike = _terminal_values("bike", np.arange(4, dtype=np.int8), energy)
+    np.testing.assert_array_equal(bike.source_time_s, [60, 60, 60, 60])
+    np.testing.assert_array_equal(bike.destination_time_s, [60, 60, 60, 60])
+    np.testing.assert_allclose(bike.source_energy_kj, bike.destination_energy_kj)
 
 
 @pytest.mark.parametrize("mode", ["bike", "car"])
@@ -31,6 +82,7 @@ def test_run_paths_use_step5_resolution_names(tmp_path, mode):
     pilot = load_pilot_config(tmp_path / "config" / "pilot.yaml")
     settings = load_network_config(tmp_path / "config" / "network.yaml").gridgraph
     destinations = load_config(tmp_path / "config" / "destinations.yaml")
+    od_config = load_od_config(tmp_path / "config" / "od.yaml")
     sources = input_paths(tmp_path, destinations, 2021)
     base = tmp_path / pilot.paths["base"] / "network" / "2021" / "pilot"
     files = [
@@ -45,6 +97,8 @@ def test_run_paths_use_step5_resolution_names(tmp_path, mode):
         base / "graph" / "bike.npz",
         base / "graph" / settings.combined_car_graph_block5_transit_pattern,
         base / settings.combined_car_nodes_block5_transit_pattern,
+        tmp_path
+        / od_config.cell_density_output_pattern.format(state=2021),
     ]
     for path in files:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -217,6 +271,7 @@ def test_bike_od_rows_keep_separate_body_and_fixed_energy():
             "destination_cell": 200,
             "level": 1000,
             "time_s": 10.0,
+            "network_time_s": 10.0,
             "distance_m": 100.0,
             "energy_kj": 5.0,
             "energy_body_kj": 3.0,
@@ -282,6 +337,7 @@ def test_product_tables_are_filtered_to_graph_cells(tmp_path):
         destinations=files["destinations"],
         services=files["services"],
         nature=files["nature"],
+        cell_density=tmp_path / "cell-density.parquet",
     )
 
     with duckdb.connect() as connection:
