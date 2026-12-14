@@ -3,6 +3,15 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Step 10 S10b: expanded pilot report (2026-12-14)
+
+- Added the Gironde density-class thresholds/shares, configured leg times and
+  energies, jobs accessibility with and without legs, and nearest medians.
+- Added car median stored trip energy per network kilometre by period and
+  intra-cell time/distance summaries by local class.
+- Synthetic report tests: 5 passed; Ruff clean. Pilot reruns and report output
+  remain pending because the real searches exceed the two-minute limit.
+
 ### Step 10 S10b: intra-cell trips (2026-12-14)
 
 - Added the configured 521.4 m mean random-point distance, scaled by the

@@ -14,10 +14,16 @@ from common.grid import _CELL_ID_BASE
 from landgrid.destinations import load_config as load_destinations_config
 from landgrid.services.code_list import load_config as load_services_config
 
+from mobgrid.energy.rates import (
+    activity_rate_kj_per_min,
+    load_energy_config,
+    sedentary_energy_kj,
+)
 from mobgrid.graph.config import load_search_config
 from mobgrid.od.compute import (
     _column,
     _load_origins,
+    _terminal_values,
     resolve_run_paths,
 )
 from mobgrid.od.config import OdConfig, load_od_config
@@ -143,6 +149,158 @@ def _nearest_statistics(
     ]
 
 
+def _accessibility_without_legs(
+    connection: duckdb.DuckDBPyConnection,
+    od_files: tuple[Path, ...],
+    jobs_path: Path,
+    thresholds_min: tuple[int, ...],
+) -> list[dict[str, object]]:
+    """Summarize jobs using stored network-only times."""
+    source = _parquet_sources(od_files)
+    thresholds_s = tuple(minutes * 60 for minutes in thresholds_min)
+    filtered_sums = ", ".join(
+        f"sum(j.jobs) FILTER (WHERE od.network_time_10s * 10 < ?) "
+        f"AS jobs_{minutes}"
+        for minutes in thresholds_min
+    )
+    selected_sums = ", ".join(
+        f"coalesce(a.jobs_{minutes}, 0)" for minutes in thresholds_min
+    )
+    rows = connection.execute(
+        f"""
+        WITH by_origin AS (
+            SELECT od.origin_cell, {filtered_sums}
+            FROM read_parquet({source}) od
+            JOIN read_parquet(?) j ON j.cell_id = od.destination_cell
+            GROUP BY od.origin_cell
+        )
+        SELECT o.density_tertile,
+               {selected_sums}
+        FROM _od_report_origins o
+        LEFT JOIN by_origin a ON a.origin_cell = o.cell_id
+        ORDER BY o.density_tertile, o.cell_id
+        """,
+        [*thresholds_s, str(jobs_path)],
+    ).fetchall()
+    result: list[dict[str, object]] = []
+    for index, threshold in enumerate(thresholds_min, start=1):
+        by_tertile: dict[str, list[float]] = {
+            label: [] for label in _DENSITY_LABELS
+        }
+        for row in rows:
+            by_tertile[str(row[0])].append(float(row[index]))
+        for label in _DENSITY_LABELS:
+            values = np.asarray(by_tertile[label], dtype=np.float64)
+            if not len(values):
+                raise ValueError(f"empty residents tertile: {label}")
+            p10, median, p90 = np.percentile(values, [10, 50, 90])
+            result.append(
+                {
+                    "minutes": threshold,
+                    "density_tertile": label,
+                    "origins": len(values),
+                    "p10": float(p10),
+                    "median": float(median),
+                    "p90": float(p90),
+                }
+            )
+    return result
+
+
+def _terminal_leg_statistics(config: Any) -> list[dict[str, object]]:
+    classes = _LOCAL_DENSITY_CLASSES
+    ids = np.arange(len(classes), dtype=np.int8)
+    car = _terminal_values("car", ids, config)
+    bike = _terminal_values("bike", ids, config)
+    driving_rate = activity_rate_kj_per_min(
+        config.activity_rates["driving_free_flow"],
+        config.rate_set,
+        config.reference_mass_kg,
+    )
+    result: list[dict[str, object]] = []
+    for class_id, name in enumerate(classes):
+        parking_s = (
+            config.car.parking_search_min_by_density[name] * 60.0
+        )
+        parking_energy_kj = sedentary_energy_kj(driving_rate, parking_s)
+        car_energy = (
+            car.source_energy_kj[class_id] + car.destination_energy_kj[class_id]
+        )
+        result.append(
+            {
+                "density_class": name,
+                "car_walk_min": config.car.walk_to_car.total_min_by_density[name],
+                "car_walk_energy_kj": car_energy - parking_energy_kj,
+                "parking_min": parking_s / 60.0,
+                "parking_energy_kj": parking_energy_kj,
+                "bike_handling_min": (
+                    bike.source_time_s[class_id] + bike.destination_time_s[class_id]
+                )
+                / 60.0,
+                "bike_handling_energy_kj": (
+                    bike.source_energy_kj[class_id]
+                    + bike.destination_energy_kj[class_id]
+                ),
+            }
+        )
+    return result
+
+
+def _car_energy_per_km(
+    connection: duckdb.DuckDBPyConnection,
+    od_files: tuple[Path, ...],
+    energy_unit_kj: float,
+) -> tuple[float | None, int]:
+    source = _parquet_sources(od_files)
+    value, count = connection.execute(
+        f"""
+        SELECT median(energy_100j * ? / (distance_10m * 0.01)),
+               count(*)
+        FROM read_parquet({source})
+        WHERE distance_10m > 0
+        """,
+        [energy_unit_kj],
+    ).fetchone()
+    return (None if value is None else float(value), int(count))
+
+
+def _intra_cell_statistics(
+    connection: duckdb.DuckDBPyConnection,
+    od_files: tuple[Path, ...],
+    density_path: Path,
+) -> list[dict[str, object]]:
+    source = _parquet_sources(od_files)
+    rows = connection.execute(
+        f"""
+        SELECT d.density_class, count(*)::BIGINT,
+               median(od.time_10s * 10) / 60,
+               median(od.distance_10m * 0.01)
+        FROM read_parquet({source}) od
+        JOIN read_parquet(?) d ON d.cell_id = od.origin_cell
+        WHERE od.destination_cell = od.origin_cell
+        GROUP BY d.density_class
+        """,
+        [str(density_path)],
+    ).fetchall()
+    by_class = {
+        str(kind): (int(count), float(minutes), float(distance_km))
+        for kind, count, minutes, distance_km in rows
+    }
+    return [
+        {
+            "density_class": kind,
+            "origins": by_class.get(kind, (0, 0.0, 0.0))[0],
+            "median_minutes": (
+                None if kind not in by_class else by_class[kind][1]
+            ),
+            "median_distance_km": (
+                None if kind not in by_class else by_class[kind][2]
+            ),
+        }
+        for kind in _LOCAL_DENSITY_CLASSES
+    ]
+
+
 def _local_density_shares(
     connection: duckdb.DuckDBPyConnection,
     density_path: Path,
@@ -222,6 +380,10 @@ def _format_minutes(value: float) -> str:
     return f"{value:.2f}"
 
 
+def _format_optional(value: object, precision: int = 2) -> str:
+    return "n/a" if value is None else f"{float(value):.{precision}f}"
+
+
 def _format_nearest_row(row: dict[str, object]) -> str:
     median = row["median_minutes"]
     median_text = "n/a" if median is None else _format_minutes(float(median))
@@ -244,6 +406,7 @@ def generate_report(
     pilot = load_pilot_config(root / "config" / "pilot.yaml")
     destinations = load_destinations_config(root / "config" / "destinations.yaml")
     services = load_services_config(root / "config" / "services.yaml")
+    energy = load_energy_config(root / "config" / "energy.yaml")
     if state not in od_config.od_states or state not in pilot.years:
         raise ValueError(f"unsupported O-D state: {state}")
     if destinations.scenario != od_config.od_scenario:
@@ -319,6 +482,9 @@ def generate_report(
     output_rows: list[dict[str, object]] = []
     access_rows: list[dict[str, object]] = []
     nearest_rows: list[dict[str, object]] = []
+    car_energy_rows: list[dict[str, object]] = []
+    intra_rows: list[dict[str, object]] = []
+    leg_rows = _terminal_leg_statistics(energy)
     service_and_nature_types = (
         *destinations.service_groups,
         *destinations.nature_classes,
@@ -357,12 +523,14 @@ def generate_report(
                 period_directory = (
                     output_base / f"mode={mode}" / f"period={period}"
                 )
+                od_files = _partition_files(period_directory, "od")
                 curves = _partition_files(period_directory, "curves")
                 nearest = _partition_files(period_directory, "nearest")
                 access_rows.extend(
                     {
                         "mode": mode,
                         "period": period,
+                        "terminal_legs": "with",
                         **item,
                     }
                     for item in _accessibility(
@@ -370,6 +538,20 @@ def generate_report(
                         curves,
                         tuple(od_config.od_accessibility_minutes),
                         search_config.time_bin_s,
+                    )
+                )
+                access_rows.extend(
+                    {
+                        "mode": mode,
+                        "period": period,
+                        "terminal_legs": "without",
+                        **item,
+                    }
+                    for item in _accessibility_without_legs(
+                        connection,
+                        od_files,
+                        paths.jobs,
+                        tuple(od_config.od_accessibility_minutes),
                     )
                 )
                 nearest_rows.extend(
@@ -382,6 +564,29 @@ def generate_report(
                         connection, nearest, service_and_nature_types
                     )
                 )
+                intra_rows.extend(
+                    {
+                        "mode": mode,
+                        "period": period,
+                        **item,
+                    }
+                    for item in _intra_cell_statistics(
+                        connection, od_files, density_path
+                    )
+                )
+                if mode == "car":
+                    median_kj_per_km, pairs = _car_energy_per_km(
+                        connection,
+                        od_files,
+                        float(stats["energy_unit_kj"]),
+                    )
+                    car_energy_rows.append(
+                        {
+                            "period": period,
+                            "median_kj_per_km": median_kj_per_km,
+                            "pairs": pairs,
+                        }
+                    )
                 for product, info in stats["outputs"].items():
                     pilot_bytes = int(info["bytes"])
                     output_rows.append(
@@ -411,14 +616,55 @@ def generate_report(
         "",
         "## Local 4 km activity-density classes",
         "",
-        "| Class | Gironde cells | Share of cells | Residents | Share of residents |",
-        "|---|---:|---:|---:|---:|",
+        "Classes use residents plus jobs within 4 km at the cell representative "
+        "point. Thresholds are activities per km² and remain TODO(confirm).",
+        "",
+        "| Class | Threshold | Gironde cells | Share of cells | Residents | "
+        "Share of residents |",
+        "|---|---|---:|---:|---:|---:|",
     ]
+    density_thresholds = energy.density_class_thresholds
+    thresholds = {
+        "dense": f">= {density_thresholds.dense_min_activity_per_km2:g}",
+        "intermediate": (
+            f"{density_thresholds.intermediate_min_activity_per_km2:g} to <"
+            f"{density_thresholds.dense_min_activity_per_km2:g}"
+        ),
+        "sparse": (
+            f"{density_thresholds.sparse_min_activity_per_km2:g} to <"
+            f"{density_thresholds.intermediate_min_activity_per_km2:g}"
+        ),
+        "very_sparse": f"< {density_thresholds.sparse_min_activity_per_km2:g}",
+    }
     lines.extend(
-        f"| {row['density_class']} | {row['cells']:,} | "
+        f"| {row['density_class']} | {thresholds[str(row['density_class'])]} | "
+        f"{row['cells']:,} | "
         f"{100 * row['cell_share']:.1f}% | {row['residents']:,.0f} | "
         f"{100 * row['resident_share']:.1f}% |"
         for row in density_rows
+    )
+    lines.extend(
+        [
+            "",
+            "## Terminal-leg times and energies by local class",
+            "",
+            "Car walking time and energy are totals for both walking ends; "
+            "parking is destination-side. Bike handling covers both ends.",
+            "The car walking split and class-to-Shoup parking mapping remain "
+            "TODO(confirm).",
+            "",
+            "| Class | Car walking (min) | Car walking energy (kJ) | "
+            "Parking (min) | Parking energy (kJ) | Bike handling (min) | "
+            "Bike handling energy (kJ) |",
+            "|---|---:|---:|---:|---:|---:|---:|",
+        ]
+    )
+    lines.extend(
+        f"| {row['density_class']} | {row['car_walk_min']:.2f} | "
+        f"{row['car_walk_energy_kj']:.2f} | {row['parking_min']:.2f} | "
+        f"{row['parking_energy_kj']:.2f} | {row['bike_handling_min']:.2f} | "
+        f"{row['bike_handling_energy_kj']:.2f} |"
+        for row in leg_rows
     )
     lines.extend(
         [
@@ -456,15 +702,17 @@ def generate_report(
     lines.extend(
         [
             "",
-            "## Jobs accessibility by residents tertile",
+            "## Jobs within 15, 30 and 45 minutes by residents tertile",
             "",
-            "| Mode | Period | Minutes | Residents tertile | Origins | P10 jobs | "
+            "| Mode | Period | Terminal legs | Minutes | Residents tertile | "
+            "Origins | P10 jobs | "
             "Median jobs | P90 jobs |",
-            "|---|---|---:|---|---:|---:|---:|---:|",
+            "|---|---|---:|---|---:|---:|---:|---:|---:|",
         ]
     )
     lines.extend(
-        f"| {row['mode']} | {row['period']} | {row['minutes']} | "
+        f"| {row['mode']} | {row['period']} | {row['terminal_legs']} | "
+        f"{row['minutes']} | "
         f"{row['density_tertile']} | {row['origins']:,} | {row['p10']:.1f} | "
         f"{row['median']:.1f} | {row['p90']:.1f} |"
         for row in access_rows
@@ -472,13 +720,49 @@ def generate_report(
     lines.extend(
         [
             "",
-            "## Median time to nearest service or nature class",
+            "## Median time to nearest service or nature class (with legs)",
             "",
             "| Mode | Period | Type | Reachable origins | Median minutes |",
             "|---|---|---|---:|---:|",
         ]
     )
     lines.extend(_format_nearest_row(row) for row in nearest_rows)
+    lines.extend(
+        [
+            "",
+            "## Car energy per network kilometre by period",
+            "",
+            "Median stored total trip energy divided by network distance; terminal "
+            "walking and parking energy are included.",
+            "",
+            "| Period | Median kJ/km | O-D rows |",
+            "|---|---:|---:|",
+        ]
+    )
+    lines.extend(
+        f"| {row['period']} | {_format_optional(row['median_kj_per_km'])} | "
+        f"{row['pairs']:,} |"
+        for row in car_energy_rows
+    )
+    lines.extend(
+        [
+            "",
+            "## Intra-cell trips",
+            "",
+            "Median door-to-door self-trip time and distance from stored self rows.",
+            "",
+            "| Mode | Period | Local class | Origins | Median minutes | "
+            "Median distance (km) |",
+            "|---|---|---|---:|---:|---:|",
+        ]
+    )
+    lines.extend(
+        f"| {row['mode']} | {row['period']} | {row['density_class']} | "
+        f"{row['origins']:,} | "
+        f"{_format_optional(row['median_minutes'])} | "
+        f"{_format_optional(row['median_distance_km'])} |"
+        for row in intra_rows
+    )
     lines.extend(
         [
             "",

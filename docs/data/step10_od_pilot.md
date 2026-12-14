@@ -4,6 +4,12 @@
 - National estimate: 544,000 1 km cells, scaled linearly from pilot rates.
 - Jobs within a time threshold sum complete 1-minute bins below that threshold; origins with no jobs in those bins count as zero.
 
+> **Status:** The measurements below are the committed S10a baseline. S10b
+> density and O-D reruns were not run here. After running them, regenerate this
+> report with `python -m mobgrid.od report --state 2021 --area pilot` for local
+> density shares, leg costs, accessibility with and without legs, and the
+> nearest-service, car energy/km and intra-cell summaries.
+
 ## Run time and energy storage
 
 | Mode | Period | ms/origin | Pilot search time (s) | Cutoff-hit share | National estimate (h) | Energy unit (kJ) | Rows overflowing 0.1 kJ |

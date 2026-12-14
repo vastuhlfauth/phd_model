@@ -1,5 +1,9 @@
 ## Decisions taken while coding
 
+- 2026-12-14, step 10 S10b report: report the median stored total car trip
+  energy per network kilometre by period, including terminal-leg energy, and
+  state that definition beside the result. Compare jobs accessibility with
+  legs from total-time curves and without legs from stored `network_time_10s`.
 - 2026-12-14, step 10 S10b intra-cell trips: use 521.4 m, the configured
   mean random-point distance in a 1 km square, multiplied by the median
   detour of outgoing directed grid edges marked `adjacent`. Use the median
