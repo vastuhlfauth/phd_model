@@ -19,6 +19,8 @@ def test_pilot_config_has_requested_periods_counts_and_todo_cutoffs():
     assert config.od_counted_types[-1] == "population"
     assert config.od_validation_seed == 2021
     assert config.od_validation_sample_size == 50
+    assert config.od_accessibility_minutes == [15, 30, 45]
+    assert config.od_national_cell_estimate == 544000
     assert config.cutoff_s_by_mode == {"car": 7200, "bike": 3600}
     assert config.origin_batch_size == 16
 
@@ -32,6 +34,8 @@ def test_od_config_rejects_duplicate_or_missing_mode_values():
         "od_counted_types": ["jobs"],
         "od_validation_seed": 2021,
         "od_validation_sample_size": 50,
+        "od_accessibility_minutes": [15, 30, 45],
+        "od_national_cell_estimate": 544000,
         "cutoff_s_by_mode": {"car": 7200, "bike": 3600},
         "origin_batch_size": 16,
         "results_directory": "data/results/od",

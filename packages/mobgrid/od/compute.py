@@ -924,6 +924,7 @@ def run_od(
         / od_config.log_directory
         / f"{day}_od_{state}_{area}_{mode}_summary.md"
     )
+    summary_json_path = summary_path.with_suffix(".json")
     _append_log(log_path, f"Started {mode} {state} {area} force={force}")
     period_stats: dict[str, dict[str, object]] = {}
     try:
@@ -1180,6 +1181,19 @@ def run_od(
                     f"energy unit {finalized.energy_unit_kj:g} kJ",
                 )
         _write_run_summary(summary_path, state, area, mode, period_stats)
+        summary_json_path.write_text(
+            json.dumps(
+                {
+                    "state": state,
+                    "area": area,
+                    "mode": mode,
+                    "periods": period_stats,
+                },
+                indent=2,
+            )
+            + "\n",
+            encoding="utf-8",
+        )
     except Exception as exc:
         _append_log(log_path, f"ERROR {type(exc).__name__}: {exc}")
         raise
@@ -1187,6 +1201,7 @@ def run_od(
         "status": "complete",
         "log": log_path,
         "summary": summary_path,
+        "summary_json": summary_json_path,
         "periods": period_stats,
     }
 
@@ -1206,6 +1221,12 @@ def _parser() -> argparse.ArgumentParser:
     validate_parser.add_argument("--state", type=int, required=True)
     validate_parser.add_argument("--area", choices=("pilot",), required=True)
     validate_parser.add_argument("--root", type=Path, default=Path.cwd())
+    report_parser = commands.add_parser(
+        "report", help="aggregate pilot timings, sizes and accessibility"
+    )
+    report_parser.add_argument("--state", type=int, required=True)
+    report_parser.add_argument("--area", choices=("pilot",), required=True)
+    report_parser.add_argument("--root", type=Path, default=Path.cwd())
     return parser
 
 
@@ -1226,5 +1247,11 @@ def main(argv: list[str] | None = None) -> int:
 
         result = validate_od(args.state, args.area, root=args.root)
         print(f"Validated O-D products. Summary: {result['summary']}")
+        return 0
+    if args.command == "report":
+        from mobgrid.od.report import generate_report
+
+        report_path = generate_report(args.state, args.area, root=args.root)
+        print(f"Wrote O-D pilot report: {report_path}")
         return 0
     raise ValueError(f"unknown O-D command: {args.command}")

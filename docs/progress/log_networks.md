@@ -3,6 +3,27 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Step 10 S10a: O-D pilot implementation (2026-12-14)
+
+- Implemented checkpointed exact heap searches for 2021 Gironde car
+  (`free_flow`, school-term AM) and bike, with long O-D, curve and
+  equipment-ranked nearest Parquet products partitioned by configured tiles.
+- Validation samples 50 origins per mode/period (seed 2021) and compares the
+  saved products with plain searches; the report aggregates run metrics,
+  accessibility by G9d residents tertile, nearest times and national estimates.
+- Synthetic acceptance tests: 36 passed, 1 deselected; Ruff clean. Pylance
+  diagnostics were clear. No real-data runs, validation or report generation
+  were started because they exceed the local two-minute limit.
+- Run locally in order:
+  ```powershell
+  python -m mobgrid.od run --state 2021 --area pilot --mode bike
+  python -m mobgrid.od run --state 2021 --area pilot --mode car
+  python -m mobgrid.od validate --state 2021 --area pilot
+  python -m mobgrid.od report --state 2021 --area pilot
+  ```
+- Pilot timings remain unmeasured; summaries will provide per-period rates.
+  S10b (terminal legs and intra-cell trips) remains the next step.
+
 ### Step 9a G9e: combined checkpoint variant repair (2026-12-14)
 
 - User completed the rebuild through block5_transit combined: 30,135 nodes,

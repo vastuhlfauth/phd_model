@@ -1,5 +1,11 @@
 ## Decisions taken while coding
 
+- 2026-12-14, step 10 S10a validation/report: compare saved Parquet products
+  with plain heap searches for 50 origins per mode/period, using configured
+  seed 2021. Report residents tertiles by the G9d population/cell-id ranking;
+  15/30/45-minute accessibility sums complete one-minute bins below each
+  threshold. Scale national time and storage linearly to the configured
+  544,000-cell estimate. Keep real runs and aggregate results pending locally.
 - 2026-12-14, step 10 S10a: follow sections 10.1–10.3, 7.3 and 7.6 for the
   2021 `baseline` pilot: exact heap search per 1 km origin and car period;
   bike grid with transit points and combined block5-transit car graph; jobs

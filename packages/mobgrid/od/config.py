@@ -49,6 +49,8 @@ class OdConfig(BaseModel):
     od_counted_types: list[CountedType] = Field(min_length=1)
     od_validation_seed: int = Field(ge=0)
     od_validation_sample_size: int = Field(gt=0)
+    od_accessibility_minutes: list[int] = Field(min_length=1)
+    od_national_cell_estimate: int = Field(gt=0)
     cutoff_s_by_mode: dict[Literal["car", "bike"], PositiveSeconds]
     origin_batch_size: int = Field(gt=0)
     results_directory: Path
@@ -56,7 +58,7 @@ class OdConfig(BaseModel):
     report_path: Path
     log_directory: Path
 
-    @field_validator("od_states")
+    @field_validator("od_states", "od_accessibility_minutes")
     @classmethod
     def require_unique_integer_settings(cls, value: list[int]) -> list[int]:
         if len(set(value)) != len(value):
