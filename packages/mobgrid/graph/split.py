@@ -459,6 +459,11 @@ def _split_rows(
             distances.append(distances[-1] + segment_length)
         if len(distances) != len(edge["node_ids"]):
             raise ValueError(f"{key}: geometry and node sequence lengths differ")
+        # Vertex and projected cuts must use the same geometry-length scale.
+        geometry_length = geometry.length
+        distances = [
+            distance / distances[-1] * geometry_length for distance in distances
+        ]
 
         edge_splits.sort(
             key=lambda event: (

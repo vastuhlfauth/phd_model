@@ -1,5 +1,9 @@
 ## Decisions taken while coding
 
+- 2026-12-14, section 4.2 G9e endpoint repair: normalise accumulated vertex
+  distances to the geometry length used for projected cuts and endpoints.
+  Preserve exact zero-length endpoint links and strict split-order validation;
+  do not mask roundoff with negative-length parts or relaxed ordering checks.
 - 2026-12-14, section 4.2 G9e repair: when bike reuses the car-road point,
   preserve that bike edge's nullable reverse key and vertex index. A null means
   one-way access or a projected point, not permission to borrow split metadata

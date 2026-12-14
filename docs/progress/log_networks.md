@@ -3,6 +3,21 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Step 9a G9e: endpoint split roundoff repair (2026-12-14)
+
+- After regenerating points, graph build rejected `738673205:5:bike:f`.
+  Its endpoint's accumulated vertex distance exceeded Shapely's geometry
+  length by 5.684e-14 m, producing an unordered final cut.
+- Normalise cumulative vertex distances to the geometry length, so vertex,
+  projection and endpoint cuts share one scale. Strict ordering stays enabled;
+  endpoint links retain zero length and cost instead of becoming tiny slivers.
+- Four new synthetic cases cover both endpoints and both roundoff directions;
+  all failed before the fix. Split module: 11 passed, 0 failed; Ruff clean.
+- Read-only replay of just the reported edge and reverse produced four valid
+  parts, including two zero-length endpoint links; no data files were changed.
+- Resume the existing script at 1b graph build; no points regeneration needed.
+  No full graph build or other real-data job was run.
+
 ### Step 9a G9e: bike transit split metadata repair (2026-12-14)
 
 - User's points run completed in 6.8 minutes; the output contains 25,189
