@@ -1,5 +1,16 @@
 ## Decisions taken while coding
 
+- 2026-12-14, step 10 S10a: follow sections 10.1–10.3, 7.3 and 7.6 for the
+  2021 `baseline` pilot: exact heap search per 1 km origin and car period;
+  bike grid with transit points and combined block5-transit car graph; jobs
+  and social flags for O-D rows, every settled counted cell for curves, and
+  service/nature flags for nearest. Keep all 12 job groups pending confirmation
+  of section 10.2's six-sector note; nearest service cells contribute their
+  equipment counts toward configured k plus two. Use the requested 120-minute
+  car and 60-minute bike cutoffs as `TODO(confirm)`, and car periods
+  `free_flow` and `am_school_term_weekday`. Transit nodes route but are never
+  recorded. Trunk layer commit `034812e` is the input baseline, brought forward
+  before step 10 (decision of 2026-12-13).
 - 2026-12-14, section 8.5 G9e checkpoint repair: comparison validation reuses
   the trunk builder's connector and combined artifact selectors for all three
   variants. Keep existing fingerprint and output freshness checks unchanged;

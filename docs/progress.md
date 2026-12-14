@@ -128,9 +128,9 @@ decisions in `decisions.md`, and the step row, assumptions and open points below
 | 6 | `mobgrid/osm` | merged | `step/mobgrid-speed-fit` | Merged on 2026-12-08; pilot rematching, refitting, edge-feature and cost/report rebuilds remain to be run. |
 | 7 | `mobgrid/energy` | review | `step/mobgrid-energy` | Notes moved to `docs/progress/log_networks.md` (Step 7: notes from the steps table) |
 | 8 | `mobgrid/graph` | merged | `step/mobgrid-osm` | Compact CSR, bounded heap/Dial searches and three products tested synthetically; pilot benchmark favours Dial for all modes |
-| 9 | `mobgrid/layers/gridgraph.py` | merged | `step/mobgrid-gridgraph` | Merged on 2026-12-13; 24 neighbours, all edges kept, no correction factor; 2700 s car edge cutoff. |
-| 9a | `mobgrid/layers/trunk.py` | in progress | `step/mobgrid-trunk` | T4 selected `block5` (+3.2% bias, 2.3% median error) over `own_cell` (+5.7%, 4.7%); `own_cell` remains available. G9e rebuild completed through block5_transit combined (30,135 nodes, 629,207 edges). Comparison validator selected block5 files instead of transit files; repaired and verified against the existing checkpoint. Resume comparisons and report. |
-| 10 | `mobgrid/od` | not started | | Car trip matrix uses the trunk layer and connectors. |
+| 9 | `mobgrid/layers/gridgraph.py` | merged | `step/mobgrid-gridgraph` | Merged as `a850d40`; 24 neighbours, all edges kept, no correction factor; 2700 s car edge cutoff. |
+| 9a | `mobgrid/layers/trunk.py` | merged | `step/mobgrid-trunk` | Trunk layer merged as `034812e` and brought forward before step 10 (decision 2026-12-13). T4 selected `block5` (+3.2% bias, 2.3% median error) over `own_cell` (+5.7%, 4.7%); G9e combined graph includes routing-only transit nodes. |
+| 10 | `mobgrid/od` | in progress | `step/mobgrid-od` | S10a: implement and validate the 2021 Gironde car/bike pilot with exact heap searches and the three section 10.2 products; run real pilot commands locally. |
 | 11 | `mobgrid/budget` | review | `step/mobgrid-budget-entd2008` | Notes moved to `docs/progress/log_time_budget.md` (Step 11: notes from the tables); budget test repairs preserve deliberate labels, scope, roster-key and fixture changes; real EMP 2019 remains pilot. |
 | 12 | `mobgrid/congestion` P4 | merged | `step/mobgrid-peak-factors` | Merged on 2026-12-08 in `0d35359`; refit and reapply are still needed for smeared results. Route runtime exceeds the two-minute target. |
 
@@ -155,6 +155,13 @@ Status values: not started, in progress, review, merged.
 
 ## Assumptions to check
 
+- 2026-12-14, step 10 S10a: use one exact heap search per 1 km origin and
+  period; the 2021 baseline pilot uses 12 job groups until section 10.2's
+  “6 job sectors” is confirmed. Use the 17 service groups' configured
+  equipment k plus two, recording cells until cumulative equipment reaches
+  that limit; use the four nature classes with k=1. Transit nodes are routing
+  only. Configure the requested 120-minute car and 60-minute bike cutoffs as
+  `TODO(confirm)`; run car in free flow and AM school-term weekday.
 - 2026-12-13, step 9a T3: use exact full-car searches (motorways included) as
   reference against the combined graph and a local-grid control. Reuse the
   600 G9d origins, search to 3600 s in free flow and the school-term AM period,
@@ -477,6 +484,10 @@ Status values: not started, in progress, review, merged.
 
 Each item stays open until a value is decided; the value goes into `config/`.
 
+- [ ] Step 10 S10a: confirm the 12 job groups versus section 10.2's “6 job
+  sectors”; confirm the provisional 120-minute car and 60-minute bike cutoffs.
+  Run the 2021 Gironde `baseline` bike pilot and both car periods, validate
+  products, and generate the aggregate report.
 - [x] Step 9 G9d: run car and bike edge builds and comparison, and record
   the pilot's 24-neighbour keep-all choice.
 - [ ] Step 9a T1: run trunk links and the Gironde/halo report; confirm the
