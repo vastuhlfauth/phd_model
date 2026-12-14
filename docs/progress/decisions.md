@@ -1,5 +1,11 @@
 ## Decisions taken while coding
 
+- 2026-12-14, step 10 S10b density: use step 6's exact residents-plus-jobs
+  4 km activity density, at each 1 km cell's representative point, to assign
+  the four locally computed classes. Keep the EMP 2019 class-calibrated values
+  attached to these local labels; do not use commune density or classifications.
+  Configure provisional cutoffs at 2,200, 435 and 50 activities/km² and retain
+  `TODO(confirm)` on all three.
 - 2026-12-14, step 10 S10a bike storage: section 9.7's signed downhill work
   can make a mass-rescaling component negative while total energy stays
   non-negative. Store both bike component columns as signed int16, keeping

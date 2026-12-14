@@ -155,6 +155,38 @@ def test_all_edge_features_match_fit_and_spatial_reference_values(
     assert rows[0]["activity_density_4km_log"] == pytest.approx(
         math.log1p(460 / (math.pi * 4**2))
     )
+    fit_config = network.radar_speeds.fit
+    speed_fit.build_activity_cells(
+        con,
+        origins_path=origins,
+        jobs_path=jobs,
+        network=network,
+        table_name="_test_activity_cells",
+    )
+    con.register(
+        "_test_density_targets",
+        pa.table(
+            {
+                "segment": [0],
+                "x": [x + 50],
+                "y": [y],
+                "gx": [(x + 50) // fit_config.spatial_index_cell_m],
+                "gy": [y // fit_config.spatial_index_cell_m],
+            }
+        ),
+    )
+    speed_fit.build_activity_density_4km(
+        con,
+        targets_table="_test_density_targets",
+        activity_table="_test_activity_cells",
+        output_table="_test_activity_density",
+        target_id="segment",
+        radius_m=fit_config.activity_density_radii_m[1],
+        spatial_cell_m=fit_config.spatial_index_cell_m,
+    )
+    assert con.execute(
+        "SELECT activity_density_4km_log FROM _test_activity_density"
+    ).fetchone()[0] == pytest.approx(rows[0]["activity_density_4km_log"])
     assert rows[3]["curvature"] == pytest.approx((math.pi / 2) / 0.2)
     matched = tmp_path / "matched.parquet"
     pq.write_table(

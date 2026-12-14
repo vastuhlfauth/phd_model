@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 #: Standard gravity, m/s^2 (sections 9.3, 9.7).
 GRAVITY_M_S2 = 9.81
@@ -92,6 +92,25 @@ class PtRideConfig(BaseModel):
     headway_min_am_peak: dict[str, float]
     station_height_m: dict[str, float]
     access_walk_m_by_density: dict[str, float]
+
+
+class DensityClassThresholds(BaseModel):
+    """Local 4 km activity-density thresholds, in activities per km²."""
+
+    model_config = ConfigDict(extra="forbid")
+    dense_min_activity_per_km2: float = Field(gt=0)
+    intermediate_min_activity_per_km2: float = Field(gt=0)
+    sparse_min_activity_per_km2: float = Field(gt=0)
+
+    @model_validator(mode="after")
+    def require_descending_thresholds(self) -> DensityClassThresholds:
+        if not (
+            self.dense_min_activity_per_km2
+            > self.intermediate_min_activity_per_km2
+            > self.sparse_min_activity_per_km2
+        ):
+            raise ValueError("density class thresholds must be strictly descending")
+        return self
 
 
 class WalkToCarConfig(BaseModel):
@@ -195,6 +214,7 @@ class EnergyConfig(BaseModel):
     stairs: StairsConfig
     waiting: WaitingConfig
     pt_ride: PtRideConfig
+    density_class_thresholds: DensityClassThresholds
     car: CarConfig
     bike: BikeConfig
 

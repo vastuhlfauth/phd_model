@@ -1209,6 +1209,11 @@ def run_od(
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="mobgrid.od")
     commands = parser.add_subparsers(dest="command", required=True)
+    density_parser = commands.add_parser(
+        "density", help="build local 1 km activity-density classes"
+    )
+    density_parser.add_argument("--state", type=int, required=True)
+    density_parser.add_argument("--root", type=Path, default=Path.cwd())
     run_parser = commands.add_parser("run", help="run car or bike O-D searches")
     run_parser.add_argument("--state", type=int, required=True)
     run_parser.add_argument("--area", choices=("pilot",), required=True)
@@ -1232,6 +1237,12 @@ def _parser() -> argparse.ArgumentParser:
 
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
+    if args.command == "density":
+        from mobgrid.od.density import build_cell_density
+
+        output = build_cell_density(args.state, root=args.root)
+        print(f"Wrote 1 km density classes: {output}")
+        return 0
     if args.command == "run":
         result = run_od(
             args.state,

@@ -148,6 +148,15 @@ pt_ride:
     suburban: 600.0
     rural: 900.0
 
+# Local density classes use the 4 km residents-plus-jobs activity measure
+# from step 6 (section 9.6). Provisional thresholds, activities per km².
+# TODO(confirm): the lowest threshold is provisional; confirm all class
+# cutoffs before calibration is considered final.
+density_class_thresholds:
+  dense_min_activity_per_km2: 2200.0
+  intermediate_min_activity_per_km2: 435.0
+  sparse_min_activity_per_km2: 50.0
+
 # 9.6 Car legs.
 car:
   r_congested_cap_kj_per_min: 8.0 # same test-drive cap as activity_rates.driving_congested_cap

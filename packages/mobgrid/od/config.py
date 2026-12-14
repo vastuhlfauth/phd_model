@@ -54,6 +54,7 @@ class OdConfig(BaseModel):
     cutoff_s_by_mode: dict[Literal["car", "bike"], PositiveSeconds]
     origin_batch_size: int = Field(gt=0)
     results_directory: Path
+    cell_density_output_pattern: str = Field(min_length=1)
     interim_directory: Path
     report_path: Path
     log_directory: Path

@@ -33,6 +33,7 @@ cutoff_s_by_mode:
   bike: 3600 # TODO(confirm): 60 min; section 10.1 gives no bike cutoff.
 origin_batch_size: 16
 results_directory: data/results/od
+cell_density_output_pattern: data/results/od/state={state}/cell_density_1km.parquet
 interim_directory: data/interim/od
 report_path: docs/data/step10_od_pilot.md
 log_directory: logs

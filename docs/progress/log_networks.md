@@ -3,6 +3,18 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Step 10 S10b: local density classes (2026-12-14)
+
+- Added the four-class 1 km density product using the step 6 4 km activity
+  measure at each cell representative point; the shared density function now
+  serves both step 6 speed fitting and this product.
+- Configured local activity cutoffs of 2,200, 435 and 50 per km², all marked
+  `TODO(confirm)`. No commune-scale classifications enter the model.
+- Added Gironde residents/cells share reporting and threshold/equivalence tests.
+  Focused tests: 21 passed; Ruff clean.
+- No real-data job run. Build the state product with
+  `python -m mobgrid.od density --state 2021`; the report needs that output.
+
 ### Step 10 S10a: bike pilot completed (2026-12-14)
 
 - Read the user's completed `2026-12-14_od_2021_pilot_bike_summary.md` only.

@@ -10,6 +10,7 @@ import duckdb
 import numpy as np
 import pyarrow as pa
 from common.config import load_pilot_config
+from common.grid import _CELL_ID_BASE
 from landgrid.destinations import load_config as load_destinations_config
 from landgrid.services.code_list import load_config as load_services_config
 
@@ -23,6 +24,7 @@ from mobgrid.od.config import OdConfig, load_od_config
 from mobgrid.od.store import _parquet_sources
 
 _DENSITY_LABELS = ("sparse", "intermediate", "dense")
+_LOCAL_DENSITY_CLASSES = ("dense", "intermediate", "sparse", "very_sparse")
 
 
 def _latest_json(directory: Path, pattern: str) -> tuple[Path, dict[str, Any]]:
@@ -141,6 +143,66 @@ def _nearest_statistics(
     ]
 
 
+def _local_density_shares(
+    connection: duckdb.DuckDBPyConnection,
+    density_path: Path,
+    origins_path: Path,
+    boundary_path: Path,
+    resolution_m: int,
+) -> list[dict[str, object]]:
+    """Summarize local classes by Gironde cell count and resident population."""
+    for path in (density_path, origins_path, boundary_path):
+        if not path.is_file():
+            raise FileNotFoundError(f"density report input is missing: {path}")
+    connection.execute("LOAD spatial")
+    rows = connection.execute(
+        f"""
+        WITH boundary AS (
+            SELECT ST_Union_Agg(ST_GeomFromWKB(geometry_wkb)) AS geom
+            FROM read_parquet(?)
+        ), by_class AS (
+            SELECT d.density_class, count(*)::BIGINT AS cells,
+                   sum(coalesce(o.individuals, 0))::DOUBLE AS residents
+            FROM read_parquet(?) d
+            LEFT JOIN read_parquet(?) o USING (cell_id)
+            CROSS JOIN boundary b
+            WHERE ST_Covers(
+                b.geom,
+                ST_Point(
+                    ((d.cell_id % {_CELL_ID_BASE}) + 0.5) * {resolution_m},
+                    ((d.cell_id // {_CELL_ID_BASE}) + 0.5) * {resolution_m}
+                )
+            )
+            GROUP BY d.density_class
+        )
+        SELECT density_class, cells, residents FROM by_class
+        """,
+        [str(boundary_path), str(density_path), str(origins_path)],
+    ).fetchall()
+    if not rows:
+        raise ValueError("no local-density cells fall inside the Gironde boundary")
+    by_class = {
+        str(kind): (int(cells), float(residents)) for kind, cells, residents in rows
+    }
+    unexpected = set(by_class) - set(_LOCAL_DENSITY_CLASSES)
+    if unexpected:
+        raise ValueError(f"unknown local density classes: {sorted(unexpected)}")
+    total_cells = sum(cells for cells, _ in by_class.values())
+    total_residents = sum(residents for _, residents in by_class.values())
+    if total_cells <= 0 or total_residents <= 0:
+        raise ValueError("Gironde density report has no cells or residents")
+    return [
+        {
+            "density_class": kind,
+            "cells": by_class.get(kind, (0, 0.0))[0],
+            "cell_share": by_class.get(kind, (0, 0.0))[0] / total_cells,
+            "residents": by_class.get(kind, (0, 0.0))[1],
+            "resident_share": by_class.get(kind, (0, 0.0))[1] / total_residents,
+        }
+        for kind in _LOCAL_DENSITY_CLASSES
+    ]
+
+
 def _validate_validation_input(
     validation: dict[str, Any], modes_periods: set[tuple[str, str]]
 ) -> None:
@@ -239,6 +301,20 @@ def generate_report(
         / f"area={area}"
         / f"scenario={od_config.od_scenario}"
     )
+    density_path = Path(od_config.cell_density_output_pattern.format(state=state))
+    if not density_path.is_absolute():
+        density_path = root / density_path
+    car_paths = resolve_run_paths(
+        root, state, area, "car", od_config.od_resolution_m
+    )
+    with duckdb.connect() as connection:
+        density_rows = _local_density_shares(
+            connection,
+            density_path,
+            car_paths.origins,
+            car_paths.boundary,
+            od_config.od_resolution_m,
+        )
     time_rows: list[dict[str, object]] = []
     output_rows: list[dict[str, object]] = []
     access_rows: list[dict[str, object]] = []
@@ -333,12 +409,27 @@ def generate_report(
         "- Jobs within a time threshold sum complete 1-minute bins below that "
         "threshold; origins with no jobs in those bins count as zero.",
         "",
-        "## Run time and energy storage",
+        "## Local 4 km activity-density classes",
         "",
-        "| Mode | Period | ms/origin | Pilot search time (s) | Cutoff-hit share | "
-        "National estimate (h) | Energy unit (kJ) | Rows overflowing 0.1 kJ |",
-        "|---|---|---:|---:|---:|---:|---:|---:|",
+        "| Class | Gironde cells | Share of cells | Residents | Share of residents |",
+        "|---|---:|---:|---:|---:|",
     ]
+    lines.extend(
+        f"| {row['density_class']} | {row['cells']:,} | "
+        f"{100 * row['cell_share']:.1f}% | {row['residents']:,.0f} | "
+        f"{100 * row['resident_share']:.1f}% |"
+        for row in density_rows
+    )
+    lines.extend(
+        [
+            "",
+            "## Run time and energy storage",
+            "",
+            "| Mode | Period | ms/origin | Pilot search time (s) | Cutoff-hit share | "
+            "National estimate (h) | Energy unit (kJ) | Rows overflowing 0.1 kJ |",
+            "|---|---|---:|---:|---:|---:|---:|---:|",
+        ]
+    )
     lines.extend(
         f"| {row['mode']} | {row['period']} | {row['ms_per_origin']:.3f} | "
         f"{row['total_seconds']:.1f} | {100 * row['cutoff_share']:.1f}% | "

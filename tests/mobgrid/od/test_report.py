@@ -1,7 +1,12 @@
 import duckdb
 import pyarrow as pa
 import pyarrow.parquet as pq
-from mobgrid.od.report import _accessibility, _resident_tertiles
+import pytest
+from mobgrid.od.report import (
+    _accessibility,
+    _local_density_shares,
+    _resident_tertiles,
+)
 
 
 def test_accessibility_uses_residents_tertiles_and_zeroes_missing_bins(tmp_path):
@@ -55,3 +60,45 @@ def test_accessibility_uses_residents_tertiles_and_zeroes_missing_bins(tmp_path)
             "p90": 59.0,
         },
     ]
+
+
+def test_local_density_shares_use_cell_centres_and_population_weights(tmp_path):
+    density_path = tmp_path / "density.parquet"
+    origins_path = tmp_path / "origins.parquet"
+    boundary_path = tmp_path / "boundary.parquet"
+    cells = [500_004_000, 500_004_001, 500_004_002]
+    pq.write_table(
+        pa.table(
+            {
+                "cell_id": cells,
+                "activity_density_4km_log": [0.0, 8.0, 6.0],
+                "density_class": ["very_sparse", "dense", "intermediate"],
+            }
+        ),
+        density_path,
+    )
+    pq.write_table(
+        pa.table({"cell_id": cells, "individuals": [100.0, 300.0, 900.0]}),
+        origins_path,
+    )
+    with duckdb.connect() as connection:
+        connection.execute("LOAD spatial")
+        pq.write_table(
+            connection.execute(
+                "SELECT ST_AsWKB(ST_MakeEnvelope(4000000, 5000000, "
+                "4002000, 5001000)) AS geometry_wkb"
+            ).to_arrow_table(),
+            boundary_path,
+        )
+        rows = _local_density_shares(
+            connection, density_path, origins_path, boundary_path, 1000
+        )
+
+    by_class = {row["density_class"]: row for row in rows}
+    assert by_class["dense"]["cells"] == 1
+    assert by_class["dense"]["cell_share"] == pytest.approx(0.5)
+    assert by_class["dense"]["residents"] == pytest.approx(300.0)
+    assert by_class["dense"]["resident_share"] == pytest.approx(0.75)
+    assert by_class["very_sparse"]["cell_share"] == pytest.approx(0.5)
+    assert by_class["very_sparse"]["resident_share"] == pytest.approx(0.25)
+    assert by_class["intermediate"]["cells"] == 0

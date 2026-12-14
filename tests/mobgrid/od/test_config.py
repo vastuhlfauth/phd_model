@@ -23,6 +23,9 @@ def test_pilot_config_has_requested_periods_counts_and_todo_cutoffs():
     assert config.od_national_cell_estimate == 544000
     assert config.cutoff_s_by_mode == {"car": 7200, "bike": 3600}
     assert config.origin_batch_size == 16
+    assert config.cell_density_output_pattern.endswith(
+        "state={state}/cell_density_1km.parquet"
+    )
 
 
 def test_od_config_rejects_duplicate_or_missing_mode_values():
@@ -39,6 +42,9 @@ def test_od_config_rejects_duplicate_or_missing_mode_values():
         "cutoff_s_by_mode": {"car": 7200, "bike": 3600},
         "origin_batch_size": 16,
         "results_directory": "data/results/od",
+        "cell_density_output_pattern": (
+            "data/results/od/state={state}/cell_density_1km.parquet"
+        ),
         "interim_directory": "data/interim/od",
         "report_path": "docs/data/step10_od_pilot.md",
         "log_directory": "logs",
