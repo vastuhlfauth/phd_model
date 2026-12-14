@@ -4,7 +4,7 @@
 - Origins: 200 per residents tertile (seed 20261211), using the G9d population sample.
 - Cutoff: 60 minutes.
 - Reference: exact heap searches on the full `car.npz` graph, including motorways, between the same 1 km representative points.
-- `block5` reuses the stored full-network reference and local-grid control; only combined-car searches are rerun.
+- `block5` and `block5_transit` reuse the stored full-network reference and local-grid control; only combined-car searches are rerun.
 - Peak period: `am_school_term_weekday`; each graph minimises its period-specific edge times.
 - Distances are straight-line between cell representative points. Each graph's pair denominator is the union of its reached pairs and the full-reference reached pairs.
 - Bias and relative error use commonly reached pairs with positive reference time. Search times are measured per origin.
@@ -61,6 +61,22 @@
 | block5 | combined_car | free_flow | 40-80 km | 2282452 | 1991621 | 2.77% | 2.05% | 1.042 | 74.83% | 97.87% | 290831 | 12.74% | 0 | 0.00% |
 | block5 | combined_car | free_flow | 80+ km | 29889 | 24083 | 0.88% | 0.46% | 0.266 | 96.47% | 100.00% | 5806 | 19.43% | 0 | 0.00% |
 | block5 | combined_car | free_flow | all | 4515324 | 4209231 | 3.19% | 2.32% | 0.900 | 79.10% | 98.07% | 306093 | 6.78% | 0 | 0.00% |
+| block5_transit | combined_car | am_school_term_weekday | 1-2 km | 5170 | 5170 | 0.03% | 0.00% | 0.000 | 99.98% | 100.00% | 0 | 0.00% | 0 | 0.00% |
+| block5_transit | combined_car | am_school_term_weekday | 2-5 km | 35084 | 35077 | 1.47% | 0.00% | 0.000 | 99.73% | 99.99% | 7 | 0.02% | 0 | 0.00% |
+| block5_transit | combined_car | am_school_term_weekday | 5-10 km | 120398 | 120347 | 2.59% | 0.87% | 0.098 | 98.44% | 99.93% | 51 | 0.04% | 0 | 0.00% |
+| block5_transit | combined_car | am_school_term_weekday | 10-20 km | 448056 | 447376 | 2.95% | 2.10% | 0.422 | 94.32% | 99.74% | 680 | 0.15% | 0 | 0.00% |
+| block5_transit | combined_car | am_school_term_weekday | 20-40 km | 1556038 | 1544015 | 2.99% | 2.45% | 0.903 | 83.80% | 99.16% | 12023 | 0.77% | 0 | 0.00% |
+| block5_transit | combined_car | am_school_term_weekday | 40-80 km | 1643136 | 1456524 | 2.26% | 1.89% | 0.962 | 83.06% | 99.38% | 186612 | 11.36% | 0 | 0.00% |
+| block5_transit | combined_car | am_school_term_weekday | 80+ km | 7555 | 6347 | 0.68% | 0.25% | 0.137 | 98.63% | 100.00% | 1208 | 15.99% | 0 | 0.00% |
+| block5_transit | combined_car | am_school_term_weekday | all | 3816866 | 3616285 | 2.65% | 2.10% | 0.813 | 85.50% | 99.35% | 200581 | 5.26% | 0 | 0.00% |
+| block5_transit | combined_car | free_flow | 1-2 km | 5170 | 5170 | 0.03% | 0.00% | 0.000 | 99.98% | 100.00% | 0 | 0.00% | 0 | 0.00% |
+| block5_transit | combined_car | free_flow | 2-5 km | 35095 | 35093 | 1.46% | 0.00% | 0.000 | 99.72% | 99.99% | 2 | 0.01% | 0 | 0.00% |
+| block5_transit | combined_car | free_flow | 5-10 km | 120628 | 120570 | 2.54% | 0.76% | 0.087 | 98.64% | 99.93% | 58 | 0.05% | 0 | 0.00% |
+| block5_transit | combined_car | free_flow | 10-20 km | 450929 | 450195 | 2.88% | 2.00% | 0.399 | 94.93% | 99.72% | 734 | 0.16% | 0 | 0.00% |
+| block5_transit | combined_car | free_flow | 20-40 km | 1589732 | 1583937 | 2.87% | 2.29% | 0.826 | 86.24% | 98.98% | 5795 | 0.36% | 0 | 0.00% |
+| block5_transit | combined_car | free_flow | 40-80 km | 2282452 | 2072403 | 2.01% | 1.58% | 0.806 | 86.09% | 99.35% | 210049 | 9.20% | 0 | 0.00% |
+| block5_transit | combined_car | free_flow | 80+ km | 29889 | 25104 | 0.74% | 0.29% | 0.164 | 97.71% | 100.00% | 4785 | 16.01% | 0 | 0.00% |
+| block5_transit | combined_car | free_flow | all | 4515324 | 4293901 | 2.42% | 1.82% | 0.724 | 87.63% | 99.28% | 221423 | 4.90% | 0 | 0.00% |
 
 ## Combined-graph error by residents tertile
 
@@ -162,6 +178,54 @@
 | block5 | free_flow | sparse | 40-80 km | 697922 | 602848 | 2.97% | 2.24% | 1.128 | 71.69% | 97.68% | 95074 | 13.62% | 0 | 0.00% |
 | block5 | free_flow | sparse | 80+ km | 4359 | 3448 | 0.88% | 0.32% | 0.189 | 95.45% | 100.00% | 911 | 20.90% | 0 | 0.00% |
 | block5 | free_flow | sparse | all | 1397120 | 1297362 | 3.29% | 2.35% | 0.895 | 77.85% | 97.91% | 99758 | 7.14% | 0 | 0.00% |
+| block5_transit | am_school_term_weekday | dense | 1-2 km | 1753 | 1753 | 0.05% | 0.00% | 0.000 | 99.94% | 100.00% | 0 | 0.00% | 0 | 0.00% |
+| block5_transit | am_school_term_weekday | dense | 2-5 km | 12029 | 12026 | 2.16% | 0.00% | 0.000 | 99.36% | 100.00% | 3 | 0.02% | 0 | 0.00% |
+| block5_transit | am_school_term_weekday | dense | 5-10 km | 41154 | 41133 | 3.35% | 2.08% | 0.258 | 96.95% | 99.94% | 21 | 0.05% | 0 | 0.00% |
+| block5_transit | am_school_term_weekday | dense | 10-20 km | 153398 | 153088 | 3.47% | 2.66% | 0.568 | 90.91% | 99.68% | 310 | 0.20% | 0 | 0.00% |
+| block5_transit | am_school_term_weekday | dense | 20-40 km | 535053 | 529051 | 3.20% | 2.63% | 0.995 | 80.38% | 98.81% | 6002 | 1.12% | 0 | 0.00% |
+| block5_transit | am_school_term_weekday | dense | 40-80 km | 523476 | 460712 | 2.22% | 1.81% | 0.933 | 83.36% | 99.19% | 62764 | 11.99% | 0 | 0.00% |
+| block5_transit | am_school_term_weekday | dense | 80+ km | 3855 | 3330 | 0.57% | 0.23% | 0.133 | 99.49% | 100.00% | 525 | 13.62% | 0 | 0.00% |
+| block5_transit | am_school_term_weekday | dense | all | 1271252 | 1201627 | 2.84% | 2.21% | 0.872 | 83.71% | 99.12% | 69625 | 5.48% | 0 | 0.00% |
+| block5_transit | am_school_term_weekday | intermediate | 1-2 km | 1785 | 1785 | -0.00% | 0.00% | 0.000 | 100.00% | 100.00% | 0 | 0.00% | 0 | 0.00% |
+| block5_transit | am_school_term_weekday | intermediate | 2-5 km | 11909 | 11908 | 1.22% | 0.00% | 0.000 | 99.95% | 100.00% | 1 | 0.01% | 0 | 0.00% |
+| block5_transit | am_school_term_weekday | intermediate | 5-10 km | 41030 | 41014 | 2.37% | 0.69% | 0.070 | 99.20% | 99.99% | 16 | 0.04% | 0 | 0.00% |
+| block5_transit | am_school_term_weekday | intermediate | 10-20 km | 152125 | 151938 | 2.87% | 2.09% | 0.400 | 95.76% | 99.90% | 187 | 0.12% | 0 | 0.00% |
+| block5_transit | am_school_term_weekday | intermediate | 20-40 km | 529776 | 526604 | 3.03% | 2.55% | 0.924 | 84.17% | 99.46% | 3172 | 0.60% | 0 | 0.00% |
+| block5_transit | am_school_term_weekday | intermediate | 40-80 km | 580807 | 513702 | 2.37% | 2.05% | 1.049 | 81.66% | 99.43% | 67105 | 11.55% | 0 | 0.00% |
+| block5_transit | am_school_term_weekday | intermediate | 80+ km | 2350 | 1895 | 0.89% | 0.55% | 0.298 | 97.89% | 100.00% | 455 | 19.36% | 0 | 0.00% |
+| block5_transit | am_school_term_weekday | intermediate | all | 1320250 | 1249314 | 2.69% | 2.22% | 0.855 | 85.24% | 99.52% | 70936 | 5.37% | 0 | 0.00% |
+| block5_transit | am_school_term_weekday | sparse | 1-2 km | 1632 | 1632 | 0.03% | 0.00% | 0.000 | 100.00% | 100.00% | 0 | 0.00% | 0 | 0.00% |
+| block5_transit | am_school_term_weekday | sparse | 2-5 km | 11146 | 11143 | 1.00% | 0.00% | 0.000 | 99.90% | 99.96% | 3 | 0.03% | 0 | 0.00% |
+| block5_transit | am_school_term_weekday | sparse | 5-10 km | 38214 | 38200 | 2.01% | 0.00% | 0.000 | 99.24% | 99.85% | 14 | 0.04% | 0 | 0.00% |
+| block5_transit | am_school_term_weekday | sparse | 10-20 km | 142533 | 142350 | 2.49% | 1.56% | 0.302 | 96.47% | 99.64% | 183 | 0.13% | 0 | 0.00% |
+| block5_transit | am_school_term_weekday | sparse | 20-40 km | 491209 | 488360 | 2.72% | 2.15% | 0.780 | 87.11% | 99.20% | 2849 | 0.58% | 0 | 0.00% |
+| block5_transit | am_school_term_weekday | sparse | 40-80 km | 538853 | 482110 | 2.17% | 1.79% | 0.918 | 84.27% | 99.49% | 56743 | 10.53% | 0 | 0.00% |
+| block5_transit | am_school_term_weekday | sparse | 80+ km | 1350 | 1122 | 0.63% | 0.02% | 0.010 | 97.33% | 100.00% | 228 | 16.89% | 0 | 0.00% |
+| block5_transit | am_school_term_weekday | sparse | all | 1225364 | 1165344 | 2.42% | 1.86% | 0.719 | 87.63% | 99.41% | 60020 | 4.90% | 0 | 0.00% |
+| block5_transit | free_flow | dense | 1-2 km | 1753 | 1753 | 0.05% | 0.00% | 0.000 | 99.94% | 100.00% | 0 | 0.00% | 0 | 0.00% |
+| block5_transit | free_flow | dense | 2-5 km | 12037 | 12037 | 2.12% | 0.00% | 0.000 | 99.38% | 100.00% | 0 | 0.00% | 0 | 0.00% |
+| block5_transit | free_flow | dense | 5-10 km | 41246 | 41219 | 3.22% | 1.85% | 0.231 | 97.46% | 99.95% | 27 | 0.07% | 0 | 0.00% |
+| block5_transit | free_flow | dense | 10-20 km | 154717 | 154314 | 3.35% | 2.48% | 0.518 | 91.94% | 99.66% | 403 | 0.26% | 0 | 0.00% |
+| block5_transit | free_flow | dense | 20-40 km | 549448 | 547160 | 3.04% | 2.39% | 0.880 | 84.08% | 98.54% | 2288 | 0.42% | 0 | 0.00% |
+| block5_transit | free_flow | dense | 40-80 km | 831943 | 759307 | 1.91% | 1.44% | 0.730 | 86.87% | 99.26% | 72636 | 8.73% | 0 | 0.00% |
+| block5_transit | free_flow | dense | 80+ km | 18629 | 15957 | 0.68% | 0.25% | 0.144 | 97.72% | 100.00% | 2672 | 14.34% | 0 | 0.00% |
+| block5_transit | free_flow | dense | all | 1610307 | 1532281 | 2.48% | 1.81% | 0.729 | 86.90% | 99.07% | 78026 | 4.85% | 0 | 0.00% |
+| block5_transit | free_flow | intermediate | 1-2 km | 1785 | 1785 | -0.00% | 0.00% | 0.000 | 100.00% | 100.00% | 0 | 0.00% | 0 | 0.00% |
+| block5_transit | free_flow | intermediate | 2-5 km | 11910 | 11910 | 1.22% | 0.00% | 0.000 | 99.90% | 100.00% | 0 | 0.00% | 0 | 0.00% |
+| block5_transit | free_flow | intermediate | 5-10 km | 41107 | 41094 | 2.35% | 0.65% | 0.069 | 99.27% | 99.98% | 13 | 0.03% | 0 | 0.00% |
+| block5_transit | free_flow | intermediate | 10-20 km | 152956 | 152783 | 2.79% | 1.98% | 0.381 | 96.35% | 99.89% | 173 | 0.11% | 0 | 0.00% |
+| block5_transit | free_flow | intermediate | 20-40 km | 540183 | 538338 | 2.89% | 2.38% | 0.853 | 86.82% | 99.24% | 1845 | 0.34% | 0 | 0.00% |
+| block5_transit | free_flow | intermediate | 40-80 km | 752587 | 680120 | 2.11% | 1.71% | 0.873 | 85.14% | 99.34% | 72467 | 9.63% | 0 | 0.00% |
+| block5_transit | free_flow | intermediate | 80+ km | 6901 | 5559 | 0.93% | 0.57% | 0.298 | 97.97% | 100.00% | 1342 | 19.45% | 0 | 0.00% |
+| block5_transit | free_flow | intermediate | all | 1507897 | 1432057 | 2.47% | 1.94% | 0.761 | 87.57% | 99.39% | 75840 | 5.03% | 0 | 0.00% |
+| block5_transit | free_flow | sparse | 1-2 km | 1632 | 1632 | 0.04% | 0.00% | 0.000 | 100.00% | 100.00% | 0 | 0.00% | 0 | 0.00% |
+| block5_transit | free_flow | sparse | 2-5 km | 11148 | 11146 | 1.00% | 0.00% | 0.000 | 99.90% | 99.96% | 2 | 0.02% | 0 | 0.00% |
+| block5_transit | free_flow | sparse | 5-10 km | 38275 | 38257 | 2.00% | 0.00% | 0.000 | 99.25% | 99.84% | 18 | 0.05% | 0 | 0.00% |
+| block5_transit | free_flow | sparse | 10-20 km | 143256 | 143098 | 2.46% | 1.52% | 0.292 | 96.64% | 99.59% | 158 | 0.11% | 0 | 0.00% |
+| block5_transit | free_flow | sparse | 20-40 km | 500101 | 498439 | 2.67% | 2.09% | 0.750 | 87.98% | 99.18% | 1662 | 0.33% | 0 | 0.00% |
+| block5_transit | free_flow | sparse | 40-80 km | 697922 | 632976 | 2.01% | 1.60% | 0.814 | 86.20% | 99.46% | 64946 | 9.31% | 0 | 0.00% |
+| block5_transit | free_flow | sparse | 80+ km | 4359 | 3588 | 0.72% | 0.11% | 0.064 | 97.24% | 100.00% | 771 | 17.69% | 0 | 0.00% |
+| block5_transit | free_flow | sparse | all | 1397120 | 1329563 | 2.29% | 1.73% | 0.689 | 88.53% | 99.39% | 67557 | 4.84% | 0 | 0.00% |
 
 ## Runtime and settled nodes per origin
 
@@ -175,6 +239,8 @@
 | control | local_grid | free_flow | 600 | 24.378 | 4926.497 | 25189 | 510882 | 21.040 |
 | block5 | combined_car | am_school_term_weekday | 600 | 27.290 | 6579.983 | 27082 | 530838 | 36.057 |
 | block5 | combined_car | free_flow | 600 | 30.660 | 7937.727 | 27082 | 530838 | 36.057 |
+| block5_transit | combined_car | am_school_term_weekday | 600 | 5.960 | 7187.745 | 30135 | 629207 | 42.694 |
+| block5_transit | combined_car | free_flow | 600 | 6.785 | 8633.882 | 30135 | 629207 | 42.694 |
 
 ## Graph size
 
@@ -182,6 +248,30 @@
 |---|---:|---:|---:|---:|
 | own_cell | 836 | 27082 | 514035 | 34.935 |
 | block5 | 17639 | 27082 | 530838 | 36.057 |
+| block5_transit | 18624 | 30135 | 629207 | 42.694 |
+
+## Transit points by mode and geography
+
+Transit cells are routing-only; Gironde uses cell-centroid membership, and halo counts are the remaining cells in the pilot network area.
+
+| Scope | Car only | Bike only | Both |
+|---|---:|---:|---:|
+| Gironde | 0 | 1084 | 384 |
+| halo | 0 | 2557 | 2669 |
+
+## Grid-edge and memory change from transit points
+
+| Mode | Previous edges | Current edges | Change | Previous memory (MiB) | Current memory (MiB) | Change (MiB) |
+|---|---:|---:|---:|---:|---:|---:|
+| car | 510882 | 608266 | +97384 | 21.040 | 25.010 | +3.970 |
+| bike | 504620 | 726417 | +221797 | 20.789 | 29.826 | +9.037 |
+
+## Pairs more than 10 minutes slower than the full network
+
+| Variant | Pairs |
+|---|---:|
+| block5 | 8681 |
+| block5_transit | 809 |
 
 ## Twenty largest shared-reach time differences at free flow
 
@@ -229,3 +319,23 @@ Only pairs reached by both the full network and the compared graph are ranked, b
 | block5 | 244603429 | 243803431 | 9.83 | 54.28 | 7.90 | no | no |
 | block5 | 244603429 | 243903431 | 10.34 | 54.80 | 7.61 | no | no |
 | block5 | 244603428 | 243803431 | 9.83 | 54.29 | 7.90 | no | no |
+| block5_transit | 243403469 | 247103451 | 41.55 | 58.11 | 41.23 | no | no |
+| block5_transit | 248903479 | 247103451 | 40.39 | 56.34 | 32.92 | no | no |
+| block5_transit | 245103479 | 247103451 | 38.17 | 53.98 | 34.91 | no | no |
+| block5_transit | 245203486 | 247103451 | 40.87 | 56.62 | 40.48 | no | no |
+| block5_transit | 243503465 | 247103451 | 38.48 | 54.14 | 38.64 | no | no |
+| block5_transit | 246203483 | 247103451 | 37.97 | 53.53 | 33.34 | no | no |
+| block5_transit | 248903478 | 247103451 | 41.32 | 56.85 | 32.82 | no | no |
+| block5_transit | 245003485 | 247103451 | 38.43 | 53.86 | 39.55 | no | no |
+| block5_transit | 245003487 | 247103451 | 41.28 | 56.70 | 41.83 | no | no |
+| block5_transit | 248703478 | 247103451 | 39.06 | 54.45 | 31.58 | no | no |
+| block5_transit | 248603479 | 247103451 | 37.58 | 52.97 | 31.72 | no | no |
+| block5_transit | 248203474 | 247103451 | 28.57 | 43.91 | 25.50 | no | no |
+| block5_transit | 247703488 | 247103451 | 39.24 | 54.49 | 37.96 | no | no |
+| block5_transit | 248103480 | 247103451 | 37.31 | 52.55 | 30.62 | no | no |
+| block5_transit | 248103479 | 247103451 | 36.85 | 51.93 | 29.96 | no | no |
+| block5_transit | 243903466 | 247103451 | 35.18 | 50.21 | 35.63 | no | no |
+| block5_transit | 247003487 | 247103451 | 42.48 | 57.49 | 36.31 | no | no |
+| block5_transit | 248303479 | 247103451 | 36.87 | 51.87 | 30.57 | no | no |
+| block5_transit | 245503437 | 247103451 | 39.56 | 54.53 | 20.97 | no | no |
+| block5_transit | 244103476 | 247103451 | 42.81 | 57.77 | 39.33 | no | no |
