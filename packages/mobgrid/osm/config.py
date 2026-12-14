@@ -401,6 +401,10 @@ class GridGraphConfig(BaseModel):
     combined_compare_origin_stats_pattern: str
     combined_compare_checkpoint_pattern: str
     combined_compare_parts_directory: str
+    combined_compare_output_block5_pattern: str
+    combined_compare_origin_stats_block5_pattern: str
+    combined_compare_checkpoint_block5_pattern: str
+    combined_compare_parts_block5_directory: str
     combined_compare_report_path: str
     capacity_per_lane_vph: dict[
         str, dict[Literal["urban", "rural"], PositiveSpeed]

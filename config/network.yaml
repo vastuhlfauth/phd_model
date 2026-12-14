@@ -667,6 +667,10 @@ gridgraph:
   combined_compare_origin_stats_pattern: compare_combined_car_origins.parquet
   combined_compare_checkpoint_pattern: .compare_combined_car.checkpoint.json
   combined_compare_parts_directory: compare_combined_car.parts
+  combined_compare_output_block5_pattern: compare_combined_car_block5.parquet
+  combined_compare_origin_stats_block5_pattern: compare_combined_car_block5_origins.parquet
+  combined_compare_checkpoint_block5_pattern: .compare_combined_car_block5.checkpoint.json
+  combined_compare_parts_block5_directory: compare_combined_car_block5.parts
   combined_compare_report_path: docs/data/step09_combined_comparison_pilot.md
   # TODO(confirm): provisional order-of-magnitude capacities; step 12 calibrates
   # a scale factor per edge group.

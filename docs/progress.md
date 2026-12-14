@@ -126,7 +126,7 @@ decisions in `decisions.md`, and the step row, assumptions and open points below
 | 7 | `mobgrid/energy` | review | `step/mobgrid-energy` | Notes moved to `docs/progress/log_networks.md` (Step 7: notes from the steps table) |
 | 8 | `mobgrid/graph` | merged | `step/mobgrid-osm` | Compact CSR, bounded heap/Dial searches and three products tested synthetically; pilot benchmark favours Dial for all modes |
 | 9 | `mobgrid/layers/gridgraph.py` | merged | `step/mobgrid-gridgraph` | Merged on 2026-12-13; 24 neighbours, all edges kept, no correction factor; 2700 s car edge cutoff. |
-| 9a | `mobgrid/layers/trunk.py` | in progress | `step/mobgrid-trunk` | T2 connectors, bridges and combined SCC report run by user (836 connectors, 307 bridges); T3 full-car comparison reports 5.7% free-flow bias; T4 `block5` implementation is underway, default remains `own_cell` pending the A/B result. |
+| 9a | `mobgrid/layers/trunk.py` | in progress | `step/mobgrid-trunk` | T2 connectors, bridges and combined SCC report run by user (836 connectors, 307 bridges); T3 full-car comparison reports 5.7% free-flow bias; T4 `block5` connectors, combined graph and reference-reusing comparison are implemented, pilot A/B pending; default remains `own_cell`. |
 | 10 | `mobgrid/od` | not started | | Car trip matrix uses the trunk layer and connectors. |
 | 11 | `mobgrid/budget` | review | `step/mobgrid-budget-entd2008` | Notes moved to `docs/progress/log_time_budget.md` (Step 11: notes from the tables); budget test repairs preserve deliberate labels, scope, roster-key and fixture changes; real EMP 2019 remains pilot. |
 | 12 | `mobgrid/congestion` P4 | merged | `step/mobgrid-peak-factors` | Merged on 2026-12-08 in `0d35359`; refit and reapply are still needed for smeared results. Route runtime exceeds the two-minute target. |
@@ -161,7 +161,8 @@ Status values: not started, in progress, review, merged.
   bias for combined-car pairs.
 - 2026-12-14, step 9a T4: `own_cell` remains default; `block5` adds connectors
   to every reached point in a boundary node's 5 × 5 cell block. Bridges are
-  shared unchanged; compare the variants before changing the default.
+  shared unchanged; compare the variants before changing the default. The
+  block5 comparison reuses own_cell reference and local-grid outputs.
 - 2026-12-13, step 9 G9d: keep 24 neighbours and all stray edges; defer the
   correction factor until the trunk layer is assessed. The pilot car reference
   used local roads only. Current edge checkpoints include the whole config

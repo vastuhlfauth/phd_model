@@ -706,6 +706,14 @@ def test_combined_car_report_includes_open_band_and_scc_diagnostics(
         "load_network_config",
         lambda _path: SimpleNamespace(gridgraph=settings),
     )
+    monkeypatch.setattr(
+        gridgraph_compare,
+        "_combined_graph_size_rows",
+        lambda *_args: [
+            ("own_cell", 4, 3, 6, 1024),
+            ("block5", 8, 3, 8, 2048),
+        ],
+    )
     gridgraph_compare._write_arrow_table(
         gridgraph_compare._arrow_from_arrays(
             gridgraph_compare._COMBINED_PAIR_SCHEMA,
@@ -760,13 +768,27 @@ def test_combined_car_report_includes_open_band_and_scc_diagnostics(
         ], schema=gridgraph_compare._COMBINED_ORIGIN_SCHEMA),
         interim / settings.combined_compare_origin_stats_pattern,
     )
+    for path in (
+        interim / settings.combined_compare_output_block5_pattern,
+        interim / settings.combined_compare_origin_stats_block5_pattern,
+    ):
+        source = (
+            interim / settings.combined_compare_output_pattern
+            if path.name == settings.combined_compare_output_block5_pattern
+            else interim / settings.combined_compare_origin_stats_pattern
+        )
+        pq.write_table(pq.read_table(source), path)
+    (interim / settings.combined_compare_checkpoint_block5_pattern).write_text(
+        json.dumps({"state": 2021, "area": "pilot", "complete": True}),
+        encoding="utf-8",
+    )
 
     report_path = gridgraph_compare.run_combined_car_compare_report(root=tmp_path)
 
     report = report_path.read_text(encoding="utf-8")
     assert "80+ km" in report
     assert "Combined-graph error by residents tertile" in report
-    assert "Twenty worst combined-graph pairs at free flow" in report
+    assert "Worst own-cell combined-graph pairs at free flow" in report
     assert "| 10 | 12 | 16.67 | n/a | 80.00 | no | yes |" in report
 
 

@@ -1,3 +1,4 @@
+from pathlib import Path
 from types import SimpleNamespace
 
 import duckdb
@@ -544,8 +545,8 @@ def test_trunk_cli_dispatches_combined_comparison_and_report(
 
     calls = []
 
-    def compare(state, area, *, force, root):
-        calls.append(("compare", state, area, force, root))
+    def compare(state, area, *, variant, force, root):
+        calls.append(("compare", state, area, variant, force, root))
         return {
             "status": "complete",
             "outputs": (tmp_path / "reference.parquet", tmp_path / "pairs.parquet"),
@@ -564,16 +565,211 @@ def test_trunk_cli_dispatches_combined_comparison_and_report(
     )
 
     assert trunk.main(
-        ["compare", "--state", "2021", "--area", "pilot", "--force"],
+        [
+            "compare", "--state", "2021", "--area", "pilot",
+            "--variant", "block5", "--force",
+        ],
         root=tmp_path,
     ) == 0
     assert trunk.main(["compare-report"], root=tmp_path) == 0
 
     assert calls == [
-        ("compare", 2021, "pilot", True, tmp_path),
+        ("compare", 2021, "pilot", "block5", True, tmp_path),
         ("report", tmp_path),
     ]
     assert "trunk compare: complete" in capsys.readouterr().out
+
+
+def test_block5_comparison_searches_only_against_cached_reference(
+    tmp_path, monkeypatch
+):
+    from mobgrid.layers import gridgraph_compare
+
+    reference_path = tmp_path / "reference.parquet"
+    pq.write_table(pa.Table.from_pylist([{
+        "period": "free_flow",
+        "origin_cell": 100001,
+        "destination_cell": 100002,
+        "density_third": "sparse",
+        "straight_m": 1000.0,
+        "reference_time_s": 50.0,
+    }], schema=gridgraph_compare._COMBINED_REFERENCE_SCHEMA), reference_path)
+    graph_rows = []
+    for name in ("full_network", "combined_car", "local_grid"):
+        graph = csr_from_indexed_edges(
+            name,
+            np.array([1, 2], dtype=np.int64),
+            np.array([0]),
+            np.array([1]),
+            {"time_s": np.array([1.0])},
+            reference_mass_kg=74,
+            bike_mass_kg=15,
+        )
+        graph_rows.append(gridgraph_compare.CombinedGraphSearch(
+            name,
+            graph,
+            np.array([0, 1], dtype=np.int32),
+            SearchWorkspace(graph, ()),
+        ))
+
+    searched = []
+
+    def search_combined(graph, *_args):
+        searched.append(graph.mode)
+        return gridgraph_compare.ReferenceSearchResult(
+            np.array([100002], dtype=np.int64),
+            np.array([45.0]),
+            1,
+            0.01,
+        )
+
+    monkeypatch.setattr(gridgraph_compare, "search_full_network", search_combined)
+    checkpoint = {
+        "state": 2021,
+        "area": "pilot",
+        "fingerprint": "test",
+        "complete": False,
+        "completed_batches": [],
+    }
+    parts_directory = tmp_path / "parts"
+    parts_directory.mkdir()
+    pair_parts, stats_parts = gridgraph_compare._save_combined_variant_batches(
+        np.array([100001], dtype=np.int64),
+        ["sparse"],
+        np.array([100001, 100002], dtype=np.int64),
+        np.array([0.0, 1000.0]),
+        np.array([0.0, 0.0]),
+        np.empty(0, dtype=np.int64),
+        {"free_flow": tuple(graph_rows)},
+        reference_path,
+        SimpleNamespace(compare_batch_size=1, combined_compare_cutoff_s=3600),
+        parts_directory,
+        checkpoint,
+        tmp_path / "compare.json",
+        False,
+        tmp_path / "compare.log",
+    )
+
+    pairs = pq.read_table(pair_parts[0]).to_pylist()
+    stats = pq.read_table(stats_parts[0]).to_pylist()
+    assert searched == ["combined_car"]
+    assert pairs[0]["reference_time_s"] == 50
+    assert pairs[0]["comparison_time_s"] == 45
+    assert pairs[0]["graph"] == "combined_car"
+    assert [row["graph"] for row in stats] == ["combined_car"]
+
+
+def test_combined_compare_report_includes_both_variants_and_graph_sizes(
+    tmp_path, monkeypatch
+):
+    from mobgrid.layers import gridgraph_compare
+
+    settings = SimpleNamespace(
+        compare_interim_directory="interim",
+        combined_compare_checkpoint_pattern=".own.json",
+        combined_compare_checkpoint_block5_pattern=".block5.json",
+        combined_compare_output_pattern="own.parquet",
+        combined_compare_output_block5_pattern="block5.parquet",
+        combined_compare_origin_stats_pattern="own_origins.parquet",
+        combined_compare_origin_stats_block5_pattern="block5_origins.parquet",
+        combined_compare_reference_pattern="reference.parquet",
+        combined_compare_distance_band_edges_km=(1.0, 5.0),
+        combined_compare_cutoff_s=3600,
+        combined_compare_period="am",
+        compare_error_tolerances_min=(2.0, 5.0),
+        compare_sample_per_tertile=2,
+        compare_seed=1,
+        combined_compare_report_path="report.md",
+        trunk_connectors_pattern="connectors.parquet",
+        trunk_connectors_block5_pattern="connectors_block5.parquet",
+        combined_car_graph_pattern="combined_car.npz",
+        combined_car_graph_block5_pattern="combined_car_block5.npz",
+    )
+    monkeypatch.setattr(
+        gridgraph_compare,
+        "load_network_config",
+        lambda *_args: SimpleNamespace(gridgraph=settings),
+    )
+    monkeypatch.setattr(
+        gridgraph_compare,
+        "load_pilot_config",
+        lambda *_args: SimpleNamespace(paths={"base": "base"}),
+    )
+    monkeypatch.setattr(
+        gridgraph_compare.gridgraph,
+        "_rooted_path",
+        lambda root, path: (
+            Path(path) if Path(path).is_absolute() else Path(root) / path
+        ),
+    )
+    interim = tmp_path / "interim"
+    base = tmp_path / "base" / "network" / "2021" / "pilot"
+    (base / "graph").mkdir(parents=True)
+    interim.mkdir()
+    (interim / ".own.json").write_text(
+        '{"complete": true, "state": 2021, "area": "pilot"}', encoding="utf-8"
+    )
+    (interim / ".block5.json").write_text(
+        '{"complete": true, "state": 2021, "area": "pilot"}', encoding="utf-8"
+    )
+    (interim / "reference.parquet").touch()
+    pair_rows = [{
+        "period": "free_flow",
+        "graph": "combined_car",
+        "origin_cell": 100001,
+        "destination_cell": 100002,
+        "density_third": "sparse",
+        "straight_m": 2000.0,
+        "reference_time_s": 600.0,
+        "comparison_time_s": 660.0,
+        "reference_reached": True,
+        "comparison_reached": True,
+        "origin_outside_scc": False,
+        "destination_outside_scc": False,
+    }]
+    own_rows = pair_rows + [
+        {**pair_rows[0], "graph": "local_grid", "comparison_time_s": 700.0}
+    ]
+    pq.write_table(pa.Table.from_pylist(own_rows), interim / "own.parquet")
+    pq.write_table(pa.Table.from_pylist(pair_rows), interim / "block5.parquet")
+    stats_rows = [
+        {
+            "period": "free_flow",
+            "graph": graph_name,
+            "origin_cell": 100001,
+            "density_third": "sparse",
+            "search_s": 0.01,
+            "settled_nodes": 10,
+            "graph_nodes": 2,
+            "graph_edges": 1,
+            "graph_memory_bytes": 100,
+        }
+        for graph_name in ("full_network", "local_grid", "combined_car")
+    ]
+    for name in ("own_origins.parquet", "block5_origins.parquet"):
+        pq.write_table(pa.Table.from_pylist(stats_rows), interim / name)
+    connectors = pa.table({"cell_id": [100001], "node_id": [10]})
+    for name in ("connectors.parquet", "connectors_block5.parquet"):
+        pq.write_table(connectors, base / name)
+    graph = csr_from_indexed_edges(
+        "combined_car",
+        np.array([1, 2], dtype=np.int64),
+        np.array([0]),
+        np.array([1]),
+        {"time_s": np.array([1.0])},
+        reference_mass_kg=74,
+        bike_mass_kg=15,
+    )
+    for name in ("combined_car.npz", "combined_car_block5.npz"):
+        save_graph(graph, base / "graph" / name)
+
+    report_path = gridgraph_compare.run_combined_car_compare_report(tmp_path)
+    report = report_path.read_text(encoding="utf-8")
+    assert "| own_cell | combined_car |" in report
+    assert "| block5 | combined_car |" in report
+    assert "Ref missed (n)" in report
+    assert "| own_cell | 1 | 2 | 1 |" in report
+    assert "| block5 | 1 | 2 | 1 |" in report
 
 
 def test_combined_report_counts_missing_and_scc():

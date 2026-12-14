@@ -2517,6 +2517,7 @@ def main(argv: list[str] | None = None, *, root: Path | None = None) -> int:
     )
     compare.add_argument("--state", type=int, required=True)
     compare.add_argument("--area", required=True)
+    compare.add_argument("--variant", choices=("own_cell", "block5"))
     compare.add_argument("--force", action="store_true")
     report = commands.add_parser("report", help="write the Gironde/halo report")
     report.add_argument("--state", type=int, required=True)
@@ -2561,7 +2562,8 @@ def main(argv: list[str] | None = None, *, root: Path | None = None) -> int:
         from mobgrid.layers.gridgraph_compare import run_combined_car_compare
 
         result = run_combined_car_compare(
-            args.state, args.area, force=args.force, root=workspace
+            args.state, args.area, variant=args.variant,
+            force=args.force, root=workspace
         )
         print(
             f"trunk compare: {result['status']}; "

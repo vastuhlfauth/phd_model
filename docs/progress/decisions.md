@@ -5,6 +5,10 @@
   representative point in its 5 × 5 block with one directed 600 s local search;
   keep bridges shared and unchanged, and write connector/combined outputs apart.
   Adopt the variant only if the comparison reduces full-network error.
+- 2026-12-14, step 9a T4 comparison: reuse the completed `own_cell` full-network
+  reference and local-grid control for `block5`; rerun only its combined graph
+  searches. Report both connector variants together and retain miss counts by
+  distance band.
 - 2026-12-13, step 9a T3 repair: consume the combined build's existing metadata
   and interim checkpoint locations without moving outputs or bypassing freshness
   validation. Stale pilot checkpoints must be rebuilt before comparison.
