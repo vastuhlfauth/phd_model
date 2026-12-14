@@ -612,12 +612,16 @@ gridgraph:
   trunk_nodes_pattern: trunk_nodes.parquet
   trunk_checkpoint_pattern: .trunk.checkpoint.json
   trunk_report_path: docs/data/step09_trunk_pilot.md
+  trunk_connector_neighbourhood: own_cell
   trunk_connector_cutoff_s: 600
   trunk_connector_batch_size: 50
   trunk_connectors_pattern: trunk_connectors.parquet
   trunk_connector_unreached_pattern: trunk_connector_unreached.parquet
   trunk_connector_checkpoint_pattern: .trunk_connectors.checkpoint.json
   trunk_connector_parts_directory: trunk_connectors.parts
+  trunk_connectors_block5_pattern: trunk_connectors_block5.parquet
+  trunk_connector_unreached_block5_pattern: trunk_connector_unreached_block5.parquet
+  trunk_connector_checkpoint_block5_pattern: .trunk_connectors_block5.checkpoint.json
   trunk_bridge_cutoff_s: 300
   trunk_bridges_pattern: trunk_bridges.parquet
   combined_car_graph_pattern: combined_car.npz
@@ -625,6 +629,11 @@ gridgraph:
   combined_car_outside_pattern: combined_car_outside_scc.parquet
   combined_car_before_bridges_outside_pattern: combined_car_before_bridges_outside_scc.parquet
   combined_car_checkpoint_pattern: .combined_car.checkpoint.json
+  combined_car_graph_block5_pattern: combined_car_block5.npz
+  combined_car_nodes_block5_pattern: combined_car_block5_nodes.parquet
+  combined_car_outside_block5_pattern: combined_car_block5_outside_scc.parquet
+  combined_car_before_bridges_outside_block5_pattern: combined_car_block5_before_bridges_outside_scc.parquet
+  combined_car_checkpoint_block5_pattern: .combined_car_block5.checkpoint.json
   bike_grid_cutoff_s: 2400
   bike_grid_edges_pattern: grid_bike_1000m.parquet
   bike_grid_unreached_pattern: grid_bike_1000m_unreached.parquet

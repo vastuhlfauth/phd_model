@@ -124,6 +124,113 @@ def test_connector_direction_neighbours_both_and_cutoff():
     ]
 
 
+def test_block5_connectors_preserve_own_cell_and_remove_corner_ramp_detour():
+    graph = csr_from_indexed_edges(
+        "car_local",
+        np.array([10, 20, 30, 31, 40], dtype=np.int64),
+        np.array([0, 1, 1, 3]),
+        np.array([2, 2, 0, 4]),
+        {"time_s": np.array([20.0, 4.0, 10.0, 5.0]),
+         "distance_m": np.array([200.0, 40.0, 100.0, 50.0]),
+         "energy_kj": np.array([2.0, 0.4, 1.0, 0.5])},
+        reference_mass_kg=74,
+        bike_mass_kg=15,
+    )
+    points = pa.table({
+        "cell_id": [100001, 100002, 100003],
+        "node_id": [10, 20, 40],
+    })
+    nodes = pa.table({
+        "node_id": [30, 31],
+        "cell_1km_id": [100001, 100003],
+        "kind": ["entry", "exit"],
+        "is_boundary": [True, True],
+    })
+    periods = np.tile(graph.weights["time_s"][:, None], (1, 6))
+    own_connectors, own_missing = _make_connectors(
+        graph, points, nodes, periods, 600
+    )
+    explicit_own, explicit_missing = _make_connectors(
+        graph, points, nodes, periods, 600, neighbourhood="own_cell"
+    )
+    block5, block5_missing = _make_connectors(
+        graph, points, nodes, periods, 600, neighbourhood="block5"
+    )
+
+    assert own_connectors.schema.equals(explicit_own.schema)
+    assert own_connectors.to_pylist() == explicit_own.to_pylist()
+    assert own_missing.to_pylist() == explicit_missing.to_pylist()
+    assert "d_north" not in own_connectors.column_names
+    assert "d_north" in block5.column_names
+    assert own_missing.num_rows == block5_missing.num_rows == 0
+    block_rows = block5.to_pylist()
+    assert {
+        node_id: sum(row["node_id"] == node_id for row in block_rows)
+        for node_id in (30, 31)
+    } == {30: 2, 31: 1}
+    entry = {
+        row["cell_id"]: row for row in block_rows
+        if row["node_id"] == 30
+    }
+    assert entry[100002]["time_ff_s"] == 4
+    assert (entry[100002]["d_north"], entry[100002]["d_east"]) == (0, 1)
+
+    def costs(time):
+        return {
+            "time_ff_s": time,
+            "distance_m": time * 10,
+            "energy_kj": time / 10,
+            **{f"time_{name}_s": time * 2 for name in _PERIODS},
+        }
+
+    combined_inputs = (
+        points.select(["cell_id"]),
+        nodes.select(["node_id"]),
+        pa.Table.from_pylist([
+            {"from_cell": 100002, "to_cell": 100001, **costs(10)}
+        ]).drop(["energy_kj"]),
+        pa.Table.from_pylist([
+            {"from_node_id": 30, "to_node_id": 31, **costs(3)}
+        ]),
+    )
+    options = {
+        "energy_kj_per_s": 0.1,
+        "reference_mass_kg": 74,
+        "bike_mass_kg": 15,
+    }
+    own_graph, _, _ = _make_combined_graph(
+        *combined_inputs, own_connectors, **options
+    )
+    block_graph, _, _ = _make_combined_graph(
+        *combined_inputs, block5, **options
+    )
+    full_graph = csr_from_indexed_edges(
+        "car",
+        np.array([10, 20, 30, 31, 40], dtype=np.int64),
+        np.array([0, 1, 1, 2, 3]),
+        np.array([2, 2, 0, 3, 4]),
+        {"time_s": np.array([20.0, 4.0, 10.0, 3.0, 5.0])},
+        reference_mass_kg=74,
+        bike_mass_kg=15,
+    )
+
+    def route_time(route_graph, origin, destination):
+        result = search(
+            route_graph,
+            SearchWorkspace(route_graph, ()),
+            np.array([origin]),
+            np.array([0.0]),
+            100,
+        )
+        return result.time_s[destination]
+
+    own_time = route_time(own_graph, 1, 2)
+    block5_time = route_time(block_graph, 1, 2)
+    full_time = route_time(full_graph, 1, 4)
+    assert own_time == 38
+    assert block5_time == full_time == 12
+
+
 def test_connector_periods_are_apportioned_to_split_edges(tmp_path):
     edges = tmp_path / "edges.parquet"
     split_costs = tmp_path / "split.parquet"
@@ -413,17 +520,21 @@ def test_combined_runner_writes_graph_nodes_and_checkpoint(tmp_path, monkeypatch
 def test_trunk_cli_dispatches_connectors_and_combined(tmp_path, monkeypatch):
     calls = []
 
-    def run(state, area, *, force, root):
-        calls.append((state, area, force, root))
+    def run(state, area, *, variant, force, root):
+        calls.append((state, area, variant, force, root))
         return "written", tmp_path
 
     monkeypatch.setattr(trunk, "run_trunk_connectors", run)
     monkeypatch.setattr(trunk, "run_combined_car", run)
     for command in ("connectors", "combined"):
         assert trunk.main(
-            [command, "--state", "2021", "--area", "pilot", "--force"], root=tmp_path
+            [
+                command, "--state", "2021", "--area", "pilot", "--variant",
+                "block5", "--force",
+            ],
+            root=tmp_path,
         ) == 0
-    assert calls == [(2021, "pilot", True, tmp_path)] * 2
+    assert calls == [(2021, "pilot", "block5", True, tmp_path)] * 2
 
 
 def test_trunk_cli_dispatches_combined_comparison_and_report(

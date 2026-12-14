@@ -330,6 +330,7 @@ class GridGraphConfig(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    trunk_connector_neighbourhood: Literal["own_cell", "block5"]
     car_grid_cutoff_s: float = Field(gt=0, allow_inf_nan=False)
     car_grid_resolution_m: int = Field(gt=0)
     car_grid_stray_threshold: float | None = Field(ge=0, le=1, allow_inf_nan=False)
@@ -352,6 +353,9 @@ class GridGraphConfig(BaseModel):
     trunk_connector_unreached_pattern: str
     trunk_connector_checkpoint_pattern: str
     trunk_connector_parts_directory: str
+    trunk_connectors_block5_pattern: str
+    trunk_connector_unreached_block5_pattern: str
+    trunk_connector_checkpoint_block5_pattern: str
     trunk_bridge_cutoff_s: float = Field(gt=0, allow_inf_nan=False)
     trunk_bridges_pattern: str
     combined_car_graph_pattern: str
@@ -359,6 +363,11 @@ class GridGraphConfig(BaseModel):
     combined_car_outside_pattern: str
     combined_car_before_bridges_outside_pattern: str
     combined_car_checkpoint_pattern: str
+    combined_car_graph_block5_pattern: str
+    combined_car_nodes_block5_pattern: str
+    combined_car_outside_block5_pattern: str
+    combined_car_before_bridges_outside_block5_pattern: str
+    combined_car_checkpoint_block5_pattern: str
     bike_grid_cutoff_s: float = Field(gt=0, allow_inf_nan=False)
     bike_grid_edges_pattern: str
     bike_grid_unreached_pattern: str

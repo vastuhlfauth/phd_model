@@ -10,7 +10,7 @@ import time
 from dataclasses import dataclass, replace
 from datetime import date
 from pathlib import Path
-from typing import Mapping
+from typing import Literal, Mapping
 
 import duckdb
 import numpy as np
@@ -43,7 +43,7 @@ from mobgrid.layers.gridgraph import (
     point_fingerprint,
     write_point_checkpoint,
 )
-from mobgrid.osm.config import NetworkConfig, load_network_config
+from mobgrid.osm.config import GridGraphConfig, NetworkConfig, load_network_config
 from mobgrid.osm.edges import _strongly_connected_components
 
 _REQUIRED_PERIODS = {
@@ -61,6 +61,53 @@ _TRUNK_CAPACITY_CLASSES = (
     "motorroad_primary",
     "trunk_link",
 )
+ConnectorVariant = Literal["own_cell", "block5"]
+
+
+def _connector_variant(
+    settings: GridGraphConfig, variant: ConnectorVariant | None
+) -> ConnectorVariant:
+    """Resolve the configured default and reject unsupported connector variants."""
+    selected = variant or getattr(settings, "trunk_connector_neighbourhood", "own_cell")
+    if selected not in ("own_cell", "block5"):
+        raise ValueError(f"unsupported trunk connector variant: {selected!r}")
+    return selected
+
+
+def _connector_patterns(
+    settings: GridGraphConfig, variant: ConnectorVariant
+) -> tuple[str, str, str]:
+    if variant == "own_cell":
+        return (
+            settings.trunk_connectors_pattern,
+            settings.trunk_connector_unreached_pattern,
+            settings.trunk_connector_checkpoint_pattern,
+        )
+    return (
+        settings.trunk_connectors_block5_pattern,
+        settings.trunk_connector_unreached_block5_pattern,
+        settings.trunk_connector_checkpoint_block5_pattern,
+    )
+
+
+def _combined_patterns(
+    settings: GridGraphConfig, variant: ConnectorVariant
+) -> tuple[str, str, str, str, str]:
+    if variant == "own_cell":
+        return (
+            settings.combined_car_graph_pattern,
+            settings.combined_car_nodes_pattern,
+            settings.combined_car_outside_pattern,
+            settings.combined_car_before_bridges_outside_pattern,
+            settings.combined_car_checkpoint_pattern,
+        )
+    return (
+        settings.combined_car_graph_block5_pattern,
+        settings.combined_car_nodes_block5_pattern,
+        settings.combined_car_outside_block5_pattern,
+        settings.combined_car_before_bridges_outside_block5_pattern,
+        settings.combined_car_checkpoint_block5_pattern,
+    )
 
 
 def _load_bridge_capacities(
@@ -406,9 +453,13 @@ def _make_connectors(
     nodes: pa.Table,
     period_edges: npt.NDArray[np.floating],
     cutoff_s: float,
+    *,
+    neighbourhood: ConnectorVariant = "own_cell",
 ) -> tuple[pa.Table, pa.Table]:
     """Search local connector paths, minimising free-flow seconds (section 8.5)."""
     periods = tuple(sorted(_REQUIRED_PERIODS))
+    if neighbourhood not in ("own_cell", "block5"):
+        raise ValueError(f"unsupported connector neighbourhood: {neighbourhood!r}")
     if graph.mode != "car_local" or period_edges.shape != (len(graph.indices), 6):
         raise ValueError("car-local graph and six aligned period weights required")
     if not np.isfinite(period_edges).all() or np.any(period_edges < 0):
@@ -445,19 +496,22 @@ def _make_connectors(
         index = int(np.searchsorted(graph.node_ids, node_id))
         present = index < len(graph.node_ids) and graph.node_ids[index] == node_id
         cell = int(node["cell_1km_id"])
-        if cell in by_cell:
+        north, east = divmod(cell, _CELL_ID_BASE)
+        if neighbourhood == "own_cell" and cell in by_cell:
             candidates = [by_cell[cell]]
             method = "own_cell"
         else:
-            north, east = divmod(cell, _CELL_ID_BASE)
+            radius = 1 if neighbourhood == "own_cell" else 2
             candidates = [
                 by_cell[candidate]
-                for dn in (-1, 0, 1)
-                for de in (-1, 0, 1)
+                for dn in range(-radius, radius + 1)
+                for de in range(-radius, radius + 1)
                 if north + dn >= 0 and 0 <= east + de < _CELL_ID_BASE
                 if (candidate := (north + dn) * _CELL_ID_BASE + east + de) in by_cell
             ]
-            method = "neighbour_cell"
+            method = (
+                "neighbour_cell" if neighbourhood == "own_cell" else "block5"
+            )
         for direction in directions:
             reason = None
             if not present:
@@ -483,26 +537,40 @@ def _make_connectors(
                     "reason": "unreached_within_cutoff",
                 })
                 continue
-            chosen = min(reached, key=lambda item: (
-                workspace.times[positions[item]], point_cells[item]
-            ))
-            target = positions[chosen]
-            row: dict[str, object] = {
-                "cell_id": int(point_cells[chosen]), "node_id": node_id,
-                "direction": direction, "attach_method": method,
-                "time_ff_s": float(workspace.times[target]),
-            }
-            row.update({
-                name: float(workspace.secondary[target, i])
-                for i, name in enumerate(names)
-            })
-            rows.append(row)
-    schema = pa.schema([
+            selected = (
+                [min(reached, key=lambda item: (
+                    workspace.times[positions[item]], point_cells[item]
+                ))]
+                if neighbourhood == "own_cell"
+                else reached
+            )
+            for chosen in selected:
+                target = positions[chosen]
+                row: dict[str, object] = {
+                    "cell_id": int(point_cells[chosen]), "node_id": node_id,
+                    "direction": direction, "attach_method": method,
+                    "time_ff_s": float(workspace.times[target]),
+                }
+                row.update({
+                    name: float(workspace.secondary[target, i])
+                    for i, name in enumerate(names)
+                })
+                if neighbourhood == "block5":
+                    target_north, target_east = divmod(
+                        int(point_cells[chosen]), _CELL_ID_BASE
+                    )
+                    row["d_north"] = target_north - north
+                    row["d_east"] = target_east - east
+                rows.append(row)
+    schema_fields = [
         ("cell_id", pa.int64()), ("node_id", pa.int64()),
         ("direction", pa.string()), ("attach_method", pa.string()),
         ("time_ff_s", pa.float32()),
         *((name, pa.float32()) for name in names),
-    ])
+    ]
+    if neighbourhood == "block5":
+        schema_fields.extend((("d_north", pa.int8()), ("d_east", pa.int8())))
+    schema = pa.schema(schema_fields)
     missing_schema = pa.schema([
         ("node_id", pa.int64()), ("direction", pa.string()), ("reason", pa.string())
     ])
@@ -1223,24 +1291,34 @@ def _write_summary(
 
 
 def run_trunk_connectors(
-    state: int, area: str, *, force: bool = False, root: Path = Path(".")
+    state: int,
+    area: str,
+    *,
+    variant: ConnectorVariant | None = None,
+    force: bool = False,
+    root: Path = Path("."),
 ) -> tuple[str, Path]:
     """Build resumable directed local connectors in seconds, metres and kJ (8.5)."""
     started = time.perf_counter()
     root = root.resolve()
     inputs, network = _inputs(root, state, area)
     settings = network.gridgraph
+    variant = _connector_variant(settings, variant)
     pilot = load_pilot_config(root / "config" / "pilot.yaml")
     points_path = inputs.base / settings.points_1000m_pattern
     original_costs = inputs.base / "edge_costs.parquet"
     source_edges = inputs.base / "edges.parquet"
-    outputs = (
-        inputs.base / settings.trunk_connectors_pattern,
-        inputs.base / settings.trunk_connector_unreached_pattern,
-        inputs.base / settings.trunk_bridges_pattern,
+    connectors_name, unreached_name, checkpoint_name = _connector_patterns(
+        settings, variant
+    )
+    connectors_path = inputs.base / connectors_name
+    unreached_path = inputs.base / unreached_name
+    bridges_path = inputs.base / settings.trunk_bridges_pattern
+    outputs = (connectors_path, unreached_path) + (
+        (bridges_path,) if variant == "own_cell" else ()
     )
     interim = root / pilot.paths["interim"] / "network" / str(state) / area
-    marker = interim / settings.trunk_connector_checkpoint_pattern
+    marker = interim / checkpoint_name
     source_paths = [
         inputs.split_edges, inputs.split_costs, original_costs, source_edges,
         inputs.trunk_nodes,
@@ -1254,13 +1332,22 @@ def run_trunk_connectors(
     fingerprint = point_fingerprint(
         [*source_paths, Path(__file__), Path(inspect.getfile(search)),
          Path(inspect.getfile(build_csr_graph))],
-        f"connectors:{state}:{area}".encode(),
+        (
+            f"connectors:{state}:{area}"
+            if variant == "own_cell"
+            else f"connectors:{state}:{area}:{variant}"
+        ).encode(),
     )
     log_dir = root / settings.car_grid_log_directory
     log_dir.mkdir(parents=True, exist_ok=True)
-    log = log_dir / f"{date.today()}_trunk_connectors_{state}_{area}.log"
-    summary = log_dir / f"{date.today()}_trunk_connectors_{state}_{area}_summary.md"
-    _append_log(log, f"Started connectors {state} {area} force={force}")
+    suffix = "" if variant == "own_cell" else f"_{variant}"
+    log = log_dir / f"{date.today()}_trunk_connectors_{state}_{area}{suffix}.log"
+    summary = log_dir / (
+        f"{date.today()}_trunk_connectors_{state}_{area}{suffix}_summary.md"
+    )
+    _append_log(
+        log, f"Started {variant} connectors {state} {area} force={force}"
+    )
     status = "failed"
     counts = (0, 0, 0)
     unknown_capacity = 0
@@ -1287,9 +1374,13 @@ def run_trunk_connectors(
                     connection, graph, inputs.split_edges, inputs.split_costs,
                     original_costs, inputs.period_costs,
                 )
-                capacities = _load_bridge_capacities(
-                    connection, graph, inputs.split_edges, source_edges,
-                    original_costs, settings.capacity_per_lane_vph,
+                capacities = (
+                    _load_bridge_capacities(
+                        connection, graph, inputs.split_edges, source_edges,
+                        original_costs, settings.capacity_per_lane_vph,
+                    )
+                    if variant == "own_cell"
+                    else None
                 )
             points = pq.read_table(points_path, columns=["cell_id", "node_id"])
             nodes = pq.read_table(
@@ -1319,6 +1410,7 @@ def run_trunk_connectors(
                         graph, points,
                         nodes.slice(start, settings.trunk_connector_batch_size),
                         periods, settings.trunk_connector_cutoff_s,
+                        neighbourhood=variant,
                     )
                     for table, path in zip(built, part, strict=True):
                         temporary = path.with_suffix(".tmp")
@@ -1329,48 +1421,58 @@ def run_trunk_connectors(
                 connector_parts.append(pq.read_table(part[0]))
                 missing_parts.append(pq.read_table(part[1]))
             missing_table = pa.concat_tables(missing_parts)
-            bridge_parts: list[pa.Table] = []
-            starts = range(0, max(1, len(missing_table)),
-                           settings.trunk_connector_batch_size)
-            for start in starts:
-                part = parts_dir / f"{start}_bridges.parquet"
-                part_marker = parts_dir / f"{start}_bridges.json"
-                part_fingerprint = f"{fingerprint}:bridges:{start}"
-                if force or not checkpoint_matches(
-                    part_marker, part_fingerprint, (part,)
-                ):
-                    bridges = _make_bridge_links(
-                        graph, nodes,
-                        missing_table.slice(start, settings.trunk_connector_batch_size),
-                        periods, capacities, settings.trunk_bridge_cutoff_s,
+            bridge_table = None
+            if variant == "own_cell":
+                if capacities is None:
+                    raise ValueError("own-cell bridges require local edge capacities")
+                bridge_parts: list[pa.Table] = []
+                starts = range(0, max(1, len(missing_table)),
+                               settings.trunk_connector_batch_size)
+                for start in starts:
+                    part = parts_dir / f"{start}_bridges.parquet"
+                    part_marker = parts_dir / f"{start}_bridges.json"
+                    part_fingerprint = f"{fingerprint}:bridges:{start}"
+                    if force or not checkpoint_matches(
+                        part_marker, part_fingerprint, (part,)
+                    ):
+                        bridges = _make_bridge_links(
+                            graph, nodes,
+                            missing_table.slice(
+                                start, settings.trunk_connector_batch_size
+                            ),
+                            periods, capacities, settings.trunk_bridge_cutoff_s,
+                        )
+                        temporary = part.with_suffix(".tmp")
+                        pq.write_table(bridges, temporary, compression="zstd")
+                        temporary.replace(part)
+                        write_point_checkpoint(
+                            part_marker, part_fingerprint, (part,)
+                        )
+                        _append_log(log, f"Completed boundary bridge batch {start}")
+                    bridge_parts.append(pq.read_table(part))
+                with duckdb.connect() as connection:
+                    connection.register(
+                        "_bridge_parts", pa.concat_tables(bridge_parts)
                     )
-                    temporary = part.with_suffix(".tmp")
-                    pq.write_table(bridges, temporary, compression="zstd")
-                    temporary.replace(part)
-                    write_point_checkpoint(part_marker, part_fingerprint, (part,))
-                    _append_log(log, f"Completed bridge batch starting {start}")
-                bridge_parts.append(pq.read_table(part))
-            with duckdb.connect() as connection:
-                connection.register("_bridge_parts", pa.concat_tables(bridge_parts))
-                bridge_table = connection.execute("""
-                    SELECT * EXCLUDE (rank)
-                    FROM (
-                        SELECT *, row_number() OVER (
-                            PARTITION BY from_node_id, to_node_id
-                            ORDER BY time_ff_s, distance_m, energy_kj, classes,
-                                     capacity_vph NULLS LAST
-                        ) AS rank
-                        FROM _bridge_parts
-                    )
-                    WHERE rank = 1 ORDER BY from_node_id, to_node_id
-                """).to_arrow_table()
+                    bridge_table = connection.execute("""
+                        SELECT * EXCLUDE (rank)
+                        FROM (
+                            SELECT *, row_number() OVER (
+                                PARTITION BY from_node_id, to_node_id
+                                ORDER BY time_ff_s, distance_m, energy_kj, classes,
+                                         capacity_vph NULLS LAST
+                            ) AS rank
+                            FROM _bridge_parts
+                        )
+                        WHERE rank = 1 ORDER BY from_node_id, to_node_id
+                    """).to_arrow_table()
             with tempfile.TemporaryDirectory(
                 prefix=".connectors-", dir=inputs.base
             ) as tmp:
-                for tables, path in zip(
-                    (pa.concat_tables(connector_parts), missing_table, bridge_table),
-                    outputs, strict=True
-                ):
+                output_tables = [pa.concat_tables(connector_parts), missing_table]
+                if bridge_table is not None:
+                    output_tables.append(bridge_table)
+                for tables, path in zip(output_tables, outputs, strict=True):
                     temporary = Path(tmp) / path.name
                     pq.write_table(
                         tables, temporary, compression="zstd"
@@ -1378,12 +1480,20 @@ def run_trunk_connectors(
                     temporary.replace(path)
             write_point_checkpoint(marker, fingerprint, outputs)
             status = "written"
-        counts = tuple(pq.ParquetFile(path).metadata.num_rows for path in outputs)
-        unknown_capacity = pq.read_table(
-            outputs[2], columns=["capacity_vph"]
-        ).column("capacity_vph").null_count
+        connector_count = pq.ParquetFile(connectors_path).metadata.num_rows
+        missing_count = pq.ParquetFile(unreached_path).metadata.num_rows
+        bridge_count = (
+            pq.ParquetFile(bridges_path).metadata.num_rows
+            if bridges_path.is_file()
+            else 0
+        )
+        counts = (connector_count, missing_count, bridge_count)
+        if variant == "own_cell":
+            unknown_capacity = pq.read_table(
+                bridges_path, columns=["capacity_vph"]
+            ).column("capacity_vph").null_count
         _append_log(log, f"{status}: {counts[0]} connectors; {counts[1]} missing; "
-                    f"{counts[2]} bridges")
+                    f"{counts[2]} shared bridges")
         if unknown_capacity:
             _append_log(
                 log, f"WARNING: {unknown_capacity} bridges have unknown capacity"
@@ -1394,9 +1504,11 @@ def run_trunk_connectors(
         raise
     finally:
         summary.write_text(
-            f"# Trunk connectors: {state} / {area}\n\n- Status: {status}\n"
+            f"# Trunk connectors ({variant}): {state} / {area}\n\n"
+            f"- Status: {status}\n"
+            f"- Neighbourhood: {variant}\n"
             f"- Connectors: {counts[0]}\n- Missing directions: {counts[1]}\n"
-            f"- Bridges: {counts[2]}\n"
+            f"- Shared bridges: {counts[2]}\n"
             f"- Bridges with unknown capacity: {unknown_capacity}\n"
             f"- Total: {time.perf_counter() - started:.3f} s\n"
             f"- Inputs: {', '.join(str(path) for path in source_paths)}\n"
@@ -1408,26 +1520,40 @@ def run_trunk_connectors(
 
 
 def run_combined_car(
-    state: int, area: str, *, force: bool = False, root: Path = Path(".")
+    state: int,
+    area: str,
+    *,
+    variant: ConnectorVariant | None = None,
+    force: bool = False,
+    root: Path = Path("."),
 ) -> tuple[str, Path]:
     """Write the combined car CSR and nodes outside its largest SCC (section 8.5)."""
     started = time.perf_counter()
     root = root.resolve()
     inputs, network = _inputs(root, state, area)
     settings = network.gridgraph
+    variant = _connector_variant(settings, variant)
     pilot = load_pilot_config(root / "config" / "pilot.yaml")
     points = inputs.base / settings.points_1000m_pattern
     grid = inputs.base / settings.car_grid_edges_pattern
-    connectors = inputs.base / settings.trunk_connectors_pattern
+    connectors_name = (
+        settings.trunk_connectors_pattern
+        if variant == "own_cell"
+        else settings.trunk_connectors_block5_pattern
+    )
+    connectors = inputs.base / connectors_name
     bridges = inputs.base / settings.trunk_bridges_pattern
+    (
+        graph_name, nodes_name, outside_name, before_name, checkpoint_name,
+    ) = _combined_patterns(settings, variant)
     outputs = (
-        inputs.base / "graph" / settings.combined_car_graph_pattern,
-        inputs.base / settings.combined_car_nodes_pattern,
-        inputs.base / settings.combined_car_outside_pattern,
-        inputs.base / settings.combined_car_before_bridges_outside_pattern,
+        inputs.base / "graph" / graph_name,
+        inputs.base / nodes_name,
+        inputs.base / outside_name,
+        inputs.base / before_name,
     )
     interim = root / pilot.paths["interim"] / "network" / str(state) / area
-    marker = interim / settings.combined_car_checkpoint_pattern
+    marker = interim / checkpoint_name
     source_paths = [
         points, inputs.trunk_nodes, grid, inputs.links, connectors, bridges,
         root / "config" / "network.yaml", root / "config" / "energy.yaml",
@@ -1438,13 +1564,22 @@ def run_combined_car(
         raise FileNotFoundError(f"combined car input is missing: {missing[0]}")
     fingerprint = point_fingerprint(
         [*source_paths, Path(__file__), Path(inspect.getfile(csr_from_indexed_edges))],
-        f"combined:{state}:{area}".encode(),
+        (
+            f"combined:{state}:{area}"
+            if variant == "own_cell"
+            else f"combined:{state}:{area}:{variant}"
+        ).encode(),
     )
     log_dir = root / settings.car_grid_log_directory
     log_dir.mkdir(parents=True, exist_ok=True)
-    log = log_dir / f"{date.today()}_trunk_combined_{state}_{area}.log"
-    summary = log_dir / f"{date.today()}_trunk_combined_{state}_{area}_summary.md"
-    _append_log(log, f"Started combined car {state} {area} force={force}")
+    suffix = "" if variant == "own_cell" else f"_{variant}"
+    log = log_dir / f"{date.today()}_trunk_combined_{state}_{area}{suffix}.log"
+    summary = log_dir / (
+        f"{date.today()}_trunk_combined_{state}_{area}{suffix}_summary.md"
+    )
+    _append_log(
+        log, f"Started combined car ({variant}) {state} {area} force={force}"
+    )
     status = "failed"
     detail = ""
     try:
@@ -1512,7 +1647,8 @@ def run_combined_car(
         raise
     finally:
         summary.write_text(
-            f"# Combined car graph: {state} / {area}\n\n- Status: {status}\n"
+            f"# Combined car graph ({variant}): {state} / {area}\n\n"
+            f"- Status: {status}\n- Connector variant: {variant}\n"
             + (detail if status != "failed" else "")
             + f"- Total: {time.perf_counter() - started:.3f} s\n"
             + f"- Inputs: {', '.join(str(path) for path in source_paths)}\n"
@@ -2369,10 +2505,12 @@ def main(argv: list[str] | None = None, *, root: Path | None = None) -> int:
     connectors = commands.add_parser("connectors", help="build local ramp connectors")
     connectors.add_argument("--state", type=int, required=True)
     connectors.add_argument("--area", required=True)
+    connectors.add_argument("--variant", choices=("own_cell", "block5"))
     connectors.add_argument("--force", action="store_true")
     combined = commands.add_parser("combined", help="build the combined car graph")
     combined.add_argument("--state", type=int, required=True)
     combined.add_argument("--area", required=True)
+    combined.add_argument("--variant", choices=("own_cell", "block5"))
     combined.add_argument("--force", action="store_true")
     compare = commands.add_parser(
         "compare", help="compare combined and local-grid car with the full graph"
@@ -2409,12 +2547,14 @@ def main(argv: list[str] | None = None, *, root: Path | None = None) -> int:
         print(f"summary: {result.summary_path}")
     elif args.command == "connectors":
         status, summary = run_trunk_connectors(
-            args.state, args.area, force=args.force, root=workspace
+            args.state, args.area, variant=args.variant,
+            force=args.force, root=workspace
         )
         print(f"trunk connectors: {status}; summary: {summary}")
     elif args.command == "combined":
         status, summary = run_combined_car(
-            args.state, args.area, force=args.force, root=workspace
+            args.state, args.area, variant=args.variant,
+            force=args.force, root=workspace
         )
         print(f"combined car: {status}; summary: {summary}")
     elif args.command == "compare":

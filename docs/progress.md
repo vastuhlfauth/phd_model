@@ -126,7 +126,7 @@ decisions in `decisions.md`, and the step row, assumptions and open points below
 | 7 | `mobgrid/energy` | review | `step/mobgrid-energy` | Notes moved to `docs/progress/log_networks.md` (Step 7: notes from the steps table) |
 | 8 | `mobgrid/graph` | merged | `step/mobgrid-osm` | Compact CSR, bounded heap/Dial searches and three products tested synthetically; pilot benchmark favours Dial for all modes |
 | 9 | `mobgrid/layers/gridgraph.py` | merged | `step/mobgrid-gridgraph` | Merged on 2026-12-13; 24 neighbours, all edges kept, no correction factor; 2700 s car edge cutoff. |
-| 9a | `mobgrid/layers/trunk.py` | in progress | `step/mobgrid-trunk` | T2 connectors, bridges and combined SCC report run by user (836 connectors, 307 bridges); T3 comparison/report implemented and tested synthetically, pilot run pending. |
+| 9a | `mobgrid/layers/trunk.py` | in progress | `step/mobgrid-trunk` | T2 connectors, bridges and combined SCC report run by user (836 connectors, 307 bridges); T3 full-car comparison reports 5.7% free-flow bias; T4 `block5` implementation is underway, default remains `own_cell` pending the A/B result. |
 | 10 | `mobgrid/od` | not started | | Car trip matrix uses the trunk layer and connectors. |
 | 11 | `mobgrid/budget` | review | `step/mobgrid-budget-entd2008` | Notes moved to `docs/progress/log_time_budget.md` (Step 11: notes from the tables); budget test repairs preserve deliberate labels, scope, roster-key and fixture changes; real EMP 2019 remains pilot. |
 | 12 | `mobgrid/congestion` P4 | merged | `step/mobgrid-peak-factors` | Merged on 2026-12-08 in `0d35359`; refit and reapply are still needed for smeared results. Route runtime exceeds the two-minute target. |
@@ -157,7 +157,11 @@ Status values: not started, in progress, review, merged.
   600 G9d origins, search to 3600 s in free flow and the school-term AM period,
   and leave the graph-build default unchanged. The user reports 836 connectors,
   307 bridges, 99.4% cell and 95.9% trunk-node SCC coverage, and 13 unlinked
-  boundary nodes; retain those nodes as diagnostics.
+  boundary nodes; retain those nodes as diagnostics. T3 reports 5.7% free-flow
+  bias for combined-car pairs.
+- 2026-12-14, step 9a T4: `own_cell` remains default; `block5` adds connectors
+  to every reached point in a boundary node's 5 × 5 cell block. Bridges are
+  shared unchanged; compare the variants before changing the default.
 - 2026-12-13, step 9 G9d: keep 24 neighbours and all stray edges; defer the
   correction factor until the trunk layer is assessed. The pilot car reference
   used local roads only. Current edge checkpoints include the whole config
@@ -474,11 +478,11 @@ Each item stays open until a value is decided; the value goes into `config/`.
   provisional trunk capacity-per-lane values in `config/network.yaml`.
 - [x] Step 9a T2: user ran connectors, combined graph and trunk report; 13
   boundary nodes remain without a link.
-- [ ] Step 9a T3: run the full-car comparison and generate
-  `docs/data/step09_combined_comparison_pilot.md`. Comparison input paths fixed;
-  existing car-grid and combined checkpoints require rebuilding in that order.
-  The trunk layer was moved
-  ahead of step 10 from the later implementation list in section 14.5.
+- [x] Step 9a T3: user ran the full-car comparison and generated
+  `docs/data/step09_combined_comparison_pilot.md`; combined-car free-flow bias
+  was 5.7%.
+- [ ] Step 9a T4: run block5 connectors, combined graph and comparison, then
+  compare its error with own_cell before changing the default.
 - [ ] Step 5: run S5d for both states and regenerate the destination report;
   verify the full-halo runtime and population checks.
 - [x] Step 6: implement the selected intersection-density context rule,

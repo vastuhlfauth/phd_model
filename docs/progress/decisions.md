@@ -1,5 +1,10 @@
 ## Decisions taken while coding
 
+- 2026-12-14, step 9a T4: keep `own_cell` as the configured connector default
+  while testing `block5`. For `block5`, attach each ramp to every reached
+  representative point in its 5 × 5 block with one directed 600 s local search;
+  keep bridges shared and unchanged, and write connector/combined outputs apart.
+  Adopt the variant only if the comparison reduces full-network error.
 - 2026-12-13, step 9a T3 repair: consume the combined build's existing metadata
   and interim checkpoint locations without moving outputs or bypassing freshness
   validation. Stale pilot checkpoints must be rebuilt before comparison.
