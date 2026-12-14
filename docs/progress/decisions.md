@@ -1,5 +1,9 @@
 ## Decisions taken while coding
 
+- 2026-12-14, section 4.2 G9e repair: when bike reuses the car-road point,
+  preserve that bike edge's nullable reverse key and vertex index. A null means
+  one-way access or a projected point, not permission to borrow split metadata
+  from a different road. Keep reverse-edge validation in the graph builder.
 - 2026-12-14, step 9a G9e: make `block5` the configured trunk-connector
   neighbourhood; keep `own_cell` as an explicit comparison option, following
   sections 8.3 and 8.5 and the T4 pilot result.

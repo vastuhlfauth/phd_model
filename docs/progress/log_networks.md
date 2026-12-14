@@ -3,6 +3,23 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Step 9a G9e: bike transit split metadata repair (2026-12-14)
+
+- User's points run completed in 6.8 minutes; the output contains 25,189
+  destination and 6,694 transit rows (the printed count excludes transit rows).
+  Graph build then rejected bike edge `126628007:0:bike:f`.
+- Read-only inspection confirmed that its transit row borrowed the reverse key
+  `97971823:0:bike:r` from a different road. Field-wise SQL coalescing also
+  borrowed vertex indices when the selected point was a projection.
+- Select nullable reverse keys and vertex indices by the chosen road, retaining
+  null for one-way roads and projections. Graph reverse-edge checks are unchanged.
+- Added four synthetic cases covering one-/two-way roads and vertex/projection
+  points; three failed before the fix. Module validation: 84 passed, 0 failed;
+  Ruff clean; Pylance syntax checks clean.
+- No real-data jobs run. Rerun points (`--force`, about 7 minutes from the user's
+  run), then resume the existing script at graph build; keep the saved reference
+  and pre-transit comparison outputs.
+
 ### Step 9a G9e: transit points and block5 comparison (2026-12-14)
 
 - Recorded the T4 choice: `block5` default, with `own_cell` retained; added

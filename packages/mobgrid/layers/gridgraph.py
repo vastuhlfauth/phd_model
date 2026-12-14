@@ -2302,12 +2302,15 @@ def _candidate_transit_points(
         ), bike_choice AS (
             SELECT coalesce(c.cell_id, b.cell_id) AS cell_id,
                    coalesce(on_car.edge_key, b.edge_key) AS edge_key,
-                   coalesce(on_car.reverse_edge_key, b.reverse_edge_key)
-                       AS reverse_edge_key,
+                   CASE WHEN on_car.edge_key IS NOT NULL
+                        THEN on_car.reverse_edge_key
+                        ELSE b.reverse_edge_key END AS reverse_edge_key,
                    coalesce(on_car.x, b.x) AS x,
                    coalesce(on_car.y, b.y) AS y,
                    coalesce(on_car.fraction, b.fraction) AS fraction,
-                   coalesce(on_car.vertex_index, b.vertex_index) AS vertex_index
+                   CASE WHEN on_car.edge_key IS NOT NULL
+                        THEN on_car.vertex_index
+                        ELSE b.vertex_index END AS vertex_index
             FROM car c
             FULL OUTER JOIN bike b USING (cell_id)
             LEFT JOIN _transit_bike_on_car_{resolution} on_car

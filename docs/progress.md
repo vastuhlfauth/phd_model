@@ -7,6 +7,7 @@ Read this file at the start of every task and update it at the end.
 This file holds the current state only. Search the history for your step; don't read it whole.
 
 - `docs/progress/log_networks.md`: steps 6, 8, 9 and 10. Latest entries:
+  - Step 9a G9e: bike transit split metadata repair (2026-12-14)
   - Step 9a T3: comparison input-path repair (2026-12-13)
   - Step 9a T3: combined car comparison (2026-12-13)
   - Step 9a T2: local bridge links (2026-12-13)
@@ -126,7 +127,7 @@ decisions in `decisions.md`, and the step row, assumptions and open points below
 | 7 | `mobgrid/energy` | review | `step/mobgrid-energy` | Notes moved to `docs/progress/log_networks.md` (Step 7: notes from the steps table) |
 | 8 | `mobgrid/graph` | merged | `step/mobgrid-osm` | Compact CSR, bounded heap/Dial searches and three products tested synthetically; pilot benchmark favours Dial for all modes |
 | 9 | `mobgrid/layers/gridgraph.py` | merged | `step/mobgrid-gridgraph` | Merged on 2026-12-13; 24 neighbours, all edges kept, no correction factor; 2700 s car edge cutoff. |
-| 9a | `mobgrid/layers/trunk.py` | in progress | `step/mobgrid-trunk` | T4 selected `block5` (+3.2% bias, 2.3% median error) over `own_cell` (+5.7%, 4.7%); `own_cell` remains available. G9e transit points and comparison variants pass synthetic tests; the rebuilt chain, two comparisons and report remain to run. |
+| 9a | `mobgrid/layers/trunk.py` | in progress | `step/mobgrid-trunk` | T4 selected `block5` (+3.2% bias, 2.3% median error) over `own_cell` (+5.7%, 4.7%); `own_cell` remains available. G9e points ran; graph build exposed mixed bike split metadata, now repaired with synthetic regressions. Regenerate points before resuming the chain, comparisons and report. |
 | 10 | `mobgrid/od` | not started | | Car trip matrix uses the trunk layer and connectors. |
 | 11 | `mobgrid/budget` | review | `step/mobgrid-budget-entd2008` | Notes moved to `docs/progress/log_time_budget.md` (Step 11: notes from the tables); budget test repairs preserve deliberate labels, scope, roster-key and fixture changes; real EMP 2019 remains pilot. |
 | 12 | `mobgrid/congestion` P4 | merged | `step/mobgrid-peak-factors` | Merged on 2026-12-08 in `0d35359`; refit and reapply are still needed for smeared results. Route runtime exceeds the two-minute target. |
@@ -486,7 +487,9 @@ Each item stays open until a value is decided; the value goes into `config/`.
 - [ ] Step 9a G9e: run the graph build/check, car and bike grid edges,
   block5 connectors and combined graph, then the block5_transit and bike/car
   grid comparisons and compare-report. Do not run these real-data jobs here;
-  config changes invalidate prior grid-edge and graph checkpoints.
+  config changes invalidate prior grid-edge and graph checkpoints. The first
+  points run wrote 25,189 destination and 6,694 transit rows; regenerate points
+  after the bike split metadata repair, then resume at graph build.
 - [ ] Step 5: run S5d for both states and regenerate the destination report;
   verify the full-halo runtime and population checks.
 - [x] Step 6: implement the selected intersection-density context rule,

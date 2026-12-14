@@ -150,6 +150,75 @@ def test_transit_points_cover_empty_cells_and_allow_bike_only_rows(tmp_path):
     assert all(row["role"] == "transit" for row in rows.values())
 
 
+@pytest.mark.parametrize("bike_one_way", [True, False])
+@pytest.mark.parametrize("car_vertex", [True, False])
+def test_transit_bike_reuses_car_road_split_metadata(
+    tmp_path, bike_one_way, car_vertex
+):
+    """Section 4.2: nullable split fields belong to the selected bike road."""
+    nodes = tmp_path / "nodes.parquet"
+    existing_points = tmp_path / "existing_points.parquet"
+    pq.write_table(pa.table({
+        "node_id": [1, 2, 3, 4, 5, 6],
+        "x": [500.0, 1600.0, 4500.0, 500.0, 1500.0, 4500.0],
+        "y": [500.0, 500.0, 500.0, 600.0, 600.0, 600.0],
+    }), nodes)
+    pq.write_table(pa.table({"cell_id": [0, 2, 3, 4]}), existing_points)
+    car_nodes = [1, 2, 3] if car_vertex else [1, 3]
+    car_coordinates = (
+        [(500, 500), (1600, 500), (4500, 500)]
+        if car_vertex else [(500, 500), (4500, 500)]
+    )
+    car = {
+        "edge_key": "2:0:car:f", "way_id": 2, "segment_index": 0,
+        "is_forward": True, "from_node_id": 1, "to_node_id": 3,
+        "node_ids": car_nodes,
+        "geometry_wkb": shapely.to_wkb(shapely.LineString(car_coordinates)),
+    }
+    bike_on_car = dict(car, edge_key="2:0:bike:f")
+    other_bike = {
+        "edge_key": "1:0:bike:f", "way_id": 1, "segment_index": 0,
+        "is_forward": True, "from_node_id": 4, "to_node_id": 6,
+        "node_ids": [4, 5, 6],
+        "geometry_wkb": shapely.to_wkb(
+            shapely.LineString([(500, 600), (1500, 600), (4500, 600)])
+        ),
+    }
+    reverse = dict(
+        other_bike, edge_key="1:0:bike:r", is_forward=False,
+        from_node_id=6, to_node_id=4, node_ids=[6, 5, 4],
+        geometry_wkb=shapely.to_wkb(
+            shapely.LineString([(4500, 600), (1500, 600), (500, 600)])
+        ),
+    )
+    bike_edges = [bike_on_car, other_bike, reverse]
+    if not bike_one_way:
+        bike_edges.append(dict(
+            bike_on_car, edge_key="2:0:bike:r", is_forward=False,
+            from_node_id=3, to_node_id=1, node_ids=list(reversed(car_nodes)),
+            geometry_wkb=shapely.to_wkb(
+                shapely.LineString(list(reversed(car_coordinates)))
+            ),
+        ))
+    with duckdb.connect() as connection:
+        connection.execute("LOAD spatial")
+        connection.register("_candidate_edges_car", pa.Table.from_pylist([car]))
+        connection.register("_candidate_edges_bike", pa.Table.from_pylist(bike_edges))
+        transit = gridgraph._candidate_transit_points(
+            connection, nodes, 1000, existing_points,
+        )
+
+    [point] = transit.to_pylist()
+    assert point["cell_id"] == 1
+    assert point["bike_split_edge_key"] == "2:0:bike:f"
+    assert point["bike_split_reverse_edge_key"] == (
+        None if bike_one_way else "2:0:bike:r"
+    )
+    assert point["bike_split_vertex_index"] == (1 if car_vertex else None)
+    assert point["bike_split_fraction"] == pytest.approx(point["split_fraction"])
+    assert (point["bike_x"], point["bike_y"]) == (point["x"], point["y"])
+
+
 def test_grid_comparison_pairs_exclude_transit_cells():
     origin, destination, transit = 100001, 100002, 100003
     result = gridgraph_compare.GridSearchResult(
