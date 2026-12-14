@@ -772,6 +772,94 @@ def test_combined_compare_report_includes_both_variants_and_graph_sizes(
     assert "| block5 | 1 | 2 | 1 |" in report
 
 
+def test_combined_worst_pairs_rank_only_common_reach_by_absolute_difference(
+    tmp_path,
+):
+    from mobgrid.layers import gridgraph_compare
+
+    path = tmp_path / "pairs.parquet"
+    rows = [
+        {
+            "period": "free_flow",
+            "graph": "combined_car",
+            "origin_cell": 100001,
+            "destination_cell": 100002,
+            "density_third": "sparse",
+            "straight_m": 1000.0,
+            "reference_time_s": 3590.0,
+            "comparison_time_s": float("nan"),
+            "reference_reached": True,
+            "comparison_reached": False,
+            "origin_outside_scc": False,
+            "destination_outside_scc": False,
+        },
+        {
+            "period": "free_flow",
+            "graph": "combined_car",
+            "origin_cell": 100001,
+            "destination_cell": 100003,
+            "density_third": "sparse",
+            "straight_m": 2000.0,
+            "reference_time_s": 600.0,
+            "comparison_time_s": 1100.0,
+            "reference_reached": True,
+            "comparison_reached": True,
+            "origin_outside_scc": False,
+            "destination_outside_scc": False,
+        },
+        {
+            "period": "free_flow",
+            "graph": "combined_car",
+            "origin_cell": 100001,
+            "destination_cell": 100004,
+            "density_third": "sparse",
+            "straight_m": 3000.0,
+            "reference_time_s": 400.0,
+            "comparison_time_s": 650.0,
+            "reference_reached": True,
+            "comparison_reached": True,
+            "origin_outside_scc": False,
+            "destination_outside_scc": False,
+        },
+        {
+            "period": "free_flow",
+            "graph": "combined_car",
+            "origin_cell": 100001,
+            "destination_cell": 100005,
+            "density_third": "sparse",
+            "straight_m": 4000.0,
+            "reference_time_s": float("nan"),
+            "comparison_time_s": 1800.0,
+            "reference_reached": False,
+            "comparison_reached": True,
+            "origin_outside_scc": False,
+            "destination_outside_scc": False,
+        },
+        {
+            "period": "am_school_term_weekday",
+            "graph": "combined_car",
+            "origin_cell": 100001,
+            "destination_cell": 100006,
+            "density_third": "sparse",
+            "straight_m": 5000.0,
+            "reference_time_s": 100.0,
+            "comparison_time_s": 900.0,
+            "reference_reached": True,
+            "comparison_reached": True,
+            "origin_outside_scc": False,
+            "destination_outside_scc": False,
+        },
+    ]
+    pq.write_table(pa.Table.from_pylist(
+        rows, schema=gridgraph_compare._COMBINED_PAIR_SCHEMA
+    ), path)
+
+    worst = gridgraph_compare._combined_worst_pairs(path)
+
+    assert [row[1] for row in worst] == [100003, 100004]
+    assert [row[2:4] for row in worst] == [(600.0, 1100.0), (400.0, 650.0)]
+
+
 def test_combined_report_counts_missing_and_scc():
     graph = csr_from_indexed_edges(
         "combined_car", np.arange(3, dtype=np.int64),

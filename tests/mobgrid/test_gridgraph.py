@@ -650,6 +650,47 @@ def test_combined_car_compare_writes_both_periods_and_three_graph_timings(
         )
     )
     assert checkpoint["complete"] is True
+    reference_rows = pq.read_table(
+        interim / settings.combined_compare_reference_pattern
+    ).to_pylist()
+    save_graph(
+        combined_graph,
+        graph_directory / settings.combined_car_graph_block5_pattern,
+    )
+    pq.write_table(
+        pq.read_table(base / settings.combined_car_nodes_pattern),
+        base / settings.combined_car_nodes_block5_pattern,
+    )
+    pq.write_table(
+        pq.read_table(base / settings.combined_car_outside_pattern),
+        base / settings.combined_car_outside_block5_pattern,
+    )
+    searched_graphs = []
+    search_full_network = gridgraph_compare.search_full_network
+
+    def record_search(graph, *args):
+        searched_graphs.append(graph.mode)
+        return search_full_network(graph, *args)
+
+    monkeypatch.setattr(
+        gridgraph_compare, "search_full_network", record_search
+    )
+    block5_result = gridgraph_compare.run_combined_car_compare(
+        2021, "pilot", variant="block5", root=tmp_path
+    )
+    assert block5_result["status"] == "complete"
+    assert searched_graphs == ["combined_car"] * 6
+    assert pq.read_table(
+        interim / settings.combined_compare_reference_pattern
+    ).to_pylist() == reference_rows
+    block5_pairs = pq.read_table(
+        interim / settings.combined_compare_output_block5_pattern
+    )
+    assert set(block5_pairs.column("graph").to_pylist()) == {"combined_car"}
+    block5_stats = pq.read_table(
+        interim / settings.combined_compare_origin_stats_block5_pattern
+    )
+    assert block5_stats.num_rows == 18
 
 
 def test_combined_car_checkpoint_uses_build_output_locations(tmp_path, monkeypatch):
@@ -788,8 +829,14 @@ def test_combined_car_report_includes_open_band_and_scc_diagnostics(
     report = report_path.read_text(encoding="utf-8")
     assert "80+ km" in report
     assert "Combined-graph error by residents tertile" in report
-    assert "Worst own-cell combined-graph pairs at free flow" in report
-    assert "| 10 | 12 | 16.67 | n/a | 80.00 | no | yes |" in report
+    assert "Twenty largest shared-reach time differences at free flow" in report
+    assert (
+        "| own_cell | 10 | 11 | 1.67 | 1.50 | 1.50 | no | no |" in report
+    )
+    assert (
+        "| block5 | 10 | 11 | 1.67 | 1.50 | 1.50 | no | no |" in report
+    )
+    assert "| own_cell | 10 | 12 |" not in report
 
 
 def test_compare_commands_route_to_comparison_runner(tmp_path, monkeypatch, capsys):

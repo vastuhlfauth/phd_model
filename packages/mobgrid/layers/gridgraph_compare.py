@@ -2606,14 +2606,13 @@ def _combined_worst_pairs(pair_path: Path) -> list[tuple[object, ...]]:
                    comparison_time_s, straight_m, origin_outside_scc,
                    destination_outside_scc
             FROM read_parquet(?)
-            WHERE period = 'free_flow' AND graph = 'combined_car'
-            ORDER BY CASE
-                         WHEN reference_reached AND NOT comparison_reached THEN 0
-                         WHEN reference_reached AND comparison_reached THEN 1
-                         WHEN NOT reference_reached AND comparison_reached THEN 2
-                         ELSE 3
-                     END,
-                     abs(comparison_time_s - reference_time_s) DESC NULLS LAST,
+            WHERE period = 'free_flow'
+              AND graph = 'combined_car'
+              AND reference_reached
+              AND comparison_reached
+              AND isfinite(reference_time_s)
+              AND isfinite(comparison_time_s)
+            ORDER BY abs(comparison_time_s - reference_time_s) DESC,
                      origin_cell, destination_cell
             LIMIT 20
         """, [str(pair_path)]).fetchall()
@@ -2750,7 +2749,10 @@ def run_combined_car_compare_report(root: Path = Path(".")) -> Path:
     graph_size_rows = _combined_graph_size_rows(
         root, settings, int(state), str(area)
     )
-    worst_rows = _combined_worst_pairs(pair_paths["own_cell"])
+    worst_rows = [
+        (variant, _combined_worst_pairs(pair_path))
+        for variant, pair_path in pair_paths.items()
+    ]
     tolerances = settings.compare_error_tolerances_min
     lines = [
         "# Trunk connector variants against the full network",
@@ -2860,26 +2862,31 @@ def run_combined_car_compare_report(root: Path = Path(".")) -> Path:
         )
     lines.extend([
         "",
-        "## Worst own-cell combined-graph pairs at free flow",
+        "## Twenty largest shared-reach time differences at free flow",
         "",
-        "Reference-reached pairs missed by the combined graph rank first, then "
-        "pairs with the largest absolute time difference. Times are minutes; "
-        "SCC flags identify cell endpoints outside the combined largest SCC.",
+        "Only pairs reached by both the full network and the compared graph are "
+        "ranked, by absolute time difference. Misses are counted by band above. "
+        "Times are minutes; SCC flags identify cell endpoints outside the "
+        "combined largest SCC.",
         "",
-        "| Origin cell | Destination cell | Full-network min | Combined min | "
+        "| Variant | Origin cell | Destination cell | Full-network min | "
+        "Combined min | "
         "Straight km | Origin outside SCC | Destination outside SCC |",
-        "|---:|---:|---:|---:|---:|---|---|",
+        "|---|---:|---:|---:|---:|---:|---|---|",
     ])
-    for origin, destination, reference, combined, straight, origin_outside, \
-            destination_outside in worst_rows:
-        lines.append(
-            f"| {origin} | {destination} | "
-            f"{_format_seconds_as_minutes(reference)} | "
-            f"{_format_seconds_as_minutes(combined)} | "
-            f"{float(straight) / 1000:.2f} | "
-            f"{'yes' if origin_outside else 'no'} | "
-            f"{'yes' if destination_outside else 'no'} |"
-        )
+    for variant, rows in worst_rows:
+        for (
+            origin, destination, reference, combined, straight,
+            origin_outside, destination_outside,
+        ) in rows:
+            lines.append(
+                f"| {variant} | {origin} | {destination} | "
+                f"{_format_seconds_as_minutes(reference)} | "
+                f"{_format_seconds_as_minutes(combined)} | "
+                f"{float(straight) / 1000:.2f} | "
+                f"{'yes' if origin_outside else 'no'} | "
+                f"{'yes' if destination_outside else 'no'} |"
+            )
     report_path = gridgraph._rooted_path(
         root, settings.combined_compare_report_path
     )

@@ -3,6 +3,24 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Step 9a T4: 5 × 5 ramp connector experiment (2026-12-14)
+
+- Added the configured `own_cell` default and opt-in `block5` connectors; the
+  latter attaches every reached cell point within the 5 × 5 block and records
+  signed cell offsets. Existing own-cell connector/combined filenames remain.
+- Bridges are shared unchanged. `block5` combined graph, node/SCC files,
+  comparison outputs and checkpoints have separate names.
+- `block5` comparison reuses the stored full-network reference and local-grid
+  control, rerunning only its combined searches. Report both variants by band
+  and residents tertile, including reach counts, runtimes and graph sizes.
+- Worst-pairs list now ranks the 20 largest absolute differences among pairs
+  reached by both graphs, at free flow, independently for each variant.
+- Synthetic corner-ramp test: own-cell 38 s; block5 and full network 12 s.
+  Trunk tests: 24 passed; focused gridgraph comparison/report tests: 3 passed.
+  Ruff clean; Pylance reports no diagnostics. No pilot jobs were run.
+- Run connectors, combined, compare and compare-report with `--variant block5`;
+  leave the configured default as `own_cell` until the A/B report is reviewed.
+
 ### Step 9a T3: comparison input-path repair (2026-12-13)
 
 - Fixed comparison metadata paths to match the combined build: Parquet tables
