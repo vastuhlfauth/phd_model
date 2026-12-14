@@ -356,6 +356,9 @@ class GridGraphConfig(BaseModel):
     trunk_connectors_block5_pattern: str
     trunk_connector_unreached_block5_pattern: str
     trunk_connector_checkpoint_block5_pattern: str
+    trunk_connectors_block5_transit_pattern: str
+    trunk_connector_unreached_block5_transit_pattern: str
+    trunk_connector_checkpoint_block5_transit_pattern: str
     trunk_bridge_cutoff_s: float = Field(gt=0, allow_inf_nan=False)
     trunk_bridges_pattern: str
     combined_car_graph_pattern: str
@@ -368,6 +371,11 @@ class GridGraphConfig(BaseModel):
     combined_car_outside_block5_pattern: str
     combined_car_before_bridges_outside_block5_pattern: str
     combined_car_checkpoint_block5_pattern: str
+    combined_car_graph_block5_transit_pattern: str
+    combined_car_nodes_block5_transit_pattern: str
+    combined_car_outside_block5_transit_pattern: str
+    combined_car_before_bridges_outside_block5_transit_pattern: str
+    combined_car_checkpoint_block5_transit_pattern: str
     bike_grid_cutoff_s: float = Field(gt=0, allow_inf_nan=False)
     bike_grid_edges_pattern: str
     bike_grid_unreached_pattern: str
@@ -405,6 +413,10 @@ class GridGraphConfig(BaseModel):
     combined_compare_origin_stats_block5_pattern: str
     combined_compare_checkpoint_block5_pattern: str
     combined_compare_parts_block5_directory: str
+    combined_compare_output_block5_transit_pattern: str
+    combined_compare_origin_stats_block5_transit_pattern: str
+    combined_compare_checkpoint_block5_transit_pattern: str
+    combined_compare_parts_block5_transit_directory: str
     combined_compare_report_path: str
     capacity_per_lane_vph: dict[
         str, dict[Literal["urban", "rural"], PositiveSpeed]

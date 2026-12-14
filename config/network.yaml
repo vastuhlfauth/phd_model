@@ -622,6 +622,9 @@ gridgraph:
   trunk_connectors_block5_pattern: trunk_connectors_block5.parquet
   trunk_connector_unreached_block5_pattern: trunk_connector_unreached_block5.parquet
   trunk_connector_checkpoint_block5_pattern: .trunk_connectors_block5.checkpoint.json
+  trunk_connectors_block5_transit_pattern: trunk_connectors_block5_transit.parquet
+  trunk_connector_unreached_block5_transit_pattern: trunk_connector_unreached_block5_transit.parquet
+  trunk_connector_checkpoint_block5_transit_pattern: .trunk_connectors_block5_transit.checkpoint.json
   trunk_bridge_cutoff_s: 300
   trunk_bridges_pattern: trunk_bridges.parquet
   combined_car_graph_pattern: combined_car.npz
@@ -634,6 +637,11 @@ gridgraph:
   combined_car_outside_block5_pattern: combined_car_block5_outside_scc.parquet
   combined_car_before_bridges_outside_block5_pattern: combined_car_block5_before_bridges_outside_scc.parquet
   combined_car_checkpoint_block5_pattern: .combined_car_block5.checkpoint.json
+  combined_car_graph_block5_transit_pattern: combined_car_block5_transit.npz
+  combined_car_nodes_block5_transit_pattern: combined_car_block5_transit_nodes.parquet
+  combined_car_outside_block5_transit_pattern: combined_car_block5_transit_outside_scc.parquet
+  combined_car_before_bridges_outside_block5_transit_pattern: combined_car_block5_transit_before_bridges_outside_scc.parquet
+  combined_car_checkpoint_block5_transit_pattern: .combined_car_block5_transit.checkpoint.json
   bike_grid_cutoff_s: 2400
   bike_grid_edges_pattern: grid_bike_1000m.parquet
   bike_grid_unreached_pattern: grid_bike_1000m_unreached.parquet
@@ -671,6 +679,10 @@ gridgraph:
   combined_compare_origin_stats_block5_pattern: compare_combined_car_block5_origins.parquet
   combined_compare_checkpoint_block5_pattern: .compare_combined_car_block5.checkpoint.json
   combined_compare_parts_block5_directory: compare_combined_car_block5.parts
+  combined_compare_output_block5_transit_pattern: compare_combined_car_block5_transit.parquet
+  combined_compare_origin_stats_block5_transit_pattern: compare_combined_car_block5_transit_origins.parquet
+  combined_compare_checkpoint_block5_transit_pattern: .compare_combined_car_block5_transit.checkpoint.json
+  combined_compare_parts_block5_transit_directory: compare_combined_car_block5_transit.parts
   combined_compare_report_path: docs/data/step09_combined_comparison_pilot.md
   # TODO(confirm): provisional order-of-magnitude capacities; step 12 calibrates
   # a scale factor per edge group.

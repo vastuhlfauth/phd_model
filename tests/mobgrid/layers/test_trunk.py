@@ -427,6 +427,80 @@ def test_combined_car_matches_full_motorway_route_between_cell_points():
     assert combined_result.time_s[1] == full_result.time_s[3] == 15.0
 
 
+def test_transit_cells_remove_empty_block_detour_from_combined_graph():
+    def costs(time):
+        return {
+            "time_ff_s": time,
+            "distance_m": time * 10,
+            **{f"time_{name}_s": time * 2 for name in _PERIODS},
+        }
+
+    def combined(points, edges):
+        grid = pa.Table.from_pylist([
+            {"from_cell": source, "to_cell": target, **costs(time)}
+            for source, target, time in edges
+        ])
+        empty_weights = pa.Table.from_pylist([], schema=pa.schema([
+            ("time_ff_s", pa.float64()),
+            ("distance_m", pa.float64()),
+            ("energy_kj", pa.float64()),
+            *((f"time_{name}_s", pa.float64()) for name in _PERIODS),
+        ]))
+        links = empty_weights.append_column(
+            "from_node_id", pa.array([], type=pa.int64())
+        ).append_column("to_node_id", pa.array([], type=pa.int64()))
+        connectors = empty_weights.append_column(
+            "cell_id", pa.array([], type=pa.int64())
+        ).append_column("node_id", pa.array([], type=pa.int64())).append_column(
+            "direction", pa.array([], type=pa.string())
+        )
+        graph, _, _ = _make_combined_graph(
+            pa.table({"cell_id": points}),
+            pa.table({"node_id": pa.array([], type=pa.int64())}),
+            grid,
+            links,
+            connectors,
+            energy_kj_per_s=0.1,
+            reference_mass_kg=74,
+            bike_mass_kg=15,
+        )
+        origin = int(np.searchsorted(graph.node_ids, points[0]))
+        return graph, origin
+
+    origin, destination = 0, 4
+    detour = combined(
+        [origin, destination, 200001, 200003],
+        [(origin, 200001, 1000), (200001, 200003, 1000),
+         (200003, destination, 1000)],
+    )[0]
+    with_transit, source = combined(
+        [origin, 1, 2, 3, destination],
+        [(origin, 1, 90), (1, 2, 90), (2, 3, 90), (3, destination, 90)],
+    )
+    full = csr_from_indexed_edges(
+        "car",
+        np.asarray([origin, 1, 2, 3, destination], dtype=np.int64),
+        np.asarray([0, 1, 2, 3]),
+        np.asarray([1, 2, 3, 4]),
+        {"time_s": np.full(4, 90.0)},
+        reference_mass_kg=74,
+        bike_mass_kg=15,
+    )
+    detour_result = search(
+        detour, SearchWorkspace(detour, ()), np.asarray([0]), np.asarray([0.0]), 3600
+    )
+    transit_result = search(
+        with_transit, SearchWorkspace(with_transit, ()),
+        np.asarray([source]), np.asarray([0.0]), 3600,
+    )
+    full_result = search(
+        full, SearchWorkspace(full, ()), np.asarray([0]), np.asarray([0.0]), 3600
+    )
+
+    assert detour_result.time_s[1] == 3000
+    assert transit_result.time_s[-1] == full_result.time_s[-1] == 360
+
+
 def test_bridge_restores_combined_scc_and_fastest_path():
     def costs(time):
         return {
@@ -468,7 +542,13 @@ def test_bridge_restores_combined_scc_and_fastest_path():
 def test_combined_runner_writes_graph_nodes_and_checkpoint(tmp_path, monkeypatch):
     rows = [_edge(1, 1, 2, "motorway")]
     inputs = _write_inputs(tmp_path, rows)
-    pq.write_table(pa.table({"cell_id": [100001, 100002]}), tmp_path / "points.parquet")
+    pq.write_table(
+        pa.table({
+            "cell_id": [100001, 100002],
+            "node_id": pa.array([-100001, 2], type=pa.int64()),
+        }),
+        tmp_path / "points.parquet",
+    )
     pq.write_table(pa.table({"node_id": [1, 2]}), inputs.trunk_nodes)
     periods = {f"time_{name}_s": 2.0 for name in _PERIODS}
     pq.write_table(pa.Table.from_pylist([
@@ -666,12 +746,17 @@ def test_combined_compare_report_includes_both_variants_and_graph_sizes(
 
     settings = SimpleNamespace(
         compare_interim_directory="interim",
+        compare_report_path="grid-report.md",
+        compare_origin_stats_pattern="compare_{mode}_origins.parquet",
         combined_compare_checkpoint_pattern=".own.json",
         combined_compare_checkpoint_block5_pattern=".block5.json",
+        combined_compare_checkpoint_block5_transit_pattern=".block5_transit.json",
         combined_compare_output_pattern="own.parquet",
         combined_compare_output_block5_pattern="block5.parquet",
+        combined_compare_output_block5_transit_pattern="block5_transit.parquet",
         combined_compare_origin_stats_pattern="own_origins.parquet",
         combined_compare_origin_stats_block5_pattern="block5_origins.parquet",
+        combined_compare_origin_stats_block5_transit_pattern="block5_transit_origins.parquet",
         combined_compare_reference_pattern="reference.parquet",
         combined_compare_distance_band_edges_km=(1.0, 5.0),
         combined_compare_cutoff_s=3600,
@@ -680,10 +765,15 @@ def test_combined_compare_report_includes_both_variants_and_graph_sizes(
         compare_sample_per_tertile=2,
         compare_seed=1,
         combined_compare_report_path="report.md",
+        points_1000m_pattern="points.parquet",
+        car_grid_gironde_boundary_path="gironde.parquet",
+        car_grid_resolution_m=1000,
         trunk_connectors_pattern="connectors.parquet",
         trunk_connectors_block5_pattern="connectors_block5.parquet",
+        trunk_connectors_block5_transit_pattern="connectors_block5_transit.parquet",
         combined_car_graph_pattern="combined_car.npz",
         combined_car_graph_block5_pattern="combined_car_block5.npz",
+        combined_car_graph_block5_transit_pattern="combined_car_block5_transit.npz",
     )
     monkeypatch.setattr(
         gridgraph_compare,
@@ -694,6 +784,31 @@ def test_combined_compare_report_includes_both_variants_and_graph_sizes(
         gridgraph_compare,
         "load_pilot_config",
         lambda *_args: SimpleNamespace(paths={"base": "base"}),
+    )
+    monkeypatch.setattr(
+        gridgraph_compare,
+        "_combined_graph_size_rows",
+        lambda *_args: [
+            ("own_cell", 4, 3, 6, 1024),
+            ("block5", 8, 3, 8, 2048),
+            ("block5_transit", 9, 6, 12, 4096),
+        ],
+    )
+    monkeypatch.setattr(
+        gridgraph_compare, "_transit_point_counts", lambda *_args: {}
+    )
+    monkeypatch.setattr(
+        gridgraph_compare,
+        "_previous_grid_graph_sizes",
+        lambda *_args: {"car": (10, 1.0), "bike": (20, 2.0)},
+    )
+    monkeypatch.setattr(
+        gridgraph_compare,
+        "_current_grid_graph_sizes",
+        lambda *_args: {"car": (12, 1.25), "bike": (25, 2.5)},
+    )
+    monkeypatch.setattr(
+        gridgraph_compare, "_slow_combined_pair_count", lambda *_args: 0
     )
     monkeypatch.setattr(
         gridgraph_compare.gridgraph,
@@ -710,6 +825,9 @@ def test_combined_compare_report_includes_both_variants_and_graph_sizes(
         '{"complete": true, "state": 2021, "area": "pilot"}', encoding="utf-8"
     )
     (interim / ".block5.json").write_text(
+        '{"complete": true, "state": 2021, "area": "pilot"}', encoding="utf-8"
+    )
+    (interim / ".block5_transit.json").write_text(
         '{"complete": true, "state": 2021, "area": "pilot"}', encoding="utf-8"
     )
     (interim / "reference.parquet").touch()
@@ -732,6 +850,9 @@ def test_combined_compare_report_includes_both_variants_and_graph_sizes(
     ]
     pq.write_table(pa.Table.from_pylist(own_rows), interim / "own.parquet")
     pq.write_table(pa.Table.from_pylist(pair_rows), interim / "block5.parquet")
+    pq.write_table(
+        pa.Table.from_pylist(pair_rows), interim / "block5_transit.parquet"
+    )
     stats_rows = [
         {
             "period": "free_flow",
@@ -746,7 +867,11 @@ def test_combined_compare_report_includes_both_variants_and_graph_sizes(
         }
         for graph_name in ("full_network", "local_grid", "combined_car")
     ]
-    for name in ("own_origins.parquet", "block5_origins.parquet"):
+    for name in (
+        "own_origins.parquet",
+        "block5_origins.parquet",
+        "block5_transit_origins.parquet",
+    ):
         pq.write_table(pa.Table.from_pylist(stats_rows), interim / name)
     connectors = pa.table({"cell_id": [100001], "node_id": [10]})
     for name in ("connectors.parquet", "connectors_block5.parquet"):
@@ -767,9 +892,11 @@ def test_combined_compare_report_includes_both_variants_and_graph_sizes(
     report = report_path.read_text(encoding="utf-8")
     assert "| own_cell | combined_car |" in report
     assert "| block5 | combined_car |" in report
+    assert "| block5_transit | combined_car |" in report
     assert "Ref missed (n)" in report
-    assert "| own_cell | 1 | 2 | 1 |" in report
-    assert "| block5 | 1 | 2 | 1 |" in report
+    assert "| own_cell | 4 | 3 | 6 |" in report
+    assert "| block5 | 8 | 3 | 8 |" in report
+    assert "| block5_transit | 9 | 6 | 12 |" in report
 
 
 def test_combined_worst_pairs_rank_only_common_reach_by_absolute_difference(

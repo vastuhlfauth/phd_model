@@ -61,7 +61,7 @@ _TRUNK_CAPACITY_CLASSES = (
     "motorroad_primary",
     "trunk_link",
 )
-ConnectorVariant = Literal["own_cell", "block5"]
+ConnectorVariant = Literal["own_cell", "block5", "block5_transit"]
 
 
 def _connector_variant(
@@ -69,7 +69,7 @@ def _connector_variant(
 ) -> ConnectorVariant:
     """Resolve the configured default and reject unsupported connector variants."""
     selected = variant or getattr(settings, "trunk_connector_neighbourhood", "own_cell")
-    if selected not in ("own_cell", "block5"):
+    if selected not in ("own_cell", "block5", "block5_transit"):
         raise ValueError(f"unsupported trunk connector variant: {selected!r}")
     return selected
 
@@ -83,10 +83,16 @@ def _connector_patterns(
             settings.trunk_connector_unreached_pattern,
             settings.trunk_connector_checkpoint_pattern,
         )
+    if variant == "block5":
+        return (
+            settings.trunk_connectors_block5_pattern,
+            settings.trunk_connector_unreached_block5_pattern,
+            settings.trunk_connector_checkpoint_block5_pattern,
+        )
     return (
-        settings.trunk_connectors_block5_pattern,
-        settings.trunk_connector_unreached_block5_pattern,
-        settings.trunk_connector_checkpoint_block5_pattern,
+        settings.trunk_connectors_block5_transit_pattern,
+        settings.trunk_connector_unreached_block5_transit_pattern,
+        settings.trunk_connector_checkpoint_block5_transit_pattern,
     )
 
 
@@ -101,12 +107,20 @@ def _combined_patterns(
             settings.combined_car_before_bridges_outside_pattern,
             settings.combined_car_checkpoint_pattern,
         )
+    if variant == "block5":
+        return (
+            settings.combined_car_graph_block5_pattern,
+            settings.combined_car_nodes_block5_pattern,
+            settings.combined_car_outside_block5_pattern,
+            settings.combined_car_before_bridges_outside_block5_pattern,
+            settings.combined_car_checkpoint_block5_pattern,
+        )
     return (
-        settings.combined_car_graph_block5_pattern,
-        settings.combined_car_nodes_block5_pattern,
-        settings.combined_car_outside_block5_pattern,
-        settings.combined_car_before_bridges_outside_block5_pattern,
-        settings.combined_car_checkpoint_block5_pattern,
+        settings.combined_car_graph_block5_transit_pattern,
+        settings.combined_car_nodes_block5_transit_pattern,
+        settings.combined_car_outside_block5_transit_pattern,
+        settings.combined_car_before_bridges_outside_block5_transit_pattern,
+        settings.combined_car_checkpoint_block5_transit_pattern,
     )
 
 
@@ -458,7 +472,7 @@ def _make_connectors(
 ) -> tuple[pa.Table, pa.Table]:
     """Search local connector paths, minimising free-flow seconds (section 8.5)."""
     periods = tuple(sorted(_REQUIRED_PERIODS))
-    if neighbourhood not in ("own_cell", "block5"):
+    if neighbourhood not in ("own_cell", "block5", "block5_transit"):
         raise ValueError(f"unsupported connector neighbourhood: {neighbourhood!r}")
     if graph.mode != "car_local" or period_edges.shape != (len(graph.indices), 6):
         raise ValueError("car-local graph and six aligned period weights required")
@@ -472,6 +486,7 @@ def _make_connectors(
     graph = replace(graph, weights=weights)
     names = ("distance_m", "energy_kj", *(f"time_{name}_s" for name in periods))
     workspace = SearchWorkspace(graph, names)
+    points = points.filter(points.column("node_id").is_valid())
     point_cells = points.column("cell_id").to_numpy()
     point_nodes = points.column("node_id").to_numpy()
     if len(np.unique(point_cells)) != len(point_cells):
@@ -555,7 +570,7 @@ def _make_connectors(
                     name: float(workspace.secondary[target, i])
                     for i, name in enumerate(names)
                 })
-                if neighbourhood == "block5":
+                if neighbourhood in ("block5", "block5_transit"):
                     target_north, target_east = divmod(
                         int(point_cells[chosen]), _CELL_ID_BASE
                     )
@@ -568,7 +583,7 @@ def _make_connectors(
         ("time_ff_s", pa.float32()),
         *((name, pa.float32()) for name in names),
     ]
-    if neighbourhood == "block5":
+    if neighbourhood in ("block5", "block5_transit"):
         schema_fields.extend((("d_north", pa.int8()), ("d_east", pa.int8())))
     schema = pa.schema(schema_fields)
     missing_schema = pa.schema([
@@ -1540,6 +1555,8 @@ def run_combined_car(
         settings.trunk_connectors_pattern
         if variant == "own_cell"
         else settings.trunk_connectors_block5_pattern
+        if variant == "block5"
+        else settings.trunk_connectors_block5_transit_pattern
     )
     connectors = inputs.base / connectors_name
     bridges = inputs.base / settings.trunk_bridges_pattern
@@ -1594,8 +1611,14 @@ def run_combined_car(
                 energy.activity_rates["driving_free_flow"],
                 energy.rate_set, energy.reference_mass_kg,
             ) / 60.0
+            point_table = pq.read_table(
+                points, columns=["cell_id", "node_id"]
+            )
+            point_table = point_table.filter(
+                point_table.column("node_id").is_valid()
+            ).select(["cell_id"])
             tables = (
-                pq.read_table(points, columns=["cell_id"]),
+                point_table,
                 pq.read_table(inputs.trunk_nodes, columns=["node_id"]),
                 pq.read_table(grid), pq.read_table(inputs.links),
                 pq.read_table(connectors),
@@ -2505,19 +2528,25 @@ def main(argv: list[str] | None = None, *, root: Path | None = None) -> int:
     connectors = commands.add_parser("connectors", help="build local ramp connectors")
     connectors.add_argument("--state", type=int, required=True)
     connectors.add_argument("--area", required=True)
-    connectors.add_argument("--variant", choices=("own_cell", "block5"))
+    connectors.add_argument(
+        "--variant", choices=("own_cell", "block5", "block5_transit")
+    )
     connectors.add_argument("--force", action="store_true")
     combined = commands.add_parser("combined", help="build the combined car graph")
     combined.add_argument("--state", type=int, required=True)
     combined.add_argument("--area", required=True)
-    combined.add_argument("--variant", choices=("own_cell", "block5"))
+    combined.add_argument(
+        "--variant", choices=("own_cell", "block5", "block5_transit")
+    )
     combined.add_argument("--force", action="store_true")
     compare = commands.add_parser(
         "compare", help="compare combined and local-grid car with the full graph"
     )
     compare.add_argument("--state", type=int, required=True)
     compare.add_argument("--area", required=True)
-    compare.add_argument("--variant", choices=("own_cell", "block5"))
+    compare.add_argument(
+        "--variant", choices=("own_cell", "block5", "block5_transit")
+    )
     compare.add_argument("--force", action="store_true")
     report = commands.add_parser("report", help="write the Gironde/halo report")
     report.add_argument("--state", type=int, required=True)
