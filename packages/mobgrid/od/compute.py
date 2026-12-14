@@ -36,6 +36,7 @@ from landgrid.services.code_list import (
     load_config as load_services_config,
 )
 
+from mobgrid.energy.legs import driving_rate_kj_per_min
 from mobgrid.energy.rates import (
     EnergyConfig,
     activity_rate_kj_per_min,
@@ -91,6 +92,7 @@ class RunPaths:
     bike_edges: Path
     bike_graph: Path
     car_graph: Path
+    car_grid_edges: Path
     car_nodes: Path
     points: Path
     boundary: Path
@@ -121,6 +123,29 @@ class TerminalValues:
     destination_time_s: np.ndarray
     source_energy_kj: np.ndarray
     destination_energy_kj: np.ndarray
+
+
+@dataclass(frozen=True)
+class IntraCellEdgeMedians:
+    """Adjacent directed-edge medians for one origin cell."""
+
+    detour_ratio: float
+    speed_m_s: float
+    free_flow_speed_m_s: float
+    body_energy_kj_per_m: float
+    fixed_energy_kj_per_m: float
+
+
+@dataclass(frozen=True)
+class IntraCellTrip:
+    """One estimated intra-cell trip; network time excludes terminal legs."""
+
+    distance_m: float
+    network_time_s: float
+    time_s: float
+    energy_kj: float
+    energy_body_kj: float | None = None
+    energy_fixed_kj: float | None = None
 
 
 def _column(table: pa.Table, name: str, dtype: npt.DTypeLike) -> np.ndarray:
@@ -323,6 +348,7 @@ def resolve_run_paths(
         bike_edges=base / settings.bike_grid_edges_pattern,
         bike_graph=base / "graph" / "bike.npz",
         car_graph=base / "graph" / settings.combined_car_graph_block5_transit_pattern,
+        car_grid_edges=base / settings.car_grid_edges_pattern,
         car_nodes=base / settings.combined_car_nodes_block5_transit_pattern,
         points=base / settings.points_1000m_pattern,
         boundary=root / settings.car_grid_gironde_boundary_path,
@@ -347,7 +373,11 @@ def resolve_run_paths(
         paths.nature,
         paths.cell_density,
         *((paths.bike_edges, paths.bike_graph) if mode == "bike" else ()),
-        *((paths.car_graph, paths.car_nodes) if mode == "car" else ()),
+        *(
+            (paths.car_graph, paths.car_nodes, paths.car_grid_edges)
+            if mode == "car"
+            else ()
+        ),
     )
     missing = [path for path in required_paths if not path.is_file()]
     if missing:
@@ -684,6 +714,164 @@ def _driving_energy_params(config: EnergyConfig) -> tuple[float, float, float]:
     return free_flow, congested, config.car.congestion_rho_max
 
 
+def _load_intra_edge_medians(
+    connection: duckdb.DuckDBPyConnection,
+    path: Path,
+    mode: Mode,
+    period: str,
+    origin_cells: np.ndarray,
+    energy: EnergyConfig,
+) -> dict[int, IntraCellEdgeMedians]:
+    """Get medians of outgoing adjacent grid edges for each origin cell."""
+    origin_cells = np.unique(np.asarray(origin_cells, dtype=np.int64))
+    connection.register("_od_intra_origins", pa.table({"cell_id": origin_cells}))
+    if mode == "bike":
+        rows = connection.execute(
+            """
+            SELECT o.cell_id,
+                   median(e.distance_m / e.straight_m) AS detour_ratio,
+                   median(e.distance_m / e.time_s) AS speed_m_s,
+                   0.0::DOUBLE AS free_flow_speed_m_s,
+                   median((e.energy_per_kg_kj_per_kg * ? + e.pedalling_energy_kj
+                       + e.energy_step_kj) / e.distance_m)
+                       AS body_energy_kj_per_m,
+                   median((e.energy_per_kg_kj_per_kg * ? + e.energy_drag_kj)
+                       / e.distance_m) AS fixed_energy_kj_per_m
+            FROM _od_intra_origins o
+            JOIN read_parquet(?) e ON e.from_cell = o.cell_id
+            WHERE e.ring = 'adjacent' AND e.distance_m > 0
+              AND e.straight_m > 0 AND e.time_s > 0
+            GROUP BY o.cell_id ORDER BY o.cell_id
+            """,
+            [
+                energy.reference_mass_kg,
+                energy.bike.bike_mass_kg,
+                str(path),
+            ],
+        ).to_arrow_table()
+    else:
+        period_time = (
+            "time_ff_s" if period == "free_flow" else f"time_{period}_s"
+        )
+        rows = connection.execute(
+            f"""
+            SELECT o.cell_id,
+                   median(e.distance_m / e.straight_m) AS detour_ratio,
+                   median(e.distance_m / e."{period_time}") AS speed_m_s,
+                   median(e.distance_m / e.time_ff_s) AS free_flow_speed_m_s,
+                   0.0::DOUBLE AS body_energy_kj_per_m,
+                   0.0::DOUBLE AS fixed_energy_kj_per_m
+            FROM _od_intra_origins o
+            JOIN read_parquet(?) e ON e.from_cell = o.cell_id
+            WHERE e.ring = 'adjacent' AND e.distance_m > 0
+              AND e.straight_m > 0 AND e."{period_time}" > 0
+              AND e.time_ff_s > 0
+            GROUP BY o.cell_id ORDER BY o.cell_id
+            """,
+            [str(path)],
+        ).to_arrow_table()
+    cells = _column(rows, "cell_id", np.int64)
+    if len(cells) != len(origin_cells) or not np.array_equal(cells, origin_cells):
+        missing = np.setdiff1d(origin_cells, cells)
+        raise ValueError(
+            "origin cells lack usable adjacent grid edges: "
+            f"{missing[:5].tolist()}"
+        )
+    values = tuple(
+        _column(rows, name, np.float64)
+        for name in (
+            "detour_ratio",
+            "speed_m_s",
+            "free_flow_speed_m_s",
+            "body_energy_kj_per_m",
+            "fixed_energy_kj_per_m",
+        )
+    )
+    if any(not np.isfinite(column).all() for column in values):
+        raise ValueError("intra-cell edge medians must be finite")
+    return {
+        int(cell): IntraCellEdgeMedians(
+            float(detour),
+            float(speed),
+            float(free_speed),
+            float(body_rate),
+            float(fixed_rate),
+        )
+        for cell, detour, speed, free_speed, body_rate, fixed_rate in zip(
+            cells, *values, strict=True
+        )
+    }
+
+
+def _intra_cell_trip(
+    mode: Mode,
+    medians: IntraCellEdgeMedians,
+    origin_node: int,
+    terminal: TerminalValues,
+    energy: EnergyConfig,
+    mean_distance_m: float,
+) -> IntraCellTrip:
+    """Estimate a 1 km cell's trip from adjacent-edge medians (section 10.3)."""
+    if (
+        not np.isfinite(mean_distance_m)
+        or mean_distance_m <= 0
+        or not np.isfinite(medians.detour_ratio)
+        or medians.detour_ratio <= 0
+        or not np.isfinite(medians.speed_m_s)
+        or medians.speed_m_s <= 0
+        or not 0 <= origin_node < len(terminal.source_time_s)
+    ):
+        raise ValueError("intra-cell distance, edge medians or origin are invalid")
+    distance_m = mean_distance_m * medians.detour_ratio
+    network_time_s = distance_m / medians.speed_m_s
+    time_s = (
+        network_time_s
+        + terminal.source_time_s[origin_node]
+        + terminal.destination_time_s[origin_node]
+    )
+    source_energy = terminal.source_energy_kj[origin_node]
+    destination_energy = terminal.destination_energy_kj[origin_node]
+    if mode == "car":
+        if (
+            not np.isfinite(medians.free_flow_speed_m_s)
+            or medians.free_flow_speed_m_s <= 0
+        ):
+            raise ValueError("car intra-cell edges need a positive free-flow speed")
+        free_flow_time_s = distance_m / medians.free_flow_speed_m_s
+        rho = network_time_s / free_flow_time_s
+        free_rate, congested_rate, rho_max = _driving_energy_params(energy)
+        rate = driving_rate_kj_per_min(
+            rho, rho_max, free_rate, congested_rate
+        )
+        network_energy = rate * network_time_s / 60.0
+        return IntraCellTrip(
+            distance_m,
+            network_time_s,
+            time_s,
+            network_energy + source_energy + destination_energy,
+        )
+    if not np.isfinite(
+        (medians.body_energy_kj_per_m, medians.fixed_energy_kj_per_m)
+    ).all():
+        raise ValueError("bike intra-cell edge energy rates must be finite")
+    body_energy = distance_m * medians.body_energy_kj_per_m
+    fixed_energy = (
+        distance_m * medians.fixed_energy_kj_per_m
+        + source_energy
+        + destination_energy
+    )
+    if body_energy + fixed_energy < 0:
+        raise ValueError("bike intra-cell total energy must be non-negative")
+    return IntraCellTrip(
+        distance_m,
+        network_time_s,
+        time_s,
+        body_energy + fixed_energy,
+        body_energy,
+        fixed_energy,
+    )
+
+
 def _max_accumulated(
     edge_values: np.ndarray,
     edge_times: np.ndarray,
@@ -793,6 +981,8 @@ def _bin_counts(
     energy_width_kj: float,
     terminal_energy_kj: float = 0.0,
     maximum_driving_energy_kj: float = 0.0,
+    maximum_intra_distance_m: float = 0.0,
+    maximum_intra_energy_kj: float = 0.0,
 ) -> tuple[int, int, int]:
     time_bins = int(np.floor(cutoff_s / time_width_s)) + 1
     distance_max = _max_accumulated(
@@ -800,13 +990,13 @@ def _bin_counts(
         graph.weights["time_s"],
         cutoff_s,
         len(graph.node_ids),
-    )
+    ) + maximum_intra_distance_m
     energy_max = _max_accumulated(
         graph.weights["energy_kj"],
         graph.weights["time_s"],
         cutoff_s,
         len(graph.node_ids),
-    ) + terminal_energy_kj + maximum_driving_energy_kj
+    ) + terminal_energy_kj + maximum_driving_energy_kj + maximum_intra_energy_kj
     return (
         time_bins,
         int(np.floor(distance_max / distance_width_m)) + 1,
@@ -921,6 +1111,130 @@ def _product_rows(
             )
         )
     return od_rows, curves, nearest_rows
+
+
+def _replace_intra_origin(
+    products: Products,
+    result: SearchResult,
+    origin_node: int,
+    trip: IntraCellTrip,
+    terminal: TerminalValues,
+    mode: Mode,
+    cutoff_s: float,
+) -> None:
+    """Replace the zero-network origin product with its intra-cell trip."""
+    origin_offset_s = result.workspace.source_offsets[origin_node]
+    old_time_s = origin_offset_s + terminal.destination_time_s[origin_node]
+    old_energy_kj = (
+        terminal.source_energy_kj[origin_node]
+        + terminal.destination_energy_kj[origin_node]
+    )
+    old_values = (old_time_s, 0.0, old_energy_kj)
+    new_values = (trip.time_s, trip.distance_m, trip.energy_kj)
+    widths = products.bin_widths
+    for type_index, count in enumerate(products.counts[origin_node]):
+        if count == 0:
+            continue
+        for curve, old_value, new_value, width in zip(
+            products.curves, old_values, new_values, widths, strict=True
+        ):
+            if old_time_s <= cutoff_s:
+                old_bin = int(np.floor(old_value / width))
+                curve[type_index, old_bin] -= count
+                if curve[type_index, old_bin] < -1e-8:
+                    raise ValueError("intra-cell curve replacement underflowed")
+                if curve[type_index, old_bin] < 0:
+                    curve[type_index, old_bin] = 0
+            if trip.time_s <= cutoff_s:
+                new_bin = int(np.floor(new_value / width))
+                if new_bin >= curve.shape[1]:
+                    raise ValueError("intra-cell curve bin capacity is insufficient")
+                curve[type_index, new_bin] += count
+
+    od_matches = np.flatnonzero(
+        products.od_nodes[: products.od_count] == origin_node
+    )
+    if trip.time_s <= cutoff_s:
+        if len(od_matches):
+            position = int(od_matches[0])
+        else:
+            position = products.od_count
+            products.od_nodes[position] = origin_node
+            products._od_count[0] += 1
+        products.od_costs[position] = (
+            trip.time_s,
+            trip.distance_m,
+            trip.energy_kj,
+            trip.network_time_s,
+        )
+    elif len(od_matches):
+        position = int(od_matches[0])
+        count = products.od_count
+        products.od_nodes[position : count - 1] = products.od_nodes[
+            position + 1 : count
+        ]
+        products.od_costs[position : count - 1] = products.od_costs[
+            position + 1 : count
+        ]
+        products._od_count[0] -= 1
+
+    if mode == "bike":
+        if trip.energy_body_kj is None or trip.energy_fixed_kj is None:
+            raise ValueError("bike intra-cell trip lacks energy components")
+        body_index = result.workspace.secondary_names.index("energy_body_kj")
+        fixed_index = result.workspace.secondary_names.index("energy_fixed_kj")
+        result.workspace.secondary[origin_node, body_index] = trip.energy_body_kj
+        result.workspace.secondary[origin_node, fixed_index] = (
+            trip.energy_fixed_kj - terminal.destination_energy_kj[origin_node]
+        )
+
+    for kind in range(products.nearest_flags.shape[1]):
+        if not products.nearest_flags[origin_node, kind]:
+            continue
+        limit = int(products.nearest_limits[kind])
+        if limit == 0:
+            continue
+        count = int(products.nearest_counts[kind])
+        records = [
+            (
+                float(products.nearest_costs[kind, position, 0]),
+                int(products.nearest_nodes[kind, position]),
+                int(products.nearest_values[kind, position]),
+                float(products.nearest_costs[kind, position, 1]),
+                float(products.nearest_costs[kind, position, 2]),
+            )
+            for position in range(count)
+            if products.nearest_nodes[kind, position] != origin_node
+        ]
+        if trip.time_s <= cutoff_s:
+            records.append(
+                (
+                    trip.time_s,
+                    origin_node,
+                    int(products.nearest_sizes[origin_node, kind]),
+                    trip.distance_m,
+                    trip.energy_kj,
+                )
+            )
+        records.sort(key=lambda row: row[0])
+        retained = 0
+        total = 0
+        for time_s, node, size, distance_m, energy_kj in records:
+            if retained >= limit:
+                break
+            products.nearest_nodes[kind, retained] = node
+            products.nearest_values[kind, retained] = size
+            products.nearest_costs[kind, retained] = (
+                time_s,
+                distance_m,
+                energy_kj,
+            )
+            retained += 1
+            total += size
+            if total >= limit:
+                break
+        products.nearest_counts[kind] = retained
+        products.nearest_totals[kind] = total
 
 
 def _table(rows: list[dict[str, object]], schema: pa.Schema) -> pa.Table:
@@ -1097,6 +1411,7 @@ def run_od(
         paths.cell_density,
         *config_values,
         *code_values,
+        *((paths.car_grid_edges,) if mode == "car" else ()),
     )
     day = date.today().isoformat()
     log_path = root / od_config.log_directory / f"{day}_od_{state}_{area}_{mode}.log"
@@ -1162,6 +1477,25 @@ def run_od(
                 )
                 workspace = SearchWorkspace(period_graph, workspace_names)
                 cutoff_s = od_config.cutoff_s_by_mode[mode]
+                intra_medians = _load_intra_edge_medians(
+                    connection,
+                    paths.bike_edges if mode == "bike" else paths.car_grid_edges,
+                    mode,
+                    period,
+                    origin_cells,
+                    energy_config,
+                )
+                intra_trips = {
+                    int(cell): _intra_cell_trip(
+                        mode,
+                        intra_medians[int(cell)],
+                        int(node),
+                        terminal,
+                        energy_config,
+                        od_config.intra_cell_mean_distance_m,
+                    )
+                    for cell, node in zip(origin_cells, origin_nodes, strict=True)
+                }
                 driving_energy_params = (
                     _driving_energy_params(energy_config)
                     if mode == "car"
@@ -1183,6 +1517,8 @@ def run_od(
                         + terminal.destination_energy_kj.max(initial=0.0)
                     ),
                     maximum_driving_energy_kj,
+                    max(trip.distance_m for trip in intra_trips.values()),
+                    max(trip.energy_kj for trip in intra_trips.values()),
                 )
                 products = Products(
                     product_inputs.od_flags,
@@ -1292,6 +1628,15 @@ def run_od(
                             tile_hits += int(result.cutoff_hit)
                             cutoff_hits += int(result.cutoff_hit)
                             search_count += 1
+                            _replace_intra_origin(
+                                products,
+                                result,
+                                int(source),
+                                intra_trips[int(cell)],
+                                terminal,
+                                mode,
+                                cutoff_s,
+                            )
                             od_rows, curve_rows, nearest_rows = _product_rows(
                                 int(cell),
                                 products,

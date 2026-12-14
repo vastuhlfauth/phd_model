@@ -9,6 +9,7 @@ def test_pilot_config_has_requested_periods_counts_and_todo_cutoffs():
 
     assert config.od_scenario == "baseline"
     assert config.od_resolution_m == 1000
+    assert config.intra_cell_mean_distance_m == 521.4
     assert config.od_states == [2021]
     assert config.od_car_periods == [
         "free_flow",
@@ -32,6 +33,7 @@ def test_od_config_rejects_duplicate_or_missing_mode_values():
     raw = {
         "od_scenario": "baseline",
         "od_resolution_m": 1000,
+        "intra_cell_mean_distance_m": 521.4,
         "od_states": [2021],
         "od_car_periods": ["free_flow", "free_flow"],
         "od_counted_types": ["jobs"],

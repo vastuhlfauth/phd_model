@@ -35,6 +35,7 @@ CountedType = Literal[
 ]
 PositiveSeconds = Annotated[float, Field(gt=0, allow_inf_nan=False)]
 PositiveResolution = Annotated[int, Field(gt=0)]
+PositiveMeters = Annotated[float, Field(gt=0, allow_inf_nan=False)]
 
 
 class OdConfig(BaseModel):
@@ -44,6 +45,7 @@ class OdConfig(BaseModel):
 
     od_scenario: str = Field(min_length=1)
     od_resolution_m: PositiveResolution
+    intra_cell_mean_distance_m: PositiveMeters
     od_states: list[int] = Field(min_length=1)
     od_car_periods: list[CarPeriod] = Field(min_length=1)
     od_counted_types: list[CountedType] = Field(min_length=1)

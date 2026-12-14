@@ -3,6 +3,18 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Step 10 S10b: intra-cell trips (2026-12-14)
+
+- Added the configured 521.4 m mean random-point distance, scaled by the
+  median detour of each origin's outgoing `adjacent` grid edges; median edge
+  speed supplies network time, with configured terminal legs at both ends.
+- Replaced the origin's zero-network self product in O-D rows, curves and
+  nearest rankings. Car energy uses the intra-cell period/free-flow ratio;
+  bike energy uses the median edge components.
+- The seeded validator independently derives intra-cell costs from edge
+  medians and checks self rows, curves and exact nearest ordering.
+- Focused O-D tests: 28 passed; Ruff clean. No real-data runs.
+
 ### Step 10 S10b: path-dependent car energy (2026-12-14)
 
 - Added accumulated `time_ff_s` to car period searches. Driving energy now

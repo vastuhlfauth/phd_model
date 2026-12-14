@@ -1,5 +1,11 @@
 ## Decisions taken while coding
 
+- 2026-12-14, step 10 S10b intra-cell trips: use 521.4 m, the configured
+  mean random-point distance in a 1 km square, multiplied by the median
+  detour of outgoing directed grid edges marked `adjacent`. Use the median
+  period speed for network time and the same cell's local-class terminal legs
+  at both ends. Replace the self destination in O-D rows, curves and nearest
+  rankings; car drive energy follows the median period/free-flow speed ratio.
 - 2026-12-14, step 10 S10b congestion energy: compute the car driving rate
   from the ratio of accumulated period time to accumulated free-flow time on
   each path, clamp it at configured `congestion_rho_max`, and multiply by the

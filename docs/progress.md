@@ -133,7 +133,7 @@ decisions in `decisions.md`, and the step row, assumptions and open points below
 | 8 | `mobgrid/graph` | merged | `step/mobgrid-osm` | Compact CSR, bounded heap/Dial searches and three products tested synthetically; pilot benchmark favours Dial for all modes |
 | 9 | `mobgrid/layers/gridgraph.py` | merged | `step/mobgrid-gridgraph` | Merged as `a850d40`; 24 neighbours, all edges kept, no correction factor; 2700 s car edge cutoff. |
 | 9a | `mobgrid/layers/trunk.py` | merged | `step/mobgrid-trunk` | Trunk layer merged as `034812e` and brought forward before step 10 (decision 2026-12-13). T4 selected `block5` (+3.2% bias, 2.3% median error) over `own_cell` (+5.7%, 4.7%); G9e combined graph includes routing-only transit nodes. |
-| 10 | `mobgrid/od` | in progress | `step/mobgrid-od` | S10a bike and car pilots and seeded validation passed; report committed. S10b density implementation and synthetic tests are complete; the real state density product and remaining S10b outputs await user runs. |
+| 10 | `mobgrid/od` | in progress | `step/mobgrid-od` | S10a bike and car pilots and seeded validation passed; report committed. S10b density, terminal legs, congestion energy, intra-cell products and focused validation are implemented; reruns and expanded report await user runs. |
 | 11 | `mobgrid/budget` | review | `step/mobgrid-budget-entd2008` | Notes moved to `docs/progress/log_time_budget.md` (Step 11: notes from the tables); budget test repairs preserve deliberate labels, scope, roster-key and fixture changes; real EMP 2019 remains pilot. |
 | 12 | `mobgrid/congestion` P4 | merged | `step/mobgrid-peak-factors` | Merged on 2026-12-08 in `0d35359`; refit and reapply are still needed for smeared results. Route runtime exceeds the two-minute target. |
 
@@ -176,6 +176,10 @@ Status values: not started, in progress, review, merged.
   `activity_density_4km_log`, evaluated at 1 km representative points. Use
   thresholds 2,200/435/50 activities per km² (all `TODO(confirm)`); keep
   local classes only and never use commune density.
+- 2026-12-14, step 10 S10b: model intra-cell trips with 521.4 m times the
+  median detour of outgoing `adjacent` grid edges, median period speed, and
+  two same-class terminal legs. Synthetic validation checks the self row,
+  curves and nearest ranks. Real reruns and report remain pending.
 - 2026-12-13, step 9a T3: use exact full-car searches (motorways included) as
   reference against the combined graph and a local-grid control. Reuse the
   600 G9d origins, search to 3600 s in free flow and the school-term AM period,
@@ -506,9 +510,10 @@ Each item stays open until a value is decided; the value goes into `config/`.
   `config/energy.yaml`; 2,200 and 435 are the activity-scaled Eurostat
   references, while 50 is provisional. The car access split and
   class-to-Shoup parking mapping also remain `TODO(confirm)` pending the
-  section 9.9 table. Density classes, terminal legs and path-dependent car
-  energy are implemented; build the state density table and rerun bike and
-  car locally. Intra-cell trips and the expanded report remain pending.
+  section 9.9 table. Density classes, terminal legs, path-dependent car energy
+  and intra-cell products are implemented; build the state density table,
+  rerun bike and both car periods, validate, and generate the expanded report
+  locally.
 - [x] Step 9 G9d: run car and bike edge builds and comparison, and record
   the pilot's 24-neighbour keep-all choice.
 - [ ] Step 9a T1: run trunk links and the Gironde/halo report; confirm the

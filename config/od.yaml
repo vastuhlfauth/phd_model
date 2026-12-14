@@ -1,6 +1,7 @@
 # Step 10 O-D pilot settings (sections 10.1-10.3, 7.3 and 7.6).
 od_scenario: baseline
 od_resolution_m: 1000
+intra_cell_mean_distance_m: 521.4
 od_states:
   - 2021
 od_car_periods:

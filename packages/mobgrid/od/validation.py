@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from collections import defaultdict
+from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -22,10 +23,12 @@ from mobgrid.graph.config import load_search_config
 from mobgrid.graph.csr import CSRGraph
 from mobgrid.graph.dijkstra import SearchResult, SearchWorkspace, search
 from mobgrid.od.compute import (
+    IntraCellEdgeMedians,
     Mode,
     ProductInputs,
     TerminalValues,
     _driving_energy_params,
+    _load_intra_edge_medians,
     _load_search_inputs,
     _period_graph,
     _source_secondary,
@@ -35,6 +38,63 @@ from mobgrid.od.compute import (
 )
 from mobgrid.od.config import OdConfig, load_od_config
 from mobgrid.osm.config import load_network_config
+
+
+@dataclass(frozen=True)
+class IntraCellReference:
+    distance_m: float
+    network_time_s: float
+    time_s: float
+    energy_kj: float
+    energy_body_kj: float | None = None
+    energy_fixed_kj: float | None = None
+
+
+def _reference_intra_cell(
+    mode: Mode,
+    medians: IntraCellEdgeMedians,
+    node: int,
+    terminal: TerminalValues,
+    energy_config: Any,
+    mean_distance_m: float,
+) -> IntraCellReference:
+    distance_m = mean_distance_m * medians.detour_ratio
+    network_time_s = distance_m / medians.speed_m_s
+    time_s = (
+        network_time_s
+        + terminal.source_time_s[node]
+        + terminal.destination_time_s[node]
+    )
+    source_energy = terminal.source_energy_kj[node]
+    destination_energy = terminal.destination_energy_kj[node]
+    if mode == "car":
+        free_flow_time_s = distance_m / medians.free_flow_speed_m_s
+        rho = network_time_s / free_flow_time_s
+        free, congested, rho_max = _driving_energy_params(energy_config)
+        fraction = np.clip((rho - 1.0) / (rho_max - 1.0), 0.0, 1.0)
+        energy_kj = (
+            free + (congested - free) * fraction
+        ) * network_time_s / 60.0
+        return IntraCellReference(
+            distance_m,
+            network_time_s,
+            time_s,
+            energy_kj + source_energy + destination_energy,
+        )
+    energy_body_kj = distance_m * medians.body_energy_kj_per_m
+    energy_fixed_kj = (
+        distance_m * medians.fixed_energy_kj_per_m
+        + source_energy
+        + destination_energy
+    )
+    return IntraCellReference(
+        distance_m,
+        network_time_s,
+        time_s,
+        energy_body_kj + energy_fixed_kj,
+        energy_body_kj,
+        energy_fixed_kj,
+    )
 
 
 def _read_rows(
@@ -74,6 +134,8 @@ def _compare_origin(
     cutoff_s: float = float("inf"),
     source_offset_s: float = 0.0,
     driving_energy_params: tuple[float, float, float] | None = None,
+    origin_node: int | None = None,
+    intra_cell: IntraCellReference | None = None,
 ) -> dict[str, int]:
     if any(int(row["origin_cell"]) != origin_cell for row in (
         *od_rows,
@@ -116,6 +178,18 @@ def _compare_origin(
             driving_energy_params[0]
             + (driving_energy_params[1] - driving_energy_params[0]) * congestion
         ) * network_times / 60.0
+    if intra_cell is not None:
+        if origin_node is None:
+            raise ValueError("intra-cell reference requires an origin node")
+        origin_positions = np.flatnonzero(nodes == origin_node)
+        if len(origin_positions) == 1:
+            index = int(origin_positions[0])
+            network_times[index] = intra_cell.network_time_s
+            time_values[index] = intra_cell.time_s
+            distance_values[index] = intra_cell.distance_m
+            energy_values[index] = intra_cell.energy_kj
+        elif intra_cell.time_s <= cutoff_s:
+            raise AssertionError(f"intra-cell origin {origin_node} was not settled")
     eligible = time_values <= cutoff_s
     node_positions = {int(node): index for index, node in enumerate(nodes)}
 
@@ -124,6 +198,9 @@ def _compare_origin(
         for index, node in enumerate(nodes)
         if eligible[index] and product_inputs.od_flags[node]
     }
+    if intra_cell is not None and intra_cell.time_s <= cutoff_s:
+        assert origin_node is not None
+        expected_od[int(node_to_cell[origin_node])] = node_positions[origin_node]
     actual_od = {int(row["destination_cell"]): row for row in od_rows}
     if len(actual_od) != len(od_rows) or set(actual_od) != set(expected_od):
         raise AssertionError(f"O-D destination mismatch for origin {origin_cell}")
@@ -166,7 +243,18 @@ def _compare_origin(
                     body_index if field == "energy_body_kj" else fixed_index
                 )
                 expected = workspace.secondary[node, secondary_index]
-                if field == "energy_fixed_kj":
+                if node == origin_node and intra_cell is not None:
+                    value = (
+                        intra_cell.energy_body_kj
+                        if field == "energy_body_kj"
+                        else intra_cell.energy_fixed_kj
+                    )
+                    if value is None:
+                        raise AssertionError(
+                            f"intra-cell {field} missing for origin {origin_cell}"
+                        )
+                    expected = value
+                elif field == "energy_fixed_kj":
                     expected += terminal.destination_energy_kj[node]
                 actual = float(row[column]) * energy_unit_kj
                 if abs(actual - expected) > energy_unit_kj:
@@ -431,6 +519,15 @@ def validate_od(
                     if mode == "bike"
                     else _period_graph(inputs.graph, period)
                 )
+                edge_path = paths.bike_edges if mode == "bike" else paths.car_grid_edges
+                intra_medians = _load_intra_edge_medians(
+                    connection,
+                    edge_path,
+                    mode,
+                    period,
+                    inputs.origin_cells,
+                    energy_config,
+                )
                 secondary_names = (
                     ("distance_m", "energy_kj", "energy_body_kj", "energy_fixed_kj")
                     if mode == "bike"
@@ -450,6 +547,14 @@ def validate_od(
                     sample_cells, sample_nodes, strict=True
                 ):
                     source_offset_s = float(terminal.source_time_s[source])
+                    intra_cell = _reference_intra_cell(
+                        mode,
+                        intra_medians[int(origin_cell)],
+                        int(source),
+                        terminal,
+                        energy_config,
+                        od_config.intra_cell_mean_distance_m,
+                    )
                     result = search(
                         graph,
                         workspace,
@@ -483,6 +588,8 @@ def validate_od(
                         cutoff_s=od_config.cutoff_s_by_mode[mode],
                         source_offset_s=source_offset_s,
                         driving_energy_params=driving_energy_params,
+                        origin_node=int(source),
+                        intra_cell=intra_cell,
                     )
                     for product, count in checked.items():
                         totals[product] += count
