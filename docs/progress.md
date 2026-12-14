@@ -126,7 +126,7 @@ decisions in `decisions.md`, and the step row, assumptions and open points below
 | 7 | `mobgrid/energy` | review | `step/mobgrid-energy` | Notes moved to `docs/progress/log_networks.md` (Step 7: notes from the steps table) |
 | 8 | `mobgrid/graph` | merged | `step/mobgrid-osm` | Compact CSR, bounded heap/Dial searches and three products tested synthetically; pilot benchmark favours Dial for all modes |
 | 9 | `mobgrid/layers/gridgraph.py` | merged | `step/mobgrid-gridgraph` | Merged on 2026-12-13; 24 neighbours, all edges kept, no correction factor; 2700 s car edge cutoff. |
-| 9a | `mobgrid/layers/trunk.py` | in progress | `step/mobgrid-trunk` | T2 connectors, bridges and combined SCC report run by user (836 connectors, 307 bridges); T3 full-car comparison reports 5.7% free-flow bias; T4 `block5` connectors, combined graph, comparison/report and shared-reach worst-pair table are implemented; pilot A/B pending; default remains `own_cell`. |
+| 9a | `mobgrid/layers/trunk.py` | in progress | `step/mobgrid-trunk` | T3 reports 5.7% free-flow bias; T4 block5 connectors and combined graph were built, but A/B comparison is blocked by the grid-edge checkpoint after config changes. Rebuild grid and dependent graphs/comparison; default remains `own_cell`. |
 | 10 | `mobgrid/od` | not started | | Car trip matrix uses the trunk layer and connectors. |
 | 11 | `mobgrid/budget` | review | `step/mobgrid-budget-entd2008` | Notes moved to `docs/progress/log_time_budget.md` (Step 11: notes from the tables); budget test repairs preserve deliberate labels, scope, roster-key and fixture changes; real EMP 2019 remains pilot. |
 | 12 | `mobgrid/congestion` P4 | merged | `step/mobgrid-peak-factors` | Merged on 2026-12-08 in `0d35359`; refit and reapply are still needed for smeared results. Route runtime exceeds the two-minute target. |
@@ -483,7 +483,10 @@ Each item stays open until a value is decided; the value goes into `config/`.
   `docs/data/step09_combined_comparison_pilot.md`; combined-car free-flow bias
   was 5.7%.
 - [ ] Step 9a T4: run block5 connectors, combined graph and comparison, then
-  compare its error with own_cell before changing the default.
+  compare its error with own_cell before changing the default. Block5 connectors
+  and graph are built; comparison is blocked by the grid-edge checkpoint after
+  T4 config changes. Rebuild grid edges, both combined graphs and the own-cell
+  comparison before retrying block5 comparison and report.
 - [ ] Step 5: run S5d for both states and regenerate the destination report;
   verify the full-halo runtime and population checks.
 - [x] Step 6: implement the selected intersection-density context rule,

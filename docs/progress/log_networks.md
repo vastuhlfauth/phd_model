@@ -3,6 +3,20 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Step 9a T4: grid checkpoint failure (2026-12-14)
+
+- User ran block5 connectors (17,639; 30.792 s) and combined graph
+  (530,838 edges; 2.038 s); comparison stopped at grid checkpoint validation.
+- The grid output fingerprint still matches its checkpoint. Of its recorded
+  input paths, only `config/network.yaml` is newer than that checkpoint; T4
+  added connector and comparison settings there, changing its fingerprint.
+- The old checkpoint stores only a combined fingerprint, not per-input
+  provenance, so it cannot independently verify the old config contents.
+  Keep the freshness guard; do not rewrite or bypass the checkpoint.
+- Safe recovery: rebuild car grid edges, then both combined graphs and the
+  own-cell comparison before retrying block5 comparison and report.
+  The prior grid build took about 17 minutes; no jobs were run here.
+
 ### Step 9a T4: 5 × 5 ramp connector experiment (2026-12-14)
 
 - Added the configured `own_cell` default and opt-in `block5` connectors; the
