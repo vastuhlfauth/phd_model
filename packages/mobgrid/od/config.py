@@ -41,13 +41,22 @@ class OdConfig(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    od_states: list[int] = Field(min_length=1)
     od_car_periods: list[CarPeriod] = Field(min_length=1)
     od_counted_types: list[CountedType] = Field(min_length=1)
     cutoff_s_by_mode: dict[Literal["car", "bike"], PositiveSeconds]
+    origin_batch_size: int = Field(gt=0)
     results_directory: Path
     interim_directory: Path
     report_path: Path
     log_directory: Path
+
+    @field_validator("od_states")
+    @classmethod
+    def require_unique_states(cls, value: list[int]) -> list[int]:
+        if len(set(value)) != len(value):
+            raise ValueError("O-D configuration values must be unique")
+        return value
 
     @field_validator("od_car_periods", "od_counted_types")
     @classmethod

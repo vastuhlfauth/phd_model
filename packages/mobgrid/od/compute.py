@@ -1,1 +1,1154 @@
-"""Origin-destination search computation for section 10."""
+"""Section 10 O-D searches and three-product pilot computation."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import inspect
+import json
+import time
+from dataclasses import dataclass, replace
+from datetime import date
+from pathlib import Path
+from typing import Literal
+
+import duckdb
+import numpy as np
+import numpy.typing as npt
+import pyarrow as pa
+import pyarrow.parquet as pq
+from common.config import load_pilot_config
+from common.grid import _CELL_ID_BASE
+from landgrid.destinations import load_config as load_destinations_config
+from landgrid.origins.fichiers_fonciers import load_origins_config
+from landgrid.services.code_list import load_config as load_services_config
+
+from mobgrid.graph.config import load_search_config
+from mobgrid.graph.csr import CSRGraph, csr_from_indexed_edges, load_graph
+from mobgrid.graph.dijkstra import SearchResult, SearchWorkspace, search
+from mobgrid.od.config import OdConfig, load_od_config
+from mobgrid.od.products import SearchProducts as Products
+from mobgrid.od.store import (
+    FinalizedRun,
+    RawTileWriter,
+    checkpoint_matches,
+    curve_schema,
+    finalize_run,
+    raw_nearest_schema,
+    raw_od_schema,
+    read_checkpoint,
+    write_checkpoint,
+)
+from mobgrid.osm.config import load_network_config
+
+Mode = Literal["car", "bike"]
+_SCENARIO = "baseline"
+_SERVICE_BITS_START = 1
+_NATURE_BITS_START = 18
+_SOCIAL_BIT = 22
+
+
+@dataclass(frozen=True)
+class ProductInputs:
+    """Node-aligned destination products and the cell associated with each node."""
+
+    node_to_cell: np.ndarray
+    recordable: np.ndarray
+    od_flags: np.ndarray
+    counts: np.ndarray
+    nearest_flags: np.ndarray
+    nearest_sizes: np.ndarray
+    nearest_types: tuple[str, ...]
+    required: np.ndarray
+
+
+@dataclass(frozen=True)
+class RunPaths:
+    """Resolved source, checkpoint, result and report paths."""
+
+    base: Path
+    bike_edges: Path
+    bike_graph: Path
+    car_graph: Path
+    car_nodes: Path
+    points: Path
+    boundary: Path
+    jobs: Path
+    origins: Path
+    destinations: Path
+    services: Path
+    nature: Path
+
+
+def _column(table: pa.Table, name: str, dtype: npt.DTypeLike) -> np.ndarray:
+    column = table.column(name)
+    if column.null_count:
+        raise ValueError(f"{name} contains {column.null_count} null values")
+    values = np.asarray(column.to_numpy(zero_copy_only=False), dtype=dtype)
+    if np.issubdtype(values.dtype, np.floating) and not np.isfinite(values).all():
+        raise ValueError(f"{name} contains non-finite values")
+    return values
+
+
+def _assert_unique(values: np.ndarray, name: str) -> None:
+    if len(np.unique(values)) != len(values):
+        raise ValueError(f"{name} contains duplicate cell IDs")
+
+
+def _cell_node_index(node_to_cell: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    node_indices = np.flatnonzero(node_to_cell >= 0)
+    cells = node_to_cell[node_indices]
+    order = np.argsort(cells, kind="stable")
+    cells = cells[order]
+    node_indices = node_indices[order]
+    _assert_unique(cells, "graph cell mapping")
+    return cells, node_indices
+
+
+def _find_graph_nodes(
+    cell_index: tuple[np.ndarray, np.ndarray], cell_ids: np.ndarray
+) -> tuple[np.ndarray, np.ndarray]:
+    cells, node_indices = cell_index
+    positions = np.searchsorted(cells, cell_ids)
+    valid = positions < len(cells)
+    valid_positions = np.flatnonzero(valid)
+    valid[valid_positions] &= cells[positions[valid_positions]] == cell_ids[
+        valid_positions
+    ]
+    return node_indices[positions[valid]], valid
+
+
+def _assign(
+    output: np.ndarray,
+    cell_index: tuple[np.ndarray, np.ndarray],
+    cell_ids: np.ndarray,
+    values: np.ndarray,
+    column: int | None = None,
+) -> None:
+    nodes, valid = _find_graph_nodes(cell_index, cell_ids)
+    if column is None:
+        output[nodes] = values[valid]
+    else:
+        output[nodes, column] = values[valid]
+
+
+def build_product_inputs(
+    node_to_cell: np.ndarray,
+    recordable: np.ndarray,
+    destinations: pa.Table,
+    jobs: pa.Table,
+    origins: pa.Table,
+    services: pa.Table,
+    nature: pa.Table,
+    *,
+    counted_types: tuple[str, ...],
+    service_groups: tuple[str, ...],
+    nature_classes: tuple[str, ...],
+    service_k: tuple[int, ...],
+) -> ProductInputs:
+    """Align flags and opportunity sizes to graph nodes (sections 7.3, 7.6)."""
+    node_to_cell = np.asarray(node_to_cell, dtype=np.int64)
+    recordable = np.asarray(recordable)
+    if (
+        node_to_cell.ndim != 1
+        or recordable.shape != node_to_cell.shape
+        or recordable.dtype != np.bool_
+        or len(service_groups) != len(service_k)
+        or len(counted_types) != len(set(counted_types))
+    ):
+        raise ValueError("invalid graph mapping or configured product types")
+    nodes = len(node_to_cell)
+    cell_index = _cell_node_index(node_to_cell)
+    destinations_cells = _column(destinations, "cell_id", np.int64)
+    destinations_flags = _column(destinations, "flags", np.int64)
+    _assert_unique(destinations_cells, "destination flags")
+    jobs_cells = _column(jobs, "cell_id", np.int64)
+    _assert_unique(jobs_cells, "jobs")
+    origins_cells = _column(origins, "cell_id", np.int64)
+    _assert_unique(origins_cells, "origins")
+
+    od_flags_by_node = np.zeros(nodes, dtype=np.bool_)
+    flags_by_node = np.zeros(nodes, dtype=np.int64)
+    _assign(flags_by_node, cell_index, destinations_cells, destinations_flags)
+    od_flags_by_node = (
+        (flags_by_node & 1) != 0
+    ) | ((flags_by_node & (1 << _SOCIAL_BIT)) != 0)
+
+    counts = np.zeros((nodes, len(counted_types)), dtype=np.float64)
+    for column, kind in enumerate(counted_types):
+        table = origins if kind == "population" else jobs
+        field = "ind" if kind == "population" else kind
+        cells = origins_cells if kind == "population" else jobs_cells
+        values = _column(table, field, np.float64)
+        if np.any(values < 0):
+            raise ValueError(f"{kind} counts must be non-negative")
+        _assign(counts, cell_index, cells, values, column)
+
+    nearest_types = (*service_groups, *nature_classes)
+    nearest_flags = np.zeros((nodes, len(nearest_types)), dtype=np.bool_)
+    nearest_sizes = np.zeros((nodes, len(nearest_types)), dtype=np.int64)
+    for index, name in enumerate(service_groups):
+        bit = _SERVICE_BITS_START + index
+        nearest_flags[:, index] = (flags_by_node & (1 << bit)) != 0
+    for index, name in enumerate(nature_classes):
+        bit = _NATURE_BITS_START + index
+        nearest_flags[:, len(service_groups) + index] = (
+            flags_by_node & (1 << bit)
+        ) != 0
+
+    service_cells = _column(services, "cell_id", np.int64)
+    service_names = np.asarray(services.column("group").to_pylist(), dtype=str)
+    service_values = _column(services, "count", np.float64)
+    if np.any(service_values < 0) or np.any(service_values != np.floor(service_values)):
+        raise ValueError("service equipment counts must be non-negative integers")
+    for index, name in enumerate(service_groups):
+        selected = service_names == name
+        _assign(
+            nearest_sizes[:, : len(service_groups)],
+            cell_index,
+            service_cells[selected],
+            service_values[selected].astype(np.int64),
+            index,
+        )
+
+    nature_cells = _column(nature, "cell_id", np.int64)
+    nature_names = np.asarray(nature.column("class").to_pylist(), dtype=str)
+    nature_values = _column(nature, "access_points", np.float64)
+    if np.any(nature_values < 0) or np.any(nature_values != np.floor(nature_values)):
+        raise ValueError("nature access-point counts must be non-negative integers")
+    for index, name in enumerate(nature_classes):
+        selected = nature_names == name
+        _assign(
+            nearest_sizes[:, len(service_groups) :],
+            cell_index,
+            nature_cells[selected],
+            nature_values[selected].astype(np.int64),
+            index,
+        )
+    if not np.array_equal(nearest_flags, nearest_sizes > 0):
+        raise ValueError("nearest destination flags and counts disagree")
+
+    od_flags_by_node &= recordable
+    counts[~recordable] = 0.0
+    nearest_flags[~recordable] = False
+    nearest_sizes[~recordable] = 0
+    required = np.asarray((*service_k, *(1 for _ in nature_classes)), dtype=np.int64)
+    return ProductInputs(
+        node_to_cell,
+        recordable,
+        od_flags_by_node,
+        counts,
+        nearest_flags,
+        nearest_sizes,
+        tuple(nearest_types),
+        required,
+    )
+
+
+def _rooted(root: Path, configured: str | Path) -> Path:
+    path = Path(configured)
+    return path if path.is_absolute() else root / path
+
+
+def resolve_run_paths(root: Path, state: int, area: str, mode: Mode) -> RunPaths:
+    """Resolve and verify all section 10 source files from project config."""
+    root = root.resolve()
+    pilot = load_pilot_config(root / "config" / "pilot.yaml")
+    network = load_network_config(root / "config" / "network.yaml")
+    destinations = load_destinations_config(root / "config" / "destinations.yaml")
+    origins = load_origins_config(root / "config" / "origins.yaml")
+    settings = network.gridgraph
+    base = _rooted(root, pilot.paths["base"]) / "network" / str(state) / area
+    destination_directory = root / origins.report.output_directory
+    paths = RunPaths(
+        base=base,
+        bike_edges=base / settings.bike_grid_edges_pattern,
+        bike_graph=base / "graph" / "bike.npz",
+        car_graph=base / "graph" / settings.combined_car_graph_block5_transit_pattern,
+        car_nodes=base / settings.combined_car_nodes_block5_transit_pattern,
+        points=base / settings.points_1000m_pattern,
+        boundary=root / settings.car_grid_gironde_boundary_path,
+        jobs=root / destinations.jobs_pattern.format(year=state, resolution=1000),
+        origins=destination_directory
+        / origins.downscale.output_1km_pattern.format(year=state),
+        destinations=root / destinations.destinations_pattern.format(year=state),
+        services=root / destinations.services_pattern.format(
+            year=state, resolution=1000
+        ),
+        nature=root / destinations.nature_pattern.format(year=state, resolution=1000),
+    )
+    required_paths = (
+        paths.points,
+        paths.boundary,
+        paths.jobs,
+        paths.origins,
+        paths.destinations,
+        paths.services,
+        paths.nature,
+        *((paths.bike_edges, paths.bike_graph) if mode == "bike" else ()),
+        *((paths.car_graph, paths.car_nodes) if mode == "car" else ()),
+    )
+    missing = [path for path in required_paths if not path.is_file()]
+    if missing:
+        raise FileNotFoundError(f"O-D input is missing: {missing[0]}")
+    if state not in pilot.years or state not in network.states:
+        raise ValueError(f"unsupported O-D state: {state}")
+    if area != "pilot" or Path(area).name != area:
+        raise ValueError(f"unsupported O-D area: {area!r}")
+    if destinations.scenario != _SCENARIO:
+        raise ValueError("O-D pilot requires the baseline scenario")
+    return paths
+
+
+def _read_product_tables(
+    connection: duckdb.DuckDBPyConnection,
+    paths: RunPaths,
+    state: int,
+    scenario: str,
+    counted_types: tuple[str, ...],
+    graph_cells: np.ndarray,
+) -> tuple[pa.Table, pa.Table, pa.Table, pa.Table, pa.Table]:
+    jobs_fields = tuple(kind for kind in counted_types if kind != "population")
+    if not jobs_fields or "jobs" not in jobs_fields:
+        raise ValueError("counted types must include total jobs and population")
+    connection.register(
+        "_od_graph_cells",
+        pa.table({"cell_id": np.unique(np.asarray(graph_cells, dtype=np.int64))}),
+    )
+    jobs = connection.execute(
+        f"""
+        SELECT j.cell_id, {", ".join(f'j."{name}"' for name in jobs_fields)}
+        FROM read_parquet(?) j
+        INNER JOIN _od_graph_cells c USING (cell_id)
+        """,
+        [str(paths.jobs)],
+    ).to_arrow_table()
+    origins = connection.execute(
+        """
+        SELECT o.cell_id, o.ind FROM read_parquet(?) o
+        INNER JOIN _od_graph_cells c USING (cell_id)
+        """,
+        [str(paths.origins)],
+    ).to_arrow_table()
+    destinations = connection.execute(
+        """
+        SELECT d.cell_id, d.flags
+        FROM read_parquet(?) d
+        INNER JOIN _od_graph_cells c USING (cell_id)
+        WHERE d.year = ? AND d.scenario = ? AND d.res = 1000
+        """,
+        [str(paths.destinations), state, scenario],
+    ).to_arrow_table()
+    services = connection.execute(
+        """
+        SELECT s.cell_id, s."group", s."count"
+        FROM read_parquet(?) s
+        INNER JOIN _od_graph_cells c USING (cell_id)
+        """,
+        [str(paths.services)],
+    ).to_arrow_table()
+    nature = connection.execute(
+        """
+        SELECT n.cell_id, n."class", n.access_points
+        FROM read_parquet(?) n
+        INNER JOIN _od_graph_cells c USING (cell_id)
+        """,
+        [str(paths.nature)],
+    ).to_arrow_table()
+    return destinations, jobs, origins, services, nature
+
+
+def _point_roles(points: pa.Table, mode: Mode) -> tuple[np.ndarray, np.ndarray]:
+    if "role" not in points.column_names:
+        raise ValueError("1 km point table lacks the routing-only role field")
+    node_column = "node_id" if mode == "car" else "bike_node_id"
+    if node_column not in points.column_names:
+        raise ValueError(f"1 km point table lacks {node_column}")
+    cells = _column(points, "cell_id", np.int64)
+    roles = np.asarray(points.column("role").to_pylist(), dtype=str)
+    valid_nodes = points.column(node_column).is_valid().to_numpy()
+    if np.any(~np.isin(roles, ("destination", "transit"))):
+        raise ValueError("1 km point table has an unknown role")
+    return cells[(roles == "destination") & valid_nodes], cells[valid_nodes]
+
+
+def _load_origins(
+    connection: duckdb.DuckDBPyConnection,
+    paths: RunPaths,
+    mode: Mode,
+) -> pa.Table:
+    node_column = "node_id" if mode == "car" else "bike_node_id"
+    connection.execute("LOAD spatial")
+    connection.execute(
+        """
+        CREATE OR REPLACE TEMP TABLE _od_boundary AS
+        SELECT ST_Union_Agg(ST_GeomFromWKB(geometry_wkb)) AS geom
+        FROM read_parquet(?)
+        """,
+        [str(paths.boundary)],
+    )
+    boundary_count = connection.execute(
+        "SELECT count(*) FROM _od_boundary WHERE geom IS NOT NULL AND "
+        "NOT ST_IsEmpty(geom)"
+    ).fetchone()[0]
+    if boundary_count != 1:
+        raise ValueError("Gironde boundary file has no usable geometry")
+    result = connection.execute(f"""
+        SELECT o.cell_id, o.ind AS population
+        FROM read_parquet(?) o
+        JOIN read_parquet(?) p USING (cell_id)
+        CROSS JOIN _od_boundary b
+        WHERE o.ind > 0
+          AND p.role = 'destination'
+          AND p.{node_column} IS NOT NULL
+          AND ST_Covers(
+              b.geom,
+              ST_Point(
+                  ((o.cell_id % {_CELL_ID_BASE}) + 0.5) * 1000,
+                  ((o.cell_id // {_CELL_ID_BASE}) + 0.5) * 1000
+              )
+          )
+        ORDER BY o.cell_id
+    """, [str(paths.origins), str(paths.points)]).to_arrow_table()
+    if not len(result):
+        raise ValueError(f"no resident {mode} origins found inside Gironde")
+    if np.any(_column(result, "population", np.float64) <= 0):
+        raise ValueError("origin population must be positive")
+    return result
+
+
+def _build_bike_graph(
+    connection: duckdb.DuckDBPyConnection, paths: RunPaths
+) -> CSRGraph:
+    source_graph = load_graph(paths.bike_graph)
+    edges = connection.execute(
+        """
+        SELECT from_cell, to_cell, time_s, distance_m, energy_kj,
+               energy_per_kg_kj_per_kg, energy_drag_kj,
+               pedalling_energy_kj, energy_step_kj
+        FROM read_parquet(?)
+        ORDER BY from_cell, to_cell
+        """,
+        [str(paths.bike_edges)],
+    ).to_arrow_table()
+    from_cells = _column(edges, "from_cell", np.int64)
+    to_cells = _column(edges, "to_cell", np.int64)
+    energy_per_kg = _column(edges, "energy_per_kg_kj_per_kg", np.float64)
+    energy_drag = _column(edges, "energy_drag_kj", np.float64)
+    pedalling = _column(edges, "pedalling_energy_kj", np.float64)
+    step = _column(edges, "energy_step_kj", np.float64)
+    energy_body = (
+        energy_per_kg * source_graph.reference_mass_kg + pedalling + step
+    )
+    energy_fixed = energy_per_kg * source_graph.bike_mass_kg + energy_drag
+    energy = _column(edges, "energy_kj", np.float64)
+    if not np.allclose(energy_body + energy_fixed, energy, rtol=2e-5, atol=1e-4):
+        raise ValueError("bike-grid energy parts do not sum to total energy")
+    points = connection.execute(
+        """
+        SELECT cell_id
+        FROM read_parquet(?)
+        WHERE bike_node_id IS NOT NULL
+        """,
+        [str(paths.points)],
+    ).to_arrow_table()
+    point_cells = _column(points, "cell_id", np.int64)
+    _assert_unique(point_cells, "bike grid points")
+    node_ids = np.unique(np.concatenate((point_cells, from_cells, to_cells)))
+    source_indices = np.searchsorted(node_ids, from_cells)
+    target_indices = np.searchsorted(node_ids, to_cells)
+    weights = {
+        "time_s": _column(edges, "time_s", np.float32),
+        "distance_m": _column(edges, "distance_m", np.float32),
+        "energy_kj": energy.astype(np.float32),
+        "energy_body_kj": energy_body.astype(np.float32),
+        "energy_fixed_kj": energy_fixed.astype(np.float32),
+    }
+    return csr_from_indexed_edges(
+        "bike",
+        node_ids,
+        source_indices,
+        target_indices,
+        weights,
+        reference_mass_kg=source_graph.reference_mass_kg,
+        bike_mass_kg=source_graph.bike_mass_kg,
+    )
+
+
+def _load_graph(
+    connection: duckdb.DuckDBPyConnection,
+    paths: RunPaths,
+    mode: Mode,
+    points: pa.Table,
+) -> tuple[CSRGraph, np.ndarray, np.ndarray]:
+    if mode == "bike":
+        graph = _build_bike_graph(connection, paths)
+        node_to_cell = graph.node_ids.copy()
+    else:
+        graph = load_graph(paths.car_graph)
+        nodes = pq.read_table(paths.car_nodes, columns=["index", "cell_id"])
+        indices = _column(nodes, "index", np.int64)
+        if not np.array_equal(indices, graph.node_ids):
+            raise ValueError("combined car node table is not aligned with its graph")
+        cell_column = nodes.column("cell_id")
+        valid = cell_column.is_valid().to_numpy()
+        cell_values = np.full(len(nodes), -1, dtype=np.int64)
+        cell_values[valid] = _column(
+            pa.table({"cell_id": cell_column.filter(pa.array(valid))}),
+            "cell_id",
+            np.int64,
+        )
+        node_to_cell = cell_values
+    recordable_cells, _ = _point_roles(points, mode)
+    recordable = np.isin(node_to_cell, recordable_cells) & (node_to_cell >= 0)
+    return graph, node_to_cell, recordable
+
+
+def _period_graph(graph: CSRGraph, period: str) -> CSRGraph:
+    if period == "free_flow":
+        time_name = "time_ff_s"
+    else:
+        time_name = f"time_{period}_s"
+    if time_name not in graph.weights:
+        raise ValueError(f"combined car graph has no {period} period weight")
+    return replace(
+        graph,
+        weights={**graph.weights, "time_s": graph.weights[time_name]},
+    )
+
+
+def _max_accumulated(
+    edge_values: np.ndarray,
+    edge_times: np.ndarray,
+    cutoff_s: float,
+    node_count: int,
+) -> float:
+    zero_time = edge_times == 0
+    positive_time = ~zero_time
+    rate = (
+        float(np.max(edge_values[positive_time] / edge_times[positive_time]))
+        if np.any(positive_time)
+        else 0.0
+    )
+    zero_bound = (
+        float(np.max(edge_values[zero_time])) * max(node_count - 1, 0)
+        if np.any(zero_time)
+        else 0.0
+    )
+    return rate * cutoff_s + zero_bound
+
+
+def _bin_counts(
+    graph: CSRGraph,
+    cutoff_s: float,
+    time_width_s: float,
+    distance_width_m: float,
+    energy_width_kj: float,
+) -> tuple[int, int, int]:
+    time_bins = int(np.floor(cutoff_s / time_width_s)) + 1
+    distance_max = _max_accumulated(
+        graph.weights["distance_m"],
+        graph.weights["time_s"],
+        cutoff_s,
+        len(graph.node_ids),
+    )
+    energy_max = _max_accumulated(
+        graph.weights["energy_kj"],
+        graph.weights["time_s"],
+        cutoff_s,
+        len(graph.node_ids),
+    )
+    return (
+        time_bins,
+        int(np.floor(distance_max / distance_width_m)) + 1,
+        int(np.floor(energy_max / energy_width_kj)) + 1,
+    )
+
+
+def _curves_to_rows(
+    origin_cell: int,
+    products: Products,
+    counted_types: tuple[str, ...],
+    metric_names: tuple[str, str, str],
+) -> list[dict[str, object]]:
+    rows: list[dict[str, object]] = []
+    for metric_index, metric in enumerate(metric_names):
+        type_indices, bins = np.nonzero(products.curves[metric_index])
+        values = products.curves[metric_index][type_indices, bins]
+        rows.extend(
+            {
+                "origin_cell": origin_cell,
+                "metric": metric,
+                "type": counted_types[int(type_index)],
+                "bin": int(bin_index),
+                "count": float(value),
+            }
+            for type_index, bin_index, value in zip(
+                type_indices, bins, values, strict=True
+            )
+        )
+    return rows
+
+
+def _product_rows(
+    origin_cell: int,
+    products: Products,
+    result: SearchResult,
+    node_to_cell: np.ndarray,
+    counted_types: tuple[str, ...],
+    nearest_types: tuple[str, ...],
+    mode: Mode,
+) -> tuple[list[dict[str, object]], list[dict[str, object]], list[dict[str, object]]]:
+    od_nodes = products.od_nodes[: products.od_count]
+    od_cells = node_to_cell[od_nodes]
+    if np.any(od_cells < 0):
+        raise ValueError("O-D product contains a non-cell graph node")
+    od_costs = products.od_costs[: products.od_count]
+    od_rows: list[dict[str, object]] = []
+    if mode == "bike":
+        secondary = result.workspace.secondary[od_nodes]
+        body_index = result.workspace.secondary_names.index("energy_body_kj")
+        fixed_index = result.workspace.secondary_names.index("energy_fixed_kj")
+        for index, destination_cell in enumerate(od_cells):
+            od_rows.append(
+                {
+                    "origin_cell": origin_cell,
+                    "destination_cell": int(destination_cell),
+                    "level": 1000,
+                    "time_s": float(od_costs[index, 0]),
+                    "distance_m": float(od_costs[index, 1]),
+                    "energy_kj": float(od_costs[index, 2]),
+                    "energy_body_kj": float(secondary[index, body_index]),
+                    "energy_fixed_kj": float(secondary[index, fixed_index]),
+                }
+            )
+    else:
+        od_rows.extend(
+            {
+                "origin_cell": origin_cell,
+                "destination_cell": int(destination_cell),
+                "level": 1000,
+                "time_s": float(od_costs[index, 0]),
+                "distance_m": float(od_costs[index, 1]),
+                "energy_kj": float(od_costs[index, 2]),
+            }
+            for index, destination_cell in enumerate(od_cells)
+        )
+
+    curves = _curves_to_rows(
+        origin_cell, products, counted_types, ("time", "distance", "energy")
+    )
+    nearest_rows: list[dict[str, object]] = []
+    for kind, name in enumerate(nearest_types):
+        count = int(products.nearest_counts[kind])
+        if count == 0:
+            continue
+        nodes = products.nearest_nodes[kind, :count]
+        cells = node_to_cell[nodes]
+        if np.any(cells < 0):
+            raise ValueError("nearest product contains a non-cell graph node")
+        sizes = products.nearest_values[kind, :count]
+        ranks = np.cumsum(sizes, dtype=np.int64) - sizes + 1
+        costs = products.nearest_costs[kind, :count]
+        nearest_rows.extend(
+            {
+                "origin_cell": origin_cell,
+                "type": name,
+                "rank": int(rank),
+                "destination_cell": int(destination_cell),
+                "time_s": float(cost[0]),
+                "distance_m": float(cost[1]),
+                "energy_kj": float(cost[2]),
+                "count": int(size),
+            }
+            for rank, destination_cell, cost, size in zip(
+                ranks, cells, costs, sizes, strict=True
+            )
+        )
+    return od_rows, curves, nearest_rows
+
+
+def _table(rows: list[dict[str, object]], schema: pa.Schema) -> pa.Table:
+    return pa.Table.from_pylist(rows, schema=schema)
+
+
+def _tile_names(origin_cells: np.ndarray, tile_size_m: int) -> np.ndarray:
+    northing_m = (origin_cells // _CELL_ID_BASE) * 1000
+    easting_m = (origin_cells % _CELL_ID_BASE) * 1000
+    northing_tile = (northing_m // tile_size_m) * tile_size_m
+    easting_tile = (easting_m // tile_size_m) * tile_size_m
+    northing_text = northing_tile.astype(str)
+    easting_text = easting_tile.astype(str)
+    return np.char.add(
+        np.char.add(np.char.add("N", northing_text), "E"), easting_text
+    )
+
+
+def _fingerprint(
+    paths: tuple[Path, ...],
+    *,
+    state: int,
+    area: str,
+    mode: Mode,
+    period: str,
+    cutoff_s: float,
+    config: OdConfig,
+) -> str:
+    signatures = []
+    for path in sorted(set(paths)):
+        stat = path.stat()
+        signatures.append((str(path.resolve()), stat.st_size, stat.st_mtime_ns))
+    payload = {
+        "inputs": signatures,
+        "state": state,
+        "area": area,
+        "mode": mode,
+        "period": period,
+        "cutoff_s": cutoff_s,
+        "config": config.model_dump(mode="json"),
+    }
+    return hashlib.sha256(
+        json.dumps(payload, sort_keys=True, default=str).encode()
+    ).hexdigest()
+
+
+def _append_log(path: Path, message: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a", encoding="utf-8") as stream:
+        stream.write(message + "\n")
+
+
+def _write_run_summary(
+    path: Path,
+    state: int,
+    area: str,
+    mode: Mode,
+    period_stats: dict[str, dict[str, object]],
+) -> None:
+    lines = [
+        f"# O-D pilot run: {state} / {area} / {mode}",
+        "",
+        "- Status: complete",
+        f"- Origins per period: {next(iter(period_stats.values()))['origins']:,}",
+        "",
+        "| Period | ms/origin | Searches | Cutoff hits | Energy unit (kJ) |",
+        "|---|---:|---:|---:|---:|",
+    ]
+    for period, stats in period_stats.items():
+        searches = int(stats["searches"])
+        hits = int(stats["cutoff_hits"])
+        elapsed = float(stats["elapsed_s"])
+        lines.append(
+            f"| {period} | {elapsed * 1000 / searches:.3f} | {searches:,} | "
+            f"{hits:,} ({100 * hits / searches:.1f}%) | "
+            f"{float(stats['energy_unit_kj']):g} |"
+        )
+        lines.extend(
+            [
+                "",
+                f"## {period}",
+                "",
+                f"- Search time: {elapsed:.3f} s",
+                f"- Energy overflow rows at 0.1 kJ: {stats['overflow_rows_at_100j']:,}",
+                f"- Maximum curve bins: {stats['maximum_bins']}",
+                "- Outputs:",
+            ]
+        )
+        for name, info in stats["outputs"].items():
+            lines.append(
+                f"  - {name}: {info['rows']:,} rows, {info['bytes'] / 1_000_000:.3f} MB"
+            )
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def run_od(
+    state: int,
+    area: str,
+    mode: Mode,
+    *,
+    force: bool = False,
+    root: Path = Path("."),
+) -> dict[str, object]:
+    """Run exact heap searches and checkpoint long-form section 10 products."""
+    root = root.resolve()
+    od_path = root / "config" / "od.yaml"
+    search_path = root / "config" / "search.yaml"
+    network_path = root / "config" / "network.yaml"
+    energy_path = root / "config" / "energy.yaml"
+    destinations_config_path = root / "config" / "destinations.yaml"
+    services_config_path = root / "config" / "services.yaml"
+    origins_config_path = root / "config" / "origins.yaml"
+    pilot_config_path = root / "config" / "pilot.yaml"
+    od_config = load_od_config(od_path)
+    search_config = load_search_config(search_path)
+    network = load_network_config(network_path)
+    pilot = load_pilot_config(pilot_config_path)
+    destination_config = load_destinations_config(destinations_config_path)
+    service_config = load_services_config(services_config_path)
+    if state not in od_config.od_states or state not in pilot.years:
+        raise ValueError(f"unsupported O-D state: {state}")
+    if destination_config.scenario != _SCENARIO:
+        raise ValueError("O-D pilot requires the baseline scenario")
+    if tuple(destination_config.service_groups) != tuple(service_config.groups):
+        raise ValueError("service and destination bit orders disagree")
+    if tuple(destination_config.nature_classes) != (
+        "forest",
+        "park",
+        "sea_beach",
+        "river",
+    ):
+        raise ValueError("nature destination order does not match section 7.4")
+    paths = resolve_run_paths(root, state, area, mode)
+    config_values = tuple(
+        path
+        for path in (
+            od_path,
+            search_path,
+            network_path,
+            energy_path,
+            destinations_config_path,
+            services_config_path,
+            origins_config_path,
+            pilot_config_path,
+        )
+    )
+    code_values = (
+        Path(__file__),
+        Path(inspect.getfile(RawTileWriter)),
+        Path(inspect.getfile(Products)),
+        Path(inspect.getfile(SearchResult)),
+        Path(inspect.getfile(load_graph)),
+    )
+    graph_inputs = (
+        (paths.bike_edges, paths.bike_graph)
+        if mode == "bike"
+        else (paths.car_graph, paths.car_nodes)
+    )
+    input_paths = (
+        *graph_inputs,
+        paths.points,
+        paths.boundary,
+        paths.jobs,
+        paths.origins,
+        paths.destinations,
+        paths.services,
+        paths.nature,
+        *config_values,
+        *code_values,
+    )
+    points = pq.read_table(paths.points)
+    day = date.today().isoformat()
+    log_path = root / od_config.log_directory / f"{day}_od_{state}_{area}_{mode}.log"
+    summary_path = (
+        root
+        / od_config.log_directory
+        / f"{day}_od_{state}_{area}_{mode}_summary.md"
+    )
+    _append_log(log_path, f"Started {mode} {state} {area} force={force}")
+    period_stats: dict[str, dict[str, object]] = {}
+    try:
+        with duckdb.connect() as connection:
+            graph, node_to_cell, recordable = _load_graph(
+                connection, paths, mode, points
+            )
+            products_tables = _read_product_tables(
+                connection,
+                paths,
+                state,
+                destination_config.scenario,
+                tuple(od_config.od_counted_types),
+                node_to_cell[node_to_cell >= 0],
+            )
+            product_inputs = build_product_inputs(
+                node_to_cell,
+                recordable,
+                *products_tables,
+                counted_types=tuple(od_config.od_counted_types),
+                service_groups=tuple(destination_config.service_groups),
+                nature_classes=tuple(destination_config.nature_classes),
+                service_k=tuple(
+                    service_config.groups[name].k
+                    for name in destination_config.service_groups
+                ),
+            )
+            origin_table = _load_origins(connection, paths, mode)
+            origin_cells = _column(origin_table, "cell_id", np.int64)
+            origin_nodes, found = _find_graph_nodes(
+                _cell_node_index(node_to_cell), origin_cells
+            )
+            if not np.all(found):
+                raise ValueError(
+                    f"{np.count_nonzero(~found)} pilot origins are absent from "
+                    f"the {mode} graph"
+                )
+            tile_size = network.tile_size_m
+            origin_tiles = _tile_names(origin_cells, tile_size)
+            tile_keys = np.unique(origin_tiles)
+            search_modes = (
+                tuple(od_config.od_car_periods) if mode == "car" else ("free_flow",)
+            )
+            raw_base = (
+                root
+                / od_config.interim_directory
+                / f"state={state}"
+                / f"area={area}"
+                / f"scenario={destination_config.scenario}"
+                / f"mode={mode}"
+            )
+            output_base = (
+                root
+                / od_config.results_directory
+                / f"state={state}"
+                / f"area={area}"
+                / f"scenario={destination_config.scenario}"
+                / f"mode={mode}"
+            )
+            for period in search_modes:
+                period_graph = graph if mode == "bike" else _period_graph(graph, period)
+                period_label = period
+                workspace_names = (
+                    ("distance_m", "energy_kj", "energy_body_kj", "energy_fixed_kj")
+                    if mode == "bike"
+                    else ("distance_m", "energy_kj")
+                )
+                workspace = SearchWorkspace(period_graph, workspace_names)
+                cutoff_s = od_config.cutoff_s_by_mode[mode]
+                bin_counts = _bin_counts(
+                    period_graph,
+                    cutoff_s,
+                    search_config.time_bin_s,
+                    search_config.distance_bin_m,
+                    search_config.energy_bin_kj,
+                )
+                products = Products(
+                    product_inputs.od_flags,
+                    product_inputs.counts,
+                    product_inputs.nearest_flags,
+                    product_inputs.required,
+                    nearest_extra=search_config.nearest_extra,
+                    nearest_sizes=product_inputs.nearest_sizes,
+                    bin_widths=(
+                        search_config.time_bin_s,
+                        search_config.distance_bin_m,
+                        search_config.energy_bin_kj,
+                    ),
+                    bin_counts=bin_counts,
+                )
+                raw_tiles: list[tuple[str, Path]] = []
+                period_elapsed = 0.0
+                cutoff_hits = 0
+                search_count = 0
+                for tile in tile_keys:
+                    tile_mask = origin_tiles == tile
+                    tile_cells = origin_cells[tile_mask]
+                    tile_nodes = origin_nodes[tile_mask]
+                    order = np.argsort(tile_cells, kind="stable")
+                    tile_cells, tile_nodes = tile_cells[order], tile_nodes[order]
+                    raw_directory = raw_base / f"period={period_label}" / f"tile={tile}"
+                    raw_outputs = tuple(
+                        raw_directory / name
+                        for name in (
+                            "od_raw.parquet",
+                            "curves_raw.parquet",
+                            "nearest_raw.parquet",
+                        )
+                    )
+                    checkpoint = (
+                        root
+                        / od_config.interim_directory
+                        / "_checkpoints"
+                        / f"state={state}"
+                        / f"area={area}"
+                        / f"scenario={destination_config.scenario}"
+                        / f"mode={mode}"
+                        / f"period={period_label}"
+                        / f"tile={tile}.json"
+                    )
+                    fingerprint = _fingerprint(
+                        input_paths,
+                        state=state,
+                        area=area,
+                        mode=mode,
+                        period=period_label,
+                        cutoff_s=cutoff_s,
+                        config=od_config,
+                    )
+                    if (
+                        not force
+                        and checkpoint_matches(checkpoint, fingerprint, raw_outputs)
+                    ):
+                        metadata = read_checkpoint(checkpoint) or {}
+                        stats = metadata.get("stats", {})
+                        if not isinstance(stats, dict):
+                            raise ValueError(f"invalid tile stats in {checkpoint}")
+                        elapsed = float(stats.get("elapsed_s", 0.0))
+                        hits = int(stats.get("cutoff_hits", 0))
+                        count = int(stats.get("searches", len(tile_cells)))
+                        period_elapsed += elapsed
+                        cutoff_hits += hits
+                        search_count += count
+                        raw_tiles.append((str(tile), raw_directory))
+                        _append_log(
+                            log_path,
+                            f"tile {tile}: skipped checkpoint; "
+                            f"{elapsed:.3f} s saved search time",
+                        )
+                        continue
+
+                    started = time.perf_counter()
+                    tile_hits = 0
+                    writer = RawTileWriter(raw_directory, mode)
+                    od_buffer: list[dict[str, object]] = []
+                    curve_buffer: list[dict[str, object]] = []
+                    nearest_buffer: list[dict[str, object]] = []
+                    try:
+                        for index, (cell, source) in enumerate(
+                            zip(tile_cells, tile_nodes, strict=True), start=1
+                        ):
+                            result = search(
+                                period_graph,
+                                workspace,
+                                np.asarray([source], dtype=np.int32),
+                                np.asarray([0.0], dtype=np.float64),
+                                cutoff_s,
+                                queue="heap",
+                                products=products,
+                            )
+                            tile_hits += int(result.cutoff_hit)
+                            cutoff_hits += int(result.cutoff_hit)
+                            search_count += 1
+                            od_rows, curve_rows, nearest_rows = _product_rows(
+                                int(cell),
+                                products,
+                                result,
+                                product_inputs.node_to_cell,
+                                tuple(od_config.od_counted_types),
+                                product_inputs.nearest_types,
+                                mode,
+                            )
+                            od_buffer.extend(od_rows)
+                            curve_buffer.extend(curve_rows)
+                            nearest_buffer.extend(nearest_rows)
+                            if index % od_config.origin_batch_size == 0:
+                                writer.append(
+                                    _table(od_buffer, raw_od_schema(mode)),
+                                    _table(curve_buffer, curve_schema(raw=True)),
+                                    _table(nearest_buffer, raw_nearest_schema()),
+                                )
+                                od_buffer.clear()
+                                curve_buffer.clear()
+                                nearest_buffer.clear()
+                        writer.append(
+                            _table(od_buffer, raw_od_schema(mode)),
+                            _table(curve_buffer, curve_schema(raw=True)),
+                            _table(nearest_buffer, raw_nearest_schema()),
+                        )
+                        raw_outputs = writer.commit()
+                    except Exception:
+                        writer.abort()
+                        raise
+                    elapsed = time.perf_counter() - started
+                    period_elapsed += elapsed
+                    _append_log(
+                        log_path,
+                        f"tile {tile}: {len(tile_cells)} origins in "
+                        f"{elapsed:.3f} s; cutoff hits {tile_hits:,}",
+                    )
+                    write_checkpoint(
+                        checkpoint,
+                        fingerprint,
+                        raw_outputs,
+                        stats={
+                            "elapsed_s": elapsed,
+                            "cutoff_hits": tile_hits,
+                            "searches": len(tile_cells),
+                        },
+                    )
+                    raw_tiles.append((str(tile), raw_directory))
+                finalized: FinalizedRun = finalize_run(
+                    connection,
+                    tuple(raw_tiles),
+                    output_base / f"period={period_label}",
+                    mode,
+                    energy_metadata=(
+                        {
+                            "bike_reference_mass_kg": (
+                                f"{graph.reference_mass_kg:.12g}"
+                            ),
+                            "bike_mass_kg": f"{graph.bike_mass_kg:.12g}",
+                            "energy_body_definition": (
+                                "energy_per_kg * reference_mass + pedalling + step"
+                            ),
+                            "energy_fixed_definition": (
+                                "energy_per_kg * bike_mass + drag"
+                            ),
+                        }
+                        if mode == "bike"
+                        else None
+                    ),
+                )
+                period_stats[period_label] = {
+                    "origins": len(origin_cells),
+                    "searches": search_count,
+                    "cutoff_hits": cutoff_hits,
+                    "elapsed_s": period_elapsed,
+                    "energy_unit_kj": finalized.energy_unit_kj,
+                    "overflow_rows_at_100j": finalized.overflow_rows_at_100j,
+                    "maximum_bins": finalized.maximum_bins,
+                    "outputs": {
+                        product: {
+                            "rows": sum(tile.rows[product] for tile in finalized.tiles),
+                            "bytes": sum(
+                                tile.bytes[product] for tile in finalized.tiles
+                            ),
+                        }
+                        for product in (
+                            "od.parquet",
+                            "curves.parquet",
+                            "nearest.parquet",
+                        )
+                    },
+                }
+                _append_log(
+                    log_path,
+                    f"period {period_label}: {search_count} searches; "
+                    f"energy unit {finalized.energy_unit_kj:g} kJ",
+                )
+        _write_run_summary(summary_path, state, area, mode, period_stats)
+    except Exception as exc:
+        _append_log(log_path, f"ERROR {type(exc).__name__}: {exc}")
+        raise
+    return {
+        "status": "complete",
+        "log": log_path,
+        "summary": summary_path,
+        "periods": period_stats,
+    }
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="mobgrid.od")
+    commands = parser.add_subparsers(dest="command", required=True)
+    run_parser = commands.add_parser("run", help="run car or bike O-D searches")
+    run_parser.add_argument("--state", type=int, required=True)
+    run_parser.add_argument("--area", choices=("pilot",), required=True)
+    run_parser.add_argument("--mode", choices=("car", "bike"), required=True)
+    run_parser.add_argument("--force", action="store_true")
+    run_parser.add_argument("--root", type=Path, default=Path.cwd())
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = _parser().parse_args(argv)
+    if args.command == "run":
+        result = run_od(
+            args.state,
+            args.area,
+            args.mode,
+            force=args.force,
+            root=args.root,
+        )
+        print(f"Completed O-D run. Summary: {result['summary']}")
+        return 0
+    raise ValueError(f"unknown O-D command: {args.command}")

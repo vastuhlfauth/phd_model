@@ -7,6 +7,7 @@ from mobgrid.od.config import OdConfig, load_od_config
 def test_pilot_config_has_requested_periods_counts_and_todo_cutoffs():
     config = load_od_config(Path("config/od.yaml"))
 
+    assert config.od_states == [2021]
     assert config.od_car_periods == [
         "free_flow",
         "am_school_term_weekday",
@@ -15,19 +16,26 @@ def test_pilot_config_has_requested_periods_counts_and_todo_cutoffs():
     assert config.od_counted_types[0] == "jobs"
     assert config.od_counted_types[-1] == "population"
     assert config.cutoff_s_by_mode == {"car": 7200, "bike": 3600}
+    assert config.origin_batch_size == 16
 
 
 def test_od_config_rejects_duplicate_or_missing_mode_values():
     raw = {
+        "od_states": [2021],
         "od_car_periods": ["free_flow", "free_flow"],
         "od_counted_types": ["jobs"],
         "cutoff_s_by_mode": {"car": 7200, "bike": 3600},
+        "origin_batch_size": 16,
         "results_directory": "data/results/od",
         "interim_directory": "data/interim/od",
         "report_path": "docs/data/step10_od_pilot.md",
         "log_directory": "logs",
     }
 
+    raw["od_states"] = [2021, 2021]
+    with pytest.raises(ValueError, match="unique"):
+        OdConfig.model_validate(raw)
+    raw["od_states"] = [2021]
     with pytest.raises(ValueError, match="unique"):
         OdConfig.model_validate(raw)
     raw["od_car_periods"] = ["free_flow"]

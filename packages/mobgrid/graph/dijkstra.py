@@ -84,6 +84,7 @@ def _run(
     predecessor_node,
     predecessor_edge,
     settled,
+    cutoff_hit,
     target_stamps,
     target_count,
     heap_keys,
@@ -180,7 +181,9 @@ def _run(
             if dial:
                 edge_time = np.rint(edge_time / resolution)
             candidate = time + edge_time
-            if candidate <= cutoff and (
+            if candidate > cutoff:
+                cutoff_hit[0] = 1
+            elif (
                 stamps[target] != generation or candidate < times[target]
             ):
                 stamps[target] = generation
@@ -255,6 +258,7 @@ class SearchWorkspace:
         self.predecessor_node = np.empty(n, dtype=np.int32)
         self.predecessor_edge = np.empty(n, dtype=np.int32)
         self.settle_order = np.empty(n, dtype=np.int32)
+        self.cutoff_hit = np.zeros(1, dtype=np.int8)
         self.heap_keys = np.empty(capacity, dtype=np.float64)
         self.heap_nodes = np.empty(capacity, dtype=np.int32)
         self.heap_sequences = np.empty(capacity, dtype=np.int64)
@@ -317,6 +321,12 @@ class SearchResult:
             self.workspace.secondary,
             np.nan,
         )
+
+    @property
+    def cutoff_hit(self) -> bool:
+        """Whether a settled node had an outgoing edge beyond the cutoff."""
+        self._check_current()
+        return bool(self.workspace.cutoff_hit[0])
 
 
 def search(
@@ -421,6 +431,7 @@ def search(
     workspace.generation += 1
     if target_nodes is not None:
         workspace.target_stamps[target_nodes] = workspace.generation
+    workspace.cutoff_hit.fill(0)
     count = _run(
         graph.reverse_indptr if reverse else graph.indptr,
         graph.reverse_indices if reverse else graph.indices,
@@ -443,6 +454,7 @@ def search(
         workspace.predecessor_node,
         workspace.predecessor_edge,
         workspace.settle_order,
+        workspace.cutoff_hit,
         workspace.target_stamps,
         0 if target_nodes is None else len(target_nodes),
         workspace.heap_keys,

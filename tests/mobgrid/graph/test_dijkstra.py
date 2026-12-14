@@ -204,6 +204,32 @@ def test_reused_workspace_masks_unreached_labels():
     assert np.isnan(result.secondary[unreachable]).all()
 
 
+def test_search_reports_when_outgoing_edges_are_cut_off():
+    graph = csr_from_indexed_edges(
+        "bike",
+        np.arange(3, dtype=np.int64),
+        np.array([0, 1]),
+        np.array([1, 2]),
+        {
+            "time_s": np.array([5.0, 5.0], dtype=np.float32),
+            "distance_m": np.array([10.0, 10.0], dtype=np.float32),
+            "energy_kj": np.array([1.0, 1.0], dtype=np.float32),
+        },
+        reference_mass_kg=74,
+        bike_mass_kg=15,
+    )
+    workspace = SearchWorkspace(graph, ("distance_m", "energy_kj"))
+
+    limited = search(
+        graph, workspace, np.array([0]), np.array([0.0]), cutoff_s=5.0
+    )
+    assert limited.cutoff_hit
+    complete = search(
+        graph, workspace, np.array([0]), np.array([0.0]), cutoff_s=10.0
+    )
+    assert not complete.cutoff_hit
+
+
 def test_reverse_search_uses_forward_weights_and_predecessor_edges():
     graph = csr_from_indexed_edges(
         "foot",
