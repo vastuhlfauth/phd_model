@@ -57,6 +57,59 @@ def _rooted(root: Path, configured: str | Path) -> Path:
     return path if path.is_absolute() else root / path
 
 
+def _build_density_targets(
+    connection: duckdb.DuckDBPyConnection,
+    source_paths: tuple[Path, ...],
+    destination_path: Path,
+    points_path: Path,
+    state: int,
+    scenario: str,
+    resolution_m: int,
+    spatial_cell_m: int,
+) -> None:
+    """Make density targets in metres, using grid-graph points when available."""
+    invalid = connection.execute(
+        """SELECT count(*) - count(DISTINCT cell_id),
+                  count(*) FILTER (WHERE cell_id IS NULL OR x IS NULL OR y IS NULL
+                                   OR NOT isfinite(x) OR NOT isfinite(y))
+           FROM read_parquet(?)""",
+        [str(points_path)],
+    ).fetchone()
+    if invalid is None or any(invalid):
+        raise ValueError(f"invalid or duplicate representative points: {points_path}")
+    unions = "\nUNION\n".join(
+        "SELECT cell_id FROM read_parquet(?)" for _ in source_paths
+    )
+    if unions:
+        unions += "\nUNION\n"
+    connection.execute(
+        f"""CREATE OR REPLACE TEMP TABLE _od_density_targets AS
+        WITH cells AS (
+            {unions}
+            SELECT cell_id FROM read_parquet(?)
+            WHERE year = ? AND scenario = ? AND res = ?
+            UNION
+            SELECT cell_id FROM read_parquet(?)
+        ), located AS (
+            SELECT c.cell_id,
+                   coalesce(p.x, (c.cell_id % {_CELL_ID_BASE} + 0.5)
+                       * {resolution_m}) AS x,
+                   coalesce(p.y, (c.cell_id // {_CELL_ID_BASE} + 0.5)
+                       * {resolution_m}) AS y
+            FROM cells c LEFT JOIN read_parquet(?) p USING (cell_id)
+        )
+        SELECT cell_id, x, y,
+               floor(x / {spatial_cell_m})::BIGINT AS gx,
+               floor(y / {spatial_cell_m})::BIGINT AS gy
+        FROM located""",
+        [
+            *(str(path) for path in source_paths),
+            str(destination_path), state, scenario, resolution_m,
+            str(points_path), str(points_path),
+        ],
+    )
+
+
 def build_cell_density(state: int, *, root: Path = Path(".")) -> Path:
     """Write 1 km cell density using the exact step 6 activity-grid measure."""
     root = root.resolve()
@@ -83,6 +136,10 @@ def build_cell_density(state: int, *, root: Path = Path(".")) -> Path:
     destination_flags = _rooted(
         root, destinations.destinations_pattern.format(year=state)
     )
+    points_path = (
+        _rooted(root, pilot.paths["base"])
+        / "network" / str(state) / "pilot" / network.gridgraph.points_1000m_pattern
+    )
     required_inputs = (
         origins_200,
         origins_1000,
@@ -91,6 +148,7 @@ def build_cell_density(state: int, *, root: Path = Path(".")) -> Path:
         services_1000,
         nature_1000,
         destination_flags,
+        points_path,
     )
     missing = [path for path in required_inputs if not path.is_file()]
     if missing:
@@ -106,41 +164,15 @@ def build_cell_density(state: int, *, root: Path = Path(".")) -> Path:
             network=network,
             table_name="_od_activity_cells",
         )
-        connection.execute(
-            f"""CREATE OR REPLACE TEMP TABLE _od_density_targets AS
-            WITH cells AS (
-                SELECT cell_id FROM read_parquet(?)
-                UNION
-                SELECT cell_id FROM read_parquet(?)
-                UNION
-                SELECT cell_id FROM read_parquet(?)
-                UNION
-                SELECT cell_id FROM read_parquet(?)
-                UNION
-                SELECT cell_id FROM read_parquet(?)
-                WHERE year = ? AND scenario = ? AND res = ?
-            ), points AS (
-                SELECT cell_id,
-                       (cell_id % {_CELL_ID_BASE}) * {resolution_m}
-                           + {resolution_m / 2} AS x,
-                       (cell_id // {_CELL_ID_BASE}) * {resolution_m}
-                           + {resolution_m / 2} AS y
-                FROM cells
-            )
-            SELECT cell_id, x, y,
-                   floor(x / {fit.spatial_index_cell_m})::BIGINT AS gx,
-                   floor(y / {fit.spatial_index_cell_m})::BIGINT AS gy
-            FROM points""",
-            [
-                str(origins_1000),
-                str(jobs_1000),
-                str(services_1000),
-                str(nature_1000),
-                str(destination_flags),
-                state,
-                destinations.scenario,
-                od_config.od_resolution_m,
-            ],
+        _build_density_targets(
+            connection,
+            (origins_1000, jobs_1000, services_1000, nature_1000),
+            destination_flags,
+            points_path,
+            state,
+            destinations.scenario,
+            resolution_m,
+            fit.spatial_index_cell_m,
         )
         build_activity_density_4km(
             connection,

@@ -11,6 +11,7 @@ from mobgrid.od.report import (
     _car_energy_per_km,
     _intra_cell_statistics,
     _local_density_shares,
+    _require_current_run,
     _resident_tertiles,
     _terminal_leg_statistics,
 )
@@ -218,3 +219,16 @@ def test_car_energy_and_intra_cell_report_statistics_use_stored_rows(tmp_path):
     assert by_class["sparse"]["median_minutes"] == pytest.approx(2.0)
     assert by_class["intermediate"]["median_minutes"] == pytest.approx(2.5)
     assert by_class["very_sparse"]["origins"] == 0
+
+
+def test_report_rejects_runs_older_than_density_input(tmp_path):
+    import os
+
+    run = tmp_path / "run.json"
+    density = tmp_path / "density.parquet"
+    run.touch()
+    density.touch()
+    os.utime(run, ns=(1_000_000_000, 1_000_000_000))
+    os.utime(density, ns=(2_000_000_000, 2_000_000_000))
+    with pytest.raises(ValueError, match="rerun.*density"):
+        _require_current_run(run, density, "bike")

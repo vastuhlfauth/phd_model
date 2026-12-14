@@ -44,6 +44,13 @@ def _latest_json(directory: Path, pattern: str) -> tuple[Path, dict[str, Any]]:
     return path, value
 
 
+def _require_current_run(summary_path: Path, density_path: Path, mode: str) -> None:
+    if not density_path.is_file():
+        raise FileNotFoundError(f"density output is missing: {density_path}")
+    if summary_path.stat().st_mtime_ns < density_path.stat().st_mtime_ns:
+        raise ValueError(f"rerun {mode} after building the density output")
+
+
 def _partition_files(directory: Path, name: str) -> tuple[Path, ...]:
     files = tuple(sorted(directory.glob(f"tile=*/{name}.parquet")))
     if not files:
@@ -415,6 +422,9 @@ def generate_report(
         raise ValueError("service and destination bit orders disagree")
 
     log_directory = root / od_config.log_directory
+    density_path = Path(od_config.cell_density_output_pattern.format(state=state))
+    if not density_path.is_absolute():
+        density_path = root / density_path
     validation_path, validation = _latest_json(
         log_directory, f"*_od_{state}_{area}_validation.json"
     )
@@ -431,6 +441,7 @@ def generate_report(
         summary_path, summary = _latest_json(
             log_directory, f"*_od_{state}_{area}_{mode}_summary.json"
         )
+        _require_current_run(summary_path, density_path, mode)
         if validation_path.stat().st_mtime_ns < summary_path.stat().st_mtime_ns:
             raise ValueError(
                 f"validate after the latest {mode} run before generating the report"
@@ -464,9 +475,6 @@ def generate_report(
         / f"area={area}"
         / f"scenario={od_config.od_scenario}"
     )
-    density_path = Path(od_config.cell_density_output_pattern.format(state=state))
-    if not density_path.is_absolute():
-        density_path = root / density_path
     car_paths = resolve_run_paths(
         root, state, area, "car", od_config.od_resolution_m
     )

@@ -1,5 +1,11 @@
 ## Decisions taken while coding
 
+- 2026-12-14, step 10 S10b repair: include all graph representative points
+  in the density targets and evaluate at their `x`, `y`; retain cell centres
+  for source cells without a graph point. If an origin has no usable outgoing
+  adjacent edges but has a zero-distance, zero-time adjacent link, use the
+  adjacent outgoing edges of its zero-cost-connected neighbours, warning with
+  the affected count and examples. Fail if no usable proxy exists.
 - 2026-12-14, step 10 S10b report: report the median stored total car trip
   energy per network kilometre by period, including terminal-leg energy, and
   state that definition beside the result. Compare jobs accessibility with

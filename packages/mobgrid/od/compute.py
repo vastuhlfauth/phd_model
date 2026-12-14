@@ -6,6 +6,7 @@ import argparse
 import hashlib
 import inspect
 import json
+import logging
 import time
 from dataclasses import dataclass, replace
 from datetime import date
@@ -63,6 +64,7 @@ from mobgrid.od.store import (
 from mobgrid.osm.config import load_network_config
 
 Mode = Literal["car", "bike"]
+_LOGGER = logging.getLogger(__name__)
 _SERVICE_BITS_START = 1
 _NATURE_BITS_START = 18
 _SOCIAL_BIT = 22
@@ -725,9 +727,12 @@ def _load_intra_edge_medians(
     """Get medians of outgoing adjacent grid edges for each origin cell."""
     origin_cells = np.unique(np.asarray(origin_cells, dtype=np.int64))
     connection.register("_od_intra_origins", pa.table({"cell_id": origin_cells}))
+    connection.execute(
+        "CREATE OR REPLACE TEMP TABLE _od_intra_sources AS "
+        "SELECT cell_id, cell_id AS from_cell FROM _od_intra_origins"
+    )
     if mode == "bike":
-        rows = connection.execute(
-            """
+        query = """
             SELECT o.cell_id,
                    median(e.distance_m / e.straight_m) AS detour_ratio,
                    median(e.distance_m / e.time_s) AS speed_m_s,
@@ -737,40 +742,63 @@ def _load_intra_edge_medians(
                        AS body_energy_kj_per_m,
                    median((e.energy_per_kg_kj_per_kg * ? + e.energy_drag_kj)
                        / e.distance_m) AS fixed_energy_kj_per_m
-            FROM _od_intra_origins o
-            JOIN read_parquet(?) e ON e.from_cell = o.cell_id
+            FROM _od_intra_sources o
+            JOIN read_parquet(?) e ON e.from_cell = o.from_cell
             WHERE e.ring = 'adjacent' AND e.distance_m > 0
               AND e.straight_m > 0 AND e.time_s > 0
             GROUP BY o.cell_id ORDER BY o.cell_id
-            """,
-            [
-                energy.reference_mass_kg,
-                energy.bike.bike_mass_kg,
-                str(path),
-            ],
-        ).to_arrow_table()
+            """
+        parameters = [
+            energy.reference_mass_kg,
+            energy.bike.bike_mass_kg,
+            str(path),
+        ]
     else:
         period_time = (
             "time_ff_s" if period == "free_flow" else f"time_{period}_s"
         )
-        rows = connection.execute(
-            f"""
+        query = f"""
             SELECT o.cell_id,
                    median(e.distance_m / e.straight_m) AS detour_ratio,
                    median(e.distance_m / e."{period_time}") AS speed_m_s,
                    median(e.distance_m / e.time_ff_s) AS free_flow_speed_m_s,
                    0.0::DOUBLE AS body_energy_kj_per_m,
                    0.0::DOUBLE AS fixed_energy_kj_per_m
-            FROM _od_intra_origins o
-            JOIN read_parquet(?) e ON e.from_cell = o.cell_id
+            FROM _od_intra_sources o
+            JOIN read_parquet(?) e ON e.from_cell = o.from_cell
             WHERE e.ring = 'adjacent' AND e.distance_m > 0
               AND e.straight_m > 0 AND e."{period_time}" > 0
               AND e.time_ff_s > 0
             GROUP BY o.cell_id ORDER BY o.cell_id
-            """,
-            [str(path)],
-        ).to_arrow_table()
+            """
+        parameters = [str(path)]
+    rows = connection.execute(query, parameters).to_arrow_table()
     cells = _column(rows, "cell_id", np.int64)
+    if len(cells) != len(origin_cells):
+        missing = np.setdiff1d(origin_cells, cells)
+        connection.register("_od_intra_missing", pa.table({"cell_id": missing}))
+        time_name = "time_s" if mode == "bike" else (
+            "time_ff_s" if period == "free_flow" else f"time_{period}_s"
+        )
+        connection.execute(
+            f"""INSERT INTO _od_intra_sources
+            SELECT DISTINCT m.cell_id, e.to_cell
+            FROM _od_intra_missing m
+            JOIN read_parquet(?) e ON e.from_cell = m.cell_id
+            WHERE e.ring = 'adjacent' AND e.distance_m = 0
+              AND e."{time_name}" = 0""",
+            [str(path)],
+        )
+        rows = connection.execute(query, parameters).to_arrow_table()
+        cells = _column(rows, "cell_id", np.int64)
+        recovered = np.intersect1d(missing, cells)
+        if len(recovered):
+            _LOGGER.warning(
+                "Using adjacent edges of zero-cost connected neighbours for "
+                "%d intra-cell origins (examples: %s)",
+                len(recovered),
+                recovered[:5].tolist(),
+            )
     if len(cells) != len(origin_cells) or not np.array_equal(cells, origin_cells):
         missing = np.setdiff1d(origin_cells, cells)
         raise ValueError(

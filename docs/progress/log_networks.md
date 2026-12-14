@@ -3,6 +3,22 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Step 10 S10b: density coverage and stale-report repair (2026-12-14)
+
+- The user's density build succeeded, but bike, car and validation stopped:
+  the density target union omitted 3,692 pilot points, including 262
+  destination-role points. Both graphs' cell IDs are covered by points.
+- Density targets now include all representative points, evaluate the step 6
+  measure at their EPSG:3035 `x`, `y`, and use cell centres only for other
+  source cells without a point. Rebuild density before rerunning searches.
+- One pilot car origin has only zero-length adjacent edges. Use adjacent edges
+  of zero-cost-connected adjacent cells as an explicit warned proxy; verified
+  both car periods for that origin. Runs and validation remain pending.
+- The report rejects run summaries older than the density product, preventing
+  pre-S10b O-D schema from being used after failed runs.
+- Bounded pilot target check: 32,958 targets, no missing graph cells or point
+  coordinate mismatches. Focused tests: 28 passed; Ruff clean.
+
 ### Step 10 S10b: expanded pilot report (2026-12-14)
 
 - Added the Gironde density-class thresholds/shares, configured leg times and

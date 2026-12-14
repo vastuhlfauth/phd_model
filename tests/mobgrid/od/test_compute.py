@@ -168,6 +168,32 @@ def test_intra_edge_medians_filter_to_outgoing_adjacent_edges(tmp_path):
     assert bike_medians[10].fixed_energy_kj_per_m == pytest.approx(0.0065)
 
 
+def test_intra_edge_medians_use_zero_cost_neighbour(tmp_path, caplog):
+    root = Path(__file__).resolve().parents[3]
+    energy = load_energy_config(root / "config" / "energy.yaml")
+    path = tmp_path / "car-grid.parquet"
+    pq.write_table(
+        pa.table(
+            {
+                "from_cell": [10, 20, 20],
+                "to_cell": [20, 10, 30],
+                "ring": ["adjacent"] * 3,
+                "distance_m": [0.0, 0.0, 120.0],
+                "straight_m": [10.0, 10.0, 100.0],
+                "time_ff_s": [0.0, 0.0, 10.0],
+            }
+        ),
+        path,
+    )
+    with duckdb.connect() as connection:
+        medians = _load_intra_edge_medians(
+            connection, path, "car", "free_flow", np.array([10]), energy
+        )
+    assert medians[10].detour_ratio == pytest.approx(1.2)
+    assert medians[10].speed_m_s == pytest.approx(12.0)
+    assert "zero-cost" in caplog.text
+
+
 def test_intra_cell_distance_time_and_path_energy_use_adjacent_edge_medians():
     root = Path(__file__).resolve().parents[3]
     energy = load_energy_config(root / "config" / "energy.yaml")
