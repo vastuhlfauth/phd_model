@@ -612,7 +612,7 @@ gridgraph:
   trunk_nodes_pattern: trunk_nodes.parquet
   trunk_checkpoint_pattern: .trunk.checkpoint.json
   trunk_report_path: docs/data/step09_trunk_pilot.md
-  trunk_connector_neighbourhood: own_cell
+  trunk_connector_neighbourhood: block5
   trunk_connector_cutoff_s: 600
   trunk_connector_batch_size: 50
   trunk_connectors_pattern: trunk_connectors.parquet
