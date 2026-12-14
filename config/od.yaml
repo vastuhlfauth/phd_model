@@ -1,4 +1,6 @@
 # Step 10 O-D pilot settings (sections 10.1-10.3, 7.3 and 7.6).
+od_scenario: baseline
+od_resolution_m: 1000
 od_states:
   - 2021
 od_car_periods:
@@ -19,6 +21,8 @@ od_counted_types:
   - jobs_qb
   - jobs_rz_uz
   - population
+od_validation_seed: 2021
+od_validation_sample_size: 50
 cutoff_s_by_mode:
   car: 7200 # TODO(confirm): 120 min aligns with section 10.2's 120 one-minute bins.
   bike: 3600 # TODO(confirm): 60 min; section 10.1 gives no bike cutoff.

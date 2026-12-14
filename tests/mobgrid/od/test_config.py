@@ -7,6 +7,8 @@ from mobgrid.od.config import OdConfig, load_od_config
 def test_pilot_config_has_requested_periods_counts_and_todo_cutoffs():
     config = load_od_config(Path("config/od.yaml"))
 
+    assert config.od_scenario == "baseline"
+    assert config.od_resolution_m == 1000
     assert config.od_states == [2021]
     assert config.od_car_periods == [
         "free_flow",
@@ -15,15 +17,21 @@ def test_pilot_config_has_requested_periods_counts_and_todo_cutoffs():
     assert len(config.od_counted_types) == 14
     assert config.od_counted_types[0] == "jobs"
     assert config.od_counted_types[-1] == "population"
+    assert config.od_validation_seed == 2021
+    assert config.od_validation_sample_size == 50
     assert config.cutoff_s_by_mode == {"car": 7200, "bike": 3600}
     assert config.origin_batch_size == 16
 
 
 def test_od_config_rejects_duplicate_or_missing_mode_values():
     raw = {
+        "od_scenario": "baseline",
+        "od_resolution_m": 1000,
         "od_states": [2021],
         "od_car_periods": ["free_flow", "free_flow"],
         "od_counted_types": ["jobs"],
+        "od_validation_seed": 2021,
+        "od_validation_sample_size": 50,
         "cutoff_s_by_mode": {"car": 7200, "bike": 3600},
         "origin_batch_size": 16,
         "results_directory": "data/results/od",

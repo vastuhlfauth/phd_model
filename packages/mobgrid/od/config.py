@@ -34,6 +34,7 @@ CountedType = Literal[
     "population",
 ]
 PositiveSeconds = Annotated[float, Field(gt=0, allow_inf_nan=False)]
+PositiveResolution = Annotated[int, Field(gt=0)]
 
 
 class OdConfig(BaseModel):
@@ -41,9 +42,13 @@ class OdConfig(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    od_scenario: str = Field(min_length=1)
+    od_resolution_m: PositiveResolution
     od_states: list[int] = Field(min_length=1)
     od_car_periods: list[CarPeriod] = Field(min_length=1)
     od_counted_types: list[CountedType] = Field(min_length=1)
+    od_validation_seed: int = Field(ge=0)
+    od_validation_sample_size: int = Field(gt=0)
     cutoff_s_by_mode: dict[Literal["car", "bike"], PositiveSeconds]
     origin_batch_size: int = Field(gt=0)
     results_directory: Path
@@ -53,7 +58,7 @@ class OdConfig(BaseModel):
 
     @field_validator("od_states")
     @classmethod
-    def require_unique_states(cls, value: list[int]) -> list[int]:
+    def require_unique_integer_settings(cls, value: list[int]) -> list[int]:
         if len(set(value)) != len(value):
             raise ValueError("O-D configuration values must be unique")
         return value

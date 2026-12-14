@@ -128,6 +128,7 @@ def test_bike_od_rows_keep_separate_body_and_fixed_energy():
         ("jobs",),
         (),
         "bike",
+        1000,
     )
 
     assert od_rows == [
@@ -149,7 +150,7 @@ def test_bike_od_rows_keep_separate_body_and_fixed_energy():
 def test_origin_tiles_match_common_grid_tile_bounds():
     cells = np.array([5000 * 100_000 + 100, 5000 * 100_000 + 149])
     np.testing.assert_array_equal(
-        _tile_names(cells, 50_000),
+        _tile_names(cells, 50_000, 1000),
         ["N5000000E100000", "N5000000E100000"],
     )
 
@@ -211,6 +212,7 @@ def test_product_tables_are_filtered_to_graph_cells(tmp_path):
             "baseline",
             ("jobs", "jobs_az", "population"),
             np.array([10]),
+            1000,
         )
 
     for table in products:

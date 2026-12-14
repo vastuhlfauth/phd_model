@@ -19,9 +19,19 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 from common.config import load_pilot_config
 from common.grid import _CELL_ID_BASE
-from landgrid.destinations import load_config as load_destinations_config
+from landgrid.destinations import (
+    DestinationsConfig,
+)
+from landgrid.destinations import (
+    load_config as load_destinations_config,
+)
 from landgrid.origins.fichiers_fonciers import load_origins_config
-from landgrid.services.code_list import load_config as load_services_config
+from landgrid.services.code_list import (
+    ServicesConfig,
+)
+from landgrid.services.code_list import (
+    load_config as load_services_config,
+)
 
 from mobgrid.graph.config import load_search_config
 from mobgrid.graph.csr import CSRGraph, csr_from_indexed_edges, load_graph
@@ -42,7 +52,6 @@ from mobgrid.od.store import (
 from mobgrid.osm.config import load_network_config
 
 Mode = Literal["car", "bike"]
-_SCENARIO = "baseline"
 _SERVICE_BITS_START = 1
 _NATURE_BITS_START = 18
 _SOCIAL_BIT = 22
@@ -78,6 +87,17 @@ class RunPaths:
     destinations: Path
     services: Path
     nature: Path
+
+
+@dataclass(frozen=True)
+class SearchInputs:
+    """Loaded graph, products and resident origins shared by run and validation."""
+
+    graph: CSRGraph
+    node_to_cell: np.ndarray
+    product_inputs: ProductInputs
+    origin_cells: np.ndarray
+    origin_nodes: np.ndarray
 
 
 def _column(table: pa.Table, name: str, dtype: npt.DTypeLike) -> np.ndarray:
@@ -250,7 +270,9 @@ def _rooted(root: Path, configured: str | Path) -> Path:
     return path if path.is_absolute() else root / path
 
 
-def resolve_run_paths(root: Path, state: int, area: str, mode: Mode) -> RunPaths:
+def resolve_run_paths(
+    root: Path, state: int, area: str, mode: Mode, resolution_m: int
+) -> RunPaths:
     """Resolve and verify all section 10 source files from project config."""
     root = root.resolve()
     pilot = load_pilot_config(root / "config" / "pilot.yaml")
@@ -268,14 +290,16 @@ def resolve_run_paths(root: Path, state: int, area: str, mode: Mode) -> RunPaths
         car_nodes=base / settings.combined_car_nodes_block5_transit_pattern,
         points=base / settings.points_1000m_pattern,
         boundary=root / settings.car_grid_gironde_boundary_path,
-        jobs=root / destinations.jobs_pattern.format(year=state, resolution=1000),
+        jobs=root
+        / destinations.jobs_pattern.format(year=state, resolution=resolution_m),
         origins=destination_directory
         / origins.downscale.output_1km_pattern.format(year=state),
         destinations=root / destinations.destinations_pattern.format(year=state),
         services=root / destinations.services_pattern.format(
-            year=state, resolution=1000
+            year=state, resolution=resolution_m
         ),
-        nature=root / destinations.nature_pattern.format(year=state, resolution=1000),
+        nature=root
+        / destinations.nature_pattern.format(year=state, resolution=resolution_m),
     )
     required_paths = (
         paths.points,
@@ -295,8 +319,6 @@ def resolve_run_paths(root: Path, state: int, area: str, mode: Mode) -> RunPaths
         raise ValueError(f"unsupported O-D state: {state}")
     if area != "pilot" or Path(area).name != area:
         raise ValueError(f"unsupported O-D area: {area!r}")
-    if destinations.scenario != _SCENARIO:
-        raise ValueError("O-D pilot requires the baseline scenario")
     return paths
 
 
@@ -307,6 +329,7 @@ def _read_product_tables(
     scenario: str,
     counted_types: tuple[str, ...],
     graph_cells: np.ndarray,
+    resolution_m: int,
 ) -> tuple[pa.Table, pa.Table, pa.Table, pa.Table, pa.Table]:
     jobs_fields = tuple(kind for kind in counted_types if kind != "population")
     if not jobs_fields or "jobs" not in jobs_fields:
@@ -335,9 +358,9 @@ def _read_product_tables(
         SELECT d.cell_id, d.flags
         FROM read_parquet(?) d
         INNER JOIN _od_graph_cells c USING (cell_id)
-        WHERE d.year = ? AND d.scenario = ? AND d.res = 1000
+        WHERE d.year = ? AND d.scenario = ? AND d.res = ?
         """,
-        [str(paths.destinations), state, scenario],
+        [str(paths.destinations), state, scenario, resolution_m],
     ).to_arrow_table()
     services = connection.execute(
         """
@@ -376,6 +399,7 @@ def _load_origins(
     connection: duckdb.DuckDBPyConnection,
     paths: RunPaths,
     mode: Mode,
+    resolution_m: int,
 ) -> pa.Table:
     node_column = "node_id" if mode == "car" else "bike_node_id"
     connection.execute("LOAD spatial")
@@ -404,8 +428,8 @@ def _load_origins(
           AND ST_Covers(
               b.geom,
               ST_Point(
-                  ((o.cell_id % {_CELL_ID_BASE}) + 0.5) * 1000,
-                  ((o.cell_id // {_CELL_ID_BASE}) + 0.5) * 1000
+                  ((o.cell_id % {_CELL_ID_BASE}) + 0.5) * {resolution_m},
+                  ((o.cell_id // {_CELL_ID_BASE}) + 0.5) * {resolution_m}
               )
           )
         ORDER BY o.cell_id
@@ -504,6 +528,57 @@ def _load_graph(
     return graph, node_to_cell, recordable
 
 
+def _load_search_inputs(
+    connection: duckdb.DuckDBPyConnection,
+    paths: RunPaths,
+    state: int,
+    mode: Mode,
+    od_config: OdConfig,
+    destination_config: DestinationsConfig,
+    service_config: ServicesConfig,
+    scenario: str,
+    resolution_m: int,
+) -> SearchInputs:
+    points = pq.read_table(paths.points)
+    graph, node_to_cell, recordable = _load_graph(
+        connection, paths, mode, points
+    )
+    product_tables = _read_product_tables(
+        connection,
+        paths,
+        state,
+        scenario,
+        tuple(od_config.od_counted_types),
+        node_to_cell[node_to_cell >= 0],
+        resolution_m,
+    )
+    product_inputs = build_product_inputs(
+        node_to_cell,
+        recordable,
+        *product_tables,
+        counted_types=tuple(od_config.od_counted_types),
+        service_groups=tuple(destination_config.service_groups),
+        nature_classes=tuple(destination_config.nature_classes),
+        service_k=tuple(
+            service_config.groups[name].k
+            for name in destination_config.service_groups
+        ),
+    )
+    origin_table = _load_origins(connection, paths, mode, resolution_m)
+    origin_cells = _column(origin_table, "cell_id", np.int64)
+    origin_nodes, found = _find_graph_nodes(
+        _cell_node_index(node_to_cell), origin_cells
+    )
+    if not np.all(found):
+        raise ValueError(
+            f"{np.count_nonzero(~found)} pilot origins are absent from "
+            f"the {mode} graph"
+        )
+    return SearchInputs(
+        graph, node_to_cell, product_inputs, origin_cells, origin_nodes
+    )
+
+
 def _period_graph(graph: CSRGraph, period: str) -> CSRGraph:
     if period == "free_flow":
         time_name = "time_ff_s"
@@ -598,6 +673,7 @@ def _product_rows(
     counted_types: tuple[str, ...],
     nearest_types: tuple[str, ...],
     mode: Mode,
+    resolution_m: int,
 ) -> tuple[list[dict[str, object]], list[dict[str, object]], list[dict[str, object]]]:
     od_nodes = products.od_nodes[: products.od_count]
     od_cells = node_to_cell[od_nodes]
@@ -614,7 +690,7 @@ def _product_rows(
                 {
                     "origin_cell": origin_cell,
                     "destination_cell": int(destination_cell),
-                    "level": 1000,
+                    "level": resolution_m,
                     "time_s": float(od_costs[index, 0]),
                     "distance_m": float(od_costs[index, 1]),
                     "energy_kj": float(od_costs[index, 2]),
@@ -627,7 +703,7 @@ def _product_rows(
             {
                 "origin_cell": origin_cell,
                 "destination_cell": int(destination_cell),
-                "level": 1000,
+                "level": resolution_m,
                 "time_s": float(od_costs[index, 0]),
                 "distance_m": float(od_costs[index, 1]),
                 "energy_kj": float(od_costs[index, 2]),
@@ -672,9 +748,11 @@ def _table(rows: list[dict[str, object]], schema: pa.Schema) -> pa.Table:
     return pa.Table.from_pylist(rows, schema=schema)
 
 
-def _tile_names(origin_cells: np.ndarray, tile_size_m: int) -> np.ndarray:
-    northing_m = (origin_cells // _CELL_ID_BASE) * 1000
-    easting_m = (origin_cells % _CELL_ID_BASE) * 1000
+def _tile_names(
+    origin_cells: np.ndarray, tile_size_m: int, resolution_m: int
+) -> np.ndarray:
+    northing_m = (origin_cells // _CELL_ID_BASE) * resolution_m
+    easting_m = (origin_cells % _CELL_ID_BASE) * resolution_m
     northing_tile = (northing_m // tile_size_m) * tile_size_m
     easting_tile = (easting_m // tile_size_m) * tile_size_m
     northing_text = northing_tile.astype(str)
@@ -788,8 +866,8 @@ def run_od(
     service_config = load_services_config(services_config_path)
     if state not in od_config.od_states or state not in pilot.years:
         raise ValueError(f"unsupported O-D state: {state}")
-    if destination_config.scenario != _SCENARIO:
-        raise ValueError("O-D pilot requires the baseline scenario")
+    if destination_config.scenario != od_config.od_scenario:
+        raise ValueError("O-D scenario differs from the configured pilot scenario")
     if tuple(destination_config.service_groups) != tuple(service_config.groups):
         raise ValueError("service and destination bit orders disagree")
     if tuple(destination_config.nature_classes) != (
@@ -799,7 +877,9 @@ def run_od(
         "river",
     ):
         raise ValueError("nature destination order does not match section 7.4")
-    paths = resolve_run_paths(root, state, area, mode)
+    paths = resolve_run_paths(
+        root, state, area, mode, od_config.od_resolution_m
+    )
     config_values = tuple(
         path
         for path in (
@@ -837,7 +917,6 @@ def run_od(
         *config_values,
         *code_values,
     )
-    points = pq.read_table(paths.points)
     day = date.today().isoformat()
     log_path = root / od_config.log_directory / f"{day}_od_{state}_{area}_{mode}.log"
     summary_path = (
@@ -849,41 +928,25 @@ def run_od(
     period_stats: dict[str, dict[str, object]] = {}
     try:
         with duckdb.connect() as connection:
-            graph, node_to_cell, recordable = _load_graph(
-                connection, paths, mode, points
-            )
-            products_tables = _read_product_tables(
+            inputs = _load_search_inputs(
                 connection,
                 paths,
                 state,
-                destination_config.scenario,
-                tuple(od_config.od_counted_types),
-                node_to_cell[node_to_cell >= 0],
+                mode,
+                od_config,
+                destination_config,
+                service_config,
+                od_config.od_scenario,
+                od_config.od_resolution_m,
             )
-            product_inputs = build_product_inputs(
-                node_to_cell,
-                recordable,
-                *products_tables,
-                counted_types=tuple(od_config.od_counted_types),
-                service_groups=tuple(destination_config.service_groups),
-                nature_classes=tuple(destination_config.nature_classes),
-                service_k=tuple(
-                    service_config.groups[name].k
-                    for name in destination_config.service_groups
-                ),
-            )
-            origin_table = _load_origins(connection, paths, mode)
-            origin_cells = _column(origin_table, "cell_id", np.int64)
-            origin_nodes, found = _find_graph_nodes(
-                _cell_node_index(node_to_cell), origin_cells
-            )
-            if not np.all(found):
-                raise ValueError(
-                    f"{np.count_nonzero(~found)} pilot origins are absent from "
-                    f"the {mode} graph"
-                )
+            graph = inputs.graph
+            product_inputs = inputs.product_inputs
+            origin_cells = inputs.origin_cells
+            origin_nodes = inputs.origin_nodes
             tile_size = network.tile_size_m
-            origin_tiles = _tile_names(origin_cells, tile_size)
+            origin_tiles = _tile_names(
+                origin_cells, tile_size, od_config.od_resolution_m
+            )
             tile_keys = np.unique(origin_tiles)
             search_modes = (
                 tuple(od_config.od_car_periods) if mode == "car" else ("free_flow",)
@@ -901,7 +964,7 @@ def run_od(
                 / od_config.results_directory
                 / f"state={state}"
                 / f"area={area}"
-                / f"scenario={destination_config.scenario}"
+                / f"scenario={od_config.od_scenario}"
                 / f"mode={mode}"
             )
             for period in search_modes:
@@ -1026,6 +1089,7 @@ def run_od(
                                 tuple(od_config.od_counted_types),
                                 product_inputs.nearest_types,
                                 mode,
+                                od_config.od_resolution_m,
                             )
                             od_buffer.extend(od_rows)
                             curve_buffer.extend(curve_rows)
@@ -1136,6 +1200,12 @@ def _parser() -> argparse.ArgumentParser:
     run_parser.add_argument("--mode", choices=("car", "bike"), required=True)
     run_parser.add_argument("--force", action="store_true")
     run_parser.add_argument("--root", type=Path, default=Path.cwd())
+    validate_parser = commands.add_parser(
+        "validate", help="validate stored products against plain searches"
+    )
+    validate_parser.add_argument("--state", type=int, required=True)
+    validate_parser.add_argument("--area", choices=("pilot",), required=True)
+    validate_parser.add_argument("--root", type=Path, default=Path.cwd())
     return parser
 
 
@@ -1150,5 +1220,11 @@ def main(argv: list[str] | None = None) -> int:
             root=args.root,
         )
         print(f"Completed O-D run. Summary: {result['summary']}")
+        return 0
+    if args.command == "validate":
+        from mobgrid.od.validation import validate_od
+
+        result = validate_od(args.state, args.area, root=args.root)
+        print(f"Validated O-D products. Summary: {result['summary']}")
         return 0
     raise ValueError(f"unknown O-D command: {args.command}")
