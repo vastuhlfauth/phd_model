@@ -1,5 +1,100 @@
 ## Decisions taken while coding
 
+- 2026-12-15, S10d superseding decision: mode and destination selection affect
+  the EMP comparison, so the 2-minute conditional fit is not a calibration.
+  Restore the provisional 5-minute dense parking default and retain 2 minutes
+  as `emp_conditional_lower_bound` for sensitivity. Defer survey comparison and
+  terminal-leg calibration until after the section 10.4 mobility model, using
+  simulated chosen trips. EMP commune class remains survey-only.
+- 2026-12-15, S10d: fit dense destination parking search on the six EMP 2019
+  weighted mean targets for 1–2 and 2–5 km in the three school-term periods.
+  Compare unweighted and residents × jobs model pairs from local dense origins;
+  search 0–5 minutes in 0.25-minute steps, and choose the weighted fit subject
+  to the 2-minute intermediate-class floor. Survey commune class 1 is a target
+  only, never a model category. Retain the former 5-minute value for sensitivity.
+  The weighted and unweighted unconstrained optima are 0.5 and 1.75 minutes;
+  both constrained fits selected 2.0 minutes, initially applied to dense
+  destinations; the superseding decision above restores the 5-minute default.
+- 2026-12-15, S10c report fixes: show weighted means alongside medians, compare
+  all requested period pairs, and summarize residents × jobs median ratios by
+  period and configured short/middle/long band groups. Place survey commune
+  codes alongside, but never in, the separate model local-class statistics.
+- 2026-12-15, step 10 S10c: use the section 12/13 school-term windows:
+  AM 07:00–09:30, interpeak 09:30–16:30, PM 16:30–19:00, and other for the
+  rest. Follow section 13 with weighted EMP duration/speed quantiles by period
+  and distance band, report both unweighted and residents × jobs model pairs,
+  and show the free-flow model beside interpeak. `REG_ORI` identifies survey
+  regions; EMP commune classes stratify survey rows only, while model tables use
+  local density classes and never commune density.
+- 2026-12-14, step 10 S10b nearest repair: record intra-cell costs as the
+  source settles, before nearest candidate pruning. Post-search substitution
+  cannot recover candidates discarded because the source's count filled k+2.
+- 2026-12-14, step 10 S10b repair: include all graph representative points
+  in the density targets and evaluate at their `x`, `y`; retain cell centres
+  for source cells without a graph point. If an origin has no usable outgoing
+  adjacent edges but has a zero-distance, zero-time adjacent link, use the
+  adjacent outgoing edges of its zero-cost-connected neighbours, warning with
+  the affected count and examples. Fail if no usable proxy exists.
+- 2026-12-14, step 10 S10b report: report the median stored total car trip
+  energy per network kilometre by period, including terminal-leg energy, and
+  state that definition beside the result. Compare jobs accessibility with
+  legs from total-time curves and without legs from stored `network_time_10s`.
+- 2026-12-14, step 10 S10b intra-cell trips: use 521.4 m, the configured
+  mean random-point distance in a 1 km square, multiplied by the median
+  detour of outgoing directed grid edges marked `adjacent`. Use the median
+  period speed for network time and the same cell's local-class terminal legs
+  at both ends. Replace the self destination in O-D rows, curves and nearest
+  rankings; car drive energy follows the median period/free-flow speed ratio.
+- 2026-12-14, step 10 S10b congestion energy: compute the car driving rate
+  from the ratio of accumulated period time to accumulated free-flow time on
+  each path, clamp it at configured `congestion_rho_max`, and multiply by the
+  path's period driving time. Keep `time_ff_s` as a secondary search weight;
+  free flow has rho=1. Use the configured free-flow and congested rates.
+- 2026-12-14, step 10 S10b terminal legs: use the section 9.6 car walk
+  total by local class (dense 1.7, intermediate 1.1, sparse/very sparse 1.2
+  minutes), split equally between the trip ends; add destination-class
+  Shoup parking times (5/2/0.5/0 minutes). Mark the split and class-to-Shoup
+  mapping `TODO(confirm)` as requested. Bike handling is one minute at each
+  end. Retain the rejected household/apartment timings only under `legacy`;
+  search products include source/destination times and energy, apply the
+  cutoff to total time, keep network time in O-D output, and rank nearest
+  destinations by exact total time.
+- 2026-12-14, step 10 S10b density: use step 6's exact residents-plus-jobs
+  4 km activity density, at each 1 km cell's representative point, to assign
+  the four locally computed classes. Keep the EMP 2019 class-calibrated values
+  attached to these local labels; do not use commune density or classifications.
+  Configure provisional cutoffs at 2,200, 435 and 50 activities/km² and retain
+  `TODO(confirm)` on all three.
+- 2026-12-14, step 10 S10a bike storage: section 9.7's signed downhill work
+  can make a mass-rescaling component negative while total energy stays
+  non-negative. Store both bike component columns as signed int16, keeping
+  total energy, time and distance unsigned. Choose the shared energy unit to
+  fit total uint16 and both signed component ranges; count each overflowing
+  O-D row once at 0.1 kJ, including component overflow. Never clip a component.
+  Preserve checkpoint fingerprint checks; the storage source change triggers
+  raw-tile regeneration on the next normal run, without `--force`.
+- 2026-12-14, step 10 S10a input repair: reuse step 5's destination input
+  resolver for jobs, services and nature, preserving the `1km` jobs suffix
+  versus `1000m` service/nature suffixes. Read the upstream 1 km origins
+  column `individuals`; alias it to `ind` only in the internal product table.
+  No upstream data renaming, copies or permissive missing-column fallbacks.
+- 2026-12-14, step 10 S10a validation/report: compare saved Parquet products
+  with plain heap searches for 50 origins per mode/period, using configured
+  seed 2021. Report residents tertiles by the G9d population/cell-id ranking;
+  15/30/45-minute accessibility sums complete one-minute bins below each
+  threshold. Scale national time and storage linearly to the configured
+  544,000-cell estimate. Keep real runs and aggregate results pending locally.
+- 2026-12-14, step 10 S10a: follow sections 10.1–10.3, 7.3 and 7.6 for the
+  2021 `baseline` pilot: exact heap search per 1 km origin and car period;
+  bike grid with transit points and combined block5-transit car graph; jobs
+  and social flags for O-D rows, every settled counted cell for curves, and
+  service/nature flags for nearest. Keep all 12 job groups pending confirmation
+  of section 10.2's six-sector note; nearest service cells contribute their
+  equipment counts toward configured k plus two. Use the requested 120-minute
+  car and 60-minute bike cutoffs as `TODO(confirm)`, and car periods
+  `free_flow` and `am_school_term_weekday`. Transit nodes route but are never
+  recorded. Trunk layer commit `034812e` is the input baseline, brought forward
+  before step 10 (decision of 2026-12-13).
 - 2026-12-14, section 8.5 G9e checkpoint repair: comparison validation reuses
   the trunk builder's connector and combined artifact selectors for all three
   variants. Keep existing fingerprint and output freshness checks unchanged;

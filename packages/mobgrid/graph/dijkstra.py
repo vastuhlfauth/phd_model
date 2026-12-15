@@ -80,10 +80,12 @@ def _run(
     settled_stamps,
     source_stamps,
     times,
+    source_offsets,
     secondary,
     predecessor_node,
     predecessor_edge,
     settled,
+    cutoff_hit,
     target_stamps,
     target_count,
     heap_keys,
@@ -95,6 +97,7 @@ def _run(
     product_arrays,
     distance_index,
     energy_index,
+    free_flow_index,
 ):
     size = 0
     entries = 0
@@ -108,6 +111,7 @@ def _run(
         if stamps[node] != generation or time < times[node]:
             stamps[node] = generation
             times[node] = time
+            source_offsets[node] = time * resolution
             predecessor_node[node] = -1
             predecessor_edge[node] = -1
             for j in range(secondary.shape[1]):
@@ -165,8 +169,14 @@ def _run(
             record_settled(
                 node,
                 time * resolution,
+                time * resolution - source_offsets[node],
                 secondary[node, distance_index],
                 secondary[node, energy_index],
+                (
+                    secondary[node, free_flow_index]
+                    if free_flow_index >= 0
+                    else 0.0
+                ),
                 product_arrays,
             )
         if target_count and target_stamps[node] == generation:
@@ -180,11 +190,14 @@ def _run(
             if dial:
                 edge_time = np.rint(edge_time / resolution)
             candidate = time + edge_time
-            if candidate <= cutoff and (
+            if candidate > cutoff:
+                cutoff_hit[0] = 1
+            elif (
                 stamps[target] != generation or candidate < times[target]
             ):
                 stamps[target] = generation
                 times[target] = candidate
+                source_offsets[target] = source_offsets[node]
                 predecessor_node[target] = node
                 predecessor_edge[target] = edge
                 for j in range(secondary.shape[1]):
@@ -251,10 +264,12 @@ class SearchWorkspace:
         self.source_stamps = np.zeros(n, dtype=np.int64)
         self.target_stamps = np.zeros(n, dtype=np.int64)
         self.times = np.empty(n, dtype=np.float64)
+        self.source_offsets = np.empty(n, dtype=np.float64)
         self.secondary = np.empty((n, len(secondary_names)), dtype=np.float64)
         self.predecessor_node = np.empty(n, dtype=np.int32)
         self.predecessor_edge = np.empty(n, dtype=np.int32)
         self.settle_order = np.empty(n, dtype=np.int32)
+        self.cutoff_hit = np.zeros(1, dtype=np.int8)
         self.heap_keys = np.empty(capacity, dtype=np.float64)
         self.heap_nodes = np.empty(capacity, dtype=np.int32)
         self.heap_sequences = np.empty(capacity, dtype=np.int64)
@@ -317,6 +332,12 @@ class SearchResult:
             self.workspace.secondary,
             np.nan,
         )
+
+    @property
+    def cutoff_hit(self) -> bool:
+        """Whether a settled node had an outgoing edge beyond the cutoff."""
+        self._check_current()
+        return bool(self.workspace.cutoff_hit[0])
 
 
 def search(
@@ -390,6 +411,7 @@ def search(
     product_arrays = None
     distance_index = -1
     energy_index = -1
+    free_flow_index = -1
     if products is not None:
         if len(products.od_flags) != len(graph.node_ids):
             raise ValueError("destination arrays must align with graph nodes")
@@ -410,7 +432,17 @@ def search(
             )
         ):
             raise ValueError("product distance and energy must be non-negative")
+        if products.use_driving_energy[0]:
+            try:
+                free_flow_index = workspace.secondary_names.index("time_ff_s")
+            except ValueError as exc:
+                raise ValueError(
+                    "congestion energy products require time_ff_s"
+                ) from exc
+            if not workspace.nonnegative_secondary[free_flow_index]:
+                raise ValueError("free-flow time must be non-negative")
         products.reset()
+        products.set_cutoff(cutoff_s)
         product_arrays = products.arrays
     if workspace.generation == np.iinfo(np.int64).max:
         workspace.stamps.fill(0)
@@ -421,6 +453,7 @@ def search(
     workspace.generation += 1
     if target_nodes is not None:
         workspace.target_stamps[target_nodes] = workspace.generation
+    workspace.cutoff_hit.fill(0)
     count = _run(
         graph.reverse_indptr if reverse else graph.indptr,
         graph.reverse_indices if reverse else graph.indices,
@@ -439,10 +472,12 @@ def search(
         workspace.settled_stamps,
         workspace.source_stamps,
         workspace.times,
+        workspace.source_offsets,
         workspace.secondary,
         workspace.predecessor_node,
         workspace.predecessor_edge,
         workspace.settle_order,
+        workspace.cutoff_hit,
         workspace.target_stamps,
         0 if target_nodes is None else len(target_nodes),
         workspace.heap_keys,
@@ -454,6 +489,7 @@ def search(
         product_arrays,
         distance_index,
         energy_index,
+        free_flow_index,
     )
     if products is not None and products._overflow[0]:
         raise ValueError("product bin capacity is insufficient")

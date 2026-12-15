@@ -426,6 +426,43 @@ def build_activity_cells(
     ).fetch_arrow_table()
 
 
+def build_activity_density_4km(
+    con: duckdb.DuckDBPyConnection,
+    *,
+    targets_table: str,
+    activity_table: str,
+    output_table: str,
+    target_id: str,
+    radius_m: int,
+    spatial_cell_m: int,
+) -> None:
+    """Apply step 6's 4 km residents-plus-jobs density at target points."""
+    identifiers = (targets_table, activity_table, output_table, target_id)
+    if any(not identifier.isidentifier() for identifier in identifiers):
+        raise ValueError("activity-density SQL identifiers must be simple names")
+    if radius_m <= 0 or spatial_cell_m <= 0:
+        raise ValueError("activity-density radius and grid size must be positive")
+    spatial_cells = math.ceil(radius_m / spatial_cell_m)
+    con.execute(
+        f"""CREATE OR REPLACE TEMP TABLE {output_table} AS
+        SELECT t.{target_id},
+               ln(1 + greatest(
+                   coalesce(sum(c.activity) FILTER (
+                       WHERE (c.x - t.x) * (c.x - t.x)
+                           + (c.y - t.y) * (c.y - t.y)
+                             <= {radius_m} * {radius_m}
+                   ), 0) / (pi() * ({radius_m} / 1000.0)
+                             * ({radius_m} / 1000.0)),
+                   0
+               )) AS activity_density_4km_log
+        FROM {targets_table} t
+        LEFT JOIN {activity_table} c
+          ON c.gx BETWEEN t.gx - {spatial_cells} AND t.gx + {spatial_cells}
+         AND c.gy BETWEEN t.gy - {spatial_cells} AND t.gy + {spatial_cells}
+        GROUP BY t.{target_id}"""
+    )
+
+
 def _build_fit_features(
     con: duckdb.DuckDBPyConnection,
     edges_path: Path,
@@ -554,6 +591,15 @@ def _build_fit_features(
         network=network,
         table_name="_fit_activity_cells",
     )
+    build_activity_density_4km(
+        con,
+        targets_table="_fit_base",
+        activity_table="_fit_activity_cells",
+        output_table="_fit_activity_density_4km",
+        target_id="segment",
+        radius_m=wide_radius_m,
+        spatial_cell_m=spatial_cell_m,
+    )
     con.execute(
         f"""CREATE OR REPLACE TEMP TABLE _fit_activity_density AS
         SELECT e.segment,
@@ -564,20 +610,15 @@ def _build_fit_features(
                ), 0) / (pi() * ({near_radius_m} / 1000.0)
                          * ({near_radius_m} / 1000.0))
                    AS activity_density_400m,
-               coalesce(sum(c.activity) FILTER (
-                   WHERE (c.x - e.x) * (c.x - e.x)
-                       + (c.y - e.y) * (c.y - e.y)
-                         <= {wide_radius_m} * {wide_radius_m}
-               ), 0) / (pi() * ({wide_radius_m} / 1000.0)
-                         * ({wide_radius_m} / 1000.0))
-                   AS activity_density_4km
+               d.activity_density_4km_log
         FROM _fit_base e
-        JOIN _fit_activity_cells c
+        LEFT JOIN _fit_activity_cells c
           ON c.gx BETWEEN e.gx - {activity_cells}
                        AND e.gx + {activity_cells}
          AND c.gy BETWEEN e.gy - {activity_cells}
                        AND e.gy + {activity_cells}
-        GROUP BY e.segment"""
+        LEFT JOIN _fit_activity_density_4km d USING (segment)
+        GROUP BY e.segment, d.activity_density_4km_log"""
     )
     con.execute(
         """CREATE OR REPLACE TEMP TABLE _fit_way_positions AS
@@ -675,8 +716,7 @@ def _build_fit_features(
                       AS intersection_density_400m,
                   ln(1 + greatest(a.activity_density_400m, 0))
                       AS activity_density_400m_log,
-                  ln(1 + greatest(a.activity_density_4km, 0))
-                      AS activity_density_4km_log,
+                  a.activity_density_4km_log,
                   abs(b.abs_mean_grade) AS mean_grade,
                   b.model_limit_kmh, b.recorded_limit_kmh, b.recorded_limit_share,
                   b.observed_kmh, b.measurement_count,

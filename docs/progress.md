@@ -7,6 +7,11 @@ Read this file at the start of every task and update it at the end.
 This file holds the current state only. Search the history for your step; don't read it whole.
 
 - `docs/progress/log_networks.md`: steps 6, 8, 9 and 10. Latest entries:
+  - Step 10: pilot closed at the provisional 5-min default (2026-12-15)
+  - Step 10 S10d: conditional fit, not calibration (2026-12-15)
+  - Step 10 S10a: bike pilot completed (2026-12-14)
+  - Step 10 S10a: signed bike energy-component storage repair (2026-12-14)
+  - Step 10 S10a: upstream input filename and population repair (2026-12-14)
   - Step 9a G9e: combined checkpoint variant repair (2026-12-14)
   - Step 9a G9e: endpoint split roundoff repair (2026-12-14)
   - Step 9a G9e: bike transit split metadata repair (2026-12-14)
@@ -128,9 +133,9 @@ decisions in `decisions.md`, and the step row, assumptions and open points below
 | 6 | `mobgrid/osm` | merged | `step/mobgrid-speed-fit` | Merged on 2026-12-08; pilot rematching, refitting, edge-feature and cost/report rebuilds remain to be run. |
 | 7 | `mobgrid/energy` | review | `step/mobgrid-energy` | Notes moved to `docs/progress/log_networks.md` (Step 7: notes from the steps table) |
 | 8 | `mobgrid/graph` | merged | `step/mobgrid-osm` | Compact CSR, bounded heap/Dial searches and three products tested synthetically; pilot benchmark favours Dial for all modes |
-| 9 | `mobgrid/layers/gridgraph.py` | merged | `step/mobgrid-gridgraph` | Merged on 2026-12-13; 24 neighbours, all edges kept, no correction factor; 2700 s car edge cutoff. |
-| 9a | `mobgrid/layers/trunk.py` | in progress | `step/mobgrid-trunk` | T4 selected `block5` (+3.2% bias, 2.3% median error) over `own_cell` (+5.7%, 4.7%); `own_cell` remains available. G9e rebuild completed through block5_transit combined (30,135 nodes, 629,207 edges). Comparison validator selected block5 files instead of transit files; repaired and verified against the existing checkpoint. Resume comparisons and report. |
-| 10 | `mobgrid/od` | not started | | Car trip matrix uses the trunk layer and connectors. |
+| 9 | `mobgrid/layers/gridgraph.py` | merged | `step/mobgrid-gridgraph` | Merged as `a850d40`; 24 neighbours, all edges kept, no correction factor; 2700 s car edge cutoff. |
+| 9a | `mobgrid/layers/trunk.py` | merged | `step/mobgrid-trunk` | Trunk layer merged as `034812e` and brought forward before step 10 (decision 2026-12-13). T4 selected `block5` (+3.2% bias, 2.3% median error) over `own_cell` (+5.7%, 4.7%); G9e combined graph includes routing-only transit nodes. |
+| 10 | `mobgrid/od` | merged | `step/mobgrid-od` | Pilot closed on 2026-12-15: car in four periods and bike, validated, with the provisional 5-minute dense parking. The 2-minute car outputs are kept outside the baseline as a sensitivity (`data/results/od_sensitivity/parking_dense_2min/`); the survey comparison and terminal-leg calibration wait for the section 10.4 mobility model. Car search 87-137 ms per origin, about 13-21 h per period nationally on one core. |
 | 11 | `mobgrid/budget` | review | `step/mobgrid-budget-entd2008` | Notes moved to `docs/progress/log_time_budget.md` (Step 11: notes from the tables); budget test repairs preserve deliberate labels, scope, roster-key and fixture changes; real EMP 2019 remains pilot. |
 | 12 | `mobgrid/congestion` P4 | merged | `step/mobgrid-peak-factors` | Merged on 2026-12-08 in `0d35359`; refit and reapply are still needed for smeared results. Route runtime exceeds the two-minute target. |
 
@@ -155,6 +160,48 @@ Status values: not started, in progress, review, merged.
 
 ## Assumptions to check
 
+- 2026-12-14, step 10 S10a: use one exact heap search per 1 km origin and
+  period; the 2021 baseline pilot uses 12 job groups until section 10.2's
+  “6 job sectors” is confirmed. Use the 17 service groups' configured
+  equipment k plus two, recording cells until cumulative equipment reaches
+  that limit; use the four nature classes with k=1. Transit nodes are routing
+  only. Configure the requested 120-minute car and 60-minute bike cutoffs as
+  `TODO(confirm)`; run car in free flow and AM school-term weekday.
+- 2026-12-14, step 10 S10a: validate 50 origins per mode and period with seed
+  2021. Report accessibility by G9d residents tertiles, summing complete
+  one-minute bins below 15, 30 and 45 minutes; scale national estimates to
+  544,000 cells. Bike completed at 13.992 ms/origin with 0.1 kJ energy units
+  and no overflow; car completed at 130.868 ms/origin free flow and 72.624
+  ms/origin in the AM peak. All searches hit the cutoff, product validation
+  passed, and the aggregate report is committed.
+- 2026-12-14, step 10 S10b: derive density classes locally from step 6's
+  `activity_density_4km_log`, evaluated at 1 km representative points. Use
+  thresholds 2,200/435/50 activities per km² (all `TODO(confirm)`); keep
+  local classes only and never use commune density.
+- 2026-12-14, step 10 S10b: model intra-cell trips with 521.4 m times the
+  median detour of outgoing `adjacent` grid edges, median period speed, and
+  two same-class terminal legs. Synthetic validation checks the self row,
+  curves and nearest ranks. Real reruns and report remain pending.
+- 2026-12-14, step 10 S10b: the first density product omitted graph cells;
+  include all graph points at their coordinates. For the one pilot car origin
+  with only zero-length adjacent links, use adjacent edges from its zero-cost
+  connected neighbours with an explicit warning. The density product was rebuilt.
+- 2026-12-14, step 10 S10b: the rebuilt density and both mode runs completed,
+  but validation found nearest pruning before self-trip correction. Apply the
+  intra-cell costs at settlement and regenerate both modes before validating.
+- 2026-12-15, step 10 S10c: use school-term AM/interpeak/PM departure windows
+  from AVATAR; `REG_ORI` exposes survey scope for Nouvelle-Aquitaine and
+  France excluding Île-de-France. Commune density is survey-only; the model
+  remains stratified by its local density class.
+- 2026-12-15, step 10 S10c: report weighted survey P25/median/P75 against
+  unweighted and residents × jobs model summaries by distance band and period.
+  Show free flow beside interpeak; means complement rounded medians. Survey
+  commune classes and model local classes are shown side by side for
+  orientation only; commune categories never enter model calculations.
+- 2026-12-15, step 10 S10d: use the provisional 5-minute dense parking
+  default; keep the conditional 2-minute fit as a sensitivity. Defer EMP
+  comparison and terminal-leg calibration until simulated chosen trips from
+  the section 10.4 mobility model are available. Commune classes remain survey-only.
 - 2026-12-13, step 9a T3: use exact full-car searches (motorways included) as
   reference against the combined graph and a local-grid control. Reuse the
   600 G9d origins, search to 3600 s in free flow and the school-term AM period,
@@ -477,6 +524,25 @@ Status values: not started, in progress, review, merged.
 
 Each item stays open until a value is decided; the value goes into `config/`.
 
+- [ ] Step 10 S10a: confirm the 12 job groups versus section 10.2's “6 job
+  sectors”; confirm the provisional 120-minute car and 60-minute bike cutoffs.
+  The 2021 Gironde `baseline` bike and both car periods ran; product validation
+  passed and the pilot report is committed.
+- [ ] Step 10 S10b: confirm the local density thresholds in
+  `config/energy.yaml`; 2,200 and 435 are the activity-scaled Eurostat
+  references, while 50 is provisional. The car access split and
+  class-to-Shoup parking mapping also remain `TODO(confirm)` pending the
+  section 9.9 table. Density classes, terminal legs, path-dependent car energy
+  and intra-cell products are implemented; regenerate bike and both car
+  periods after the nearest-ranking repair, validate, and generate the
+  expanded report locally.
+- [ ] Step 10 S10c: verify the corrected EMP 2019 comparison report and figure.
+  The existing report includes AM, interpeak and PM comparisons and is committed.
+  Product validation status has not been reported.
+- [ ] Step 10 S10d: confirm the provisional 5-minute dense parking after
+  section 10.4, using simulated chosen trips. The existing user-run pilot
+  report and a sampled O-D pair indicate 2-minute parking; 5-minute output
+  provenance is unverified. No rerun was requested or performed.
 - [x] Step 9 G9d: run car and bike edge builds and comparison, and record
   the pilot's 24-neighbour keep-all choice.
 - [ ] Step 9a T1: run trunk links and the Gironde/halo report; confirm the
@@ -658,11 +724,10 @@ Each item stays open until a value is decided; the value goes into `config/`.
   graph/layers steps can assign real bike edge speeds from slope alone;
   the leg-level speed solver itself (`mobgrid.energy.bike.solve_bike_speed_m_per_s`)
   does not need them, since it takes power as an explicit argument.
-- [ ] Step 7: walk-to-car time by apartment density class,
-  `config/energy.yaml` `car.walk_to_car.apartment_min_by_density`
-  [TO CONFIRM: per-density-class split]; section 9.6 gives only the
-  overall range (1-4 min), not a value per class; placeholder values are
-  spread evenly across that range.
+- [x] Step 7: rejected household/apartment walk times are retained only under
+  `config/energy.yaml` `car.walk_to_car.legacy`; S10b uses local density-class
+  trip totals split equally between ends (section 9.6). Confirm the configured
+  split against the section 9.9 table before treating it as final.
 - [ ] Step 7: bike stop time parameters (deceleration, acceleration,
   signal cycle, red time), `config/energy.yaml` `bike.stops`
   [TO CONFIRM: not yet calibrated against observed junction/signal

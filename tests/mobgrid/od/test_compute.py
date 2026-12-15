@@ -1,0 +1,743 @@
+import shutil
+from pathlib import Path
+
+import duckdb
+import numpy as np
+import pyarrow as pa
+import pyarrow.parquet as pq
+import pytest
+from common.config import load_pilot_config
+from landgrid.destinations import input_paths, load_config
+from mobgrid.energy.legs import driving_rate_kj_per_min
+from mobgrid.energy.rates import (
+    activity_rate_kj_per_min,
+    load_energy_config,
+    sedentary_energy_kj,
+)
+from mobgrid.graph.csr import csr_from_indexed_edges
+from mobgrid.graph.dijkstra import SearchWorkspace, search
+from mobgrid.od.compute import (
+    IntraCellEdgeMedians,
+    IntraCellTrip,
+    RunPaths,
+    TerminalValues,
+    _density_classes_by_node,
+    _fingerprint,
+    _intra_cell_trip,
+    _load_intra_edge_medians,
+    _load_origins,
+    _period_graph,
+    _product_rows,
+    _read_product_tables,
+    _set_intra_bike_components,
+    _terminal_values,
+    _tile_names,
+    build_product_inputs,
+    resolve_run_paths,
+)
+from mobgrid.od.config import load_od_config
+from mobgrid.od.products import SearchProducts
+from mobgrid.osm.config import load_network_config
+
+
+def test_density_classes_align_to_graph_cells_and_terminal_values_are_local(tmp_path):
+    root = Path(__file__).resolve().parents[3]
+    energy = load_energy_config(root / "config" / "energy.yaml")
+    node_to_cell = np.array([20, -1, 10], dtype=np.int64)
+    path = tmp_path / "cell-density.parquet"
+    pq.write_table(
+        pa.table(
+            {
+                "cell_id": [10, 20],
+                "density_class": ["dense", "intermediate"],
+            }
+        ),
+        path,
+    )
+    with duckdb.connect() as connection:
+        density_ids = _density_classes_by_node(connection, path, node_to_cell)
+    np.testing.assert_array_equal(density_ids, [1, -1, 0])
+
+    car = _terminal_values("car", np.arange(4, dtype=np.int8), energy)
+    np.testing.assert_array_equal(car.source_time_s, [51, 33, 36, 36])
+    np.testing.assert_array_equal(car.destination_time_s, [351, 153, 66, 36])
+    driving_rate = activity_rate_kj_per_min(
+        energy.activity_rates["driving_free_flow"],
+        energy.rate_set,
+        energy.reference_mass_kg,
+    )
+    expected_parking_energy = np.array(
+        [
+            sedentary_energy_kj(driving_rate, minutes * 60)
+            for minutes in (5, 2, 0.5, 0)
+        ]
+    )
+    np.testing.assert_allclose(
+        car.destination_energy_kj - car.source_energy_kj,
+        expected_parking_energy,
+    )
+    sensitivity_car = energy.car.model_copy(
+        update={
+            "parking_search_sensitivity": (
+                energy.car.parking_search_sensitivity.model_copy(
+                    update={"emp_conditional_lower_bound": 7.0}
+                )
+            )
+        }
+    )
+    sensitivity = _terminal_values(
+        "car", np.arange(4, dtype=np.int8), energy.model_copy(
+            update={"car": sensitivity_car}
+        )
+    )
+    np.testing.assert_array_equal(
+        sensitivity.destination_time_s, car.destination_time_s
+    )
+
+    bike = _terminal_values("bike", np.arange(4, dtype=np.int8), energy)
+    np.testing.assert_array_equal(bike.source_time_s, [60, 60, 60, 60])
+    np.testing.assert_array_equal(bike.destination_time_s, [60, 60, 60, 60])
+    np.testing.assert_allclose(bike.source_energy_kj, bike.destination_energy_kj)
+
+
+def test_period_car_graph_retains_free_flow_time_and_drops_edge_energy():
+    graph = csr_from_indexed_edges(
+        "car",
+        np.arange(2, dtype=np.int64),
+        np.array([0]),
+        np.array([1]),
+        {
+            "time_s": np.array([2], dtype=np.float32),
+            "time_ff_s": np.array([1], dtype=np.float32),
+            "time_am_school_term_weekday_s": np.array([3], dtype=np.float32),
+            "distance_m": np.array([100], dtype=np.float32),
+            "energy_kj": np.array([7], dtype=np.float32),
+        },
+        reference_mass_kg=74,
+        bike_mass_kg=15,
+    )
+
+    period = _period_graph(graph, "am_school_term_weekday")
+
+    np.testing.assert_array_equal(period.weights["time_s"], [3])
+    np.testing.assert_array_equal(period.weights["time_ff_s"], [1])
+    np.testing.assert_array_equal(period.weights["energy_kj"], [0])
+
+
+def test_od_fingerprint_ignores_period_and_survey_check_settings(tmp_path):
+    root = Path(__file__).resolve().parents[3]
+    config = load_od_config(root / "config" / "od.yaml")
+    source = tmp_path / "input.parquet"
+    source.write_bytes(b"input")
+    od_yaml = tmp_path / "od.yaml"
+    od_yaml.write_text("od_car_periods: [free_flow]", encoding="utf-8")
+    paths = (source, od_yaml)
+
+    original = _fingerprint(
+        paths,
+        state=2021,
+        area="pilot",
+        mode="car",
+        period="free_flow",
+        cutoff_s=config.cutoff_s_by_mode["car"],
+        config=config,
+    )
+    extended = config.model_copy(
+        update={
+            "od_car_periods": [
+                *config.od_car_periods,
+                "am_school_holiday_weekday",
+            ]
+        }
+    )
+    survey_changed = extended.model_copy(
+        update={
+            "survey_check": config.survey_check.model_copy(
+                update={"max_car_speed_kmh": 120}
+            )
+        }
+    )
+    od_yaml.write_text(
+        "od_car_periods: [free_flow, am_school_holiday_weekday]",
+        encoding="utf-8",
+    )
+
+    assert _fingerprint(
+        paths,
+        state=2021,
+        area="pilot",
+        mode="car",
+        period="free_flow",
+        cutoff_s=extended.cutoff_s_by_mode["car"],
+        config=extended,
+    ) == original
+    assert _fingerprint(
+        paths,
+        state=2021,
+        area="pilot",
+        mode="car",
+        period="free_flow",
+        cutoff_s=survey_changed.cutoff_s_by_mode["car"],
+        config=survey_changed,
+    ) == original
+    assert _fingerprint(
+        paths,
+        state=2021,
+        area="pilot",
+        mode="car",
+        period="am_school_term_weekday",
+        cutoff_s=extended.cutoff_s_by_mode["car"],
+        config=extended,
+    ) != original
+
+
+def test_od_fingerprint_changes_when_energy_config_changes(tmp_path):
+    root = Path(__file__).resolve().parents[3]
+    config = load_od_config(root / "config" / "od.yaml")
+    energy = tmp_path / "energy.yaml"
+    energy.write_text("dense: 5.0", encoding="utf-8")
+    def fingerprint():
+        return _fingerprint(
+            (energy,), state=2021, area="pilot", mode="car",
+            period="free_flow", cutoff_s=config.cutoff_s_by_mode["car"],
+            config=config,
+        )
+
+    original = fingerprint()
+    energy.write_text("dense: 2.0 # calibrated", encoding="utf-8")
+    assert fingerprint() != original
+
+
+def test_intra_edge_medians_filter_to_outgoing_adjacent_edges(tmp_path):
+    root = Path(__file__).resolve().parents[3]
+    energy = load_energy_config(root / "config" / "energy.yaml")
+    path = tmp_path / "car-grid.parquet"
+    pq.write_table(
+        pa.table(
+            {
+                "from_cell": [10, 10, 10, 10],
+                "ring": ["adjacent", "adjacent", "adjacent", "knight"],
+                "distance_m": [110.0, 130.0, 120.0, 1000.0],
+                "straight_m": [100.0, 100.0, 100.0, 100.0],
+                "time_ff_s": [10.0, 10.0, 10.0, 1.0],
+                "time_am_school_term_weekday_s": [11.0, 10.0, 12.0, 1.0],
+            }
+        ),
+        path,
+    )
+    with duckdb.connect() as connection:
+        medians = _load_intra_edge_medians(
+            connection,
+            path,
+            "car",
+            "am_school_term_weekday",
+            np.array([10]),
+            energy,
+        )
+    assert medians[10].detour_ratio == pytest.approx(1.2)
+    assert medians[10].speed_m_s == pytest.approx(10.0)
+    assert medians[10].free_flow_speed_m_s == pytest.approx(12.0)
+
+    bike_path = tmp_path / "bike-grid.parquet"
+    pq.write_table(
+        pa.table(
+            {
+                "from_cell": [10, 10],
+                "ring": ["adjacent", "adjacent"],
+                "distance_m": [100.0, 100.0],
+                "straight_m": [80.0, 80.0],
+                "time_s": [20.0, 20.0],
+                "energy_per_kg_kj_per_kg": [0.02, 0.04],
+                "pedalling_energy_kj": [0.5, 0.5],
+                "energy_step_kj": [0.1, 0.1],
+                "energy_drag_kj": [0.2, 0.2],
+            }
+        ),
+        bike_path,
+    )
+    with duckdb.connect() as connection:
+        bike_medians = _load_intra_edge_medians(
+            connection,
+            bike_path,
+            "bike",
+            "free_flow",
+            np.array([10]),
+            energy,
+        )
+    assert bike_medians[10].detour_ratio == pytest.approx(1.25)
+    assert bike_medians[10].speed_m_s == pytest.approx(5.0)
+    assert bike_medians[10].body_energy_kj_per_m == pytest.approx(0.0282)
+    assert bike_medians[10].fixed_energy_kj_per_m == pytest.approx(0.0065)
+
+
+def test_intra_edge_medians_use_zero_cost_neighbour(tmp_path, caplog):
+    root = Path(__file__).resolve().parents[3]
+    energy = load_energy_config(root / "config" / "energy.yaml")
+    path = tmp_path / "car-grid.parquet"
+    pq.write_table(
+        pa.table(
+            {
+                "from_cell": [10, 20, 20],
+                "to_cell": [20, 10, 30],
+                "ring": ["adjacent"] * 3,
+                "distance_m": [0.0, 0.0, 120.0],
+                "straight_m": [10.0, 10.0, 100.0],
+                "time_ff_s": [0.0, 0.0, 10.0],
+            }
+        ),
+        path,
+    )
+    with duckdb.connect() as connection:
+        medians = _load_intra_edge_medians(
+            connection, path, "car", "free_flow", np.array([10]), energy
+        )
+    assert medians[10].detour_ratio == pytest.approx(1.2)
+    assert medians[10].speed_m_s == pytest.approx(12.0)
+    assert "zero-cost" in caplog.text
+
+
+def test_intra_cell_distance_time_and_path_energy_use_adjacent_edge_medians():
+    root = Path(__file__).resolve().parents[3]
+    energy = load_energy_config(root / "config" / "energy.yaml")
+    od_config = load_od_config(root / "config" / "od.yaml")
+    density_ids = np.array([0], dtype=np.int8)
+
+    car_terminal = _terminal_values("car", density_ids, energy)
+    car_medians = IntraCellEdgeMedians(
+        detour_ratio=1.2,
+        speed_m_s=12.0,
+        free_flow_speed_m_s=15.0,
+        body_energy_kj_per_m=0.0,
+        fixed_energy_kj_per_m=0.0,
+    )
+    car_trip = _intra_cell_trip(
+        "car",
+        car_medians,
+        0,
+        car_terminal,
+        energy,
+        od_config.intra_cell_mean_distance_m,
+    )
+    expected_distance = od_config.intra_cell_mean_distance_m * 1.2
+    expected_network_time = expected_distance / 12.0
+    expected_free_flow_time = expected_distance / 15.0
+    rho = expected_network_time / expected_free_flow_time
+    free, congested, rho_max = (
+        activity_rate_kj_per_min(
+            energy.activity_rates["driving_free_flow"],
+            energy.rate_set,
+            energy.reference_mass_kg,
+        ),
+        energy.car.r_congested_cap_kj_per_min,
+        energy.car.congestion_rho_max,
+    )
+    rate = driving_rate_kj_per_min(rho, rho_max, free, congested)
+    expected_drive_energy = rate * expected_network_time / 60.0
+    assert car_trip.distance_m == pytest.approx(expected_distance)
+    assert car_trip.network_time_s == pytest.approx(expected_network_time)
+    assert car_trip.time_s == pytest.approx(
+        expected_network_time
+        + car_terminal.source_time_s[0]
+        + car_terminal.destination_time_s[0]
+    )
+    assert car_trip.energy_kj == pytest.approx(
+        expected_drive_energy
+        + car_terminal.source_energy_kj[0]
+        + car_terminal.destination_energy_kj[0]
+    )
+
+    bike_terminal = _terminal_values("bike", density_ids, energy)
+    bike_trip = _intra_cell_trip(
+        "bike",
+        IntraCellEdgeMedians(1.2, 5.0, 0.0, 0.01, 0.002),
+        0,
+        bike_terminal,
+        energy,
+        od_config.intra_cell_mean_distance_m,
+    )
+    assert bike_trip.distance_m == pytest.approx(expected_distance)
+    assert bike_trip.time_s == pytest.approx(expected_distance / 5 + 120)
+    assert bike_trip.energy_body_kj == pytest.approx(expected_distance * 0.01)
+    assert bike_trip.energy_fixed_kj == pytest.approx(
+        expected_distance * 0.002
+        + bike_terminal.source_energy_kj[0]
+        + bike_terminal.destination_energy_kj[0]
+    )
+
+
+def test_intra_cell_replaces_self_curve_od_and_nearest_costs():
+    graph = csr_from_indexed_edges(
+        "car",
+        np.arange(2, dtype=np.int64),
+        np.array([0]),
+        np.array([1]),
+        {
+            "time_s": np.array([10], dtype=np.float32),
+            "distance_m": np.array([10], dtype=np.float32),
+            "energy_kj": np.array([0], dtype=np.float32),
+        },
+        reference_mass_kg=74,
+        bike_mass_kg=15,
+    )
+    products = SearchProducts(
+        np.array([False, True]),
+        np.array([[1], [0]]),
+        np.array([[True], [True]]),
+        np.array([1]),
+        nearest_extra=1,
+        nearest_sizes=np.array([[1], [1]]),
+        bin_widths=(60.0, 250.0, 10.0),
+        bin_counts=(4, 2, 2),
+    )
+    workspace = SearchWorkspace(graph, ("distance_m", "energy_kj"))
+    products.set_intra_cell(0, 100.0, 100.0, 100.0, 3.0)
+    search(
+        graph,
+        workspace,
+        np.array([0]),
+        np.array([0.0]),
+        200.0,
+        products=products,
+    )
+    assert products.od_nodes[: products.od_count].tolist() == [0, 1]
+    np.testing.assert_array_equal(products.od_costs[0], [100.0, 100.0, 3.0, 100.0])
+    np.testing.assert_array_equal(products.curves[0][0], [0.0, 1.0, 0.0, 0.0])
+    np.testing.assert_array_equal(products.nearest_nodes[0, :2], [1, 0])
+    np.testing.assert_array_equal(
+        products.nearest_costs[0, :2, 0], [10.0, 100.0]
+    )
+
+
+def test_intra_bike_row_keeps_body_and_fixed_energy_components():
+    graph = csr_from_indexed_edges(
+        "bike",
+        np.array([0], dtype=np.int64),
+        np.array([], dtype=np.int32),
+        np.array([], dtype=np.int32),
+        {
+            "time_s": np.array([], dtype=np.float32),
+            "distance_m": np.array([], dtype=np.float32),
+            "energy_kj": np.array([], dtype=np.float32),
+            "energy_body_kj": np.array([], dtype=np.float32),
+            "energy_fixed_kj": np.array([], dtype=np.float32),
+        },
+        reference_mass_kg=74,
+        bike_mass_kg=15,
+    )
+    products = SearchProducts(
+        np.array([False]),
+        np.zeros((1, 0)),
+        np.zeros((1, 0), dtype=np.bool_),
+        np.zeros(0, dtype=np.int64),
+        nearest_extra=0,
+        destination_energy_kj=np.array([2.0]),
+        bin_widths=(60.0, 250.0, 10.0),
+        bin_counts=(4, 2, 2),
+    )
+    trip = IntraCellTrip(100.0, 30.0, 150.0, 7.0, 4.0, 3.0)
+    products.set_intra_cell(0, trip.time_s, trip.network_time_s,
+                            trip.distance_m, trip.energy_kj)
+    result = search(
+        graph,
+        SearchWorkspace(
+            graph, ("distance_m", "energy_kj", "energy_body_kj", "energy_fixed_kj")
+        ),
+        np.array([0]),
+        np.array([0.0]),
+        200.0,
+        products=products,
+    )
+    terminal = TerminalValues(
+        np.zeros(1), np.zeros(1), np.zeros(1), np.array([2.0])
+    )
+    _set_intra_bike_components(result, 0, trip, terminal)
+    rows, _, _ = _product_rows(
+        10, products, result, np.array([10]), (), (), "bike", 1000
+    )
+    assert rows[0]["energy_body_kj"] == 4.0
+    assert rows[0]["energy_fixed_kj"] == 3.0
+    assert rows[0]["energy_kj"] == 7.0
+
+
+@pytest.mark.parametrize("mode", ["bike", "car"])
+def test_run_paths_use_step5_resolution_names(tmp_path, mode):
+    """Section 10.1 reads the existing step 5 1 km products."""
+    root = Path(__file__).resolve().parents[3]
+    shutil.copytree(root / "config", tmp_path / "config")
+    pilot = load_pilot_config(tmp_path / "config" / "pilot.yaml")
+    settings = load_network_config(tmp_path / "config" / "network.yaml").gridgraph
+    destinations = load_config(tmp_path / "config" / "destinations.yaml")
+    od_config = load_od_config(tmp_path / "config" / "od.yaml")
+    sources = input_paths(tmp_path, destinations, 2021)
+    base = tmp_path / pilot.paths["base"] / "network" / "2021" / "pilot"
+    files = [
+        *(
+            sources[f"{kind}_1000"]
+            for kind in ("jobs", "origins", "services", "nature")
+        ),
+        tmp_path / destinations.destinations_pattern.format(year=2021),
+        tmp_path / settings.car_grid_gironde_boundary_path,
+        base / settings.points_1000m_pattern,
+        base / settings.bike_grid_edges_pattern,
+        base / settings.car_grid_edges_pattern,
+        base / "graph" / "bike.npz",
+        base / "graph" / settings.combined_car_graph_block5_transit_pattern,
+        base / settings.combined_car_nodes_block5_transit_pattern,
+        tmp_path
+        / od_config.cell_density_output_pattern.format(state=2021),
+    ]
+    for path in files:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+
+    paths = resolve_run_paths(tmp_path, 2021, "pilot", mode, 1000)
+
+    for kind in ("jobs", "origins", "services", "nature"):
+        assert getattr(paths, kind) == sources[f"{kind}_1000"]
+
+
+@pytest.mark.parametrize("mode", ["bike", "car"])
+def test_resident_origins_read_1km_individuals(tmp_path, mode):
+    """Section 10.1 retains resident Gironde destination points only."""
+    files = {name: tmp_path / f"{name}.parquet" for name in RunPaths.__annotations__}
+    paths = RunPaths(**files)
+    cells = [500_004_000 + i for i in range(5)]
+    pq.write_table(
+        pa.table({"cell_id": cells, "individuals": [3.0, 0.0, 9.0, 10.0, 5.0]}),
+        paths.origins,
+    )
+    pq.write_table(
+        pa.table(
+            {
+                "cell_id": cells,
+                "role": [
+                    "destination",
+                    "destination",
+                    "transit",
+                    "destination",
+                    "destination",
+                ],
+                "node_id": [1, 2, 3, None, 5],
+                "bike_node_id": [1, 2, 3, None, 5],
+            }
+        ),
+        paths.points,
+    )
+    with duckdb.connect() as connection:
+        connection.execute("LOAD spatial")
+        boundary = connection.execute(
+            "SELECT ST_AsWKB(ST_MakeEnvelope(4000000, 5000000, 4004000, 5001000)) "
+            "AS geometry_wkb"
+        ).to_arrow_table()
+        pq.write_table(boundary, paths.boundary)
+
+        origins = _load_origins(connection, paths, mode, 1000)
+
+    assert origins.to_pydict() == {"cell_id": cells[:1], "population": [3.0]}
+
+
+def test_product_inputs_include_unflagged_counts_and_exclude_transit_and_trunk():
+    node_to_cell = np.array([100, 200, 300, -1], dtype=np.int64)
+    recordable = np.array([True, False, True, False])
+    destinations = pa.table(
+        {
+            "cell_id": [100, 200, 300, 400],
+            "flags": [
+                1 | (1 << 1),
+                1 | (1 << 1) | (1 << 22),
+                1 << 18,
+                1,
+            ],
+        }
+    )
+    jobs = pa.table(
+        {
+            "cell_id": [100, 200, 300, 400],
+            "jobs": [1.0, 5.0, 3.0, 10.0],
+            "jobs_az": [1.0, 2.0, 0.0, 10.0],
+        }
+    )
+    origins = pa.table({"cell_id": [100, 200, 300, 400], "ind": [2.0, 3.0, 4.0, 10.0]})
+    services = pa.table(
+        {
+            "cell_id": [100, 200, 400],
+            "group": ["A", "A", "A"],
+            "count": [1, 2, 10],
+        }
+    )
+    nature = pa.table(
+        {
+            "cell_id": [300, 400],
+            "class": ["forest", "forest"],
+            "access_points": [4, 10],
+        }
+    )
+
+    products = build_product_inputs(
+        node_to_cell,
+        recordable,
+        destinations,
+        jobs,
+        origins,
+        services,
+        nature,
+        counted_types=("jobs", "jobs_az", "population"),
+        service_groups=("A",),
+        nature_classes=("forest",),
+        service_k=(1,),
+    )
+
+    np.testing.assert_array_equal(products.od_flags, [True, False, False, False])
+    np.testing.assert_array_equal(
+        products.counts,
+        [[1, 1, 2], [0, 0, 0], [3, 0, 4], [0, 0, 0]],
+    )
+    np.testing.assert_array_equal(
+        products.nearest_flags,
+        [[True, False], [False, False], [False, True], [False, False]],
+    )
+    np.testing.assert_array_equal(
+        products.nearest_sizes,
+        [[1, 0], [0, 0], [0, 4], [0, 0]],
+    )
+    np.testing.assert_array_equal(products.required, [1, 1])
+
+
+def test_bike_od_rows_keep_separate_body_and_fixed_energy():
+    graph = csr_from_indexed_edges(
+        "bike",
+        np.array([0, 1]),
+        np.array([0]),
+        np.array([1]),
+        {
+            "time_s": np.array([10], dtype=np.float32),
+            "distance_m": np.array([100], dtype=np.float32),
+            "energy_kj": np.array([5], dtype=np.float32),
+            "energy_body_kj": np.array([3], dtype=np.float32),
+            "energy_fixed_kj": np.array([2], dtype=np.float32),
+        },
+        reference_mass_kg=74,
+        bike_mass_kg=15,
+    )
+    products = SearchProducts(
+        np.array([False, True]),
+        np.zeros((2, 1)),
+        np.zeros((2, 0), dtype=np.bool_),
+        np.zeros(0, dtype=np.int64),
+        nearest_extra=2,
+        bin_widths=(60, 250, 10),
+        bin_counts=(1, 1, 1),
+    )
+    result = search(
+        graph,
+        SearchWorkspace(
+            graph,
+            ("distance_m", "energy_kj", "energy_body_kj", "energy_fixed_kj"),
+        ),
+        np.array([0]),
+        np.array([0.0]),
+        60,
+        products=products,
+    )
+
+    od_rows, curve_rows, nearest_rows = _product_rows(
+        100,
+        products,
+        result,
+        np.array([100, 200]),
+        ("jobs",),
+        (),
+        "bike",
+        1000,
+    )
+
+    assert od_rows == [
+        {
+            "origin_cell": 100,
+            "destination_cell": 200,
+            "level": 1000,
+            "time_s": 10.0,
+            "network_time_s": 10.0,
+            "distance_m": 100.0,
+            "energy_kj": 5.0,
+            "energy_body_kj": 3.0,
+            "energy_fixed_kj": 2.0,
+        }
+    ]
+    assert not curve_rows
+    assert not nearest_rows
+
+
+def test_origin_tiles_match_common_grid_tile_bounds():
+    cells = np.array([5000 * 100_000 + 100, 5000 * 100_000 + 149])
+    np.testing.assert_array_equal(
+        _tile_names(cells, 50_000, 1000),
+        ["N5000000E100000", "N5000000E100000"],
+    )
+
+
+def test_product_tables_are_filtered_to_graph_cells(tmp_path):
+    tables = {
+        "jobs": pa.table(
+            {"cell_id": [10, 20], "jobs": [1.0, 2.0], "jobs_az": [1.0, 2.0]}
+        ),
+        "origins": pa.table({"cell_id": [10, 20], "individuals": [3.0, 4.0]}),
+        "destinations": pa.table(
+            {
+                "cell_id": [10, 20],
+                "year": [2021, 2021],
+                "scenario": ["baseline", "baseline"],
+                "res": [1000, 1000],
+                "flags": [1, 1],
+            }
+        ),
+        "services": pa.table(
+            {
+                "cell_id": [10, 20],
+                "group": ["A", "A"],
+                "count": [1, 1],
+            }
+        ),
+        "nature": pa.table(
+            {
+                "cell_id": [10, 20],
+                "class": ["forest", "forest"],
+                "access_points": [1, 1],
+            }
+        ),
+    }
+    files = {}
+    for name, table in tables.items():
+        files[name] = tmp_path / f"{name}.parquet"
+        pq.write_table(table, files[name])
+    paths = RunPaths(
+        base=tmp_path,
+        bike_edges=tmp_path / "bike-edges",
+        car_grid_edges=tmp_path / "car-grid-edges",
+        bike_graph=tmp_path / "bike-graph",
+        car_graph=tmp_path / "car-graph",
+        car_nodes=tmp_path / "car-nodes",
+        points=tmp_path / "points",
+        boundary=tmp_path / "boundary",
+        jobs=files["jobs"],
+        origins=files["origins"],
+        destinations=files["destinations"],
+        services=files["services"],
+        nature=files["nature"],
+        cell_density=tmp_path / "cell-density.parquet",
+    )
+
+    with duckdb.connect() as connection:
+        products = _read_product_tables(
+            connection,
+            paths,
+            2021,
+            "baseline",
+            ("jobs", "jobs_az", "population"),
+            np.array([10]),
+            1000,
+        )
+
+    for table in products:
+        assert table.column("cell_id").to_pylist() == [10]
+    assert products[2].column("ind").to_pylist() == [3.0]

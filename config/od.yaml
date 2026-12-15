@@ -1,0 +1,93 @@
+# Step 10 O-D pilot settings (sections 10.1-10.3, 7.3 and 7.6).
+od_scenario: baseline
+od_resolution_m: 1000
+intra_cell_mean_distance_m: 521.4
+od_states:
+  - 2021
+od_car_periods:
+  - free_flow
+  - am_school_term_weekday
+  - interpeak_school_term_weekday
+  - pm_school_term_weekday
+od_counted_types:
+  - jobs
+  - jobs_az
+  - jobs_be
+  - jobs_fz
+  - jobs_gz
+  - jobs_hz
+  - jobs_iz
+  - jobs_jz_nz
+  - jobs_oz
+  - jobs_pz
+  - jobs_qa
+  - jobs_qb
+  - jobs_rz_uz
+  - population
+od_validation_seed: 2021
+od_validation_sample_size: 50
+od_accessibility_minutes:
+  - 15
+  - 30
+  - 45
+od_national_cell_estimate: 544000
+cutoff_s_by_mode:
+  car: 7200 # TODO(confirm): 120 min aligns with section 10.2's 120 one-minute bins.
+  bike: 3600 # TODO(confirm): 60 min; section 10.1 gives no bike cutoff.
+origin_batch_size: 16
+results_directory: data/results/od
+cell_density_output_pattern: data/results/od/state={state}/cell_density_1km.parquet
+interim_directory: data/interim/od
+report_path: docs/data/step10_od_pilot.md
+log_directory: logs
+survey_check:
+  emp_data_path: data/raw/emp2019/emp2019-data.zip
+  emp_csv_directory: data/interim/emp2019/csv
+  report_path: docs/data/step10_car_survey_check.md
+  figure_path: docs/data/step10_car_survey_check.png
+  car_driver_mtp:
+    - 3.1
+    - 3.3
+  weekdays:
+    - lundi
+    - mardi
+    - mercredi
+    - jeudi
+    - vendredi
+  country_label: FRANCE
+  idf_region_label: Ile-de-France
+  nouvelle_aquitaine_region_label: Nouvelle-Aquitaine
+  max_car_speed_kmh: 130
+  interpretation_breaks_km: [10, 40]
+  parking_calibration:
+    min_search_min: 0.0
+    max_search_min: 5.0
+    step_min: 0.25
+    survey_commune_code: "1"
+    distance_band_labels: ["1–2", "2–5"]
+    checkpoint_directory: data/interim/od/parking_calibration
+    result_path: data/interim/od/parking_calibration/result.json
+    figure_path: docs/data/step10_car_parking_calibration.png
+  departure_period_bounds_minutes:
+    am: [420, 570]
+    interpeak: [570, 990]
+    pm: [990, 1140]
+  distance_bands_km:
+    - label: "1–2"
+      lower_km: 1
+      upper_km: 2
+    - label: "2–5"
+      lower_km: 2
+      upper_km: 5
+    - label: "5–10"
+      lower_km: 5
+      upper_km: 10
+    - label: "10–20"
+      lower_km: 10
+      upper_km: 20
+    - label: "20–40"
+      lower_km: 20
+      upper_km: 40
+    - label: "40–80"
+      lower_km: 40
+      upper_km: 80

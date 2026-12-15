@@ -6,6 +6,10 @@ _Literature review and methodological proposal_
 
 _Working document · version 10 · 16 October 2026_
 
+> **Changes of 15 December 2026 (section 9.6).** Door-to-door car times compared with EMP 2019 before mode choice put the dense parking search near 2 minutes instead of 5, but EMP's car trips are selected by mode and destination choice; 5 minutes stay as the provisional default, 2 minutes as a sensitivity, and terminal legs are calibrated after the mobility model on simulated chosen trips.
+
+> **Changes of 14 December 2026 (sections 9.6, 10.1–10.3).** The density class of the terminal legs is local, from the 4 km activity density of each 1 km cell; no commune-scale category enters the model. Car and bike O-D times, curves and nearest destinations are door-to-door, with cutoffs of 120 and 60 minutes; nearest destinations count equipment. In the pilot, the terminal legs roughly halve the median jobs within 30 minutes by car from the densest third of origins, mostly through the parking search in dense cells.
+
 > **Changes of 14 December 2026 (sections 4.2 and 8.5).** The trunk layer is the complement of the local car layer; each ramp attaches to the cell points of its 5 × 5 block, and local bridges keep trunk routes continuous. Empty 1 km cells crossed by a road get routing-only transit points. The combined car graph then overstates full-network car times by 2.4% (median error 0.7 min).
 
 > **Changes of 13 December 2026 (section 8.3).** The bike and local car grid uses 24 neighbours with all edges kept: against the full network it overstates car times by 4.0% and bike times by 1.4% (median errors 3.0% and zero), against 15.4% and 7.8% with 8 neighbours, for twice their search time and a tenth of the full network's. No correction factor is applied for now.

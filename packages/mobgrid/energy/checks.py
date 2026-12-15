@@ -1651,10 +1651,17 @@ def _car_density_class_chain(
     for F9-C."""
     length_m = distance_km * 1000.0
     car = config.car
+    legacy_density_class = {
+        "dense": "dense",
+        "intermediate": "urban",
+        "sparse": "suburban",
+        "very_sparse": "rural",
+    }.get(density_class, density_class)
     s_house = provisional["terminal"]["s_house"]
     to_car_min = (
-        s_house * car.walk_to_car.house_min
-        + (1.0 - s_house) * car.walk_to_car.apartment_min_by_density[density_class]
+        s_house * car.walk_to_car.legacy.house_min
+        + (1.0 - s_house)
+        * car.walk_to_car.legacy.apartment_min_by_density[legacy_density_class]
     )
     to_car_s, to_car_kj = _short_walk_leg(to_car_min, MASS_KG, config, rate_set)
     chain_legs: list[ChainLeg] = [("walk to car", to_car_s, to_car_kj)]
@@ -1678,7 +1685,12 @@ def _car_density_class_chain(
         ("parking search", parking_s, sedentary_energy_kj(rate, parking_s))
     )
     from_car_s, from_car_kj = _short_walk_leg(
-        car.walk_from_car_min_by_density[density_class], MASS_KG, config, rate_set
+        car.walk_to_car.legacy.walk_from_car_min_by_density[
+            legacy_density_class
+        ],
+        MASS_KG,
+        config,
+        rate_set,
     )
     chain_legs.append(("walk from car", from_car_s, from_car_kj))
     return chain_legs
@@ -2081,9 +2093,9 @@ def write_markdown(
         "- F8(b) and the chains solve for distance/time exactly from each "
         "chain's two-point affine fit (`_affine_fit`), since every chain "
         "built by `build_chain` is exactly linear in distance.",
-        "- F9-C uses section 9.6's own per-density-class car terminal "
-        "legs (`config.car.walk_to_car.apartment_min_by_density`, "
-        "`parking_search_min_by_density`, `walk_from_car_min_by_density`), "
+        "- F9-C's legacy household/apartment sensitivity uses the retained "
+        "`config.car.walk_to_car.legacy` timings; production OD uses local "
+        "density-class terminal legs.",
         "not the flat illustrative `provisional` scenario used elsewhere.",
     ]
 

@@ -3,6 +3,306 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Step 10: pilot closed at the provisional 5-min default (2026-12-15)
+
+- Provenance resolved: the car outputs computed with 2 min dense parking were
+  moved, uncommitted, to `data/results/od_sensitivity/parking_dense_2min/`, as
+  the `emp_conditional_lower_bound` sensitivity run.
+- The user reran the four car periods at the 5 min default, validated them
+  (50 origins per mode and period, all passed) and regenerated the pilot
+  report and the survey check. A 2,000,000-row AM sample joined to the
+  sensitivity run differs by exactly 3 min of terminal time on 3.4% of pairs
+  (dense destinations) and by 0 elsewhere.
+- Car search: 137 ms/origin in free flow (81 ms in the first run, probably
+  machine load), 87 AM, 87 interpeak, 111 PM.
+- Spec section 9.6 records the provisional values, the conditional EMP fit
+  and the move of terminal-leg calibration to after section 10.4.
+
+### Step 10 S10d: conditional fit, not calibration (2026-12-15)
+
+- Restored provisional dense parking of 5 min; retained the 2 min conditional
+  fit under `emp_conditional_lower_bound`. The parking-calibrate command stays.
+- Defer the survey comparison and terminal-leg calibration until the section
+  10.4 mobility model produces simulated chosen trips; mode and destination
+  selection make the present comparison conditional.
+- The user's subsequent car run and validation completed for four periods.
+  The modified pilot report states 2 min dense parking, and one existing AM
+  dense-to-dense O-D pair has 3.67 min terminal time, consistent with 2 min
+  parking plus 1.7 min walking, not the restored 5 min default.
+- Existing outputs and the user's modified pilot report were left untouched;
+  no O-D search was run. Their suitability as 5 min outputs is not established.
+- Focused synthetic tests: 35 passed; Ruff clean.
+
+### Step 10 S10d: calibrated parking applied (2026-12-15)
+
+- The user's stored-output fit completed in 14.0 s over six groups and
+  18,025 pairs. Unconstrained optima: 0.5 min weighted, 1.75 min unweighted;
+  both constrained fits select the intermediate-class floor of 2.0 min.
+- Set dense parking to 2.0 min; retain the former 5.0 min Shoup value as
+  validated legacy configuration. Other density classes are unchanged.
+- Committed the calibration report and objective figure. Its section 1–4
+  tables remain the pre-calibration baseline until the user's car rerun.
+- Focused synthetic tests: 35 passed; Ruff clean. Energy configuration changes
+  invalidate the O-D fingerprints; no real car searches or reports were run.
+- User must rerun the four car periods, validate, report and survey-check;
+  before/after accessibility and survey comparisons remain pending.
+
+### Step 10 S10d: calibration time conversion repair (2026-12-15)
+
+- The user's calibration failed after 3.5 seconds: DuckDB overflowed when
+  multiplying a stored `uint16` time by the decimal minutes conversion.
+- Cast both stored and network times to double before conversion. Synthetic
+  production-typed values reproduce the error before the fix and pass after it.
+- Focused calibration tests: 4 passed; Ruff clean. No real calibration rerun.
+- Run `python -m mobgrid.od parking-calibrate --state 2021 --area pilot` and
+  return its summary; the configuration and subsequent runs remain pending.
+
+### Step 10 S10d: stored-output fit implemented (2026-12-15)
+
+- Added a resumable dense-parking grid fit using weighted EMP commune-class-1
+  targets, local model classes and unweighted or residents × jobs pairs.
+- Independently rounded network and total times can differ by 10 seconds after
+  reconstructing terminal legs; verify that bound and adjust the stored total
+  for candidate dense-destination parking.
+- Synthetic tests cover reconstruction, weighted targets, the constraint,
+  output generation and checkpoint reuse: 18 passed; Ruff clean. No real
+  calibration was run.
+- Run `python -m mobgrid.od parking-calibrate --state 2021 --area pilot`.
+  Timing is unknown; the run writes its dated log and summary under `logs/`.
+  Return the summary before changing `config/energy.yaml` or running the car
+  searches; fitted values, after gaps, and all four reruns remain pending.
+
+### Step 10 S10d: calibration decision recorded (2026-12-15)
+
+- Committed the existing S10c report and figure. Recorded the requested S10d
+  objective, model weights, search grid, floor and survey-only commune class.
+- The fit, four optima, objective curve, configuration change and after
+  comparisons are pending. Calibrations and long real-data scans must be run
+  by the user; the preceding survey report scan exceeded 105 seconds.
+- Section 9.6 currently specifies about 5 minutes for dense parking; the
+  approved calibration would replace that default, but the spec is read-only.
+- No O-D products or checkpoints were changed, and no tests were run.
+- After the fit and configuration change, not before, run in order:
+  `python -m mobgrid.od run --state 2021 --area pilot --mode car`,
+  `python -m mobgrid.od validate --state 2021 --area pilot`,
+  `python -m mobgrid.od report --state 2021 --area pilot`, and
+  `python -m mobgrid.od survey-check --state 2021 --area pilot`.
+  The previous car search took 9–10 minutes per period, excluding other work;
+  timings for validation and reporting are unknown, and the previous survey
+  report scan exceeded 105 seconds.
+
+### Step 10 S10c: survey report corrections (2026-12-15)
+
+- Fixed period keys in comparisons and figure series; AM, interpeak and PM now
+  match their full model period names, with free flow alongside interpeak.
+- Added weighted means to duration/speed and density comparisons, and interpreted
+  residents × jobs ratios by scope, period and configured distance group.
+- Placed survey commune codes and model local classes in adjacent columns for
+  orientation only; neither classification is substituted for the other.
+- Focused tests: 14 passed; Ruff clean. A corrected report run exceeded the
+  105-second guard and was stopped; existing report/figure were not overwritten.
+  The user must run `python -m mobgrid.od survey-check --state 2021 --area pilot`.
+
+### Step 10 S10c: comparison report pipeline (2026-12-15)
+
+- Added validated survey-check filters, periods, bands and output paths; added
+  the `survey-check` CLI, weighted comparison tables, all-tile model inputs,
+  local-class summaries and a three-panel figure writer.
+- The report keeps EMP commune classes survey-only and reports model pairs
+  both unweighted and residents × destination-jobs weighted.
+- Excluded survey-only config from O-D fingerprints so existing free-flow/AM
+  checkpoints remain reusable. Focused tests: 28 passed; Ruff clean.
+- No new O-D search or data-backed report scan was run; both may exceed the
+  two-minute limit. Run periods, validation and report generation remain.
+
+### Step 10 S10c: model-side O-D summaries (2026-12-15)
+
+- Added model O-D aggregation for the configured 2021 pilot periods, using
+  network distance for bands and door-to-door time for duration and speed.
+- Reports unweighted pairs and origin-residents × destination-jobs weights;
+  terminal-time shares are grouped by the model's local origin density class.
+- Synthetic checks prove model rows expose local classes, not
+  `DENSITECOM_ORI`; focused tests: 6 passed; Ruff clean.
+- No real O-D partitions were scanned. The report/figure and long searches
+  remain pending.
+
+### Step 10 S10c: EMP survey inputs (2026-12-15)
+
+- Added the documented `K_DEPLOC` origin country/region and trip weekday
+  fields to the EMP data page; `REG_ORI` identifies Nouvelle-Aquitaine.
+- Survey rows use weekdays, car-driver modes 3.1/3.3, `POND_JOUR`,
+  positive duration, 1–80 km and the section 9.9 130 km/h cap.
+- Synthetic period, band, weighted-quantile and survey-scope tests: 5 passed;
+  Ruff clean. A local scan confirmed all region/period/band groups are present.
+- EMP commune density is retained only on survey rows. Model aggregation and
+  report remain to be implemented; no O-D products were read.
+
+### Step 10 S10c: school-term car periods (2026-12-15)
+
+- Added the AVATAR interpeak and PM school-term periods to the O-D config.
+- Made checkpoint fingerprints period-specific so adding periods does not
+  invalidate existing free-flow and AM products.
+- Migrated 24 verified free-flow and AM checkpoint markers (12 per period);
+  all 24 now match the period-specific fingerprint and their outputs are intact.
+- Focused config/computation tests: 18 passed; Ruff clean. No real searches.
+- Next: implement the EMP duration check, model summaries, report and figure.
+
+### Step 10 S10b: intra-cell nearest-ranking repair (2026-12-14)
+
+- The user's density, bike and car runs completed; validation failed for car
+  origin 241503494. The origin's forest count exhausted k+2 before its
+  intra-cell time was substituted, discarding a faster neighbouring forest.
+- Apply self-trip time, distance and energy during product recording, before
+  nearest candidates are pruned. Preserve bike energy-component serialization.
+- Bounded searches of the failing origin match brute-force nearest rankings
+  in both car periods; the nearest forest is cell 241603494.
+- Focused O-D tests: 30 passed; Ruff clean. No full pilot job run here.
+- Regenerate bike and car products, then rerun validation and the report.
+
+### Step 10 S10b: density coverage and stale-report repair (2026-12-14)
+
+- The user's density build succeeded, but bike, car and validation stopped:
+  the density target union omitted 3,692 pilot points, including 262
+  destination-role points. Both graphs' cell IDs are covered by points.
+- Density targets now include all representative points, evaluate the step 6
+  measure at their EPSG:3035 `x`, `y`, and use cell centres only for other
+  source cells without a point. Rebuild density before rerunning searches.
+- One pilot car origin has only zero-length adjacent edges. Use adjacent edges
+  of zero-cost-connected adjacent cells as an explicit warned proxy; verified
+  both car periods for that origin. Runs and validation remain pending.
+- The report rejects run summaries older than the density product, preventing
+  pre-S10b O-D schema from being used after failed runs.
+- Bounded pilot target check: 32,958 targets, no missing graph cells or point
+  coordinate mismatches. Focused tests: 28 passed; Ruff clean.
+
+### Step 10 S10b: expanded pilot report (2026-12-14)
+
+- Added the Gironde density-class thresholds/shares, configured leg times and
+  energies, jobs accessibility with and without legs, and nearest medians.
+- Added car median stored trip energy per network kilometre by period and
+  intra-cell time/distance summaries by local class.
+- Synthetic report tests: 5 passed; Ruff clean. Pilot reruns and report output
+  remain pending because the real searches exceed the two-minute limit.
+
+### Step 10 S10b: intra-cell trips (2026-12-14)
+
+- Added the configured 521.4 m mean random-point distance, scaled by the
+  median detour of each origin's outgoing `adjacent` grid edges; median edge
+  speed supplies network time, with configured terminal legs at both ends.
+- Replaced the origin's zero-network self product in O-D rows, curves and
+  nearest rankings. Car energy uses the intra-cell period/free-flow ratio;
+  bike energy uses the median edge components.
+- The seeded validator independently derives intra-cell costs from edge
+  medians and checks self rows, curves and exact nearest ordering.
+- Focused O-D tests: 28 passed; Ruff clean. No real-data runs.
+
+### Step 10 S10b: path-dependent car energy (2026-12-14)
+
+- Added accumulated `time_ff_s` to car period searches. Driving energy now
+  uses the configured linear rate interpolation on the full path's
+  period/free-flow time ratio, clamped at `rho_max`; free flow uses `r_free`.
+- Product energy bins, nearest costs and O-D rows include the path-dependent
+  drive energy. Validation independently recomputes the ratio and energy from
+  period and free-flow labels.
+- Synthetic tests distinguish whole-path from per-edge ratios and verify rho
+  clamping. Focused tests: 37 passed; Ruff clean. No real-data runs.
+
+### Step 10 S10b: terminal legs in O-D products (2026-12-14)
+
+- Added the configured local-class car walk split and destination parking
+  search, and one-minute bike handling legs at both ends. Retained the
+  rejected household/apartment times under `legacy` for sensitivity checks.
+- O-D rows, curves and nearest rankings use door-to-door time and energy;
+  cutoffs apply to total time. O-D output stores `network_time_10s` alongside
+  total time. Nearest products re-sort destinations by total time, preserving
+  exact rankings after destination offsets.
+- Validation independently adds terminal offsets to settled network labels
+  and brute-sorts nearest destinations; focused synthetic tests cover shifted
+  bins, cutoff, reordering, density alignment and leg energies.
+- Focused OD and dependent tests: 73 passed; Ruff clean. No real-data jobs run.
+- Next: implement path congestion energy, intra-cell trips and the full report;
+  then build density and rerun bike and both car periods locally.
+
+### Step 10 S10b: local density classes (2026-12-14)
+
+- Added the four-class 1 km density product using the step 6 4 km activity
+  measure at each cell representative point; the shared density function now
+  serves both step 6 speed fitting and this product.
+- Configured local activity cutoffs of 2,200, 435 and 50 per km², all marked
+  `TODO(confirm)`. No commune-scale classifications enter the model.
+- Added Gironde residents/cells share reporting and threshold/equivalence tests.
+  Focused tests: 21 passed; Ruff clean.
+- No real-data job run. Build the state product with
+  `python -m mobgrid.od density --state 2021`; the report needs that output.
+
+### Step 10 S10a: bike pilot completed (2026-12-14)
+
+- Read the user's completed `2026-12-14_od_2021_pilot_bike_summary.md` only.
+- Bike free flow: 6,883 origins; 96.304 s search time, 13.992 ms/origin.
+  All 6,883 searches hit the configured cutoff.
+- Energy unit stays at 0.1 kJ; zero overflow rows. Maximum curve-bin indices:
+  time 59, distance 60, energy 163.
+- Outputs: O-D 1,259,112 rows / 11.651 MB; curves 13,394,897 rows / 55.587 MB;
+  nearest 253,460 rows / 1.702 MB.
+- Car free flow and AM, seeded product validation and aggregate report remain
+  pending. Next: `python -m mobgrid.od run --state 2021 --area pilot --mode car`.
+- Documentation only; no tests or real-data jobs run by the assistant.
+
+### Step 10 S10a: signed bike energy-component storage repair (2026-12-14)
+
+- The user's bike search finished its raw tiles but failed on finalization:
+  unsigned conversion rejected a negative body-energy component.
+- Read-only inspection of 12 saved tiles (1,259,112 O-D rows) found 298
+  negative-component rows, minimum -22.866 kJ, with no non-finite components.
+  This is valid signed downhill work under section 9.7, not rounding noise.
+- Store both bike parts as signed int16; retain unsigned total energy and the
+  shared Parquet energy-unit metadata. Include both signed bounds in unit
+  selection and component-overflow rows in the reported overflow count.
+- Synthetic regressions cover signed downhill parts, both int16 bounds,
+  invalid values and unit widening when total energy alone would fit.
+- Before repair: 5 failed, 4 passed; after: 9 passed, 0 failed. Ruff and
+  Pylance syntax checks clean. Three real failing rows finalized correctly
+  at 0.1 kJ in temporary storage; temporary outputs were removed.
+- No real searches or upstream writes; saved checkpoints are untouched.
+  Storage-source fingerprints change, so the normal rerun regenerates tiles.
+  Rerun bike without `--force`, then continue car, validation and report.
+
+### Step 10 S10a: upstream input filename and population repair (2026-12-14)
+
+- Bike startup requested nonexistent `jobs_2021_1000.parquet`; the actual
+  configured step 4/5 output is `jobs_2021_1km.parquet`.
+- Reused the step 5 destination input resolver for jobs, services and nature.
+  Schema-only inspection also confirmed that 1 km origins store `individuals`,
+  not `ind`; repaired both resident selection and population curve loading.
+- Added synthetic path checks for both modes and resident-selection tests
+  covering zero population, transit roles, absent nodes and outside centroids.
+  Updated the product-loading fixture to the upstream population schema.
+- Tests first: 5 failed, 3 passed before repair; 8 passed, 0 failed after.
+  Ruff clean. Read-only path checks pass for all inputs in both modes.
+- No real searches, downloads or upstream writes. Rerun the same bike command
+  without `--force`; real timings and the aggregate report remain pending.
+
+### Step 10 S10a: O-D pilot implementation (2026-12-14)
+
+- Implemented checkpointed exact heap searches for 2021 Gironde car
+  (`free_flow`, school-term AM) and bike, with long O-D, curve and
+  equipment-ranked nearest Parquet products partitioned by configured tiles.
+- Validation samples 50 origins per mode/period (seed 2021) and compares the
+  saved products with plain searches; the report aggregates run metrics,
+  accessibility by G9d residents tertile, nearest times and national estimates.
+- Synthetic acceptance tests: 36 passed, 1 deselected; Ruff clean. Pylance
+  diagnostics were clear. No real-data runs, validation or report generation
+  were started because they exceed the local two-minute limit.
+- Run locally in order:
+  ```powershell
+  python -m mobgrid.od run --state 2021 --area pilot --mode bike
+  python -m mobgrid.od run --state 2021 --area pilot --mode car
+  python -m mobgrid.od validate --state 2021 --area pilot
+  python -m mobgrid.od report --state 2021 --area pilot
+  ```
+- Pilot timings remain unmeasured; summaries will provide per-period rates.
+  S10b (terminal legs and intra-cell trips) remains the next step.
+
 ### Step 9a G9e: combined checkpoint variant repair (2026-12-14)
 
 - User completed the rebuild through block5_transit combined: 30,135 nodes,

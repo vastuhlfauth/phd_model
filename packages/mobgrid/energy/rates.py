@@ -3,10 +3,10 @@
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 #: Standard gravity, m/s^2 (sections 9.3, 9.7).
 GRAVITY_M_S2 = 9.81
@@ -21,6 +21,7 @@ SECONDS_PER_MINUTE = 60.0
 
 #: The two rate sets of section 9.1, chosen in configuration.
 RateSet = Literal["kh", "compendium"]
+NonNegativeMinutes = Annotated[float, Field(ge=0, allow_inf_nan=False)]
 
 
 def clamp(value: float, low: float, high: float) -> float:
@@ -94,12 +95,40 @@ class PtRideConfig(BaseModel):
     access_walk_m_by_density: dict[str, float]
 
 
+class DensityClassThresholds(BaseModel):
+    """Local 4 km activity-density thresholds, in activities per km²."""
+
+    model_config = ConfigDict(extra="forbid")
+    dense_min_activity_per_km2: float = Field(gt=0)
+    intermediate_min_activity_per_km2: float = Field(gt=0)
+    sparse_min_activity_per_km2: float = Field(gt=0)
+
+    @model_validator(mode="after")
+    def require_descending_thresholds(self) -> DensityClassThresholds:
+        if not (
+            self.dense_min_activity_per_km2
+            > self.intermediate_min_activity_per_km2
+            > self.sparse_min_activity_per_km2
+        ):
+            raise ValueError("density class thresholds must be strictly descending")
+        return self
+
+
+class WalkToCarLegacyConfig(BaseModel):
+    """Rejected household/apartment timings retained for sensitivity runs."""
+
+    model_config = ConfigDict(extra="forbid")
+    house_min: NonNegativeMinutes
+    apartment_min_by_density: dict[str, NonNegativeMinutes]
+    walk_from_car_min_by_density: dict[str, NonNegativeMinutes]
+
+
 class WalkToCarConfig(BaseModel):
     """Walk-to-car time parameters (section 9.6)."""
 
     model_config = ConfigDict(extra="forbid")
-    house_min: float = Field(ge=0)
-    apartment_min_by_density: dict[str, float]
+    total_min_by_density: dict[str, NonNegativeMinutes]
+    legacy: WalkToCarLegacyConfig
 
 
 class CarpoolPassengerConfig(BaseModel):
@@ -111,6 +140,13 @@ class CarpoolPassengerConfig(BaseModel):
     wait_standing_min: float = Field(ge=0)
 
 
+class ParkingSearchSensitivityConfig(BaseModel):
+    """Conditional dense parking sensitivity in minutes (section 9.6)."""
+
+    model_config = ConfigDict(extra="forbid")
+    emp_conditional_lower_bound: NonNegativeMinutes
+
+
 class CarConfig(BaseModel):
     """Car leg parameters (section 9.6)."""
 
@@ -118,9 +154,19 @@ class CarConfig(BaseModel):
     r_congested_cap_kj_per_min: float = Field(gt=0)
     congestion_rho_max: float = Field(gt=1)
     walk_to_car: WalkToCarConfig
-    parking_search_min_by_density: dict[str, float]
-    walk_from_car_min_by_density: dict[str, float]
+    parking_search_min_by_density: dict[str, NonNegativeMinutes]
+    parking_search_sensitivity: ParkingSearchSensitivityConfig
     carpool_passenger: CarpoolPassengerConfig
+
+    @model_validator(mode="after")
+    def require_local_density_classes(self) -> CarConfig:
+        classes = {"dense", "intermediate", "sparse", "very_sparse"}
+        if (
+            set(self.walk_to_car.total_min_by_density) != classes
+            or set(self.parking_search_min_by_density) != classes
+        ):
+            raise ValueError("car terminal legs must define all four local classes")
+        return self
 
 
 class BikePowerConfig(BaseModel):
@@ -195,6 +241,7 @@ class EnergyConfig(BaseModel):
     stairs: StairsConfig
     waiting: WaitingConfig
     pt_ride: PtRideConfig
+    density_class_thresholds: DensityClassThresholds
     car: CarConfig
     bike: BikeConfig
 

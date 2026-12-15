@@ -734,9 +734,13 @@ def build_trip_legs(
             bike.drivetrain_efficiency,
         )
     )
-    walk_to_car_by_density = relabel_density(car.walk_to_car.apartment_min_by_density)
-    parking_search_by_density = relabel_density(car.parking_search_min_by_density)
-    walk_from_car_by_density = relabel_density(car.walk_from_car_min_by_density)
+    walk_to_car_by_density = relabel_density(
+        car.walk_to_car.legacy.apartment_min_by_density
+    )
+    parking_search_by_density = car.parking_search_min_by_density
+    walk_from_car_by_density = relabel_density(
+        car.walk_to_car.legacy.walk_from_car_min_by_density
+    )
 
     # DOUBLE-cast SQL literals of every scalar embedded directly below
     # (see `_dbl`'s docstring for why the cast matters).
