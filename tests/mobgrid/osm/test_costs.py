@@ -143,7 +143,7 @@ def test_cost_stage_recomputes_after_speed_change_without_rebuilding_edges(
         patch.setattr(elevation, "enrich_edges_with_elevation", unexpected_elevation)
         assert costs.main(args) == 0
     assert json.loads(checkpoint.read_text(encoding="utf-8"))["report"] == (
-        elevation._file_signature(elevation_report)
+        elevation._file_signature(old_report)
     )
 
     with monkeypatch.context() as patch:

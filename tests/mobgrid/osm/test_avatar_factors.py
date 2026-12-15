@@ -966,6 +966,35 @@ def test_sparse_categorical_primary_merges_to_trunk():
     assert merges["link_indicator"]["1.0"] == "0.0"
 
 
+def test_peak_apply_ignores_legacy_report_signature(tmp_path):
+    output = tmp_path / "factors.parquet"
+    period = tmp_path / "period.parquet"
+    report = tmp_path / "report.md"
+    checkpoint = tmp_path / "apply.json"
+    for path in (output, period, report):
+        path.write_text("before", encoding="utf-8")
+    signature = {"input": "unchanged"}
+    checkpoint.write_text(
+        json.dumps(
+            {
+                "signature": signature,
+                "output": avatar_factors._file_signature(output),
+                "period_outputs": [avatar_factors._file_signature(period)],
+                "report": avatar_factors._file_signature(report),
+            }
+        ),
+        encoding="utf-8",
+    )
+    report.write_text("edited report", encoding="utf-8")
+    assert avatar_factors._peak_apply_checkpoint_matches(
+        checkpoint, signature, output, [period]
+    )
+    period.write_text("changed period", encoding="utf-8")
+    assert not avatar_factors._peak_apply_checkpoint_matches(
+        checkpoint, signature, output, [period]
+    )
+
+
 def test_changed_logic_fingerprint_invalidates_checkpoint(tmp_path):
     output = tmp_path / "model.json"
     output.write_text("{}", encoding="utf-8")

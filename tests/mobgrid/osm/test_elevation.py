@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 from shutil import copyfile
 
@@ -304,6 +305,11 @@ def test_elevation_command_resumes_completed_outputs(tmp_path, monkeypatch, caps
     ]
     assert elevation.main(args) == 0
     assert "wrote elevation summary" in capsys.readouterr().err
+    checkpoint = cache_dir / "elevation" / "completed.json"
+    saved = json.loads(checkpoint.read_text(encoding="utf-8"))
+    saved["report"] = elevation._file_signature(tmp_path / "report.md")
+    checkpoint.write_text(json.dumps(saved), encoding="utf-8")
+    (tmp_path / "report.md").write_text("edited report", encoding="utf-8")
     assert elevation.main(args) == 0
     assert len(calls) == 1
     assert "reused" in (tmp_path / "summary.md").read_text(encoding="utf-8").lower()
