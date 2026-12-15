@@ -3,6 +3,16 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Step 10 S10d: calibration time conversion repair (2026-12-15)
+
+- The user's calibration failed after 3.5 seconds: DuckDB overflowed when
+  multiplying a stored `uint16` time by the decimal minutes conversion.
+- Cast both stored and network times to double before conversion. Synthetic
+  production-typed values reproduce the error before the fix and pass after it.
+- Focused calibration tests: 4 passed; Ruff clean. No real calibration rerun.
+- Run `python -m mobgrid.od parking-calibrate --state 2021 --area pilot` and
+  return its summary; the configuration and subsequent runs remain pending.
+
 ### Step 10 S10d: stored-output fit implemented (2026-12-15)
 
 - Added a resumable dense-parking grid fit using weighted EMP commune-class-1

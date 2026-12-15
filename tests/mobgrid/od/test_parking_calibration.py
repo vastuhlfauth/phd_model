@@ -25,11 +25,11 @@ def test_stored_total_and_candidate_use_destination_parking(tmp_path):
     density_path = tmp_path / "density.parquet"
     pq.write_table(
         pa.table({
-            "origin_cell": [1, 1, 2],
-            "destination_cell": [10, 20, 10],
-            "distance_10m": [120, 120, 120],
-            "network_time_10s": [36, 36, 36],
-            "time_10s": [76, 56, 70],
+            "origin_cell": [1, 1, 2, 1],
+            "destination_cell": [10, 20, 10, 10],
+            "distance_10m": pa.array([120, 120, 120, 300], type=pa.uint16()),
+            "network_time_10s": pa.array([36, 36, 36, 69], type=pa.uint16()),
+            "time_10s": pa.array([76, 56, 70, 109], type=pa.uint16()),
         }),
         od_path,
     )
@@ -57,6 +57,8 @@ def test_stored_total_and_candidate_use_destination_parking(tmp_path):
     assert row.unweighted_dense_share == pytest.approx(0.5)
     assert row.weighted_dense_share == pytest.approx(0.75)
     assert row.max_reconstruction_error_s <= 10
+    assert rows["2–5"].unweighted_mean_min == pytest.approx(109 / 6)
+    assert rows["2–5"].max_reconstruction_error_s <= 10
     observation = CalibrationObservation(
         period="am", band="1–2", survey_mean_min=8.0,
         unweighted_mean_min=row.unweighted_mean_min,

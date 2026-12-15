@@ -120,8 +120,8 @@ def summarize_model_inputs(
     rows = connection.execute(f"""
         WITH pairs AS (
             SELECT {band_expression} AS band,
-                od.time_10s * {_TIME_UNIT_S / _MINUTE_S} AS stored_min,
-                od.network_time_10s * {_TIME_UNIT_S / _MINUTE_S}
+                od.time_10s::DOUBLE * {_TIME_UNIT_S / _MINUTE_S} AS stored_min,
+                od.network_time_10s::DOUBLE * {_TIME_UNIT_S / _MINUTE_S}
                     + {origin_walk} + ({destination_legs}) AS reconstructed_min,
                 dest.density_class = 'dense' AS destination_dense,
                 o.individuals::DOUBLE * coalesce(j.jobs, 0)::DOUBLE AS weight,
