@@ -6,7 +6,7 @@ _Literature review and methodological proposal_
 
 _Working document · version 10 · 16 October 2026_
 
-> **Changes of 15 December 2026 (section 9.6).** Door-to-door car times compared with EMP 2019 before mode choice put the dense parking search near 2 minutes instead of 5, but EMP's car trips are selected by mode and destination choice; 5 minutes stay as the provisional default, 2 minutes as a sensitivity, and terminal legs are calibrated after the mobility model on simulated chosen trips.
+> **Changes of 15 December 2026 (sections 8.2, 9.6).** The walk access and egress tables to stop areas and the transfer footpaths move from the walk layer to the PT build, which provides each state's stop areas. Door-to-door car times compared with EMP 2019 before mode choice put the dense parking search near 2 minutes instead of 5, but EMP's car trips are selected by mode and destination choice; 5 minutes stay as the provisional default, 2 minutes as a sensitivity, and terminal legs are calibrated after the mobility model on simulated chosen trips.
 
 > **Changes of 14 December 2026 (sections 9.6, 10.1–10.3).** The density class of the terminal legs is local, from the 4 km activity density of each 1 km cell; no commune-scale category enters the model. Car and bike O-D times, curves and nearest destinations are door-to-door, with cutoffs of 120 and 60 minutes; nearest destinations count equipment. In the pilot, the terminal legs roughly halve the median jobs within 30 minutes by car from the densest third of origins, mostly through the parking search in dense cells.
 

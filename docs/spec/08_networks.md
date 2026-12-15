@@ -49,7 +49,7 @@ The defaults and delays are provisional (`config/network.yaml`). Before the fit 
 
 - Points: inhabited 200 m cells and all 200 m cells flagged as destinations.
 - Exact routing on the foot graph with a **45-minute cutoff**, rather than a grid graph, so that the accessibility measures of section 10.4 (opportunities reachable within 15, 30 and 45 minutes) are complete on foot (decision of 24 November 2026). Pedestrian barriers (motorways, rail lines, rivers, footbridges) are where grids fail most, and walking is local, so exact routing stays cheap.
-- Outputs: (a) walk costs from 200 m cells to 200 m cells, stored in full; (b) an access and egress table from 200 m cells to stop areas within **20 minutes**, including the walk inside stations (section 9.3); (c) transfer footpaths between stop areas from the foot network, up to 400 m.
+- Outputs: (a) walk costs from 200 m cells to 200 m cells, stored in full; (b) an access and egress table from 200 m cells to stop areas within **20 minutes**, including the walk inside stations (section 9.3); (c) transfer footpaths between stop areas from the foot network, up to 400 m. The walk layer builds (a). Tables (b) and (c), and the stop classes of the nearest-destination product (section 10.2), are built with the PT build (section 8.6), from the stop areas of each state's rebuilt network (section 5.6): the stop areas of a past state are not those of the current feeds, so they cannot be taken from the walk layer (decision of 15 December 2026).
 - Energy uses the walking formulas of section 9.3, with body mass explicit.
 
 ## 8.3 Bike (1 km grid)

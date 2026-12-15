@@ -47,9 +47,8 @@ Steps are those of the table in section 14.5. Give the agent only these files. T
 
 | Step | Spec files |
 |---|---|
-| Walk layer and access tables | `08_networks.md` (8.2) |
-| Car trunk layer | `08_networks.md` (8.5) |
-| PT build: feeds, one copy per agency, past states from the edits of 5.6 | `08_networks.md` (8.6), `05_data_acquisition.md` (5.4, 5.6) |
+| Walk layer: 200 m walk O-D, curves and nearest destinations | `08_networks.md` (8.2 a), `10_od_accessibility.md` |
+| PT build: feeds, one copy per agency, past states from the edits of 5.6; walk access and egress to stop areas, transfer footpaths | `08_networks.md` (8.6, 8.2 b–c), `05_data_acquisition.md` (5.4, 5.6) |
 | PT engine, fast variant, r5py benchmark | `08_networks.md` (8.6), `10_od_accessibility.md` |
 | Car ownership (needs accessibility) | `06_origins.md` (6.4) |
 | Monetary cost | `09_trip_legs_energy.md` (9.10) |
