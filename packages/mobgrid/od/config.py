@@ -34,6 +34,7 @@ CountedType = Literal[
     "population",
 ]
 PositiveSeconds = Annotated[float, Field(gt=0, allow_inf_nan=False)]
+PositiveMinutes = Annotated[float, Field(gt=0, allow_inf_nan=False)]
 PositiveResolution = Annotated[int, Field(gt=0)]
 PositiveMeters = Annotated[float, Field(gt=0, allow_inf_nan=False)]
 PositiveKm = Annotated[float, Field(gt=0, allow_inf_nan=False)]
@@ -49,6 +50,32 @@ class SurveyDistanceBand(BaseModel):
     label: str = Field(min_length=1)
     lower_km: PositiveKm
     upper_km: PositiveKm
+
+
+class ParkingCalibrationConfig(BaseModel):
+    """Grid, survey target and outputs for the section 9.6 calibration."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    min_search_min: float = Field(ge=0, allow_inf_nan=False)
+    max_search_min: PositiveMinutes
+    step_min: PositiveMinutes
+    survey_commune_code: str = Field(min_length=1)
+    distance_band_labels: list[str] = Field(min_length=1)
+    checkpoint_directory: Path
+    result_path: Path
+    figure_path: Path
+
+    @model_validator(mode="after")
+    def validate_grid(self) -> ParkingCalibrationConfig:
+        steps = (self.max_search_min - self.min_search_min) / self.step_min
+        if steps < 0 or abs(steps - round(steps)) > 1e-9:
+            raise ValueError(
+                "parking calibration grid must have an integral number of steps"
+            )
+        if len(set(self.distance_band_labels)) != len(self.distance_band_labels):
+            raise ValueError("parking calibration distance bands must be unique")
+        return self
 
 
 class SurveyCheckConfig(BaseModel):
@@ -69,6 +96,7 @@ class SurveyCheckConfig(BaseModel):
     departure_period_bounds_minutes: dict[SurveyPeriod, tuple[int, int]]
     distance_bands_km: list[SurveyDistanceBand] = Field(min_length=1)
     interpretation_breaks_km: tuple[PositiveKm, PositiveKm]
+    parking_calibration: ParkingCalibrationConfig
 
     @field_validator("car_driver_mtp", "weekdays")
     @classmethod
@@ -121,6 +149,21 @@ class SurveyCheckConfig(BaseModel):
             or long_start not in edges
         ):
             raise ValueError("interpretation breaks must align with distance bands")
+        selected = [
+            band for band in bands
+            if band.label in self.parking_calibration.distance_band_labels
+        ]
+        if (
+            [band.label for band in selected]
+            != self.parking_calibration.distance_band_labels
+            or any(
+                left.upper_km != right.lower_km
+                for left, right in zip(selected, selected[1:])
+            )
+        ):
+            raise ValueError(
+                "parking calibration bands must be configured and contiguous"
+            )
         return self
 
 

@@ -59,6 +59,15 @@ survey_check:
   nouvelle_aquitaine_region_label: Nouvelle-Aquitaine
   max_car_speed_kmh: 130
   interpretation_breaks_km: [10, 40]
+  parking_calibration:
+    min_search_min: 0.0
+    max_search_min: 5.0
+    step_min: 0.25
+    survey_commune_code: "1"
+    distance_band_labels: ["1–2", "2–5"]
+    checkpoint_directory: data/interim/od/parking_calibration
+    result_path: data/interim/od/parking_calibration/result.json
+    figure_path: docs/data/step10_car_parking_calibration.png
   departure_period_bounds_minutes:
     am: [420, 570]
     interpeak: [570, 990]

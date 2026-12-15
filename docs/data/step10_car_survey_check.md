@@ -16,6 +16,11 @@ The model is fitted both unweighted and with residents × destination jobs;
 the chosen fit is weighted and constrained to at least 2 minutes. The
 0–5 minute grid has a 0.25-minute step. Only dense destination parking changes.
 The four fitted values, objective curve and after comparisons are pending.
+Run `python -m mobgrid.od parking-calibrate --state 2021 --area pilot` to
+produce the calibration section and its objective figure from stored products.
+Network and total times are rounded independently to 10 seconds; the fit checks
+their reconstruction against the configured legs and anchors each candidate to
+the stored total.
 
 For AM, the before mean gaps are +3.4 minutes at 1–2 km and +2.6 minutes at
 2–5 km, using unweighted model pairs. Short declared survey durations are

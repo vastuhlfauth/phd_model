@@ -3,6 +3,21 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Step 10 S10d: stored-output fit implemented (2026-12-15)
+
+- Added a resumable dense-parking grid fit using weighted EMP commune-class-1
+  targets, local model classes and unweighted or residents × jobs pairs.
+- Independently rounded network and total times can differ by 10 seconds after
+  reconstructing terminal legs; verify that bound and adjust the stored total
+  for candidate dense-destination parking.
+- Synthetic tests cover reconstruction, weighted targets, the constraint,
+  output generation and checkpoint reuse: 18 passed; Ruff clean. No real
+  calibration was run.
+- Run `python -m mobgrid.od parking-calibrate --state 2021 --area pilot`.
+  Timing is unknown; the run writes its dated log and summary under `logs/`.
+  Return the summary before changing `config/energy.yaml` or running the car
+  searches; fitted values, after gaps, and all four reruns remain pending.
+
 ### Step 10 S10d: calibration decision recorded (2026-12-15)
 
 - Committed the existing S10c report and figure. Recorded the requested S10d

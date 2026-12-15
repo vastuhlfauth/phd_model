@@ -996,6 +996,17 @@ def generate_survey_check(
         model_terminal_rows,
         model_local_rows,
     )
+    calibration = config.parking_calibration
+    result_path = rooted(calibration.result_path)
+    if result_path.exists():
+        from mobgrid.od.parking_calibration import attach_calibration_report
+
+        calibration_figure = rooted(calibration.figure_path)
+        if not calibration_figure.is_file():
+            raise FileNotFoundError(
+                f"missing calibration figure: {calibration_figure}"
+            )
+        attach_calibration_report(report_path, result_path, calibration_figure)
     return report_path
 
 
