@@ -3,6 +3,20 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Step 10 S10d: calibrated parking applied (2026-12-15)
+
+- The user's stored-output fit completed in 14.0 s over six groups and
+  18,025 pairs. Unconstrained optima: 0.5 min weighted, 1.75 min unweighted;
+  both constrained fits select the intermediate-class floor of 2.0 min.
+- Set dense parking to 2.0 min; retain the former 5.0 min Shoup value as
+  validated legacy configuration. Other density classes are unchanged.
+- Committed the calibration report and objective figure. Its section 1–4
+  tables remain the pre-calibration baseline until the user's car rerun.
+- Focused synthetic tests: 35 passed; Ruff clean. Energy configuration changes
+  invalidate the O-D fingerprints; no real car searches or reports were run.
+- User must rerun the four car periods, validate, report and survey-check;
+  before/after accessibility and survey comparisons remain pending.
+
 ### Step 10 S10d: calibration time conversion repair (2026-12-15)
 
 - The user's calibration failed after 3.5 seconds: DuckDB overflowed when

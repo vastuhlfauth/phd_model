@@ -60,7 +60,7 @@ def test_density_classes_align_to_graph_cells_and_terminal_values_are_local(tmp_
 
     car = _terminal_values("car", np.arange(4, dtype=np.int8), energy)
     np.testing.assert_array_equal(car.source_time_s, [51, 33, 36, 36])
-    np.testing.assert_array_equal(car.destination_time_s, [351, 153, 66, 36])
+    np.testing.assert_array_equal(car.destination_time_s, [171, 153, 66, 36])
     driving_rate = activity_rate_kj_per_min(
         energy.activity_rates["driving_free_flow"],
         energy.rate_set,
@@ -69,12 +69,27 @@ def test_density_classes_align_to_graph_cells_and_terminal_values_are_local(tmp_
     expected_parking_energy = np.array(
         [
             sedentary_energy_kj(driving_rate, minutes * 60)
-            for minutes in (5, 2, 0.5, 0)
+            for minutes in (2, 2, 0.5, 0)
         ]
     )
     np.testing.assert_allclose(
         car.destination_energy_kj - car.source_energy_kj,
         expected_parking_energy,
+    )
+    sensitivity_car = energy.car.model_copy(
+        update={
+            "parking_search_legacy": energy.car.parking_search_legacy.model_copy(
+                update={"dense_min": 7.0}
+            )
+        }
+    )
+    sensitivity = _terminal_values(
+        "car", np.arange(4, dtype=np.int8), energy.model_copy(
+            update={"car": sensitivity_car}
+        )
+    )
+    np.testing.assert_array_equal(
+        sensitivity.destination_time_s, car.destination_time_s
     )
 
     bike = _terminal_values("bike", np.arange(4, dtype=np.int8), energy)
@@ -172,6 +187,23 @@ def test_od_fingerprint_ignores_period_and_survey_check_settings(tmp_path):
         cutoff_s=extended.cutoff_s_by_mode["car"],
         config=extended,
     ) != original
+
+
+def test_od_fingerprint_changes_when_energy_config_changes(tmp_path):
+    root = Path(__file__).resolve().parents[3]
+    config = load_od_config(root / "config" / "od.yaml")
+    energy = tmp_path / "energy.yaml"
+    energy.write_text("dense: 5.0", encoding="utf-8")
+    def fingerprint():
+        return _fingerprint(
+            (energy,), state=2021, area="pilot", mode="car",
+            period="free_flow", cutoff_s=config.cutoff_s_by_mode["car"],
+            config=config,
+        )
+
+    original = fingerprint()
+    energy.write_text("dense: 2.0 # calibrated", encoding="utf-8")
+    assert fingerprint() != original
 
 
 def test_intra_edge_medians_filter_to_outgoing_adjacent_edges(tmp_path):

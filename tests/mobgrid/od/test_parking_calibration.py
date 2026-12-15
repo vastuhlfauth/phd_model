@@ -7,6 +7,7 @@ import duckdb
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
+import yaml
 from mobgrid.energy.rates import load_energy_config
 from mobgrid.od.config import load_od_config
 from mobgrid.od.parking_calibration import (
@@ -45,6 +46,9 @@ def test_stored_total_and_candidate_use_destination_parking(tmp_path):
         density_path,
     )
     energy = load_energy_config(Path("config") / "energy.yaml")
+    energy.car.parking_search_min_by_density["dense"] = (
+        energy.car.parking_search_legacy.dense_min
+    )
     bands = load_od_config().survey_check.distance_bands_km[:2]
     with duckdb.connect() as connection:
         rows = summarize_model_inputs(
@@ -133,6 +137,12 @@ def test_synthetic_calibration_writes_report_and_resumes(tmp_path, monkeypatch):
     config_directory.mkdir()
     for name in ("energy.yaml", "od.yaml"):
         shutil.copyfile(Path("config") / name, config_directory / name)
+    energy_path = config_directory / "energy.yaml"
+    energy_config = yaml.safe_load(energy_path.read_text(encoding="utf-8"))
+    energy_config["car"]["parking_search_min_by_density"]["dense"] = (
+        energy_config["car"]["parking_search_legacy"]["dense_min"]
+    )
+    energy_path.write_text(yaml.safe_dump(energy_config), encoding="utf-8")
     origins_path = tmp_path / "origins.parquet"
     jobs_path = tmp_path / "jobs.parquet"
     density_path = tmp_path / "density.parquet"

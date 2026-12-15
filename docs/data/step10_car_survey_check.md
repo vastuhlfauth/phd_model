@@ -8,24 +8,63 @@ The model uses its local density class only. EMP `DENSITECOM_ORI` is used only t
 
 ![Median survey and model duration by period](step10_car_survey_check.png)
 
-## S10d. Dense parking calibration (pending)
+## S10d. Dense parking calibration
 
-The approved fit uses France excluding Île-de-France, survey commune class 1
-and model local dense origins, for 1–2 and 2–5 km in AM, interpeak and PM.
-The model is fitted both unweighted and with residents × destination jobs;
-the chosen fit is weighted and constrained to at least 2 minutes. The
-0–5 minute grid has a 0.25-minute step. Only dense destination parking changes.
-The four fitted values, objective curve and after comparisons are pending.
-Run `python -m mobgrid.od parking-calibrate --state 2021 --area pilot` to
-produce the calibration section and its objective figure from stored products.
-Network and total times are rounded independently to 10 seconds; the fit checks
-their reconstruction against the configured legs and anchors each candidate to
-the stored total.
+France excluding Île-de-France; EMP commune class 1 is a survey target only. Model origins and destinations use local density classes.
+The candidate changes only dense-destination parking. Independently rounded 10-second network and total times can differ by up to 10 seconds when legs are reconstructed; the stored total anchors each candidate.
 
-For AM, the before mean gaps are +3.4 minutes at 1–2 km and +2.6 minutes at
-2–5 km, using unweighted model pairs. Short declared survey durations are
-rounded upwards, so survey means are slightly high and the fitted search time
-is an upper bound on the true value.
+Baseline: 5 min. Chosen weighted constrained fit: **2 min**.
+
+| Model weights | Unconstrained (min) | Constrained (min) |
+|---|---:|---:|
+| Unweighted | 1.75 | 2 |
+| Residents × destination jobs | 0.5 | 2 |
+
+![Dense parking objective curve](step10_car_parking_calibration.png)
+
+| Search (min) | Unweighted objective (min²) | Weighted objective (min²) |
+|---:|---:|---:|
+| 0.00 | 17.4808 | 3.8451 |
+| 0.25 | 13.5056 | 2.3906 |
+| 0.50 | 10.1099 | 1.6687 |
+| 0.75 | 7.2937 | 1.6792 |
+| 1.00 | 5.0570 | 2.4222 |
+| 1.25 | 3.3999 | 3.8977 |
+| 1.50 | 2.3223 | 6.1057 |
+| 1.75 | 1.8242 | 9.0462 |
+| 2.00 | 1.9057 | 12.7192 |
+| 2.25 | 2.5667 | 17.1247 |
+| 2.50 | 3.8072 | 22.2626 |
+| 2.75 | 5.6272 | 28.1331 |
+| 3.00 | 8.0268 | 34.7360 |
+| 3.25 | 11.0058 | 42.0715 |
+| 3.50 | 14.5644 | 50.1394 |
+| 3.75 | 18.7026 | 58.9398 |
+| 4.00 | 23.4202 | 68.4727 |
+| 4.25 | 28.7174 | 78.7381 |
+| 4.50 | 34.5941 | 89.7359 |
+| 4.75 | 41.0503 | 101.4663 |
+| 5.00 | 48.0861 | 113.9292 |
+
+| Period | Band (km) | Weighting | Survey mean (min) | Before gap (min) | Fitted gap (min) |
+|---|---|---|---:|---:|---:|
+| am | 1–2 | unweighted | 6.72 | +3.35 | +0.54 |
+| am | 1–2 | residents × jobs | 6.72 | +4.45 | +1.46 |
+| am | 2–5 | unweighted | 11.65 | +2.55 | +0.10 |
+| am | 2–5 | residents × jobs | 11.65 | +4.58 | +1.64 |
+| interpeak | 1–2 | unweighted | 7.68 | +2.39 | -0.42 |
+| interpeak | 1–2 | residents × jobs | 7.68 | +3.48 | +0.50 |
+| interpeak | 2–5 | unweighted | 11.43 | +2.69 | +0.24 |
+| interpeak | 2–5 | residents × jobs | 11.43 | +4.78 | +1.84 |
+| pm | 1–2 | unweighted | 6.30 | +3.77 | +0.96 |
+| pm | 1–2 | residents × jobs | 6.30 | +4.87 | +1.88 |
+| pm | 2–5 | unweighted | 12.42 | +1.78 | -0.67 |
+| pm | 2–5 | residents × jobs | 12.42 | +3.81 | +0.87 |
+
+Declared durations are rounded upwards for short trips, so survey means are slightly high and the fitted value is an upper bound on the true dense search time.
+
+Sections 1–4 below are the pre-calibration baseline; regenerate them after
+the four car periods have been rerun.
 
 ## 1. Median duration (minutes)
 

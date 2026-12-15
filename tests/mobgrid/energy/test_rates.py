@@ -10,6 +10,7 @@ from mobgrid.energy.rates import (
     sedentary_energy_kj,
 )
 from mobgrid.energy.rates import activity_rate_kj_per_min as rate_kj_per_min
+from pydantic import ValidationError
 
 ROOT = Path(__file__).resolve().parents[3]
 CONFIG_PATH = ROOT / "config" / "energy.yaml"
@@ -32,6 +33,16 @@ def test_config_loads_and_validates() -> None:
     assert config.bike.power.k == pytest.approx(37.0)
     assert config.bike.power.p_max_w == pytest.approx(200.0)
     assert config.bike.power.v_max_descent_kmh == pytest.approx(30.0)
+
+
+def test_calibrated_dense_parking_retains_validated_legacy() -> None:
+    config = _config()
+    assert config.car.parking_search_min_by_density["dense"] == pytest.approx(2.0)
+    assert config.car.parking_search_legacy.dense_min == pytest.approx(5.0)
+    values = config.car.model_dump()
+    values["parking_search_legacy"]["dense_min"] = -1
+    with pytest.raises(ValidationError):
+        type(config.car).model_validate(values)
 
 
 @pytest.mark.parametrize(

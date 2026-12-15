@@ -6,7 +6,9 @@
   search 0–5 minutes in 0.25-minute steps, and choose the weighted fit subject
   to the 2-minute intermediate-class floor. Survey commune class 1 is a target
   only, never a model category. Retain the former 5-minute value for sensitivity.
-  The fit and application remain pending.
+  The weighted and unweighted unconstrained optima are 0.5 and 1.75 minutes;
+  both constrained fits select 2.0 minutes, now applied to dense destinations.
+  Real car reruns and after comparisons remain pending.
 - 2026-12-15, S10c report fixes: show weighted means alongside medians, compare
   all requested period pairs, and summarize residents × jobs median ratios by
   period and configured short/middle/long band groups. Place survey commune
