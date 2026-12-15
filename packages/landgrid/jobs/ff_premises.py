@@ -12,6 +12,7 @@ from common.config import load_pilot_config
 
 from landgrid.jobs.controls import (
     PremisesConfig,
+    _data_outputs_match,
     _file_signatures,
     _read_epci_members,
     _read_passage,
@@ -349,12 +350,14 @@ def build_premises(year: int, root: Path = Path(".")) -> Path:
         config.report.small_count_threshold,
     ) as job:
         if all(path.is_file() for path in (summary, output, all_output, typeact_output,
-                                           typeact_samples, report)):
+                                           typeact_samples)):
             previous = json.loads(summary.read_text(encoding="utf-8"))
-            output_paths = [output, all_output, typeact_output, typeact_samples, report]
-            if previous.get("signature") == signature and previous.get(
-                "outputs"
-            ) == _file_signatures(output_paths, root):
+            output_paths = [output, all_output, typeact_output, typeact_samples]
+            if previous.get("signature") == signature and _data_outputs_match(
+                previous.get("outputs"), output_paths, report, root
+            ):
+                if not report.is_file():
+                    job.warnings.append(f"Report missing: {report}")
                 job.outputs = [
                     str(p.relative_to(root))
                     for p in (*output_paths, summary)
@@ -407,7 +410,7 @@ def build_premises(year: int, root: Path = Path(".")) -> Path:
                         "outputs": _file_signatures(
                             [
                                 output, all_output, typeact_output,
-                                typeact_samples, report,
+                                typeact_samples,
                             ],
                             root,
                         ),

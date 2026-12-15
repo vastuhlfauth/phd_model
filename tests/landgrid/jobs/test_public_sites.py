@@ -7,7 +7,11 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 from landgrid.jobs import public_sites
-from landgrid.jobs.controls import _jobs_config_signature, load_jobs_config
+from landgrid.jobs.controls import (
+    _file_signatures,
+    _jobs_config_signature,
+    load_jobs_config,
+)
 from landgrid.jobs.public_sites import (
     _check_department_coverage,
     _public_report,
@@ -402,6 +406,11 @@ def test_public_build_from_files_and_resume(
     report = directory / config.public_sites.report_pattern.format(year=2021)
     assert "<50" in report.read_text(encoding="utf-8")
     timestamp = output.stat().st_mtime_ns
+    checkpoint = directory / config.public_sites.checkpoint_pattern.format(year=2021)
+    legacy = json.loads(checkpoint.read_text(encoding="utf-8"))
+    legacy["outputs"].update(_file_signatures([report], tmp_path))
+    checkpoint.write_text(json.dumps(legacy), encoding="utf-8")
+    report.write_text("changed report", encoding="utf-8")
     assert public_sites.build_public_sites(2021, tmp_path) == output
     assert output.stat().st_mtime_ns == timestamp
     config.construction.population_threshold += 1

@@ -22,6 +22,7 @@ from landgrid.jobs.construction import (
 )
 from landgrid.jobs.controls import (
     JobsConfig,
+    _data_outputs_match,
     _file_signatures,
     _read_passage,
     _source_path,
@@ -1414,18 +1415,30 @@ def build_choice(root: Path = Path(".")) -> Path:
             != config.construction.model_dump(mode="json")
         ):
             raise ValueError(f"market validation for {year} is stale; rebuild it")
-        for field in (state["signature"]["inputs"], state["outputs"]):
-            if field != _file_signatures([root / path for path in field], root):
-                raise ValueError(f"market validation for {year} is stale; rebuild it")
+        field = state["signature"]["inputs"]
+        report = directory / config.market.validation_pattern.format(year=year)
+        saved = state["outputs"]
+        if field != _file_signatures([root / path for path in field], root) or (
+            not _data_outputs_match(
+                saved, [root / p for p in saved if root / p != report], report, root
+            )
+        ):
+            raise ValueError(f"market validation for {year} is stale; rebuild it")
         premises_summary = directory / config.premises.summary_pattern.format(year=year)
         premises_state = json.loads(premises_summary.read_text(encoding="utf-8"))
         if premises_state["signature"].get("version") != 5 or premises_state[
             "signature"
         ].get("config") != _stage_config_signature(root, config, "premises", year):
             raise ValueError(f"premises for {year} are stale; rebuild them")
-        for field in (premises_state["signature"]["inputs"], premises_state["outputs"]):
-            if field != _file_signatures([root / path for path in field], root):
-                raise ValueError(f"premises for {year} are stale; rebuild them")
+        field = premises_state["signature"]["inputs"]
+        report = directory / config.premises.report_pattern.format(year=year)
+        saved = premises_state["outputs"]
+        if field != _file_signatures([root / path for path in field], root) or (
+            not _data_outputs_match(
+                saved, [root / p for p in saved if root / p != report], report, root
+            )
+        ):
+            raise ValueError(f"premises for {year} are stale; rebuild them")
     annual = [json.loads(path.read_text(encoding="utf-8")) for path in inputs]
     payload = _market_choice_payload(annual, config.market.groups)
     payload["years"] = years
@@ -1541,7 +1554,13 @@ def build_market(
     ):
         raise ValueError("premises inputs changed; rebuild the premises stage")
     saved_outputs = premises_state["outputs"]
-    if saved_outputs != _file_signatures([root / path for path in saved_outputs], root):
+    premises_report = directory / config.premises.report_pattern.format(year=year)
+    if not _data_outputs_match(
+        saved_outputs,
+        [root / path for path in saved_outputs if root / path != premises_report],
+        premises_report,
+        root,
+    ):
         raise ValueError("premises outputs changed; rebuild the premises stage")
     metadata = json.loads(residence_metadata.read_text(encoding="utf-8"))
     source_year = int(metadata["cog"]["source_year"])
@@ -1646,11 +1665,14 @@ def build_market(
         [str(p.relative_to(root)) for p in inputs],
         config.report.small_count_threshold,
     ) as job:
-        if all(path.is_file() for path in (*written_products, checkpoint)):
+        data_products = [path for path in written_products if path != report]
+        if all(path.is_file() for path in (*data_products, checkpoint)):
             previous = json.loads(checkpoint.read_text(encoding="utf-8"))
-            if previous.get("signature") == signature and previous.get(
-                "outputs"
-            ) == _file_signatures(written_products, root):
+            if previous.get("signature") == signature and _data_outputs_match(
+                previous.get("outputs"), data_products, report, root
+            ):
+                if not report.is_file():
+                    job.warnings.append(f"Report missing: {report}")
                 job.outputs = [str(p.relative_to(root))
                                for p in (*written_products, checkpoint)]
                 return output
@@ -1772,7 +1794,7 @@ def build_market(
                     {
                         "signature": signature,
                         "choice_provenance": signature["choice_provenance"],
-                        "outputs": _file_signatures(written_products, root),
+                        "outputs": _file_signatures(data_products, root),
                     },
                     indent=2,
                 )
@@ -1816,9 +1838,20 @@ def _check_public_sources(root: Path, config: JobsConfig, year: int) -> None:
             != _stage_config_signature(root, config, stage, year)
         ):
             raise ValueError(f"{path.name} is stale; rebuild its source")
-        for field in (signature["inputs"], state["outputs"]):
-            if field != _file_signatures([root / item for item in field], root):
-                raise ValueError(f"{path.name} is stale; rebuild its source")
+        inputs = signature["inputs"]
+        saved = state["outputs"]
+        report_pattern = (
+            config.premises.report_pattern
+            if stage == "premises"
+            else config.public_sites.report_pattern
+        )
+        report = directory / report_pattern.format(year=year)
+        if inputs != _file_signatures([root / item for item in inputs], root) or (
+            not _data_outputs_match(
+                saved, [root / p for p in saved if root / p != report], report, root
+            )
+        ):
+            raise ValueError(f"{path.name} is stale; rebuild its source")
         if (
             not {str(item.relative_to(root)) for item in expected}
             <= state["outputs"].keys()
@@ -2136,11 +2169,13 @@ def build_public(
         ],
         config.report.small_count_threshold,
     ) as job:
-        if all(path.is_file() for path in (output, report, score, checkpoint)):
+        if all(path.is_file() for path in (output, score, checkpoint)):
             previous = json.loads(checkpoint.read_text(encoding="utf-8"))
-            if previous.get("signature") == signature and previous.get("outputs") == (
-                _file_signatures([output, report, score], root)
+            if previous.get("signature") == signature and _data_outputs_match(
+                previous.get("outputs"), [output, score], report, root
             ):
+                if not report.is_file():
+                    job.warnings.append(f"Report missing: {report}")
                 job.outputs = [
                     str(p.relative_to(root))
                     for p in (output, report, score, checkpoint)
@@ -2226,7 +2261,7 @@ def build_public(
                     {
                         "signature": signature,
                         "choice_provenance": provenance,
-                        "outputs": _file_signatures([output, report, score], root),
+                        "outputs": _file_signatures([output, score], root),
                     },
                     indent=2,
                 )

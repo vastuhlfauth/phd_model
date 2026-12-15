@@ -1,5 +1,15 @@
 # Landgrid origins
 
+## 2026-12-15 - Step 4 report-independent jobs checkpoints
+
+- Farm land, premises, public sites, market, public and agriculture allocation,
+  and final jobs checkpoints now fingerprint data products, not reports.
+- Legacy report entries are ignored while real products and downstream input
+  signatures remain checked. Missing reports produce a job warning.
+- Read-only checks: saved data-output signatures match for all seven stages in
+  both years; these checks did not verify every input or rerun a stage.
+- Synthetic module tests: 92 passed; Ruff clean. No landgrid data was rebuilt.
+
 ## 2026-12-10 - Step 5 S5e social and destination flags
 
 - Add social tables and configured 23-bit destination tables, with input,

@@ -902,6 +902,19 @@ def _file_signatures(paths: list[Path], root: Path) -> dict[str, list[int]]:
     }
 
 
+def _data_outputs_match(
+    saved: object, outputs: list[Path], report: Path, root: Path
+) -> bool:
+    """Validate data output signatures while accepting legacy report signatures."""
+    if not isinstance(saved, dict) or not all(path.is_file() for path in outputs):
+        return False
+    report_name = str(report.relative_to(root))
+    data_signatures = {
+        name: value for name, value in saved.items() if name != report_name
+    }
+    return data_signatures == _file_signatures(outputs, root)
+
+
 def _compare_codes(
     connection: duckdb.DuckDBPyConnection,
     year: int,

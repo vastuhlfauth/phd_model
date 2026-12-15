@@ -19,6 +19,7 @@ from pydantic import BaseModel, ConfigDict, model_validator
 
 from landgrid.jobs.controls import (
     JobsConfig,
+    _data_outputs_match,
     _file_signatures,
     _read_epci_members,
     _source_path,
@@ -771,11 +772,13 @@ def build_farm_land(year: int, root: Path = Path(".")) -> Path:
         [str(path.relative_to(root)) for path in inputs],
         config.report.small_count_threshold,
     ) as job:
-        if all(path.is_file() for path in (output, report, checkpoint)):
+        if all(path.is_file() for path in (output, checkpoint)):
             previous = json.loads(checkpoint.read_text(encoding="utf-8"))
-            if previous.get("signature") == signature and previous.get(
-                "outputs"
-            ) == _file_signatures([output, report], root):
+            if previous.get("signature") == signature and _data_outputs_match(
+                previous.get("outputs"), [output], report, root
+            ):
+                if not report.is_file():
+                    job.warnings.append(f"Report missing: {report}")
                 job.counts.update(previous.get("counts", {}))
                 job.outputs = [
                     str(path.relative_to(root)) for path in (output, report)
@@ -820,7 +823,7 @@ def build_farm_land(year: int, root: Path = Path(".")) -> Path:
                 report_temp.unlink(missing_ok=True)
             _write_json(checkpoint, {
                 "signature": signature,
-                "outputs": _file_signatures([output, report], root),
+                "outputs": _file_signatures([output], root),
                 "counts": job.counts,
             })
             job.outputs = [
@@ -855,14 +858,12 @@ def _check_farm_source(root: Path, config: JobsConfig, year: int) -> None:
         (directory / config.agriculture.checkpoint_pattern.format(year=year))
         .read_text(encoding="utf-8")
     )
-    outputs = [
-        directory / config.agriculture.output_pattern.format(year=year),
-        directory / config.agriculture.report_pattern.format(year=year),
-    ]
+    outputs = [directory / config.agriculture.output_pattern.format(year=year)]
+    report = directory / config.agriculture.report_pattern.format(year=year)
     if (
         not all(path.is_file() for path in outputs)
         or state.get("signature") != expected
-        or state.get("outputs") != _file_signatures(outputs, root)
+        or not _data_outputs_match(state.get("outputs"), outputs, report, root)
     ):
         raise ValueError(f"farm land for {year} is stale; rebuild it")
 
@@ -916,9 +917,17 @@ def _check_premises_source(root: Path, config: JobsConfig, year: int) -> None:
         signature.get("version") != 5
         or signature.get("config")
         != _stage_config_signature(root, config, "premises", year)
-        or any(
-            field != _file_signatures([root / path for path in field], root)
-            for field in (signature["inputs"], state["outputs"])
+        or signature["inputs"] != _file_signatures(
+            [root / path for path in signature["inputs"]], root
+        )
+        or not _data_outputs_match(
+            state["outputs"],
+            [root / path for path in state["outputs"]
+             if path != str((directory / config.premises.report_pattern.format(
+                 year=year
+             )).relative_to(root))],
+            directory / config.premises.report_pattern.format(year=year),
+            root,
         )
         or not required <= state["outputs"].keys()
     ):
@@ -1208,11 +1217,13 @@ def build_farm_allocation(
         ],
         config.report.small_count_threshold,
     ) as job:
-        if all(path.is_file() for path in (output, report, score, checkpoint)):
+        if all(path.is_file() for path in (output, score, checkpoint)):
             previous = json.loads(checkpoint.read_text(encoding="utf-8"))
-            if previous.get("signature") == signature and previous.get("outputs") == (
-                _file_signatures([output, report, score], root)
+            if previous.get("signature") == signature and _data_outputs_match(
+                previous.get("outputs"), [output, score], report, root
             ):
+                if not report.is_file():
+                    job.warnings.append(f"Report missing: {report}")
                 job.outputs = [
                     str(p.relative_to(root)) for p in (output, report, score)
                 ]
@@ -1329,7 +1340,7 @@ def build_farm_allocation(
             _write_json(checkpoint, {
                 "signature": signature,
                 "choice_provenance": provenance,
-                "outputs": _file_signatures([output, report, score], root),
+                "outputs": _file_signatures([output, score], root),
             })
             job.outputs = [
                 str(p.relative_to(root)) for p in (output, report, score, checkpoint)

@@ -57,6 +57,7 @@ This file holds the current state only. Search the history for your step; don't 
   - Mode-cell report: CLI and synthetic integration (2026-11-20)
   - Mode-cell report: reference energy calculations (2026-11-20)
 - `docs/progress/log_landgrid.md`: steps 3 and 4. Latest entries:
+  - Step 4 report-independent jobs checkpoints (2026-12-15)
   - Step 5 S5e social and destination flags (2026-12-10)
   - Step 5 S5d nature destination cells (2026-12-10)
   - Step 5 S5c3 nature corrections and bounded profiling (2026-12-09)

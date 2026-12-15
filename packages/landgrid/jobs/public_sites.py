@@ -13,6 +13,7 @@ from common.config import load_pilot_config
 from landgrid.jobs.controls import (
     JobsConfig,
     PublicSitesConfig,
+    _data_outputs_match,
     _file_signatures,
     _read_epci_members,
     _read_passage,
@@ -589,11 +590,13 @@ def build_public_sites(year: int, root: Path = Path(".")) -> Path:
         config.report.small_count_threshold,
     ) as job:
         job.warnings.append("Military sites are omitted from the OSM extraction.")
-        if all(path.is_file() for path in (output, report, checkpoint)):
+        if all(path.is_file() for path in (output, checkpoint)):
             previous = json.loads(checkpoint.read_text(encoding="utf-8"))
-            if previous.get("signature") == signature and previous.get(
-                "outputs"
-            ) == _file_signatures([output, report], root):
+            if previous.get("signature") == signature and _data_outputs_match(
+                previous.get("outputs"), [output], report, root
+            ):
+                if not report.is_file():
+                    job.warnings.append(f"Report missing: {report}")
                 job.counts.update(previous.get("counts", {}))
                 job.outputs = [str(p.relative_to(root)) for p in (output, report)]
                 return output
@@ -670,7 +673,7 @@ def build_public_sites(year: int, root: Path = Path(".")) -> Path:
                 report_temp.unlink(missing_ok=True)
             _write_json(checkpoint, {
                 "signature": signature,
-                "outputs": _file_signatures([output, report], root),
+                "outputs": _file_signatures([output], root),
                 "counts": job.counts,
             })
             job.outputs = [

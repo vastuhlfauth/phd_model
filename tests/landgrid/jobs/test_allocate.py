@@ -1213,6 +1213,11 @@ def test_market_build_report_and_resume(
     assert "FZ construction comparison" in text
     assert "Maximum EPCI control difference" in text
     mtime = result.stat().st_mtime_ns
+    checkpoint = directory / config.market.checkpoint_pattern.format(year=2021)
+    legacy = json.loads(checkpoint.read_text(encoding="utf-8"))
+    legacy["outputs"].update(_file_signatures([report], tmp_path))
+    checkpoint.write_text(json.dumps(legacy), encoding="utf-8")
+    report.write_text("changed market report", encoding="utf-8")
     config.public_sites.amenity["OZ"].append("synthetic_change")
     assert allocate.build_market(2021, config.market.groups, tmp_path) == result
     assert result.stat().st_mtime_ns == mtime
@@ -1406,6 +1411,12 @@ def test_market_build_report_and_resume(
         for year in (2021, 2023)
     ]
     mtime = public_output.stat().st_mtime_ns
+    report = directory / "jobs_2023_public_validation.md"
+    checkpoint = directory / "jobs_2023_public_checkpoint.json"
+    legacy = json.loads(checkpoint.read_text(encoding="utf-8"))
+    legacy["outputs"].update(_file_signatures([report], tmp_path))
+    checkpoint.write_text(json.dumps(legacy), encoding="utf-8")
+    report.write_text("changed public report", encoding="utf-8")
     allocate.build_public(2023, public.groups, tmp_path)
     assert public_output.stat().st_mtime_ns == mtime
     config.market.typeact_min_premises += 1
