@@ -11,8 +11,9 @@ Newest entry first. Add yours at the top.
   residents × jobs ratios by scope, period and configured distance group.
 - Placed survey commune codes and model local classes in adjacent columns for
   orientation only; neither classification is substituted for the other.
-- Focused tests: 14 passed; Ruff clean. The user ran the original check;
-  corrected report regeneration is pending.
+- Focused tests: 14 passed; Ruff clean. A corrected report run exceeded the
+  105-second guard and was stopped; existing report/figure were not overwritten.
+  The user must run `python -m mobgrid.od survey-check --state 2021 --area pilot`.
 
 ### Step 10 S10c: comparison report pipeline (2026-12-15)
 

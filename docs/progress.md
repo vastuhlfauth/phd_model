@@ -532,8 +532,9 @@ Each item stays open until a value is decided; the value goes into `config/`.
   expanded report locally.
 - [ ] Step 10 S10c: regenerate and verify the corrected EMP 2019 comparison
   report and figure. The user ran the survey check; the previous report omitted
-  the AM, interpeak and PM model-period comparisons. Product validation status
-  has not been reported.
+  the AM, interpeak and PM model-period comparisons. The corrected report run
+  exceeded 105 seconds and was stopped; the user must run it. Product validation
+  status has not been reported.
 - [x] Step 9 G9d: run car and bike edge builds and comparison, and record
   the pilot's 24-neighbour keep-all choice.
 - [ ] Step 9a T1: run trunk links and the Gironde/halo report; confirm the
