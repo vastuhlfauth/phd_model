@@ -2,43 +2,113 @@ import duckdb
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
+from mobgrid.od.config import load_od_config
 from mobgrid.od.survey_check import (
     _build_model_rows,
     _build_survey_rows,
     _build_weighted_model_rows,
+    _interpret_comparisons,
+    _period_od_files,
     _summarize_model_rows,
     _weighted_quantiles,
+    _write_survey_check_report,
     departure_period,
     distance_band,
 )
 
+SURVEY_CONFIG = load_od_config().survey_check
+
 
 def test_departure_period_boundaries():
-    assert departure_period(6 * 60 + 59) == "other"
-    assert departure_period(7 * 60) == "am"
-    assert departure_period(9 * 60 + 29) == "am"
-    assert departure_period(9 * 60 + 30) == "interpeak"
-    assert departure_period(16 * 60 + 29) == "interpeak"
-    assert departure_period(16 * 60 + 30) == "pm"
-    assert departure_period(18 * 60 + 59) == "pm"
-    assert departure_period(19 * 60) == "other"
+    bounds = SURVEY_CONFIG.departure_period_bounds_minutes
+    assert departure_period(6 * 60 + 59, bounds) == "other"
+    assert departure_period(7 * 60, bounds) == "am"
+    assert departure_period(9 * 60 + 29, bounds) == "am"
+    assert departure_period(9 * 60 + 30, bounds) == "interpeak"
+    assert departure_period(16 * 60 + 29, bounds) == "interpeak"
+    assert departure_period(16 * 60 + 30, bounds) == "pm"
+    assert departure_period(18 * 60 + 59, bounds) == "pm"
+    assert departure_period(19 * 60, bounds) == "other"
 
 
 def test_departure_period_rejects_minutes_outside_a_day():
     with pytest.raises(ValueError, match="within one day"):
-        departure_period(24 * 60)
+        departure_period(
+            24 * 60, SURVEY_CONFIG.departure_period_bounds_minutes
+        )
 
 
 def test_distance_bands_use_lower_inclusive_edges_and_include_80_km():
-    assert distance_band(0.99) is None
-    assert distance_band(1) == "1–2"
-    assert distance_band(2) == "2–5"
-    assert distance_band(5) == "5–10"
-    assert distance_band(10) == "10–20"
-    assert distance_band(20) == "20–40"
-    assert distance_band(40) == "40–80"
-    assert distance_band(80) == "40–80"
-    assert distance_band(80.01) is None
+    bands = SURVEY_CONFIG.distance_bands_km
+    assert distance_band(0.99, bands) is None
+    assert distance_band(1, bands) == "1–2"
+    assert distance_band(2, bands) == "2–5"
+    assert distance_band(5, bands) == "5–10"
+    assert distance_band(10, bands) == "10–20"
+    assert distance_band(20, bands) == "20–40"
+    assert distance_band(40, bands) == "40–80"
+    assert distance_band(80, bands) == "40–80"
+    assert distance_band(80.01, bands) is None
+
+
+def test_model_input_resolves_all_tile_partitions(tmp_path):
+    output_base = tmp_path / "mode=car"
+    first = (
+        output_base
+        / "period=free_flow"
+        / "tile=N2400000E3400000"
+        / "od.parquet"
+    )
+    second = (
+        output_base
+        / "period=free_flow"
+        / "tile=N2450000E3450000"
+        / "od.parquet"
+    )
+    for path in (first, second):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.touch()
+
+    assert _period_od_files(output_base, ("free_flow",)) == {
+        "free_flow": (first, second)
+    }
+
+
+def test_interpretation_reflects_short_long_ratios_and_terminal_shares():
+    comparisons = [
+        {
+            "region_scope": "france_excluding_idf",
+            "weighting": "unweighted",
+            "model_period": "am_school_term_weekday",
+            "distance_band": "1–2",
+            "median_ratio": 0.8,
+        },
+        {
+            "region_scope": "france_excluding_idf",
+            "weighting": "unweighted",
+            "model_period": "am_school_term_weekday",
+            "distance_band": "40–80",
+            "median_ratio": 1.2,
+        },
+    ]
+    terminal_rows = [
+        {
+            "weighting": "unweighted",
+            "distance_band": "1–2",
+            "terminal_time_share": 0.4,
+        },
+        {
+            "weighting": "unweighted",
+            "distance_band": "40–80",
+            "terminal_time_share": 0.1,
+        },
+    ]
+
+    text = " ".join(_interpret_comparisons(comparisons, terminal_rows))
+
+    assert "faster on under-10 km trips" in text
+    assert "slower on 10–80 km trips" in text
+    assert "contribute relatively more to short-trip time" in text
 
 
 def test_weighted_quantiles_use_first_value_reaching_each_weight_threshold():
@@ -131,7 +201,7 @@ def test_survey_filter_uses_trip_region_and_weekday_fields():
                 }
             ),
         )
-        _build_survey_rows(connection)
+        _build_survey_rows(connection, SURVEY_CONFIG)
         rows = connection.execute(
             """
             SELECT region_scope, period, distance_band, commune_density_code
@@ -183,13 +253,14 @@ def test_model_summaries_use_network_distance_and_only_local_density(tmp_path):
             jobs_path=jobs_path,
             density_path=density_path,
             period="interpeak_school_term_weekday",
+            distance_bands=SURVEY_CONFIG.distance_bands_km,
         )
         columns = {
             row[0]
             for row in connection.execute("DESCRIBE model_check_rows").fetchall()
         }
         _build_weighted_model_rows(connection)
-        quantiles, terminal = _summarize_model_rows(connection)
+        quantiles, terminal, local_quantiles = _summarize_model_rows(connection)
 
     assert "local_density_class" in columns
     assert "DENSITECOM_ORI" not in columns
@@ -209,3 +280,89 @@ def test_model_summaries_use_network_distance_and_only_local_density(tmp_path):
     )
     assert one_km_terminal["local_density_class"] == "dense"
     assert one_km_terminal["terminal_time_share"] == 0.5
+    assert all(
+        "DENSITECOM_ORI" not in row and "commune_density_code" not in row
+        for row in local_quantiles
+    )
+
+
+def test_report_keeps_survey_commune_and_model_local_classes_separate(tmp_path):
+    report_path = tmp_path / "report.md"
+    figure_path = tmp_path / "figure.png"
+    survey_rows = [
+        {
+            "region_scope": "france_excluding_idf",
+            "period": "interpeak",
+            "distance_band": "1–2",
+            "p25": 10.0,
+            "median": 12.0,
+            "p75": 14.0,
+        }
+    ]
+    speed_rows = [
+        {
+            **survey_rows[0],
+            "p25": 5.0,
+            "median": 6.0,
+            "p75": 7.0,
+        }
+    ]
+    survey_density_rows = [
+        {
+            **survey_rows[0],
+            "commune_density_code": "1",
+            "median": 12.0,
+        }
+    ]
+    model_rows = [
+        {
+            "period": "interpeak_school_term_weekday",
+            "distance_band": "1–2",
+            "weighting": "unweighted",
+            "p25": 9.0,
+            "median": 11.0,
+            "p75": 13.0,
+            "speed_p25": 5.0,
+            "speed_median": 6.0,
+            "speed_p75": 7.0,
+        }
+    ]
+    terminal_rows = [
+        {
+            "period": "interpeak_school_term_weekday",
+            "distance_band": "1–2",
+            "weighting": "unweighted",
+            "local_density_class": "dense",
+            "pairs": 4,
+            "terminal_time_share": 0.25,
+        }
+    ]
+    local_rows = [
+        {
+            "period": "interpeak_school_term_weekday",
+            "distance_band": "1–2",
+            "weighting": "unweighted",
+            "local_density_class": "dense",
+            "median": 11.0,
+        }
+    ]
+
+    _write_survey_check_report(
+        report_path,
+        figure_path,
+        SURVEY_CONFIG,
+        survey_rows,
+        speed_rows,
+        survey_density_rows,
+        model_rows,
+        terminal_rows,
+        local_rows,
+    )
+    report = report_path.read_text(encoding="utf-8")
+    assert figure_path.is_file()
+    assert "EMP commune density code" in report
+    assert "Local density class" in report
+    assert "no commune-scale category enters any model-side table" in report
+    assert "DENSITECOM_ORI" not in report.split(
+        "## 3. Model terminal-time share", maxsplit=1
+    )[1].split("## 4.", maxsplit=1)[0]

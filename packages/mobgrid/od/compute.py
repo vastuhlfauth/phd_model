@@ -1194,6 +1194,7 @@ def _fingerprint(
         signatures.append((str(path.resolve()), stat.st_size, stat.st_mtime_ns))
     config_values = config.model_dump(mode="json")
     config_values.pop("od_car_periods")
+    config_values.pop("survey_check")
     payload = {
         "inputs": signatures,
         "state": state,

@@ -107,7 +107,7 @@ def test_period_car_graph_retains_free_flow_time_and_drops_edge_energy():
     np.testing.assert_array_equal(period.weights["energy_kj"], [0])
 
 
-def test_od_fingerprint_is_independent_of_configured_period_list(tmp_path):
+def test_od_fingerprint_ignores_period_and_survey_check_settings(tmp_path):
     root = Path(__file__).resolve().parents[3]
     config = load_od_config(root / "config" / "od.yaml")
     source = tmp_path / "input.parquet"
@@ -133,6 +133,13 @@ def test_od_fingerprint_is_independent_of_configured_period_list(tmp_path):
             ]
         }
     )
+    survey_changed = extended.model_copy(
+        update={
+            "survey_check": config.survey_check.model_copy(
+                update={"max_car_speed_kmh": 120}
+            )
+        }
+    )
     od_yaml.write_text(
         "od_car_periods: [free_flow, am_school_holiday_weekday]",
         encoding="utf-8",
@@ -146,6 +153,15 @@ def test_od_fingerprint_is_independent_of_configured_period_list(tmp_path):
         period="free_flow",
         cutoff_s=extended.cutoff_s_by_mode["car"],
         config=extended,
+    ) == original
+    assert _fingerprint(
+        paths,
+        state=2021,
+        area="pilot",
+        mode="car",
+        period="free_flow",
+        cutoff_s=survey_changed.cutoff_s_by_mode["car"],
+        config=survey_changed,
     ) == original
     assert _fingerprint(
         paths,

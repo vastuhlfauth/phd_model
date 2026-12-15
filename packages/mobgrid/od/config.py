@@ -36,6 +36,78 @@ CountedType = Literal[
 PositiveSeconds = Annotated[float, Field(gt=0, allow_inf_nan=False)]
 PositiveResolution = Annotated[int, Field(gt=0)]
 PositiveMeters = Annotated[float, Field(gt=0, allow_inf_nan=False)]
+PositiveKm = Annotated[float, Field(gt=0, allow_inf_nan=False)]
+PositiveKmPerHour = Annotated[float, Field(gt=0, allow_inf_nan=False)]
+SurveyPeriod = Literal["am", "interpeak", "pm"]
+
+
+class SurveyDistanceBand(BaseModel):
+    """Configured survey/model distance band in kilometres."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    label: str = Field(min_length=1)
+    lower_km: PositiveKm
+    upper_km: PositiveKm
+
+
+class SurveyCheckConfig(BaseModel):
+    """EMP 2019 filters and output locations for the section 12/13 check."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    emp_data_path: Path
+    emp_csv_directory: Path
+    report_path: Path
+    figure_path: Path
+    car_driver_mtp: list[float] = Field(min_length=1)
+    weekdays: list[str] = Field(min_length=1)
+    country_label: str = Field(min_length=1)
+    idf_region_label: str = Field(min_length=1)
+    nouvelle_aquitaine_region_label: str = Field(min_length=1)
+    max_car_speed_kmh: PositiveKmPerHour
+    departure_period_bounds_minutes: dict[SurveyPeriod, tuple[int, int]]
+    distance_bands_km: list[SurveyDistanceBand] = Field(min_length=1)
+
+    @field_validator("car_driver_mtp", "weekdays")
+    @classmethod
+    def require_unique_survey_values(
+        cls, value: list[float] | list[str]
+    ) -> list[float] | list[str]:
+        if len(set(value)) != len(value):
+            raise ValueError("survey-check values must be unique")
+        return value
+
+    @field_validator("departure_period_bounds_minutes")
+    @classmethod
+    def require_ordered_period_bounds(
+        cls, value: dict[str, tuple[int, int]]
+    ) -> dict[str, tuple[int, int]]:
+        if tuple(value) != ("am", "interpeak", "pm"):
+            raise ValueError("survey periods must be ordered AM, interpeak, PM")
+        previous_end = None
+        for start, end in value.values():
+            if (
+                not 0 <= start < end <= 24 * 60
+                or (previous_end is not None and start != previous_end)
+            ):
+                raise ValueError("survey period boundaries must be contiguous")
+            previous_end = end
+        return value
+
+    @field_validator("distance_bands_km")
+    @classmethod
+    def require_contiguous_distance_bands(
+        cls, value: list[SurveyDistanceBand]
+    ) -> list[SurveyDistanceBand]:
+        for index, band in enumerate(value):
+            if band.lower_km >= band.upper_km:
+                raise ValueError("distance-band upper bound must exceed lower bound")
+            if index and band.lower_km != value[index - 1].upper_km:
+                raise ValueError("survey distance bands must be contiguous")
+        if len({band.label for band in value}) != len(value):
+            raise ValueError("survey distance-band labels must be unique")
+        return value
 
 
 class OdConfig(BaseModel):
@@ -60,6 +132,7 @@ class OdConfig(BaseModel):
     interim_directory: Path
     report_path: Path
     log_directory: Path
+    survey_check: SurveyCheckConfig
 
     @field_validator("od_states", "od_accessibility_minutes")
     @classmethod

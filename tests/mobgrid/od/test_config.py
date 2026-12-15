@@ -17,6 +17,24 @@ def test_pilot_config_has_requested_periods_counts_and_todo_cutoffs():
         "interpeak_school_term_weekday",
         "pm_school_term_weekday",
     ]
+    assert config.survey_check.max_car_speed_kmh == 130
+    assert config.survey_check.emp_csv_directory == Path(
+        "data/interim/emp2019/csv"
+    )
+    assert config.survey_check.departure_period_bounds_minutes == {
+        "am": (420, 570),
+        "interpeak": (570, 990),
+        "pm": (990, 1140),
+    }
+    bands = config.survey_check.distance_bands_km
+    assert [(band.lower_km, band.upper_km) for band in bands] == [
+        (1, 2),
+        (2, 5),
+        (5, 10),
+        (10, 20),
+        (20, 40),
+        (40, 80),
+    ]
     assert len(config.od_counted_types) == 14
     assert config.od_counted_types[0] == "jobs"
     assert config.od_counted_types[-1] == "population"
@@ -52,6 +70,8 @@ def test_od_config_rejects_duplicate_or_missing_mode_values():
         "interim_directory": "data/interim/od",
         "report_path": "docs/data/step10_od_pilot.md",
         "log_directory": "logs",
+        "survey_check": load_od_config(Path("config/od.yaml"))
+        .survey_check.model_dump(mode="json"),
     }
 
     raw["od_states"] = [2021, 2021]
@@ -63,4 +83,12 @@ def test_od_config_rejects_duplicate_or_missing_mode_values():
     raw["od_car_periods"] = ["free_flow"]
     raw["cutoff_s_by_mode"] = {"car": 7200}
     with pytest.raises(ValueError, match="car and bike"):
+        OdConfig.model_validate(raw)
+
+
+def test_survey_check_config_rejects_gaps_between_bands():
+    raw = load_od_config(Path("config/od.yaml")).model_dump(mode="json")
+    raw["survey_check"]["distance_bands_km"][1]["lower_km"] = 2.5
+
+    with pytest.raises(ValueError, match="contiguous"):
         OdConfig.model_validate(raw)

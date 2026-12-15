@@ -133,7 +133,7 @@ decisions in `decisions.md`, and the step row, assumptions and open points below
 | 8 | `mobgrid/graph` | merged | `step/mobgrid-osm` | Compact CSR, bounded heap/Dial searches and three products tested synthetically; pilot benchmark favours Dial for all modes |
 | 9 | `mobgrid/layers/gridgraph.py` | merged | `step/mobgrid-gridgraph` | Merged as `a850d40`; 24 neighbours, all edges kept, no correction factor; 2700 s car edge cutoff. |
 | 9a | `mobgrid/layers/trunk.py` | merged | `step/mobgrid-trunk` | Trunk layer merged as `034812e` and brought forward before step 10 (decision 2026-12-13). T4 selected `block5` (+3.2% bias, 2.3% median error) over `own_cell` (+5.7%, 4.7%); G9e combined graph includes routing-only transit nodes. |
-| 10 | `mobgrid/od` | in progress | `step/mobgrid-od` | S10c survey filters and model summaries are implemented. Existing free-flow/AM checkpoints are retained; new period runs, validation and the survey-check report remain pending. |
+| 10 | `mobgrid/od` | in progress | `step/mobgrid-od` | S10c survey/model comparison CLI, report tables and figure writer are implemented. Survey-only config is excluded from O-D fingerprints; existing free-flow/AM checkpoints remain valid. New period runs, validation and data-backed report generation remain pending. |
 | 11 | `mobgrid/budget` | review | `step/mobgrid-budget-entd2008` | Notes moved to `docs/progress/log_time_budget.md` (Step 11: notes from the tables); budget test repairs preserve deliberate labels, scope, roster-key and fixture changes; real EMP 2019 remains pilot. |
 | 12 | `mobgrid/congestion` P4 | merged | `step/mobgrid-peak-factors` | Merged on 2026-12-08 in `0d35359`; refit and reapply are still needed for smeared results. Route runtime exceeds the two-minute target. |
 
@@ -191,6 +191,11 @@ Status values: not started, in progress, review, merged.
   from AVATAR; `REG_ORI` exposes survey scope for Nouvelle-Aquitaine and
   France excluding Île-de-France. Commune density is survey-only; the model
   remains stratified by its local density class.
+- 2026-12-15, step 10 S10c: report weighted survey P25/median/P75 against
+  unweighted and residents × jobs model summaries by distance band and period.
+  Show free flow beside interpeak; report terminal shares and survey commune
+  classes separately from model local classes. The real report and figure await
+  the two new model periods and validation.
 - 2026-12-13, step 9a T3: use exact full-car searches (motorways included) as
   reference against the combined graph and a local-grid control. Reuse the
   600 G9d origins, search to 3600 s in free flow and the school-term AM period,
@@ -525,8 +530,11 @@ Each item stays open until a value is decided; the value goes into `config/`.
   and intra-cell products are implemented; regenerate bike and both car
   periods after the nearest-ranking repair, validate, and generate the
   expanded report locally.
-- [ ] Step 10 S10c: run the two new school-term car periods, validate, and
-  generate the EMP 2019 door-to-door comparison report and figure.
+- [ ] Step 10 S10c: run only the new interpeak and PM school-term car periods
+  (free-flow and AM checkpoints remain valid), validate, then generate and
+  commit the EMP 2019 comparison report and figure. The report CLI and synthetic
+  tests are ready; do not run the real searches/report here because they exceed
+  the two-minute limit.
 - [x] Step 9 G9d: run car and bike edge builds and comparison, and record
   the pilot's 24-neighbour keep-all choice.
 - [ ] Step 9a T1: run trunk links and the Gironde/halo report; confirm the

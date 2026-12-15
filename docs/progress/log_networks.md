@@ -3,6 +3,18 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Step 10 S10c: comparison report pipeline (2026-12-15)
+
+- Added validated survey-check filters, periods, bands and output paths; added
+  the `survey-check` CLI, weighted comparison tables, all-tile model inputs,
+  local-class summaries and a three-panel figure writer.
+- The report keeps EMP commune classes survey-only and reports model pairs
+  both unweighted and residents × destination-jobs weighted.
+- Excluded survey-only config from O-D fingerprints so existing free-flow/AM
+  checkpoints remain reusable. Focused tests: 28 passed; Ruff clean.
+- No new O-D search or data-backed report scan was run; both may exceed the
+  two-minute limit. Run periods, validation and report generation remain.
+
 ### Step 10 S10c: model-side O-D summaries (2026-12-15)
 
 - Added model O-D aggregation for the configured 2021 pilot periods, using
