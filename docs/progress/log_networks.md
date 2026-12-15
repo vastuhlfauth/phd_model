@@ -3,6 +3,22 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Steps 6 and 12: car-cost rerun blocked by stale checkpoints (2026-12-15)
+
+- The user backed up the prior costs and ran radar matching/fit (317.8 s)
+  and all-edge features (3,541.8 s). The cost stage then rebuilt elevation
+  and replaced the edges and nodes, invalidating those feature checkpoints.
+- My earlier command order failed to preflight elevation; it must not be
+  repeated unchanged. Existing car costs and their checkpoint are also stale.
+- The saved no-fit routing baseline fingerprints older edges, nodes and car
+  graph. A correct recovery must rebuild it rather than reuse it.
+- The peak-model command was interrupted after writing period factors; peak
+  apply did not complete. The model, apply and comparison remain pending.
+- The active-cost checkpoint is stale too; an ordinary cost rebuild would
+  regenerate walk/bike costs. Preserve those outputs and resolve scope before
+  any such rebuild. The pre-rerun backup lacks `active_costs.parquet`.
+- The generated radar report is an uncommitted user output and was preserved.
+
 ### Step 10: pilot closed at the provisional 5-min default (2026-12-15)
 
 - Provenance resolved: the car outputs computed with 2 min dense parking were
