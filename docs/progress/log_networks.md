@@ -3,6 +3,23 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Steps 6 and 12: report-independent checkpoints; rebuild pending (2026-12-15)
+
+- Elevation and peak-apply checkpoints ignore legacy report signatures; touching
+  their reports no longer invalidates matching data checkpoints. The old
+  elevation signature matches current data; the peak-apply input is stale.
+- Separate jobs checkpoint fixes cover seven landgrid stages and their
+  downstream validators. No landgrid run is part of the pilot rebuild.
+- An unfitted cost baseline must be built from current elevated edges, with
+  its real provenance, before radar matching and refitting. The existing radar
+  command currently requires the stale production car checkpoint; a safe
+  bootstrap and replacement of the stale routing baseline remain unimplemented.
+- No additional backup, rebuild script, downstream comparison or real-data
+  rebuild has been completed. Do not run the earlier command sequence.
+- The 2-minute parking sensitivity in `data/results/od_sensitivity/` predates
+  the eventual rebuild and must not be rerun as part of it.
+- Synthetic checkpoint tests: 59 network and 92 landgrid passed; Ruff clean.
+
 ### Steps 6 and 12: car-cost rerun blocked by stale checkpoints (2026-12-15)
 
 - The user backed up the prior costs and ran radar matching/fit (317.8 s)
