@@ -1,8 +1,12 @@
 import duckdb
 import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 from mobgrid.od.survey_check import (
+    _build_model_rows,
     _build_survey_rows,
+    _build_weighted_model_rows,
+    _summarize_model_rows,
     _weighted_quantiles,
     departure_period,
     distance_band,
@@ -139,3 +143,69 @@ def test_survey_filter_uses_trip_region_and_weekday_fields():
         ("france_excluding_idf", "am", "40–80", "2"),
         ("nouvelle_aquitaine", "am", "40–80", "2"),
     ]
+
+
+def test_model_summaries_use_network_distance_and_only_local_density(tmp_path):
+    od_path = tmp_path / "od.parquet"
+    origins_path = tmp_path / "origins.parquet"
+    jobs_path = tmp_path / "jobs.parquet"
+    density_path = tmp_path / "density.parquet"
+    pq.write_table(
+        pa.table(
+            {
+                "origin_cell": [1, 1],
+                "destination_cell": [10, 20],
+                "distance_10m": [100, 200],
+                "time_10s": [120, 240],
+                "network_time_10s": [60, 180],
+            }
+        ),
+        od_path,
+    )
+    pq.write_table(
+        pa.table({"cell_id": [1], "individuals": [100]}),
+        origins_path,
+    )
+    pq.write_table(
+        pa.table({"cell_id": [10, 20], "jobs": [3, 1]}),
+        jobs_path,
+    )
+    pq.write_table(
+        pa.table({"cell_id": [1], "density_class": ["dense"]}),
+        density_path,
+    )
+
+    with duckdb.connect() as connection:
+        _build_model_rows(
+            connection,
+            od_files=(od_path,),
+            origins_path=origins_path,
+            jobs_path=jobs_path,
+            density_path=density_path,
+            period="interpeak_school_term_weekday",
+        )
+        columns = {
+            row[0]
+            for row in connection.execute("DESCRIBE model_check_rows").fetchall()
+        }
+        _build_weighted_model_rows(connection)
+        quantiles, terminal = _summarize_model_rows(connection)
+
+    assert "local_density_class" in columns
+    assert "DENSITECOM_ORI" not in columns
+    assert "commune_density_code" not in columns
+    one_km = next(
+        row
+        for row in quantiles
+        if row["distance_band"] == "1–2" and row["weighting"] == "unweighted"
+    )
+    assert one_km["median"] == 20
+    assert one_km["speed_median"] == 3
+    one_km_terminal = next(
+        row
+        for row in terminal
+        if row["distance_band"] == "1–2"
+        and row["weighting"] == "unweighted"
+    )
+    assert one_km_terminal["local_density_class"] == "dense"
+    assert one_km_terminal["terminal_time_share"] == 0.5

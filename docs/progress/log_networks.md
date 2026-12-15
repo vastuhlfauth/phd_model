@@ -3,6 +3,17 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Step 10 S10c: model-side O-D summaries (2026-12-15)
+
+- Added model O-D aggregation for the configured 2021 pilot periods, using
+  network distance for bands and door-to-door time for duration and speed.
+- Reports unweighted pairs and origin-residents × destination-jobs weights;
+  terminal-time shares are grouped by the model's local origin density class.
+- Synthetic checks prove model rows expose local classes, not
+  `DENSITECOM_ORI`; focused tests: 6 passed; Ruff clean.
+- No real O-D partitions were scanned. The report/figure and long searches
+  remain pending.
+
 ### Step 10 S10c: EMP survey inputs (2026-12-15)
 
 - Added the documented `K_DEPLOC` origin country/region and trip weekday

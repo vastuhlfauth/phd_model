@@ -133,7 +133,7 @@ decisions in `decisions.md`, and the step row, assumptions and open points below
 | 8 | `mobgrid/graph` | merged | `step/mobgrid-osm` | Compact CSR, bounded heap/Dial searches and three products tested synthetically; pilot benchmark favours Dial for all modes |
 | 9 | `mobgrid/layers/gridgraph.py` | merged | `step/mobgrid-gridgraph` | Merged as `a850d40`; 24 neighbours, all edges kept, no correction factor; 2700 s car edge cutoff. |
 | 9a | `mobgrid/layers/trunk.py` | merged | `step/mobgrid-trunk` | Trunk layer merged as `034812e` and brought forward before step 10 (decision 2026-12-13). T4 selected `block5` (+3.2% bias, 2.3% median error) over `own_cell` (+5.7%, 4.7%); G9e combined graph includes routing-only transit nodes. |
-| 10 | `mobgrid/od` | in progress | `step/mobgrid-od` | S10c: add school-term interpeak/PM periods and EMP 2019 duration validation. Existing free-flow/AM checkpoints are retained; new period runs and the survey-check report remain pending. |
+| 10 | `mobgrid/od` | in progress | `step/mobgrid-od` | S10c survey filters and model summaries are implemented. Existing free-flow/AM checkpoints are retained; new period runs, validation and the survey-check report remain pending. |
 | 11 | `mobgrid/budget` | review | `step/mobgrid-budget-entd2008` | Notes moved to `docs/progress/log_time_budget.md` (Step 11: notes from the tables); budget test repairs preserve deliberate labels, scope, roster-key and fixture changes; real EMP 2019 remains pilot. |
 | 12 | `mobgrid/congestion` P4 | merged | `step/mobgrid-peak-factors` | Merged on 2026-12-08 in `0d35359`; refit and reapply are still needed for smeared results. Route runtime exceeds the two-minute target. |
 

@@ -4,8 +4,11 @@ from __future__ import annotations
 
 import math
 from collections.abc import Sequence
+from pathlib import Path
 
 import duckdb
+
+from mobgrid.od.store import _parquet_sources
 
 _DISTANCE_BANDS = (
     ("1–2", 1.0, 2.0),
@@ -19,6 +22,14 @@ _DISTANCE_BANDS = (
 _REGION_SCOPE_FRANCE_EX_IDF = "france_excluding_idf"
 _REGION_SCOPE_NOUVELLE_AQUITAINE = "nouvelle_aquitaine"
 _SURVEY_PERIODS = ("am", "interpeak", "pm", "other")
+_MODEL_PERIODS = (
+    "free_flow",
+    "am_school_term_weekday",
+    "interpeak_school_term_weekday",
+    "pm_school_term_weekday",
+)
+_MODEL_WEIGHTINGS = ("unweighted", "origin_residents_x_destination_jobs")
+_LOCAL_DENSITY_CLASSES = ("dense", "intermediate", "sparse", "very_sparse")
 _WEEKDAYS = ("lundi", "mardi", "mercredi", "jeudi", "vendredi")
 
 
@@ -169,3 +180,146 @@ def _build_survey_rows(connection: duckdb.DuckDBPyConnection) -> None:
         WHERE distance_band IS NOT NULL
           AND origin_region = 'Nouvelle-Aquitaine'
     """)
+
+
+def _build_model_rows(
+    connection: duckdb.DuckDBPyConnection,
+    *,
+    od_files: Sequence[Path],
+    origins_path: Path,
+    jobs_path: Path,
+    density_path: Path,
+    period: str,
+) -> None:
+    """Build model pairs using network distance and local origin density only."""
+    if period not in _MODEL_PERIODS:
+        raise ValueError(f"unsupported model period: {period}")
+    od_source = _parquet_sources(tuple(od_files))
+    origins_source = _parquet_sources((origins_path,))
+    jobs_source = _parquet_sources((jobs_path,))
+    density_source = _parquet_sources((density_path,))
+    connection.execute(f"""
+        CREATE OR REPLACE TEMP VIEW model_check_rows AS
+        WITH source_rows AS (
+            SELECT
+                od.origin_cell,
+                od.destination_cell,
+                od.distance_10m * 0.01 AS network_distance_km,
+                od.time_10s / 6.0 AS duration_min,
+                od.network_time_10s / 6.0 AS network_time_min,
+                o.individuals::DOUBLE AS origin_residents,
+                coalesce(j.jobs, 0)::DOUBLE AS destination_jobs,
+                d.density_class AS local_density_class
+            FROM read_parquet({od_source}) od
+            JOIN read_parquet({origins_source}) o
+                ON o.cell_id = od.origin_cell
+            LEFT JOIN read_parquet({jobs_source}) j
+                ON j.cell_id = od.destination_cell
+            JOIN read_parquet({density_source}) d
+                ON d.cell_id = od.origin_cell
+            WHERE od.distance_10m BETWEEN 100 AND 8000
+        )
+        SELECT
+            '{period}' AS period,
+            origin_cell,
+            destination_cell,
+            {_survey_distance_band_sql("network_distance_km")} AS distance_band,
+            network_distance_km,
+            duration_min,
+            network_time_min,
+            network_distance_km * 60 / duration_min AS speed_kmh,
+            origin_residents,
+            destination_jobs,
+            local_density_class
+        FROM source_rows
+    """)
+    invalid_rows = connection.execute("""
+        SELECT count(*)
+        FROM model_check_rows
+        WHERE duration_min <= 0
+           OR network_time_min > duration_min
+           OR origin_residents IS NULL OR origin_residents < 0
+           OR destination_jobs < 0
+           OR local_density_class IS NULL
+           OR local_density_class NOT IN (
+               'dense', 'intermediate', 'sparse', 'very_sparse'
+           )
+    """).fetchone()
+    if invalid_rows is None or int(invalid_rows[0]) > 0:
+        raise ValueError("model O-D rows have invalid time or local density values")
+
+
+def _build_weighted_model_rows(
+    connection: duckdb.DuckDBPyConnection,
+) -> None:
+    connection.execute("""
+        CREATE OR REPLACE TEMP VIEW model_check_weighted AS
+        SELECT period, distance_band, duration_min, speed_kmh,
+            network_time_min, local_density_class,
+            'unweighted' AS weighting, 1.0::DOUBLE AS weight
+        FROM model_check_rows
+        UNION ALL
+        SELECT period, distance_band, duration_min, speed_kmh,
+            network_time_min, local_density_class,
+            'origin_residents_x_destination_jobs' AS weighting,
+            origin_residents * destination_jobs AS weight
+        FROM model_check_rows
+    """)
+
+
+def _summarize_model_rows(
+    connection: duckdb.DuckDBPyConnection,
+) -> tuple[list[dict[str, object]], list[dict[str, object]]]:
+    """Summarize model duration/speed and terminal-time shares by local class."""
+    groups = ("period", "distance_band", "weighting")
+    duration_rows = _weighted_quantiles(
+        connection,
+        source="model_check_weighted",
+        group_columns=groups,
+        value_column="duration_min",
+        weight_column="weight",
+    )
+    speed_rows = _weighted_quantiles(
+        connection,
+        source="model_check_weighted",
+        group_columns=groups,
+        value_column="speed_kmh",
+        weight_column="weight",
+    )
+    speeds = {
+        tuple(row[name] for name in groups): row
+        for row in speed_rows
+    }
+    quantiles = []
+    for row in duration_rows:
+        key = tuple(row[name] for name in groups)
+        speed = speeds[key]
+        quantiles.append(
+            {
+                **row,
+                "speed_p25": speed["p25"],
+                "speed_median": speed["median"],
+                "speed_p75": speed["p75"],
+            }
+        )
+    terminal_rows = connection.execute("""
+        SELECT period, distance_band, weighting, local_density_class,
+            count(*) AS pairs,
+            sum((duration_min - network_time_min) * weight)
+                / sum(duration_min * weight) AS terminal_time_share
+        FROM model_check_weighted
+        WHERE weight > 0
+        GROUP BY period, distance_band, weighting, local_density_class
+        ORDER BY period, distance_band, weighting, local_density_class
+    """).fetchall()
+    terminal_names = (
+        "period",
+        "distance_band",
+        "weighting",
+        "local_density_class",
+        "pairs",
+        "terminal_time_share",
+    )
+    return quantiles, [
+        dict(zip(terminal_names, row, strict=True)) for row in terminal_rows
+    ]
