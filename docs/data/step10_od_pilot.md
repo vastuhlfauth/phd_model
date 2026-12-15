@@ -4,133 +4,205 @@
 - National estimate: 544,000 1 km cells, scaled linearly from pilot rates.
 - Jobs within a time threshold sum complete 1-minute bins below that threshold; origins with no jobs in those bins count as zero.
 
-> **Status:** The measurements below are the committed S10a baseline. S10b
-> density and O-D reruns were not run here. After running them, regenerate this
-> report with `python -m mobgrid.od report --state 2021 --area pilot` for local
-> density shares, leg costs, accessibility with and without legs, and the
-> nearest-service, car energy/km and intra-cell summaries.
+## Local 4 km activity-density classes
+
+Classes use residents plus jobs within 4 km at the cell representative point. Thresholds are activities per km² and remain TODO(confirm).
+
+| Class | Threshold | Gironde cells | Share of cells | Residents | Share of residents |
+|---|---|---:|---:|---:|---:|
+| dense | >= 2200 | 196 | 1.9% | 596,847 | 37.3% |
+| intermediate | 435 to <2200 | 657 | 6.4% | 390,643 | 24.4% |
+| sparse | 50 to <435 | 4,933 | 48.3% | 546,922 | 34.2% |
+| very_sparse | < 50 | 4,434 | 43.4% | 63,799 | 4.0% |
+
+## Terminal-leg times and energies by local class
+
+Car walking time and energy are totals for both walking ends; parking is destination-side. Bike handling covers both ends.
+The car walking split and class-to-Shoup parking mapping remain TODO(confirm).
+
+| Class | Car walking (min) | Car walking energy (kJ) | Parking (min) | Parking energy (kJ) | Bike handling (min) | Bike handling energy (kJ) |
+|---|---:|---:|---:|---:|---:|---:|
+| dense | 1.70 | 23.05 | 5.00 | 27.08 | 2.00 | 5.42 |
+| intermediate | 1.10 | 14.91 | 2.00 | 10.83 | 2.00 | 5.42 |
+| sparse | 1.20 | 16.27 | 0.50 | 2.71 | 2.00 | 5.42 |
+| very_sparse | 1.20 | 16.27 | 0.00 | 0.00 | 2.00 | 5.42 |
 
 ## Run time and energy storage
 
 | Mode | Period | ms/origin | Pilot search time (s) | Cutoff-hit share | National estimate (h) | Energy unit (kJ) | Rows overflowing 0.1 kJ |
 |---|---|---:|---:|---:|---:|---:|---:|
-| car | free_flow | 130.868 | 900.8 | 100.0% | 19.8 | 0.1 | 0 |
-| car | am_school_term_weekday | 72.624 | 499.9 | 100.0% | 11.0 | 0.1 | 0 |
-| bike | free_flow | 13.992 | 96.3 | 100.0% | 2.1 | 0.1 | 0 |
+| car | free_flow | 80.614 | 554.9 | 100.0% | 12.2 | 0.1 | 0 |
+| car | am_school_term_weekday | 85.198 | 586.4 | 100.0% | 12.9 | 0.1 | 0 |
+| bike | free_flow | 3.253 | 22.4 | 100.0% | 0.5 | 0.1 | 0 |
 
 ## Output sizes and national estimates
 
 | Mode | Period | Product | Pilot rows | Pilot MB | Estimated national MB | Maximum curve-bin indices |
 |---|---|---|---:|---:|---:|---|
-| car | free_flow | od | 41,342,664 | 223.254 | 17644.9 | {'time': 119, 'energy': 65, 'distance': 751} |
-| car | free_flow | curves | 66,230,690 | 294.712 | 23292.7 | {'time': 119, 'energy': 65, 'distance': 751} |
-| car | free_flow | nearest | 347,275 | 2.153 | 170.2 | {'time': 119, 'energy': 65, 'distance': 751} |
-| car | am_school_term_weekday | od | 39,956,418 | 217.431 | 17184.7 | {'distance': 667, 'time': 119, 'energy': 65} |
-| car | am_school_term_weekday | curves | 62,750,055 | 281.627 | 22258.5 | {'distance': 667, 'time': 119, 'energy': 65} |
-| car | am_school_term_weekday | nearest | 347,216 | 2.152 | 170.1 | {'distance': 667, 'time': 119, 'energy': 65} |
-| bike | free_flow | od | 1,259,112 | 11.651 | 920.9 | {'distance': 60, 'time': 59, 'energy': 163} |
-| bike | free_flow | curves | 13,394,897 | 55.587 | 4393.3 | {'distance': 60, 'time': 59, 'energy': 163} |
-| bike | free_flow | nearest | 253,460 | 1.702 | 134.5 | {'distance': 60, 'time': 59, 'energy': 163} |
+| car | free_flow | od | 41,206,204 | 267.141 | 21113.5 | {'time': 119, 'distance': 751, 'energy': 66} |
+| car | free_flow | curves | 65,747,392 | 292.418 | 23111.4 | {'time': 119, 'distance': 751, 'energy': 66} |
+| car | free_flow | nearest | 348,241 | 2.170 | 171.5 | {'time': 119, 'distance': 751, 'energy': 66} |
+| car | am_school_term_weekday | od | 39,736,845 | 260.125 | 20559.1 | {'energy': 77, 'distance': 661, 'time': 119} |
+| car | am_school_term_weekday | curves | 62,956,475 | 282.646 | 22339.0 | {'energy': 77, 'distance': 661, 'time': 119} |
+| car | am_school_term_weekday | nearest | 348,509 | 2.187 | 172.8 | {'energy': 77, 'distance': 661, 'time': 119} |
+| bike | free_flow | od | 1,180,426 | 12.283 | 970.8 | {'time': 59, 'energy': 164, 'distance': 58} |
+| bike | free_flow | curves | 12,775,926 | 53.374 | 4218.4 | {'time': 59, 'energy': 164, 'distance': 58} |
+| bike | free_flow | nearest | 249,359 | 1.676 | 132.4 | {'time': 59, 'energy': 164, 'distance': 58} |
 
-## Jobs accessibility by residents tertile
+## Jobs within 15, 30 and 45 minutes by residents tertile
 
-| Mode | Period | Minutes | Residents tertile | Origins | P10 jobs | Median jobs | P90 jobs |
-|---|---|---:|---|---:|---:|---:|---:|
-| car | free_flow | 15 | sparse | 2,295 | 1714.0 | 5956.9 | 16718.0 |
-| car | free_flow | 15 | intermediate | 2,294 | 3161.3 | 8651.1 | 23456.8 |
-| car | free_flow | 15 | dense | 2,294 | 5247.2 | 13250.5 | 98966.5 |
-| car | free_flow | 30 | sparse | 2,295 | 14333.6 | 30670.5 | 180665.5 |
-| car | free_flow | 30 | intermediate | 2,294 | 16258.3 | 48201.4 | 217921.2 |
-| car | free_flow | 30 | dense | 2,294 | 18924.6 | 110992.6 | 502890.2 |
-| car | free_flow | 45 | sparse | 2,295 | 28998.8 | 166490.0 | 578275.0 |
-| car | free_flow | 45 | intermediate | 2,294 | 35921.4 | 267396.2 | 597757.5 |
-| car | free_flow | 45 | dense | 2,294 | 69508.5 | 502151.4 | 640383.4 |
-| car | am_school_term_weekday | 15 | sparse | 2,295 | 1702.6 | 5896.1 | 14986.1 |
-| car | am_school_term_weekday | 15 | intermediate | 2,294 | 3161.3 | 8478.5 | 20513.5 |
-| car | am_school_term_weekday | 15 | dense | 2,294 | 5213.0 | 12457.4 | 68364.7 |
-| car | am_school_term_weekday | 30 | sparse | 2,295 | 12894.0 | 27572.7 | 93512.5 |
-| car | am_school_term_weekday | 30 | intermediate | 2,294 | 15434.5 | 39310.5 | 111755.4 |
-| car | am_school_term_weekday | 30 | dense | 2,294 | 18073.2 | 61993.3 | 374112.6 |
-| car | am_school_term_weekday | 45 | sparse | 2,295 | 25669.5 | 86829.2 | 379799.1 |
-| car | am_school_term_weekday | 45 | intermediate | 2,294 | 31824.4 | 109782.8 | 421386.8 |
-| car | am_school_term_weekday | 45 | dense | 2,294 | 44609.7 | 225263.9 | 582114.6 |
-| bike | free_flow | 15 | sparse | 2,295 | 10.4 | 95.6 | 657.1 |
-| bike | free_flow | 15 | intermediate | 2,294 | 52.2 | 259.9 | 1139.3 |
-| bike | free_flow | 15 | dense | 2,294 | 197.1 | 841.7 | 8619.1 |
-| bike | free_flow | 30 | sparse | 2,295 | 110.3 | 667.1 | 3165.2 |
-| bike | free_flow | 30 | intermediate | 2,294 | 357.2 | 1476.6 | 4567.6 |
-| bike | free_flow | 30 | dense | 2,294 | 719.6 | 3138.6 | 32736.6 |
-| bike | free_flow | 45 | sparse | 2,295 | 450.0 | 1883.8 | 7673.6 |
-| bike | free_flow | 45 | intermediate | 2,294 | 915.9 | 3768.5 | 11230.8 |
-| bike | free_flow | 45 | dense | 2,294 | 2078.5 | 6752.3 | 87636.3 |
+| Mode | Period | Terminal legs | Minutes | Residents tertile | Origins | P10 jobs | Median jobs | P90 jobs |
+|---|---|---:|---|---:|---:|---:|---:|---:|
+| car | free_flow | with | 15 | sparse | 2,295 | 1315.2 | 4535.7 | 10897.1 |
+| car | free_flow | with | 15 | intermediate | 2,294 | 2254.0 | 6591.6 | 13613.4 |
+| car | free_flow | with | 15 | dense | 2,294 | 4143.9 | 9335.0 | 29452.3 |
+| car | free_flow | with | 30 | sparse | 2,295 | 10697.9 | 24784.5 | 82042.7 |
+| car | free_flow | with | 30 | intermediate | 2,294 | 13847.5 | 38173.9 | 105686.9 |
+| car | free_flow | with | 30 | dense | 2,294 | 17008.0 | 58468.3 | 357305.9 |
+| car | free_flow | with | 45 | sparse | 2,295 | 25878.1 | 90107.2 | 476765.3 |
+| car | free_flow | with | 45 | intermediate | 2,294 | 30520.8 | 142522.9 | 519320.0 |
+| car | free_flow | with | 45 | dense | 2,294 | 51297.7 | 342420.9 | 627706.6 |
+| car | free_flow | without | 15 | sparse | 2,295 | 1645.1 | 5835.6 | 16405.8 |
+| car | free_flow | without | 15 | intermediate | 2,294 | 3050.8 | 8535.8 | 23240.0 |
+| car | free_flow | without | 15 | dense | 2,294 | 5177.0 | 13140.6 | 96728.6 |
+| car | free_flow | without | 30 | sparse | 2,295 | 14119.5 | 30326.0 | 178035.1 |
+| car | free_flow | without | 30 | intermediate | 2,294 | 16088.0 | 47761.8 | 214370.7 |
+| car | free_flow | without | 30 | dense | 2,294 | 18765.2 | 108642.9 | 499953.3 |
+| car | free_flow | without | 45 | sparse | 2,295 | 28550.6 | 163452.1 | 576429.0 |
+| car | free_flow | without | 45 | intermediate | 2,294 | 35373.9 | 264776.0 | 597163.0 |
+| car | free_flow | without | 45 | dense | 2,294 | 68013.3 | 499580.7 | 639627.8 |
+| car | am_school_term_weekday | with | 15 | sparse | 2,295 | 1312.5 | 4479.3 | 10331.6 |
+| car | am_school_term_weekday | with | 15 | intermediate | 2,294 | 2254.0 | 6552.6 | 13001.1 |
+| car | am_school_term_weekday | with | 15 | dense | 2,294 | 4124.6 | 9071.7 | 26508.6 |
+| car | am_school_term_weekday | with | 30 | sparse | 2,295 | 9742.9 | 23110.6 | 59620.8 |
+| car | am_school_term_weekday | with | 30 | intermediate | 2,294 | 13443.6 | 32492.1 | 69127.5 |
+| car | am_school_term_weekday | with | 30 | dense | 2,294 | 16369.1 | 48118.4 | 224735.2 |
+| car | am_school_term_weekday | with | 45 | sparse | 2,295 | 23926.7 | 67352.0 | 245416.8 |
+| car | am_school_term_weekday | with | 45 | intermediate | 2,294 | 27834.2 | 83817.8 | 280355.2 |
+| car | am_school_term_weekday | with | 45 | dense | 2,294 | 36710.7 | 150822.7 | 555678.1 |
+| car | am_school_term_weekday | without | 15 | sparse | 2,295 | 1628.5 | 5802.7 | 14871.8 |
+| car | am_school_term_weekday | without | 15 | intermediate | 2,294 | 3050.8 | 8338.8 | 20079.4 |
+| car | am_school_term_weekday | without | 15 | dense | 2,294 | 5117.3 | 12309.3 | 67052.3 |
+| car | am_school_term_weekday | without | 30 | sparse | 2,295 | 12600.1 | 27383.6 | 92319.0 |
+| car | am_school_term_weekday | without | 30 | intermediate | 2,294 | 15258.2 | 38873.4 | 111086.2 |
+| car | am_school_term_weekday | without | 30 | dense | 2,294 | 17883.7 | 61278.3 | 371963.0 |
+| car | am_school_term_weekday | without | 45 | sparse | 2,295 | 25407.8 | 86029.5 | 377295.6 |
+| car | am_school_term_weekday | without | 45 | intermediate | 2,294 | 31500.7 | 108602.8 | 417326.9 |
+| car | am_school_term_weekday | without | 45 | dense | 2,294 | 44365.0 | 223107.1 | 581543.2 |
+| bike | free_flow | with | 15 | sparse | 2,295 | 5.9 | 62.8 | 496.6 |
+| bike | free_flow | with | 15 | intermediate | 2,294 | 31.5 | 181.9 | 839.7 |
+| bike | free_flow | with | 15 | dense | 2,294 | 136.7 | 664.0 | 6513.0 |
+| bike | free_flow | with | 30 | sparse | 2,295 | 88.2 | 582.3 | 2671.6 |
+| bike | free_flow | with | 30 | intermediate | 2,294 | 290.6 | 1242.6 | 4028.9 |
+| bike | free_flow | with | 30 | dense | 2,294 | 647.7 | 2748.2 | 28308.2 |
+| bike | free_flow | with | 45 | sparse | 2,295 | 375.5 | 1661.1 | 6688.6 |
+| bike | free_flow | with | 45 | intermediate | 2,294 | 848.4 | 3379.6 | 10456.7 |
+| bike | free_flow | with | 45 | dense | 2,294 | 1835.1 | 6184.3 | 78506.2 |
+| bike | free_flow | without | 15 | sparse | 2,295 | 7.7 | 93.8 | 653.4 |
+| bike | free_flow | without | 15 | intermediate | 2,294 | 49.0 | 255.8 | 1133.3 |
+| bike | free_flow | without | 15 | dense | 2,294 | 194.1 | 831.9 | 8612.1 |
+| bike | free_flow | without | 30 | sparse | 2,295 | 100.6 | 653.3 | 3161.9 |
+| bike | free_flow | without | 30 | intermediate | 2,294 | 346.5 | 1465.1 | 4557.5 |
+| bike | free_flow | without | 30 | dense | 2,294 | 710.9 | 3116.6 | 32177.6 |
+| bike | free_flow | without | 45 | sparse | 2,295 | 434.8 | 1860.1 | 7607.7 |
+| bike | free_flow | without | 45 | intermediate | 2,294 | 902.1 | 3744.2 | 11217.0 |
+| bike | free_flow | without | 45 | dense | 2,294 | 2053.4 | 6746.0 | 87633.9 |
 
-## Median time to nearest service or nature class
+## Median time to nearest service or nature class (with legs)
 
 | Mode | Period | Type | Reachable origins | Median minutes |
 |---|---|---|---:|---:|
-| car | free_flow | Primary school | 6,883 | 2.33 |
-| car | free_flow | Lower secondary | 6,883 | 7.33 |
-| car | free_flow | Upper secondary | 6,883 | 11.33 |
-| car | free_flow | University | 6,883 | 31.67 |
-| car | free_flow | Childcare | 6,883 | 6.00 |
-| car | free_flow | Large food stores | 6,883 | 5.83 |
-| car | free_flow | Convenience stores | 6,883 | 9.17 |
-| car | free_flow | Employment and public-service desks | 6,883 | 10.00 |
-| car | free_flow | Town hall | 6,883 | 2.33 |
-| car | free_flow | Bank | 6,883 | 6.67 |
-| car | free_flow | Post office | 6,883 | 3.50 |
-| car | free_flow | Hospital | 6,883 | 14.67 |
-| car | free_flow | General practitioner | 6,883 | 3.83 |
-| car | free_flow | Ophthalmologist | 6,883 | 11.50 |
-| car | free_flow | Dentist | 6,883 | 5.00 |
-| car | free_flow | Sports | 6,883 | 3.17 |
-| car | free_flow | Restaurants | 6,883 | 2.17 |
-| car | free_flow | forest | 6,883 | 0.00 |
-| car | free_flow | park | 6,883 | 7.00 |
-| car | free_flow | sea_beach | 6,883 | 53.00 |
-| car | free_flow | river | 6,883 | 8.00 |
-| car | am_school_term_weekday | Primary school | 6,883 | 2.33 |
-| car | am_school_term_weekday | Lower secondary | 6,883 | 7.33 |
-| car | am_school_term_weekday | Upper secondary | 6,883 | 11.50 |
-| car | am_school_term_weekday | University | 6,883 | 35.33 |
-| car | am_school_term_weekday | Childcare | 6,883 | 6.00 |
-| car | am_school_term_weekday | Large food stores | 6,883 | 5.83 |
-| car | am_school_term_weekday | Convenience stores | 6,883 | 9.17 |
-| car | am_school_term_weekday | Employment and public-service desks | 6,883 | 10.00 |
-| car | am_school_term_weekday | Town hall | 6,883 | 2.33 |
-| car | am_school_term_weekday | Bank | 6,883 | 6.67 |
-| car | am_school_term_weekday | Post office | 6,883 | 3.50 |
-| car | am_school_term_weekday | Hospital | 6,883 | 15.17 |
-| car | am_school_term_weekday | General practitioner | 6,883 | 3.83 |
-| car | am_school_term_weekday | Ophthalmologist | 6,883 | 11.67 |
-| car | am_school_term_weekday | Dentist | 6,883 | 5.00 |
-| car | am_school_term_weekday | Sports | 6,883 | 3.17 |
-| car | am_school_term_weekday | Restaurants | 6,883 | 2.17 |
-| car | am_school_term_weekday | forest | 6,883 | 0.00 |
-| car | am_school_term_weekday | park | 6,883 | 7.00 |
-| car | am_school_term_weekday | sea_beach | 6,817 | 61.83 |
-| car | am_school_term_weekday | river | 6,883 | 8.17 |
-| bike | free_flow | Primary school | 6,878 | 9.75 |
-| bike | free_flow | Lower secondary | 6,194 | 27.83 |
-| bike | free_flow | Upper secondary | 4,304 | 33.00 |
-| bike | free_flow | University | 883 | 37.17 |
-| bike | free_flow | Childcare | 6,328 | 23.33 |
-| bike | free_flow | Large food stores | 6,469 | 23.00 |
-| bike | free_flow | Convenience stores | 5,269 | 32.83 |
-| bike | free_flow | Employment and public-service desks | 5,412 | 35.17 |
-| bike | free_flow | Town hall | 6,851 | 9.67 |
-| bike | free_flow | Bank | 6,089 | 25.00 |
-| bike | free_flow | Post office | 6,879 | 14.00 |
-| bike | free_flow | Hospital | 3,192 | 37.17 |
-| bike | free_flow | General practitioner | 6,851 | 16.00 |
-| bike | free_flow | Ophthalmologist | 4,327 | 33.83 |
-| bike | free_flow | Dentist | 6,692 | 20.00 |
-| bike | free_flow | Sports | 6,876 | 12.83 |
-| bike | free_flow | Restaurants | 6,881 | 9.17 |
-| bike | free_flow | forest | 6,883 | 0.00 |
-| bike | free_flow | park | 6,010 | 25.50 |
-| bike | free_flow | sea_beach | 635 | 27.50 |
-| bike | free_flow | river | 5,177 | 23.33 |
+| car | free_flow | Primary school | 6,883 | 4.17 |
+| car | free_flow | Lower secondary | 6,883 | 9.33 |
+| car | free_flow | Upper secondary | 6,883 | 13.67 |
+| car | free_flow | University | 6,883 | 35.83 |
+| car | free_flow | Childcare | 6,883 | 8.00 |
+| car | free_flow | Large food stores | 6,883 | 8.00 |
+| car | free_flow | Convenience stores | 6,883 | 11.33 |
+| car | free_flow | Employment and public-service desks | 6,883 | 12.17 |
+| car | free_flow | Town hall | 6,883 | 4.00 |
+| car | free_flow | Bank | 6,883 | 8.67 |
+| car | free_flow | Post office | 6,883 | 5.33 |
+| car | free_flow | Hospital | 6,883 | 17.33 |
+| car | free_flow | General practitioner | 6,883 | 5.67 |
+| car | free_flow | Ophthalmologist | 6,883 | 13.67 |
+| car | free_flow | Dentist | 6,883 | 7.00 |
+| car | free_flow | Sports | 6,883 | 5.00 |
+| car | free_flow | Restaurants | 6,883 | 4.17 |
+| car | free_flow | forest | 6,883 | 2.33 |
+| car | free_flow | park | 6,883 | 8.83 |
+| car | free_flow | sea_beach | 6,883 | 55.67 |
+| car | free_flow | river | 6,883 | 10.00 |
+| car | am_school_term_weekday | Primary school | 6,883 | 4.17 |
+| car | am_school_term_weekday | Lower secondary | 6,883 | 9.33 |
+| car | am_school_term_weekday | Upper secondary | 6,883 | 13.67 |
+| car | am_school_term_weekday | University | 6,883 | 38.83 |
+| car | am_school_term_weekday | Childcare | 6,883 | 8.00 |
+| car | am_school_term_weekday | Large food stores | 6,883 | 8.00 |
+| car | am_school_term_weekday | Convenience stores | 6,883 | 11.33 |
+| car | am_school_term_weekday | Employment and public-service desks | 6,883 | 12.17 |
+| car | am_school_term_weekday | Town hall | 6,883 | 4.00 |
+| car | am_school_term_weekday | Bank | 6,883 | 8.83 |
+| car | am_school_term_weekday | Post office | 6,883 | 5.33 |
+| car | am_school_term_weekday | Hospital | 6,883 | 17.67 |
+| car | am_school_term_weekday | General practitioner | 6,883 | 5.67 |
+| car | am_school_term_weekday | Ophthalmologist | 6,883 | 13.83 |
+| car | am_school_term_weekday | Dentist | 6,883 | 7.00 |
+| car | am_school_term_weekday | Sports | 6,883 | 5.00 |
+| car | am_school_term_weekday | Restaurants | 6,883 | 4.17 |
+| car | am_school_term_weekday | forest | 6,883 | 2.33 |
+| car | am_school_term_weekday | park | 6,883 | 8.83 |
+| car | am_school_term_weekday | sea_beach | 6,793 | 64.00 |
+| car | am_school_term_weekday | river | 6,883 | 10.00 |
+| bike | free_flow | Primary school | 6,876 | 11.67 |
+| bike | free_flow | Lower secondary | 6,079 | 29.33 |
+| bike | free_flow | Upper secondary | 4,181 | 34.17 |
+| bike | free_flow | University | 835 | 38.00 |
+| bike | free_flow | Childcare | 6,276 | 25.17 |
+| bike | free_flow | Large food stores | 6,411 | 24.83 |
+| bike | free_flow | Convenience stores | 5,135 | 34.00 |
+| bike | free_flow | Employment and public-service desks | 5,242 | 36.33 |
+| bike | free_flow | Town hall | 6,848 | 11.67 |
+| bike | free_flow | Bank | 6,017 | 26.67 |
+| bike | free_flow | Post office | 6,879 | 16.00 |
+| bike | free_flow | Hospital | 3,061 | 38.00 |
+| bike | free_flow | General practitioner | 6,847 | 18.00 |
+| bike | free_flow | Ophthalmologist | 4,197 | 35.00 |
+| bike | free_flow | Dentist | 6,644 | 21.83 |
+| bike | free_flow | Sports | 6,874 | 14.83 |
+| bike | free_flow | Restaurants | 6,879 | 11.17 |
+| bike | free_flow | forest | 6,883 | 5.33 |
+| bike | free_flow | park | 5,903 | 27.00 |
+| bike | free_flow | sea_beach | 621 | 29.17 |
+| bike | free_flow | river | 5,079 | 24.83 |
+
+## Car energy per network kilometre by period
+
+Median stored total trip energy divided by network distance; terminal walking and parking energy are included.
+
+| Period | Median kJ/km | O-D rows |
+|---|---:|---:|
+| free_flow | 4.96 | 41,206,126 |
+| am_school_term_weekday | 5.75 | 39,736,767 |
+
+## Intra-cell trips
+
+Median door-to-door self-trip time and distance from stored self rows.
+
+| Mode | Period | Local class | Origins | Median minutes | Median distance (km) |
+|---|---|---|---:|---:|---:|
+| car | free_flow | dense | 192 | 8.50 | 0.82 |
+| car | free_flow | intermediate | 609 | 4.33 | 0.80 |
+| car | free_flow | sparse | 4,040 | 2.50 | 0.74 |
+| car | free_flow | very_sparse | 2,042 | 1.83 | 0.70 |
+| car | am_school_term_weekday | dense | 192 | 8.50 | 0.82 |
+| car | am_school_term_weekday | intermediate | 609 | 4.33 | 0.80 |
+| car | am_school_term_weekday | sparse | 4,040 | 2.50 | 0.74 |
+| car | am_school_term_weekday | very_sparse | 2,042 | 1.83 | 0.70 |
+| bike | free_flow | dense | 192 | 5.75 | 0.74 |
+| bike | free_flow | intermediate | 609 | 5.67 | 0.74 |
+| bike | free_flow | sparse | 4,040 | 5.50 | 0.70 |
+| bike | free_flow | very_sparse | 2,042 | 5.33 | 0.68 |
 
 ## Product validation
 
@@ -138,6 +210,6 @@
 
 | Mode | Period | Origins | O-D rows | Curve rows | Nearest rows | Status |
 |---|---|---:|---:|---:|---:|---|
-| car | free_flow | 50 | 296898 | 477335 | 2499 | passed |
-| car | am_school_term_weekday | 50 | 285140 | 451598 | 2498 | passed |
-| bike | free_flow | 50 | 9325 | 99446 | 1836 | passed |
+| car | free_flow | 50 | 295552 | 473566 | 2511 | passed |
+| car | am_school_term_weekday | 50 | 283099 | 452230 | 2512 | passed |
+| bike | free_flow | 50 | 8759 | 94786 | 1798 | passed |
