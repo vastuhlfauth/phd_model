@@ -3,6 +3,21 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Step 10: pilot closed at the provisional 5-min default (2026-12-15)
+
+- Provenance resolved: the car outputs computed with 2 min dense parking were
+  moved, uncommitted, to `data/results/od_sensitivity/parking_dense_2min/`, as
+  the `emp_conditional_lower_bound` sensitivity run.
+- The user reran the four car periods at the 5 min default, validated them
+  (50 origins per mode and period, all passed) and regenerated the pilot
+  report and the survey check. A 2,000,000-row AM sample joined to the
+  sensitivity run differs by exactly 3 min of terminal time on 3.4% of pairs
+  (dense destinations) and by 0 elsewhere.
+- Car search: 137 ms/origin in free flow (81 ms in the first run, probably
+  machine load), 87 AM, 87 interpeak, 111 PM.
+- Spec section 9.6 records the provisional values, the conditional EMP fit
+  and the move of terminal-leg calibration to after section 10.4.
+
 ### Step 10 S10d: conditional fit, not calibration (2026-12-15)
 
 - Restored provisional dense parking of 5 min; retained the 2 min conditional
