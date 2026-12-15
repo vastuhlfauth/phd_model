@@ -1188,8 +1188,12 @@ def _fingerprint(
 ) -> str:
     signatures = []
     for path in sorted(set(paths)):
+        if path.name == "od.yaml":
+            continue
         stat = path.stat()
         signatures.append((str(path.resolve()), stat.st_size, stat.st_mtime_ns))
+    config_values = config.model_dump(mode="json")
+    config_values.pop("od_car_periods")
     payload = {
         "inputs": signatures,
         "state": state,
@@ -1197,7 +1201,7 @@ def _fingerprint(
         "mode": mode,
         "period": period,
         "cutoff_s": cutoff_s,
-        "config": config.model_dump(mode="json"),
+        "config": config_values,
     }
     return hashlib.sha256(
         json.dumps(payload, sort_keys=True, default=str).encode()
@@ -1298,7 +1302,6 @@ def run_od(
     config_values = tuple(
         path
         for path in (
-            od_path,
             search_path,
             network_path,
             energy_path,

@@ -14,6 +14,8 @@ def test_pilot_config_has_requested_periods_counts_and_todo_cutoffs():
     assert config.od_car_periods == [
         "free_flow",
         "am_school_term_weekday",
+        "interpeak_school_term_weekday",
+        "pm_school_term_weekday",
     ]
     assert len(config.od_counted_types) == 14
     assert config.od_counted_types[0] == "jobs"

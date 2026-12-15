@@ -22,6 +22,7 @@ from mobgrid.od.compute import (
     RunPaths,
     TerminalValues,
     _density_classes_by_node,
+    _fingerprint,
     _intra_cell_trip,
     _load_intra_edge_medians,
     _load_origins,
@@ -104,6 +105,57 @@ def test_period_car_graph_retains_free_flow_time_and_drops_edge_energy():
     np.testing.assert_array_equal(period.weights["time_s"], [3])
     np.testing.assert_array_equal(period.weights["time_ff_s"], [1])
     np.testing.assert_array_equal(period.weights["energy_kj"], [0])
+
+
+def test_od_fingerprint_is_independent_of_configured_period_list(tmp_path):
+    root = Path(__file__).resolve().parents[3]
+    config = load_od_config(root / "config" / "od.yaml")
+    source = tmp_path / "input.parquet"
+    source.write_bytes(b"input")
+    od_yaml = tmp_path / "od.yaml"
+    od_yaml.write_text("od_car_periods: [free_flow]", encoding="utf-8")
+    paths = (source, od_yaml)
+
+    original = _fingerprint(
+        paths,
+        state=2021,
+        area="pilot",
+        mode="car",
+        period="free_flow",
+        cutoff_s=config.cutoff_s_by_mode["car"],
+        config=config,
+    )
+    extended = config.model_copy(
+        update={
+            "od_car_periods": [
+                *config.od_car_periods,
+                "am_school_holiday_weekday",
+            ]
+        }
+    )
+    od_yaml.write_text(
+        "od_car_periods: [free_flow, am_school_holiday_weekday]",
+        encoding="utf-8",
+    )
+
+    assert _fingerprint(
+        paths,
+        state=2021,
+        area="pilot",
+        mode="car",
+        period="free_flow",
+        cutoff_s=extended.cutoff_s_by_mode["car"],
+        config=extended,
+    ) == original
+    assert _fingerprint(
+        paths,
+        state=2021,
+        area="pilot",
+        mode="car",
+        period="am_school_term_weekday",
+        cutoff_s=extended.cutoff_s_by_mode["car"],
+        config=extended,
+    ) != original
 
 
 def test_intra_edge_medians_filter_to_outgoing_adjacent_edges(tmp_path):

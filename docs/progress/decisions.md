@@ -1,5 +1,10 @@
 ## Decisions taken while coding
 
+- 2026-12-15, step 10 S10c: use the section 12/13 school-term windows:
+  AM 07:00–09:30, interpeak 09:30–16:30, PM 16:30–19:00, and other for the
+  rest. Compare the free-flow model period with interpeak survey trips.
+  `REG_ORI` identifies survey regions; model tables use only local density
+  classes and never EMP commune density classes.
 - 2026-12-14, step 10 S10b nearest repair: record intra-cell costs as the
   source settles, before nearest candidate pruning. Post-search substitution
   cannot recover candidates discarded because the source's count filled k+2.

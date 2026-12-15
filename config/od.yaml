@@ -7,6 +7,8 @@ od_states:
 od_car_periods:
   - free_flow
   - am_school_term_weekday
+  - interpeak_school_term_weekday
+  - pm_school_term_weekday
 od_counted_types:
   - jobs
   - jobs_az

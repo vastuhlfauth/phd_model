@@ -3,6 +3,16 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Step 10 S10c: school-term car periods (2026-12-15)
+
+- Added the AVATAR interpeak and PM school-term periods to the O-D config.
+- Made checkpoint fingerprints period-specific so adding periods does not
+  invalidate existing free-flow and AM products.
+- Migrated 24 verified free-flow and AM checkpoint markers (12 per period);
+  all 24 now match the period-specific fingerprint and their outputs are intact.
+- Focused config/computation tests: 18 passed; Ruff clean. No real searches.
+- Next: implement the EMP duration check, model summaries, report and figure.
+
 ### Step 10 S10b: intra-cell nearest-ranking repair (2026-12-14)
 
 - The user's density, bike and car runs completed; validation failed for car
