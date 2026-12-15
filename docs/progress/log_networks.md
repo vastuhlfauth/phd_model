@@ -3,6 +3,17 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Step 10 S10c: EMP survey inputs (2026-12-15)
+
+- Added the documented `K_DEPLOC` origin country/region and trip weekday
+  fields to the EMP data page; `REG_ORI` identifies Nouvelle-Aquitaine.
+- Survey rows use weekdays, car-driver modes 3.1/3.3, `POND_JOUR`,
+  positive duration, 1–80 km and the section 9.9 130 km/h cap.
+- Synthetic period, band, weighted-quantile and survey-scope tests: 5 passed;
+  Ruff clean. A local scan confirmed all region/period/band groups are present.
+- EMP commune density is retained only on survey rows. Model aggregation and
+  report remain to be implemented; no O-D products were read.
+
 ### Step 10 S10c: school-term car periods (2026-12-15)
 
 - Added the AVATAR interpeak and PM school-term periods to the O-D config.
