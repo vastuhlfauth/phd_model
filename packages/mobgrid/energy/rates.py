@@ -140,11 +140,11 @@ class CarpoolPassengerConfig(BaseModel):
     wait_standing_min: float = Field(ge=0)
 
 
-class ParkingSearchLegacyConfig(BaseModel):
-    """Former dense parking search time for sensitivity, in minutes."""
+class ParkingSearchSensitivityConfig(BaseModel):
+    """Conditional dense parking sensitivity in minutes (section 9.6)."""
 
     model_config = ConfigDict(extra="forbid")
-    dense_min: NonNegativeMinutes
+    emp_conditional_lower_bound: NonNegativeMinutes
 
 
 class CarConfig(BaseModel):
@@ -155,7 +155,7 @@ class CarConfig(BaseModel):
     congestion_rho_max: float = Field(gt=1)
     walk_to_car: WalkToCarConfig
     parking_search_min_by_density: dict[str, NonNegativeMinutes]
-    parking_search_legacy: ParkingSearchLegacyConfig
+    parking_search_sensitivity: ParkingSearchSensitivityConfig
     carpool_passenger: CarpoolPassengerConfig
 
     @model_validator(mode="after")

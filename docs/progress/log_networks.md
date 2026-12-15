@@ -3,6 +3,21 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Step 10 S10d: conditional fit, not calibration (2026-12-15)
+
+- Restored provisional dense parking of 5 min; retained the 2 min conditional
+  fit under `emp_conditional_lower_bound`. The parking-calibrate command stays.
+- Defer the survey comparison and terminal-leg calibration until the section
+  10.4 mobility model produces simulated chosen trips; mode and destination
+  selection make the present comparison conditional.
+- The user's subsequent car run and validation completed for four periods.
+  The modified pilot report states 2 min dense parking, and one existing AM
+  dense-to-dense O-D pair has 3.67 min terminal time, consistent with 2 min
+  parking plus 1.7 min walking, not the restored 5 min default.
+- Existing outputs and the user's modified pilot report were left untouched;
+  no O-D search was run. Their suitability as 5 min outputs is not established.
+- Focused synthetic tests: 35 passed; Ruff clean.
+
 ### Step 10 S10d: calibrated parking applied (2026-12-15)
 
 - The user's stored-output fit completed in 14.0 s over six groups and

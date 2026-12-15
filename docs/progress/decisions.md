@@ -1,5 +1,11 @@
 ## Decisions taken while coding
 
+- 2026-12-15, S10d superseding decision: mode and destination selection affect
+  the EMP comparison, so the 2-minute conditional fit is not a calibration.
+  Restore the provisional 5-minute dense parking default and retain 2 minutes
+  as `emp_conditional_lower_bound` for sensitivity. Defer survey comparison and
+  terminal-leg calibration until after the section 10.4 mobility model, using
+  simulated chosen trips. EMP commune class remains survey-only.
 - 2026-12-15, S10d: fit dense destination parking search on the six EMP 2019
   weighted mean targets for 1–2 and 2–5 km in the three school-term periods.
   Compare unweighted and residents × jobs model pairs from local dense origins;
@@ -7,8 +13,8 @@
   to the 2-minute intermediate-class floor. Survey commune class 1 is a target
   only, never a model category. Retain the former 5-minute value for sensitivity.
   The weighted and unweighted unconstrained optima are 0.5 and 1.75 minutes;
-  both constrained fits select 2.0 minutes, now applied to dense destinations.
-  Real car reruns and after comparisons remain pending.
+  both constrained fits selected 2.0 minutes, initially applied to dense
+  destinations; the superseding decision above restores the 5-minute default.
 - 2026-12-15, S10c report fixes: show weighted means alongside medians, compare
   all requested period pairs, and summarize residents × jobs median ratios by
   period and configured short/middle/long band groups. Place survey commune

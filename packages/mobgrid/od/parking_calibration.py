@@ -268,7 +268,12 @@ def _calibration_section(
     baseline = float(artifact["baseline_min"])
     chosen = float(fit["weighted_constrained"])
     lines = [
-        "## S10d. Dense parking calibration",
+        "## S10d. Conditional dense parking fit",
+        "",
+        "The EMP comparison is affected by mode and destination selection; "
+        "this conditional fit is not a calibration. Survey comparison and "
+        "terminal-leg calibration are deferred until after the mobility model "
+        "(section 10.4), using simulated chosen trips.",
         "",
         "France excluding Île-de-France; EMP commune class 1 is a survey target "
         "only. Model origins and destinations use local density classes.",
@@ -276,7 +281,7 @@ def _calibration_section(
         "rounded 10-second network and total times can differ by up to 10 seconds "
         "when legs are reconstructed; the stored total anchors each candidate.",
         "",
-        f"Baseline: {baseline:g} min. Chosen weighted constrained fit: "
+        f"Baseline: {baseline:g} min. Weighted constrained sensitivity fit: "
         f"**{chosen:g} min**.",
         "",
         "| Model weights | Unconstrained (min) | Constrained (min) |",
@@ -316,8 +321,8 @@ def _calibration_section(
     lines.extend([
         "",
         "Declared durations are rounded upwards for short trips, so survey "
-        "means are slightly high and the fitted value is an upper bound on "
-        "the true dense search time.",
+        "means are slightly high. Selection effects also limit interpretation "
+        "of the fitted value.",
         "",
     ])
     return "\n".join(lines)
@@ -364,7 +369,7 @@ def _write_figure(path: Path, fit: CalibrationFit, floor_min: float) -> None:
     )
     axis.axvline(floor_min, color="grey", linestyle="--", label="Density floor")
     axis.axvline(
-        fit.weighted_constrained, color="black", linestyle=":", label="Chosen"
+        fit.weighted_constrained, color="black", linestyle=":", label="Constrained fit"
     )
     axis.set(xlabel="Dense parking search (min)", ylabel="Squared error (min²)")
     axis.legend()
@@ -531,7 +536,8 @@ def calibrate_parking(state: int, area: str, *, root: Path = Path(".")) -> Path:
             f"- Unweighted optimum: {fit.unweighted_unconstrained:g} min "
             f"unconstrained, {fit.unweighted_constrained:g} min constrained\n"
             f"- Weighted optimum: {fit.weighted_unconstrained:g} min "
-            f"unconstrained, {fit.weighted_constrained:g} min constrained (chosen)\n"
+            f"unconstrained, {fit.weighted_constrained:g} min constrained "
+            "(conditional sensitivity)\n"
             "\n| Period | Band (km) | Weighting | Before gap (min) | "
             "Fitted gap (min) |\n"
             "|---|---|---|---:|---:|\n"

@@ -182,15 +182,15 @@ car:
     # TODO(confirm): pending the section 9.9 table.
     # TODO(confirm): per-class values are a split of section 9.6's trip total.
   parking_search_min_by_density:
-    # Calibrated on EMP 2019 on 15 December 2026: residents × jobs weighted
-    # least-squares fit for 1–2 and 2–5 km, AM/interpeak/PM, with a 2 min floor.
-    dense: 2.0
+    # TODO(confirm): provisional Shoup city-centre default; compare simulated
+    # chosen trips with EMP after the section 10.4 mobility model.
+    dense: 5.0
     intermediate: 2.0
     sparse: 0.5
     very_sparse: 0.0
-  parking_search_legacy:
-    dense_min: 5.0 # former Shoup city-centre value, for sensitivity
-  # TODO(confirm): class-to-Shoup mapping for the other classes is provisional.
+  parking_search_sensitivity:
+    emp_conditional_lower_bound: 2.0 # conditional fit; not a calibration
+  # TODO(confirm): class-to-Shoup mapping is provisional.
   # Carpool passenger: walk to a meeting point instead of a house/apartment
   # start, then wait standing for the car (section 9.6).
   # TODO(confirm): [TO CONFIRM: provisional, no survey or observed pattern].

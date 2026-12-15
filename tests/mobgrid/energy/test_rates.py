@@ -35,12 +35,14 @@ def test_config_loads_and_validates() -> None:
     assert config.bike.power.v_max_descent_kmh == pytest.approx(30.0)
 
 
-def test_calibrated_dense_parking_retains_validated_legacy() -> None:
+def test_dense_parking_retains_validated_conditional_sensitivity() -> None:
     config = _config()
-    assert config.car.parking_search_min_by_density["dense"] == pytest.approx(2.0)
-    assert config.car.parking_search_legacy.dense_min == pytest.approx(5.0)
+    assert config.car.parking_search_min_by_density["dense"] == pytest.approx(5.0)
+    assert config.car.parking_search_sensitivity.emp_conditional_lower_bound == (
+        pytest.approx(2.0)
+    )
     values = config.car.model_dump()
-    values["parking_search_legacy"]["dense_min"] = -1
+    values["parking_search_sensitivity"]["emp_conditional_lower_bound"] = -1
     with pytest.raises(ValidationError):
         type(config.car).model_validate(values)
 

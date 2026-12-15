@@ -60,7 +60,7 @@ def test_density_classes_align_to_graph_cells_and_terminal_values_are_local(tmp_
 
     car = _terminal_values("car", np.arange(4, dtype=np.int8), energy)
     np.testing.assert_array_equal(car.source_time_s, [51, 33, 36, 36])
-    np.testing.assert_array_equal(car.destination_time_s, [171, 153, 66, 36])
+    np.testing.assert_array_equal(car.destination_time_s, [351, 153, 66, 36])
     driving_rate = activity_rate_kj_per_min(
         energy.activity_rates["driving_free_flow"],
         energy.rate_set,
@@ -69,7 +69,7 @@ def test_density_classes_align_to_graph_cells_and_terminal_values_are_local(tmp_
     expected_parking_energy = np.array(
         [
             sedentary_energy_kj(driving_rate, minutes * 60)
-            for minutes in (2, 2, 0.5, 0)
+            for minutes in (5, 2, 0.5, 0)
         ]
     )
     np.testing.assert_allclose(
@@ -78,8 +78,10 @@ def test_density_classes_align_to_graph_cells_and_terminal_values_are_local(tmp_
     )
     sensitivity_car = energy.car.model_copy(
         update={
-            "parking_search_legacy": energy.car.parking_search_legacy.model_copy(
-                update={"dense_min": 7.0}
+            "parking_search_sensitivity": (
+                energy.car.parking_search_sensitivity.model_copy(
+                    update={"emp_conditional_lower_bound": 7.0}
+                )
             )
         }
     )

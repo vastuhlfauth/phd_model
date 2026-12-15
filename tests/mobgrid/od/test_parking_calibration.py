@@ -46,9 +46,7 @@ def test_stored_total_and_candidate_use_destination_parking(tmp_path):
         density_path,
     )
     energy = load_energy_config(Path("config") / "energy.yaml")
-    energy.car.parking_search_min_by_density["dense"] = (
-        energy.car.parking_search_legacy.dense_min
-    )
+    energy.car.parking_search_min_by_density["dense"] = 5.0
     bands = load_od_config().survey_check.distance_bands_km[:2]
     with duckdb.connect() as connection:
         rows = summarize_model_inputs(
@@ -139,9 +137,7 @@ def test_synthetic_calibration_writes_report_and_resumes(tmp_path, monkeypatch):
         shutil.copyfile(Path("config") / name, config_directory / name)
     energy_path = config_directory / "energy.yaml"
     energy_config = yaml.safe_load(energy_path.read_text(encoding="utf-8"))
-    energy_config["car"]["parking_search_min_by_density"]["dense"] = (
-        energy_config["car"]["parking_search_legacy"]["dense_min"]
-    )
+    energy_config["car"]["parking_search_min_by_density"]["dense"] = 5.0
     energy_path.write_text(yaml.safe_dump(energy_config), encoding="utf-8")
     origins_path = tmp_path / "origins.parquet"
     jobs_path = tmp_path / "jobs.parquet"
@@ -198,7 +194,11 @@ def test_synthetic_calibration_writes_report_and_resumes(tmp_path, monkeypatch):
     result = json.loads(result_path.read_text(encoding="utf-8"))
     assert len(result["observations"]) == 6
     assert result["fit"]["weighted_constrained"] >= 2
-    assert "Dense parking objective curve" in report.read_text(encoding="utf-8")
+    report_text = report.read_text(encoding="utf-8")
+    assert "Dense parking objective curve" in report_text
+    assert "not a calibration" in report_text
+    assert "simulated chosen trips" in report_text
+    assert "upper bound" not in report_text
     assert (
         tmp_path / "docs" / "data" / "step10_car_parking_calibration.png"
     ).is_file()

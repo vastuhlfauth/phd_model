@@ -8,12 +8,17 @@ The model uses its local density class only. EMP `DENSITECOM_ORI` is used only t
 
 ![Median survey and model duration by period](step10_car_survey_check.png)
 
-## S10d. Dense parking calibration
+## S10d. Conditional dense parking fit
+
+The EMP comparison is affected by mode and destination selection; this
+conditional fit is **not a calibration**. Survey comparison and terminal-leg
+calibration are deferred until after the mobility model (section 10.4), using
+simulated chosen trips.
 
 France excluding Île-de-France; EMP commune class 1 is a survey target only. Model origins and destinations use local density classes.
 The candidate changes only dense-destination parking. Independently rounded 10-second network and total times can differ by up to 10 seconds when legs are reconstructed; the stored total anchors each candidate.
 
-Baseline: 5 min. Chosen weighted constrained fit: **2 min**.
+Baseline: 5 min. Weighted constrained sensitivity fit: **2 min**.
 
 | Model weights | Unconstrained (min) | Constrained (min) |
 |---|---:|---:|
@@ -61,10 +66,12 @@ Baseline: 5 min. Chosen weighted constrained fit: **2 min**.
 | pm | 2–5 | unweighted | 12.42 | +1.78 | -0.67 |
 | pm | 2–5 | residents × jobs | 12.42 | +3.81 | +0.87 |
 
-Declared durations are rounded upwards for short trips, so survey means are slightly high and the fitted value is an upper bound on the true dense search time.
+Declared durations are rounded upwards for short trips, so survey means are
+slightly high. Selection effects also limit interpretation of the fitted value.
 
-Sections 1–4 below are the pre-calibration baseline; regenerate them after
-the four car periods have been rerun.
+Sections 1–4 below describe the earlier 5-minute baseline. A later pilot report
+and a sampled existing O-D pair indicate 2-minute parking; those files are not
+verified as matching the restored 5-minute default and have not been rerun.
 
 ## 1. Median duration (minutes)
 
