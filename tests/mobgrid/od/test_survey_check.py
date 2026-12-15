@@ -7,6 +7,7 @@ from mobgrid.od.survey_check import (
     _build_model_rows,
     _build_survey_rows,
     _build_weighted_model_rows,
+    _comparison_rows,
     _interpret_comparisons,
     _period_od_files,
     _summarize_model_rows,
@@ -78,15 +79,25 @@ def test_interpretation_reflects_short_long_ratios_and_terminal_shares():
     comparisons = [
         {
             "region_scope": "france_excluding_idf",
-            "weighting": "unweighted",
+            "weighting": "origin_residents_x_destination_jobs",
             "model_period": "am_school_term_weekday",
+            "survey_period": "am",
             "distance_band": "1–2",
             "median_ratio": 0.8,
         },
         {
             "region_scope": "france_excluding_idf",
-            "weighting": "unweighted",
+            "weighting": "origin_residents_x_destination_jobs",
             "model_period": "am_school_term_weekday",
+            "survey_period": "am",
+            "distance_band": "10–20",
+            "median_ratio": 1.1,
+        },
+        {
+            "region_scope": "france_excluding_idf",
+            "weighting": "origin_residents_x_destination_jobs",
+            "model_period": "am_school_term_weekday",
+            "survey_period": "am",
             "distance_band": "40–80",
             "median_ratio": 1.2,
         },
@@ -104,11 +115,36 @@ def test_interpretation_reflects_short_long_ratios_and_terminal_shares():
         },
     ]
 
-    text = " ".join(_interpret_comparisons(comparisons, terminal_rows))
+    text = " ".join(
+        _interpret_comparisons(comparisons, terminal_rows, SURVEY_CONFIG)
+    )
 
-    assert "faster on under-10 km trips" in text
-    assert "slower on 10–80 km trips" in text
-    assert "contribute relatively more to short-trip time" in text
+    assert "AM" in text
+    assert "under 10 km: 0.80" in text
+    assert "10–40 km: 1.10" in text
+    assert "40–80 km: 1.20" in text
+
+
+def test_comparison_includes_all_requested_period_pairs():
+    survey = [
+        {"region_scope": "france_excluding_idf", "period": period,
+         "distance_band": "1–2", "median": 10}
+        for period in ("am", "interpeak", "pm")
+    ]
+    periods = (
+        "am_school_term_weekday", "interpeak_school_term_weekday",
+        "pm_school_term_weekday", "free_flow",
+    )
+    model = [
+        {"period": period, "distance_band": "1–2", "weighting": "unweighted",
+         "median": 12}
+        for period in periods
+    ]
+    rows = _comparison_rows(survey, model)
+    assert {(row["survey_period"], row["model_period"]) for row in rows} == {
+        ("am", periods[0]), ("interpeak", periods[1]),
+        ("pm", periods[2]), ("interpeak", "free_flow"),
+    }
 
 
 def test_weighted_quantiles_use_first_value_reaching_each_weight_threshold():
@@ -130,7 +166,10 @@ def test_weighted_quantiles_use_first_value_reaching_each_weight_threshold():
             value_column="value",
             weight_column="weight",
         )
-    assert result == [{"group_name": "a", "p25": 2.0, "median": 2.0, "p75": 3.0}]
+    assert result == [{
+        "group_name": "a", "p25": 2.0, "median": 2.0, "p75": 3.0,
+        "mean": pytest.approx(13 / 6),
+    }]
 
 
 def test_survey_filter_uses_trip_region_and_weekday_fields():
@@ -297,6 +336,7 @@ def test_report_keeps_survey_commune_and_model_local_classes_separate(tmp_path):
             "p25": 10.0,
             "median": 12.0,
             "p75": 14.0,
+            "mean": 12.5,
         }
     ]
     speed_rows = [
@@ -325,8 +365,18 @@ def test_report_keeps_survey_commune_and_model_local_classes_separate(tmp_path):
             "speed_p25": 5.0,
             "speed_median": 6.0,
             "speed_p75": 7.0,
+            "mean": 11.5,
+            "speed_mean": 6.5,
         }
     ]
+    for survey_period, model_period in (
+        ("am", "am_school_term_weekday"),
+        ("pm", "pm_school_term_weekday"),
+    ):
+        survey_rows.append({**survey_rows[0], "period": survey_period})
+        speed_rows.append({**speed_rows[0], "period": survey_period})
+        model_rows.append({**model_rows[0], "period": model_period})
+    model_rows.append({**model_rows[0], "period": "free_flow"})
     terminal_rows = [
         {
             "period": "interpeak_school_term_weekday",
@@ -344,6 +394,7 @@ def test_report_keeps_survey_commune_and_model_local_classes_separate(tmp_path):
             "weighting": "unweighted",
             "local_density_class": "dense",
             "median": 11.0,
+            "mean": 11.5,
         }
     ]
 
@@ -360,9 +411,22 @@ def test_report_keeps_survey_commune_and_model_local_classes_separate(tmp_path):
     )
     report = report_path.read_text(encoding="utf-8")
     assert figure_path.is_file()
-    assert "EMP commune density code" in report
-    assert "Local density class" in report
-    assert "no commune-scale category enters any model-side table" in report
+    assert "Survey commune code" in report
+    assert "Model local class" in report
+    assert "| 1 | 12.0 | 12.5 | dense | 11.0 | 11.5 |" in report
+    assert "Survey mean" in report
+    assert "Model mean" in report
+    duration_table = report.split("## 1.", 1)[1].split("## 2.", 1)[0]
+    speed_table = report.split("## 2.", 1)[1].split("## 3.", 1)[0]
+    for table in (duration_table, speed_table):
+        for pair in (
+            "| am | am_school_term_weekday |",
+            "| interpeak | interpeak_school_term_weekday |",
+            "| interpeak | free_flow |",
+            "| pm | pm_school_term_weekday |",
+        ):
+            assert pair in table
+    assert "no commune-scale category enters model calculations" in report
     assert "DENSITECOM_ORI" not in report.split(
         "## 3. Model terminal-time share", maxsplit=1
     )[1].split("## 4.", maxsplit=1)[0]

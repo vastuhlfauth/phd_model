@@ -92,3 +92,11 @@ def test_survey_check_config_rejects_gaps_between_bands():
 
     with pytest.raises(ValueError, match="contiguous"):
         OdConfig.model_validate(raw)
+
+
+def test_survey_check_rejects_interpretation_breaks_inside_bands():
+    raw = load_od_config(Path("config/od.yaml")).model_dump(mode="json")
+    raw["survey_check"]["interpretation_breaks_km"] = [12, 40]
+
+    with pytest.raises(ValueError, match="align with distance bands"):
+        OdConfig.model_validate(raw)

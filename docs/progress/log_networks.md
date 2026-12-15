@@ -3,6 +3,17 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Step 10 S10c: survey report corrections (2026-12-15)
+
+- Fixed period keys in comparisons and figure series; AM, interpeak and PM now
+  match their full model period names, with free flow alongside interpeak.
+- Added weighted means to duration/speed and density comparisons, and interpreted
+  residents × jobs ratios by scope, period and configured distance group.
+- Placed survey commune codes and model local classes in adjacent columns for
+  orientation only; neither classification is substituted for the other.
+- Focused tests: 14 passed; Ruff clean. The user ran the original check;
+  corrected report regeneration is pending.
+
 ### Step 10 S10c: comparison report pipeline (2026-12-15)
 
 - Added validated survey-check filters, periods, bands and output paths; added

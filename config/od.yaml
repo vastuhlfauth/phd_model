@@ -58,6 +58,7 @@ survey_check:
   idf_region_label: Ile-de-France
   nouvelle_aquitaine_region_label: Nouvelle-Aquitaine
   max_car_speed_kmh: 130
+  interpretation_breaks_km: [10, 40]
   departure_period_bounds_minutes:
     am: [420, 570]
     interpeak: [570, 990]

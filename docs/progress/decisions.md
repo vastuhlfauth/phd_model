@@ -1,5 +1,9 @@
 ## Decisions taken while coding
 
+- 2026-12-15, S10c report fixes: show weighted means alongside medians, compare
+  all requested period pairs, and summarize residents × jobs median ratios by
+  period and configured short/middle/long band groups. Place survey commune
+  codes alongside, but never in, the separate model local-class statistics.
 - 2026-12-15, step 10 S10c: use the section 12/13 school-term windows:
   AM 07:00–09:30, interpeak 09:30–16:30, PM 16:30–19:00, and other for the
   rest. Follow section 13 with weighted EMP duration/speed quantiles by period

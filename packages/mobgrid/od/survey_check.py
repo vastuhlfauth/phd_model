@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import math
 import os
+import statistics
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -63,7 +64,7 @@ def _weighted_quantiles(
     value_column: str,
     weight_column: str,
 ) -> list[dict[str, object]]:
-    """Return first-value weighted P25/median/P75 summaries using section 9.9's rule."""
+    """Return weighted means and first-value quantiles (section 9.9)."""
     if not group_columns:
         raise ValueError("weighted quantiles require at least one grouping column")
     groups = ", ".join(group_columns)
@@ -82,7 +83,7 @@ def _weighted_quantiles(
             GROUP BY {groups}, CAST({value_column} AS DOUBLE)
         ),
         ranked AS (
-            SELECT {groups}, value,
+            SELECT {groups}, value, value_weight,
                 SUM(value_weight) OVER (
                     PARTITION BY {groups}
                     ORDER BY value
@@ -100,13 +101,14 @@ def _weighted_quantiles(
             ) AS median,
             min(value) FILTER (
                 WHERE cumulative_weight >= total_weight * 0.75
-            ) AS p75
+            ) AS p75,
+            sum(value * value_weight) / sum(value_weight) AS mean
         FROM ranked
         GROUP BY {groups}
         ORDER BY {groups}
         """
     ).fetchall()
-    names = (*group_columns, "p25", "median", "p75")
+    names = (*group_columns, "p25", "median", "p75", "mean")
     return [dict(zip(names, row, strict=True)) for row in rows]
 
 
@@ -333,6 +335,7 @@ def _summarize_model_rows(
                 "speed_p25": speed["p25"],
                 "speed_median": speed["median"],
                 "speed_p75": speed["p75"],
+                "speed_mean": speed["mean"],
             }
         )
     terminal_rows = connection.execute("""
@@ -422,10 +425,10 @@ def _comparison_rows(
         for row in model_rows
     }
     combinations = (
-        ("am", "am"),
-        ("interpeak", "interpeak"),
+        ("am", _model_period_for_survey("am")),
+        ("interpeak", _model_period_for_survey("interpeak")),
         ("interpeak", "free_flow"),
-        ("pm", "pm"),
+        ("pm", _model_period_for_survey("pm")),
     )
     results: list[dict[str, object]] = []
     for scope in (
@@ -468,95 +471,84 @@ def _comparison_rows(
 def _interpret_comparisons(
     comparison_rows: Sequence[dict[str, object]],
     terminal_rows: Sequence[dict[str, object]],
+    config: SurveyCheckConfig,
 ) -> list[str]:
-    france_rows = [
-        row
-        for row in comparison_rows
-        if row["region_scope"] == _REGION_SCOPE_FRANCE_EX_IDF
-        and row["weighting"] == "unweighted"
-        and row["model_period"] != "free_flow"
-        and row["median_ratio"] is not None
+    bands = config.distance_bands_km
+    short_end, long_start = config.interpretation_breaks_km
+    groups = (
+        (
+            f"under {short_end:g} km",
+            {b.label for b in bands if b.upper_km <= short_end},
+        ),
+        (
+            f"{short_end:g}–{long_start:g} km",
+            {
+                b.label for b in bands
+                if b.lower_km >= short_end and b.upper_km <= long_start
+            },
+        ),
+        (
+            f"{long_start:g}–{bands[-1].upper_km:g} km",
+            {b.label for b in bands if b.lower_km >= long_start},
+        ),
+    )
+    lines = [
+        "Below, each value is the median of the band-specific model/survey "
+        "median-duration ratios within that group, using residents × jobs "
+        "model weights; below 1 means faster, above 1 slower. Bands are "
+        "equally weighted in this descriptive summary."
     ]
-    short_ratios = [
-        float(row["median_ratio"])
-        for row in france_rows
-        if str(row["distance_band"]).split("–", 1)[0] in ("1", "2", "5")
-    ]
-    long_ratios = [
-        float(row["median_ratio"])
-        for row in france_rows
-        if str(row["distance_band"]).split("–", 1)[0] in ("10", "20", "40")
-    ]
-
-    def summary(ratios: list[float], label: str) -> str:
-        if not ratios:
-            return f"no {label} model/survey median ratios are available"
-        ratio = sorted(ratios)[len(ratios) // 2]
-        direction = "faster" if ratio < 1 else "slower"
-        return f"{direction} on {label} trips (median ratio {ratio:.2f})"
-
-    terminal_by_band: dict[str, list[float]] = {}
-    for row in terminal_rows:
-        if row["weighting"] != "unweighted":
-            continue
-        terminal_by_band.setdefault(str(row["distance_band"]), []).append(
-            float(row["terminal_time_share"])
-        )
+    for scope in (_REGION_SCOPE_FRANCE_EX_IDF, _REGION_SCOPE_NOUVELLE_AQUITAINE):
+        for period in ("am", "interpeak", "pm"):
+            period_rows = [
+                row for row in comparison_rows
+                if row["region_scope"] == scope
+                and row["survey_period"] == period
+                and row["model_period"] == _model_period_for_survey(period)
+                and row["weighting"] == "origin_residents_x_destination_jobs"
+                and row["median_ratio"] is not None
+            ]
+            parts = []
+            for label, band_labels in groups:
+                ratios = [
+                    float(row["median_ratio"])
+                    for row in period_rows if row["distance_band"] in band_labels
+                ]
+                value = f"{statistics.median(ratios):.2f}" if ratios else "unavailable"
+                parts.append(f"{label}: {value}")
+            lines.append(f"- {scope}, {period.upper()}: " + "; ".join(parts) + ".")
     short_shares = [
-        share
-        for band, shares in terminal_by_band.items()
-        if band.split("–", 1)[0] in ("1", "2", "5")
-        for share in shares
+        float(row["terminal_time_share"]) for row in terminal_rows
+        if row["weighting"] == "origin_residents_x_destination_jobs"
+        and row["period"] != "free_flow"
+        and row["distance_band"] in groups[0][1]
     ]
     long_shares = [
-        share
-        for band, shares in terminal_by_band.items()
-        if band.split("–", 1)[0] in ("10", "20", "40")
-        for share in shares
+        float(row["terminal_time_share"]) for row in terminal_rows
+        if row["weighting"] == "origin_residents_x_destination_jobs"
+        and row["period"] != "free_flow"
+        and row["distance_band"] in groups[2][1]
     ]
     if short_shares and long_shares:
-        short_share = sorted(short_shares)[len(short_shares) // 2]
-        long_share = sorted(long_shares)[len(long_shares) // 2]
-        if short_share > long_share:
-            terminal_sentence = (
-                "The median terminal-leg share is "
-                f"{short_share:.0%} below 10 km versus {long_share:.0%} at "
-                "10–80 km, so terminal legs/parking contribute relatively more "
-                "to short-trip time; longer-trip gaps are more attributable to "
-                "network speeds and peak factors."
-            )
-        elif short_share < long_share:
-            terminal_sentence = (
-                "The median terminal-leg share is "
-                f"{short_share:.0%} below 10 km versus {long_share:.0%} at "
-                "10–80 km, so terminal legs do not disproportionately explain "
-                "short-trip gaps; network speeds and peak factors remain "
-                "important, particularly at longer distances."
-            )
-        else:
-            terminal_sentence = (
-                "The median terminal-leg share is similar below 10 km and at "
-                "10–80 km ("
-                f"{short_share:.0%}), so these summaries do not isolate a "
-                "short-trip terminal-leg effect; network speeds and peak "
-                "factors also matter."
-            )
-    else:
-        terminal_sentence = (
-            "The terminal-leg shares do not cover both short and long distance "
-            "bands, so the short-trip versus network/peak-factor contribution "
-            "cannot be distinguished from these results."
+        lines.append(
+            "The median of the weighted period/band/local-class terminal shares "
+            f"is {statistics.median(short_shares):.0%} {groups[0][0]} and "
+            f"{statistics.median(long_shares):.0%} at {groups[2][0]}. "
+            "Terminal legs/parking and network speeds/peak factors may "
+            "respectively affect short and long trips; these shares do not "
+            "establish the cause of the gap."
         )
-    return [
-        "Against the France-excluding-Île-de-France survey, the unweighted "
-        + summary(short_ratios, "under-10 km")
-        + " and "
-        + summary(long_ratios, "10–80 km")
-        + ".",
-        terminal_sentence,
+    else:
+        lines.append(
+            "Table 3 shows terminal shares; the comparison does not establish "
+            "whether short-trip terminal legs or long-trip network speeds and "
+            "peak factors cause the gap."
+        )
+    lines.append(
         "Declared durations are rounded and include unreported waits; small "
-        "gaps should not be over-read.",
-    ]
+        "gaps should not be over-read."
+    )
+    return lines
 
 
 def _write_survey_check_figure(
@@ -638,6 +630,56 @@ def _write_survey_check_figure(
     plt.close(figure)
 
 
+def _density_comparison_rows(
+    survey_rows: Sequence[dict[str, object]],
+    model_rows: Sequence[dict[str, object]],
+) -> list[list[object]]:
+    survey = {
+        (
+            r["region_scope"], r["period"], r["distance_band"],
+            r["commune_density_code"],
+        ): r
+        for r in survey_rows
+    }
+    model = {
+        (r["period"], r["distance_band"], r["weighting"], r["local_density_class"]): r
+        for r in model_rows
+    }
+    groups = sorted({key[:3] for key in survey})
+    result: list[list[object]] = []
+    for scope, period, band in groups:
+        model_periods = (
+            [_model_period_for_survey(str(period))]
+            if period in ("am", "interpeak", "pm")
+            else []
+        )
+        if period == "interpeak":
+            model_periods.append("free_flow")
+        available = [
+            (p, w) for p in model_periods for w in _MODEL_WEIGHTINGS
+            if any(key[:3] == (p, band, w) for key in model)
+        ]
+        if not available:
+            available = [("—", "—")]
+        codes = ["1", "2", "3", "4"]
+        classes = ["dense", "intermediate", "sparse", "very_sparse"]
+        if (scope, period, band, "unknown") in survey:
+            codes.append("unknown")
+            classes.append("—")
+        for model_period, weighting in available:
+            for code, local_class in zip(codes, classes, strict=True):
+                s = survey.get((scope, period, band, code))
+                m = model.get((model_period, band, weighting, local_class))
+                result.append([
+                    scope, period, model_period, band, weighting,
+                    code, _format_number(s["median"] if s else None),
+                    _format_number(s["mean"] if s else None),
+                    local_class, _format_number(m["median"] if m else None),
+                    _format_number(m["mean"] if m else None),
+                ])
+    return result
+
+
 def _write_survey_check_report(
     report_path: Path,
     figure_path: Path,
@@ -662,6 +704,7 @@ def _write_survey_check_report(
             survey_values = {
                 "p25": survey["p25"],
                 "median": survey["median"],
+                "mean": survey["mean"],
                 "p75": survey["p75"],
             }
             model_values = {
@@ -671,6 +714,9 @@ def _write_survey_check_report(
                 "median": row["model"][f"{model_key}median"]
                 if metric == "speed"
                 else row["model"]["median"],
+                "mean": row["model"][f"{model_key}mean"]
+                if metric == "speed"
+                else row["model"]["mean"],
                 "p75": row["model"][f"{model_key}p75"]
                 if metric == "speed"
                 else row["model"]["p75"],
@@ -691,6 +737,7 @@ def _write_survey_check_report(
                 survey_values = {
                     "p25": survey_speed["p25"],
                     "median": survey_speed["median"],
+                    "mean": survey_speed["mean"],
                     "p75": survey_speed["p75"],
                 }
             ratio = row["median_ratio"]
@@ -707,11 +754,11 @@ def _write_survey_check_report(
                     row["weighting"],
                     *(
                         _format_number(survey_values[k])
-                        for k in ("p25", "median", "p75")
+                        for k in ("p25", "median", "mean", "p75")
                     ),
                     *(
                         _format_number(model_values[k])
-                        for k in ("p25", "median", "p75")
+                        for k in ("p25", "median", "mean", "p75")
                     ),
                     _format_number(ratio, 2),
                 ]
@@ -750,9 +797,11 @@ def _write_survey_check_report(
                 "Model weighting",
                 "Survey P25",
                 "Survey median",
+                "Survey mean",
                 "Survey P75",
                 "Model P25",
                 "Model median",
+                "Model mean",
                 "Model P75",
                 "Model/survey median",
             ],
@@ -770,9 +819,11 @@ def _write_survey_check_report(
                 "Model weighting",
                 "Survey P25",
                 "Survey median",
+                "Survey mean",
                 "Survey P75",
                 "Model P25",
                 "Model median",
+                "Model mean",
                 "Model P75",
                 "Model/survey median",
             ],
@@ -808,58 +859,33 @@ def _write_survey_check_report(
         "",
         "## 4. Survey commune class and model local class (orientation only)",
         "",
-        "The following are separate classifications: survey `DENSITECOM_ORI` "
+        "The following are different classifications: survey `DENSITECOM_ORI` "
         "is an EMP commune category; `local_density_class` is computed locally "
-        "for the model. They are shown next to each other for orientation only; "
-        "no commune-scale category enters any model-side table.",
-        "",
-        "### Survey only: weighted declared median by `DENSITECOM_ORI`",
+        "for the model. They are side by side for orientation only, not matched "
+        "categories; no commune-scale category enters model calculations. "
+        "Survey values are repeated across model weightings and model values "
+        "across survey scopes. Unknown survey codes are shown separately.",
         "",
         *_markdown_table(
             [
                 "Survey scope",
-                "Period",
-                "Band (km)",
-                "EMP commune density code",
-                "Weighted median duration (min)",
-            ],
-            [
-                [
-                    row["region_scope"],
-                    row["period"],
-                    row["distance_band"],
-                    row["commune_density_code"],
-                    _format_number(row["median"]),
-                ]
-                for row in survey_density_rows
-            ],
-        ),
-        "",
-        "### Model only: median door-to-door duration by local class",
-        "",
-        *_markdown_table(
-            [
+                "Survey period",
                 "Model period",
                 "Band (km)",
                 "Model weighting",
-                "Local density class",
-                "Median duration (min)",
+                "Survey commune code",
+                "Survey median (min)",
+                "Survey mean (min)",
+                "Model local class",
+                "Model median (min)",
+                "Model mean (min)",
             ],
-            [
-                [
-                    row["period"],
-                    row["distance_band"],
-                    row["weighting"],
-                    row["local_density_class"],
-                    _format_number(row["median"]),
-                ]
-                for row in model_local_rows
-            ],
+            _density_comparison_rows(survey_density_rows, model_local_rows),
         ),
         "",
         "## Interpretation",
         "",
-        *_interpret_comparisons(comparisons, model_terminal_rows),
+        *_interpret_comparisons(comparisons, model_terminal_rows, config),
         "",
     ]
     report_path.parent.mkdir(parents=True, exist_ok=True)

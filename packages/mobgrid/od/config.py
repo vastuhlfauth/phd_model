@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Annotated, Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 CarPeriod = Literal[
     "free_flow",
@@ -68,6 +68,7 @@ class SurveyCheckConfig(BaseModel):
     max_car_speed_kmh: PositiveKmPerHour
     departure_period_bounds_minutes: dict[SurveyPeriod, tuple[int, int]]
     distance_bands_km: list[SurveyDistanceBand] = Field(min_length=1)
+    interpretation_breaks_km: tuple[PositiveKm, PositiveKm]
 
     @field_validator("car_driver_mtp", "weekdays")
     @classmethod
@@ -108,6 +109,19 @@ class SurveyCheckConfig(BaseModel):
         if len({band.label for band in value}) != len(value):
             raise ValueError("survey distance-band labels must be unique")
         return value
+
+    @model_validator(mode="after")
+    def require_interpretation_band_breaks(self) -> SurveyCheckConfig:
+        bands = self.distance_bands_km
+        short_end, long_start = self.interpretation_breaks_km
+        edges = {band.lower_km for band in bands} | {bands[-1].upper_km}
+        if (
+            not bands[0].lower_km < short_end < long_start < bands[-1].upper_km
+            or short_end not in edges
+            or long_start not in edges
+        ):
+            raise ValueError("interpretation breaks must align with distance bands")
+        return self
 
 
 class OdConfig(BaseModel):
