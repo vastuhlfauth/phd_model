@@ -51,6 +51,10 @@ The car walking split and class-to-Shoup parking mapping remain TODO(confirm).
 
 ## Jobs within 15, 30 and 45 minutes by residents tertile
 
+These are pre-S10d results with the 5-minute dense parking default. The change
+in jobs within 30 minutes by residents tertile remains pending the calibration
+and car rerun.
+
 | Mode | Period | Terminal legs | Minutes | Residents tertile | Origins | P10 jobs | Median jobs | P90 jobs |
 |---|---|---:|---|---:|---:|---:|---:|---:|
 | car | free_flow | with | 15 | sparse | 2,295 | 1315.2 | 4535.7 | 10897.1 |

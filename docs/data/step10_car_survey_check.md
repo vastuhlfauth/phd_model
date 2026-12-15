@@ -8,6 +8,20 @@ The model uses its local density class only. EMP `DENSITECOM_ORI` is used only t
 
 ![Median survey and model duration by period](step10_car_survey_check.png)
 
+## S10d. Dense parking calibration (pending)
+
+The approved fit uses France excluding Île-de-France, survey commune class 1
+and model local dense origins, for 1–2 and 2–5 km in AM, interpeak and PM.
+The model is fitted both unweighted and with residents × destination jobs;
+the chosen fit is weighted and constrained to at least 2 minutes. The
+0–5 minute grid has a 0.25-minute step. Only dense destination parking changes.
+The four fitted values, objective curve and after comparisons are pending.
+
+For AM, the before mean gaps are +3.4 minutes at 1–2 km and +2.6 minutes at
+2–5 km, using unweighted model pairs. Short declared survey durations are
+rounded upwards, so survey means are slightly high and the fitted search time
+is an upper bound on the true value.
+
 ## 1. Median duration (minutes)
 
 Free flow is compared with interpeak survey trips and is shown alongside the interpeak model. Survey values are weighted quantiles.

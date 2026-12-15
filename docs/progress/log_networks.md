@@ -3,6 +3,25 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Step 10 S10d: calibration decision recorded (2026-12-15)
+
+- Committed the existing S10c report and figure. Recorded the requested S10d
+  objective, model weights, search grid, floor and survey-only commune class.
+- The fit, four optima, objective curve, configuration change and after
+  comparisons are pending. Calibrations and long real-data scans must be run
+  by the user; the preceding survey report scan exceeded 105 seconds.
+- Section 9.6 currently specifies about 5 minutes for dense parking; the
+  approved calibration would replace that default, but the spec is read-only.
+- No O-D products or checkpoints were changed, and no tests were run.
+- After the fit and configuration change, not before, run in order:
+  `python -m mobgrid.od run --state 2021 --area pilot --mode car`,
+  `python -m mobgrid.od validate --state 2021 --area pilot`,
+  `python -m mobgrid.od report --state 2021 --area pilot`, and
+  `python -m mobgrid.od survey-check --state 2021 --area pilot`.
+  The previous car search took 9–10 minutes per period, excluding other work;
+  timings for validation and reporting are unknown, and the previous survey
+  report scan exceeded 105 seconds.
+
 ### Step 10 S10c: survey report corrections (2026-12-15)
 
 - Fixed period keys in comparisons and figure series; AM, interpeak and PM now

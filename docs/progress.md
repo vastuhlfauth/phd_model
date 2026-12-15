@@ -7,6 +7,7 @@ Read this file at the start of every task and update it at the end.
 This file holds the current state only. Search the history for your step; don't read it whole.
 
 - `docs/progress/log_networks.md`: steps 6, 8, 9 and 10. Latest entries:
+  - Step 10 S10d: calibration decision recorded (2026-12-15)
   - Step 10 S10a: bike pilot completed (2026-12-14)
   - Step 10 S10a: signed bike energy-component storage repair (2026-12-14)
   - Step 10 S10a: upstream input filename and population repair (2026-12-14)
@@ -133,7 +134,7 @@ decisions in `decisions.md`, and the step row, assumptions and open points below
 | 8 | `mobgrid/graph` | merged | `step/mobgrid-osm` | Compact CSR, bounded heap/Dial searches and three products tested synthetically; pilot benchmark favours Dial for all modes |
 | 9 | `mobgrid/layers/gridgraph.py` | merged | `step/mobgrid-gridgraph` | Merged as `a850d40`; 24 neighbours, all edges kept, no correction factor; 2700 s car edge cutoff. |
 | 9a | `mobgrid/layers/trunk.py` | merged | `step/mobgrid-trunk` | Trunk layer merged as `034812e` and brought forward before step 10 (decision 2026-12-13). T4 selected `block5` (+3.2% bias, 2.3% median error) over `own_cell` (+5.7%, 4.7%); G9e combined graph includes routing-only transit nodes. |
-| 10 | `mobgrid/od` | in progress | `step/mobgrid-od` | User ran the S10c survey check. Report fixes cover all period pairs, means, weighted interpretations and side-by-side density classifications; regeneration and validation of the corrected report are pending. |
+| 10 | `mobgrid/od` | in progress | `step/mobgrid-od` | S10c report and figure committed. S10d dense parking calibration is approved but the fit, application, reruns and before/after reporting remain pending. |
 | 11 | `mobgrid/budget` | review | `step/mobgrid-budget-entd2008` | Notes moved to `docs/progress/log_time_budget.md` (Step 11: notes from the tables); budget test repairs preserve deliberate labels, scope, roster-key and fixture changes; real EMP 2019 remains pilot. |
 | 12 | `mobgrid/congestion` P4 | merged | `step/mobgrid-peak-factors` | Merged on 2026-12-08 in `0d35359`; refit and reapply are still needed for smeared results. Route runtime exceeds the two-minute target. |
 
@@ -196,6 +197,10 @@ Status values: not started, in progress, review, merged.
   Show free flow beside interpeak; means complement rounded medians. Survey
   commune classes and model local classes are shown side by side for
   orientation only; commune categories never enter model calculations.
+- 2026-12-15, step 10 S10d: choose the weighted dense parking fit on EMP
+  means, constrained not to fall below the intermediate 2-minute value; the
+  fit and application are pending. The 5-minute Shoup default will be retained for
+  sensitivity; EMP commune classes remain survey-side only.
 - 2026-12-13, step 9a T3: use exact full-car searches (motorways included) as
   reference against the combined graph and a local-grid control. Reuse the
   600 G9d origins, search to 3600 s in free flow and the school-term AM period,
@@ -530,11 +535,13 @@ Each item stays open until a value is decided; the value goes into `config/`.
   and intra-cell products are implemented; regenerate bike and both car
   periods after the nearest-ranking repair, validate, and generate the
   expanded report locally.
-- [ ] Step 10 S10c: regenerate and verify the corrected EMP 2019 comparison
-  report and figure. The user ran the survey check; the previous report omitted
-  the AM, interpeak and PM model-period comparisons. The corrected report run
-  exceeded 105 seconds and was stopped; the user must run it. Product validation
-  status has not been reported.
+- [ ] Step 10 S10c: verify the corrected EMP 2019 comparison report and figure.
+  The existing report includes AM, interpeak and PM comparisons and is committed.
+  Product validation status has not been reported.
+- [ ] Step 10 S10d: implement and run the stored-output calibration, then
+  apply the selected value and regenerate car products, validation and reports.
+  Section 9.6 still describes the 5-minute dense default. The project forbids
+  agent-run calibrations and long scans; no fit or after results exist yet.
 - [x] Step 9 G9d: run car and bike edge builds and comparison, and record
   the pilot's 24-neighbour keep-all choice.
 - [ ] Step 9a T1: run trunk links and the Gironde/halo report; confirm the
