@@ -7,6 +7,7 @@ Read this file at the start of every task and update it at the end.
 This file holds the current state only. Search the history for your step; don't read it whole.
 
 - `docs/progress/log_networks.md`: steps 6, 8, 9 and 10. Latest entries:
+  - Step 6: current-edge unfitted routing baseline (2026-12-16)
   - Steps 6 and 12: report-independent checkpoints; rebuild pending (2026-12-15)
   - Steps 6 and 12: car-cost rerun blocked by stale checkpoints (2026-12-15)
   - Step 10: pilot closed at the provisional 5-min default (2026-12-15)
@@ -133,7 +134,7 @@ decisions in `decisions.md`, and the step row, assumptions and open points below
 | 3 | `landgrid/origins` | merged | `step/landgrid-origins` | Proportional wins within tolerance of the best regression; otherwise the lower-error regression wins. Configured section 6.6 1 km aliases, FF stocks and derived ratios are implemented; run the 2021/2023 commands. Eurostat mapping is an approved exception pending a spec update. |
 | 4 | `landgrid/jobs` | merged | `step/landgrid-jobs` | Gironde jobs 2021 and 2023 at 200 m and 1 km; keys chosen per group (section 7.2) |
 | 5 | `landgrid/services`, `nature`, `social`, `destinations` | merged | `step/landgrid-services` | Merged on 2026-12-10. Services (17 BPE groups), nature (forest from 0.5 ha, parks, sea beaches, rivers; cells crossed by edges), social and destination flags for 2021 and 2023 at 200 m and 1 km, all real runs done; reports `step05_services_pilot`, `step05_nature_pilot`, `step05_destinations_pilot`. J4fix (jobs polygon parts) rerun and checked. |
-| 6 | `mobgrid/osm` | merged | `step/mobgrid-speed-fit` | Full pilot rebuild authorized, including active modes. Elevation checkpoint fixed; stale production car costs and routing baseline still need a safe bootstrap. Backup, rebuild script and downstream comparison remain pending. |
+| 6 | `mobgrid/osm` | merged | `step/mobgrid-speed-fit` | A safe current-edge unfitted baseline bootstrap and radar input validation are implemented. The ordered pilot script, outputs backup, downstream rebuild, and comparison remain pending. |
 | 7 | `mobgrid/energy` | review | `step/mobgrid-energy` | Notes moved to `docs/progress/log_networks.md` (Step 7: notes from the steps table) |
 | 8 | `mobgrid/graph` | merged | `step/mobgrid-osm` | Compact CSR, bounded heap/Dial searches and three products tested synthetically; pilot benchmark favours Dial for all modes |
 | 9 | `mobgrid/layers/gridgraph.py` | merged | `step/mobgrid-gridgraph` | Merged as `a850d40`; 24 neighbours, all edges kept, no correction factor; 2700 s car edge cutoff. |

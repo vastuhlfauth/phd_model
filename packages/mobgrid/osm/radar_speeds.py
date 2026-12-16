@@ -28,6 +28,7 @@ from mobgrid.osm.costs import (
     _checkpoint_matches,
     _file_signature,
     _save_checkpoint,
+    _validate_unfitted_costs,
 )
 from mobgrid.osm.speeds import (
     _default_speed_expression,
@@ -342,6 +343,13 @@ def match_file(
     if moved.any():
         logger.info("moved %s measurements to higher-class roads", int(moved.sum()))
     return len(points), int(found.sum())
+
+
+def _validate_unfitted_baseline_costs(
+    edges: Path, costs: Path, checkpoint: Path, network: NetworkConfig
+) -> Path:
+    """Reject missing or stale no-fit costs before radar matching (8.1)."""
+    return _validate_unfitted_costs(edges, costs, checkpoint, network)
 
 
 def _matching_logic_sha256() -> str:
@@ -888,6 +896,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--pilot-config", type=Path, default=Path("config/pilot.yaml"))
     parser.add_argument("--manifest", type=Path, default=Path("config/sources.yaml"))
     parser.add_argument(
+        "--baseline-costs",
+        type=Path,
+        help="use checkpointed unfitted costs instead of production car costs",
+    )
+    parser.add_argument(
         "--fit-only",
         action="store_true",
         help="reuse validated matching checkpoints; never run radar matching",
@@ -904,7 +917,16 @@ def main(argv: list[str] | None = None) -> int:
             "radar boundary does not match the configured pilot department"
         )
     base = root / pilot.paths["base"] / "network" / str(args.state) / "pilot"
-    edges, costs = base / "edges.parquet", base / "car_costs.parquet"
+    edges = base / "edges.parquet"
+    costs = (
+        base / "car_costs.parquet"
+        if args.baseline_costs is None
+        else (
+            args.baseline_costs
+            if args.baseline_costs.is_absolute()
+            else root / args.baseline_costs
+        ).resolve()
+    )
     boundary = root / cfg.boundary_path
     output_dir = root / cfg.output_directory
     report = root / cfg.report_path
@@ -933,28 +955,33 @@ def main(argv: list[str] | None = None) -> int:
         ).fetchall()
         if len(boundary_rows) != 1:
             raise ValueError("pilot boundary must contain exactly one polygon")
-        car_checkpoint = (
-            root
-            / pilot.paths["interim"]
-            / "osm"
-            / str(args.state)
-            / "pilot"
-            / "costs"
-            / "car.json"
-        )
-        car_signature = {
-            "version": _CAR_BUILD_VERSION,
-            "edges": _file_signature(edges),
-            "config": network.car_speed.model_dump(mode="json"),
-        }
-        if car_checkpoint.is_file():
-            saved = json.loads(car_checkpoint.read_text(encoding="utf-8"))
-            previous_signature = saved.get("signature", {})
-            if "speed_fit" in previous_signature:
-                car_signature["speed_fit"] = previous_signature["speed_fit"]
-        if not _checkpoint_matches(car_checkpoint, car_signature, costs):
-            raise ValueError(
-                "car costs checkpoint does not match edges and configuration"
+        if args.baseline_costs is None:
+            car_checkpoint = (
+                root
+                / pilot.paths["interim"]
+                / "osm"
+                / str(args.state)
+                / "pilot"
+                / "costs"
+                / "car.json"
+            )
+            car_signature = {
+                "version": _CAR_BUILD_VERSION,
+                "edges": _file_signature(edges),
+                "config": network.car_speed.model_dump(mode="json"),
+            }
+            if car_checkpoint.is_file():
+                saved = json.loads(car_checkpoint.read_text(encoding="utf-8"))
+                previous_signature = saved.get("signature", {})
+                if "speed_fit" in previous_signature:
+                    car_signature["speed_fit"] = previous_signature["speed_fit"]
+            if not _checkpoint_matches(car_checkpoint, car_signature, costs):
+                raise ValueError(
+                    "car costs checkpoint does not match edges and configuration"
+                )
+        else:
+            _validate_unfitted_baseline_costs(
+                edges, costs, costs.parent / "car.json", network
             )
         polygon = shapely.from_wkb(boundary_rows[0][0])
         shapely.prepare(polygon)

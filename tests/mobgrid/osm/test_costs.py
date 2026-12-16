@@ -472,11 +472,16 @@ def test_speed_fit_report_suppresses_small_counts_and_reports_pair_change(
         ],
     )
     baseline = {
-        "version": 3,
+        "version": 4,
         "edges": costs._file_signature(edges),
         "nodes": costs._file_signature(nodes),
         "car_costs": costs._file_signature(car_costs),
         "graph": costs._file_signature(graph),
+        "routing_graph": {
+            "sha256": "synthetic",
+            "node_count": 2,
+            "directed_edge_count": 2,
+        },
         "sample": costs._file_signature(sample),
         "search_config": costs._file_signature(search_config),
         "car_speed_config": {"context_rule": "intersection_density"},
@@ -649,6 +654,8 @@ def test_baseline_routes_use_current_unfitted_costs_not_stale_graph(tmp_path):
     assert baseline["routes"][0]["model_time_s"] == pytest.approx(20.0)
     assert baseline["routes"][0]["model_distance_m"] == pytest.approx(100.0)
     assert baseline["speed_rows"] == [("primary", False, 2, 14.4)]
+    assert baseline["routing_graph"]["node_count"] == 2
+    assert baseline["routing_graph"]["directed_edge_count"] == 2
 
 
 def test_speed_fit_comparison_keeps_sampled_nodes_inside_contractible_chains(tmp_path):

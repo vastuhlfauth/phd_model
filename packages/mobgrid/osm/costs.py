@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import logging
 import sys
@@ -18,7 +19,11 @@ import pyarrow.parquet as pq
 from common.config import load_pilot_config
 from common.duckdb_io import open_connection, write_parquet
 
-from mobgrid.energy.rates import activity_rate_kj_per_min, load_energy_config
+from mobgrid.energy.rates import (
+    EnergyConfig,
+    activity_rate_kj_per_min,
+    load_energy_config,
+)
 from mobgrid.osm import active_costs, elevation, speeds
 from mobgrid.osm.active_costs import enrich_active_edge_costs
 from mobgrid.osm.config import NetworkConfig, load_network_config
@@ -50,6 +55,7 @@ class _SpeedFitBaseline(TypedDict):
     nodes: _FileSignature
     car_costs: _FileSignature
     graph: _FileSignature
+    routing_graph: dict[str, int | str]
     sample: _FileSignature
     search_config: _FileSignature
     car_speed_config: dict[str, object]
@@ -74,6 +80,30 @@ def _unfitted_car_speed_config(config: dict[str, object]) -> dict[str, object]:
     """Return speed settings with fit/report paths omitted from the baseline."""
     fit_fields = {"fit_file", "edge_features_file", "fit_report_path"}
     return {key: value for key, value in config.items() if key not in fit_fields}
+
+
+def _unfitted_car_config(config: NetworkConfig) -> NetworkConfig:
+    """Return network settings with the fitted model excluded (8.1)."""
+    return config.model_copy(
+        update={
+            "car_speed": config.car_speed.model_copy(
+                update={
+                    "fit_file": None,
+                    "edge_features_file": None,
+                    "fit_report_path": None,
+                }
+            )
+        }
+    )
+
+
+def _unfitted_cost_signature(edges: Path, config: NetworkConfig) -> dict:
+    unfitted = _unfitted_car_config(config)
+    return {
+        "version": _CAR_BUILD_VERSION,
+        "edges": _file_signature(edges),
+        "config": unfitted.car_speed.model_dump(mode="json"),
+    }
 
 
 def _checkpoint_matches(checkpoint: Path, signature: dict, output: Path) -> bool:
@@ -387,11 +417,12 @@ def _capture_speed_fit_baseline(
         car_energy_kj_per_s=car_energy_kj_per_s,
     )
     return {
-        "version": 3,
+        "version": 4,
         "edges": _file_signature(edges),
         "nodes": _file_signature(nodes),
         "car_costs": _file_signature(car_costs),
         "graph": _file_signature(graph_path),
+        "routing_graph": _routing_graph_signature(graph),
         "sample": _file_signature(sample_path),
         "search_config": _file_signature(search_config),
         "car_speed_config": _unfitted_car_speed_config(car_speed_config),
@@ -400,10 +431,64 @@ def _capture_speed_fit_baseline(
     }
 
 
+def _write_speed_fit_baseline(
+    *,
+    edges: Path,
+    nodes: Path,
+    graph_path: Path,
+    sample_path: Path,
+    search_config: Path,
+    baseline_path: Path,
+    network: NetworkConfig,
+    energy: EnergyConfig,
+) -> Path:
+    """Rebuild no-fit costs and sampled routes from the current network (8.1)."""
+    required = (edges, nodes, graph_path, sample_path, search_config)
+    missing = [path for path in required if not path.is_file()]
+    if missing:
+        raise FileNotFoundError(f"speed-fit baseline input is missing: {missing[0]}")
+    baseline_cache = baseline_path.with_suffix("")
+    connection = open_connection()
+    try:
+        unfitted_car = _prepare_unfitted_costs(
+            connection, edges=edges, config=network, cache=baseline_cache
+        )
+        baseline = _capture_speed_fit_baseline(
+            connection,
+            edges=edges,
+            nodes=nodes,
+            car_costs=unfitted_car,
+            graph_path=graph_path,
+            sample_path=sample_path,
+            search_config=search_config,
+            car_speed_config=network.car_speed.model_dump(mode="json"),
+            reference_mass_kg=energy.reference_mass_kg,
+            bike_mass_kg=energy.bike.bike_mass_kg,
+            car_energy_kj_per_s=activity_rate_kj_per_min(
+                energy.activity_rates["driving_free_flow"],
+                energy.rate_set,
+                energy.reference_mass_kg,
+            )
+            / 60.0,
+        )
+    finally:
+        connection.close()
+    baseline_path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = baseline_path.with_suffix(".tmp.json")
+    try:
+        temporary.write_text(
+            json.dumps(baseline, indent=2, sort_keys=True), encoding="utf-8"
+        )
+        temporary.replace(baseline_path)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return baseline_path
+
+
 def _load_speed_fit_baseline(path: Path) -> _SpeedFitBaseline:
     """Read and validate the persisted aggregate-only baseline (8.1)."""
     raw = json.loads(path.read_text(encoding="utf-8"))
-    if not isinstance(raw, dict) or raw.get("version") != 3:
+    if not isinstance(raw, dict) or raw.get("version") != 4:
         raise ValueError(f"unsupported speed-fit baseline: {path}")
     try:
         car_speed_config = raw["car_speed_config"]
@@ -437,11 +522,20 @@ def _load_speed_fit_baseline(path: Path) -> _SpeedFitBaseline:
                 "edges", "nodes", "car_costs", "graph", "sample", "search_config"
             )
         }
+        routing_graph = raw["routing_graph"]
+        if (
+            not isinstance(routing_graph, dict)
+            or not isinstance(routing_graph.get("sha256"), str)
+            or not isinstance(routing_graph.get("node_count"), int)
+            or not isinstance(routing_graph.get("directed_edge_count"), int)
+        ):
+            raise TypeError("routing graph signature must be complete")
     except (KeyError, TypeError, ValueError, IndexError) as error:
         raise ValueError(f"invalid speed-fit baseline: {path}") from error
     return {
-        "version": 3,
+        "version": 4,
         **signatures,
+        "routing_graph": routing_graph,
         "car_speed_config": car_speed_config,
         "speed_rows": speed_rows,
         "routes": routes,
@@ -459,22 +553,8 @@ def _prepare_unfitted_costs(
     cache.mkdir(parents=True, exist_ok=True)
     output = cache / "car_costs.parquet"
     checkpoint = cache / "car.json"
-    unfitted = config.model_copy(
-        update={
-            "car_speed": config.car_speed.model_copy(
-                update={
-                    "fit_file": None,
-                    "edge_features_file": None,
-                    "fit_report_path": None,
-                }
-            )
-        }
-    )
-    signature = {
-        "version": _CAR_BUILD_VERSION,
-        "edges": _file_signature(edges),
-        "config": unfitted.car_speed.model_dump(mode="json"),
-    }
+    unfitted = _unfitted_car_config(config)
+    signature = _unfitted_cost_signature(edges, config)
     if _checkpoint_matches(checkpoint, signature, output):
         logger.info("reusing unfitted baseline car costs %s", output)
     else:
@@ -488,6 +568,61 @@ def _prepare_unfitted_costs(
         )
         _save_checkpoint(checkpoint, signature, output)
     return output
+
+
+def _validate_unfitted_costs(
+    edges: Path,
+    output: Path,
+    checkpoint: Path,
+    config: NetworkConfig,
+) -> Path:
+    """Require unfitted costs and provenance to match the current edge table."""
+    if not _checkpoint_matches(
+        checkpoint, _unfitted_cost_signature(edges, config), output
+    ):
+        raise ValueError(f"unfitted baseline costs are missing or stale: {output}")
+    return output
+
+
+def _routing_graph_signature(graph: CSRGraph) -> dict[str, int | str]:
+    """Fingerprint every array and routing label in the fitted-cost graph."""
+    digest = hashlib.sha256()
+    arrays = (
+        graph.node_ids,
+        graph.indptr,
+        graph.indices,
+        graph.reverse_indptr,
+        graph.reverse_indices,
+        graph.reverse_edge_indices,
+        graph.road_class_ids,
+        graph.speed_bucket_ids,
+        graph.member_offsets,
+        graph.member_edge_rows,
+        *(graph.weights[name] for name in sorted(graph.weights)),
+    )
+    for array in arrays:
+        contiguous = np.ascontiguousarray(array)
+        digest.update(str(contiguous.dtype).encode("ascii"))
+        digest.update(contiguous.shape.__repr__().encode("ascii"))
+        digest.update(contiguous.tobytes())
+    digest.update(
+        json.dumps(
+            {
+                "mode": graph.mode,
+                "road_classes": graph.road_classes,
+                "speed_buckets": graph.speed_buckets,
+                "weight_names": sorted(graph.weights),
+                "reference_mass_kg": graph.reference_mass_kg,
+                "bike_mass_kg": graph.bike_mass_kg,
+            },
+            sort_keys=True,
+        ).encode("utf-8")
+    )
+    return {
+        "sha256": digest.hexdigest(),
+        "node_count": len(graph.node_ids),
+        "directed_edge_count": len(graph.indices),
+    }
 
 
 def _build_car_routing_graph(
@@ -700,6 +835,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--report", type=Path)
     parser.add_argument("--log", type=Path)
     parser.add_argument("--summary", type=Path)
+    parser.add_argument(
+        "--prepare-fit-baseline",
+        action="store_true",
+        help="rebuild unfitted costs and the sampled routing baseline only",
+    )
     args = parser.parse_args(argv)
     network = load_network_config(args.network_config)
     energy = load_energy_config(args.energy_config)
@@ -797,6 +937,43 @@ def main(argv: list[str] | None = None) -> int:
     started = time.perf_counter()
     timings: dict[str, float] = {}
     try:
+        if args.prepare_fit_baseline:
+            if (
+                speed_fit_signature is None
+                or baseline_path is None
+                or sample_path is None
+                or graph_path is None
+                or search_config is None
+            ):
+                raise ValueError(
+                    "--prepare-fit-baseline requires configured speed-fit inputs"
+                )
+            _write_speed_fit_baseline(
+                edges=edges,
+                nodes=nodes,
+                graph_path=graph_path,
+                sample_path=sample_path,
+                search_config=search_config,
+                baseline_path=baseline_path,
+                network=network,
+                energy=energy,
+            )
+            logger.info(
+                "fresh no-fit costs and routing baseline written: %s", baseline_path
+            )
+            summary.parent.mkdir(parents=True, exist_ok=True)
+            summary.write_text(
+                "# OSM speed-fit baseline summary\n\n"
+                f"- Status: rebuilt from current edges: `{edges}`.\n"
+                f"- Baseline: `{baseline_path}`.\n"
+                f"- Unfitted car costs: "
+                f"`{baseline_path.with_suffix('') / 'car_costs.parquet'}`.\n"
+                f"- Routing graph signature: "
+                f"`{_load_speed_fit_baseline(baseline_path)['routing_graph']}`.\n"
+                f"- Elapsed: {time.perf_counter() - started:.2f} s.\n",
+                encoding="utf-8",
+            )
+            return 0
         if not report.is_file():
             raise FileNotFoundError(f"build the step 6 report first: {report}")
         stage = time.perf_counter()
@@ -855,6 +1032,21 @@ def main(argv: list[str] | None = None) -> int:
                     ):
                         raise ValueError(
                             "saved speed-fit baseline uses different car-speed settings"
+                        )
+                    baseline_costs = (
+                        baseline_path.with_suffix("") / "car_costs.parquet"
+                    )
+                    _validate_unfitted_costs(
+                        edges,
+                        baseline_costs,
+                        baseline_costs.parent / "car.json",
+                        network,
+                    )
+                    if speed_fit_baseline["car_costs"] != _file_signature(
+                        baseline_costs
+                    ):
+                        raise ValueError(
+                            "unfitted car costs changed since the saved speed baseline"
                         )
                     for key, saved, path in (
                         ("edges", speed_fit_baseline["edges"], edges),

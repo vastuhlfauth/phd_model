@@ -3,6 +3,18 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Step 6: current-edge unfitted routing baseline (2026-12-16)
+
+- Added `costs --prepare-fit-baseline`: checkpoint no-fit car costs from the
+  current elevated edges, rebuild sampled comparison routes on a fresh graph,
+  and record edge, node, cost and routing-graph provenance.
+- Radar matching accepts `--baseline-costs` and validates its edge/config
+  checkpoint; the ordinary route still validates the production car costs.
+- Step order: elevation; prepare baseline; radar match and fit against its
+  no-fit costs; build features; fitted car and active costs; AVATAR model/apply.
+- Synthetic stale/fresh baseline and cost tests: 17 passed; Ruff clean.
+  No real-data command was run. Backup/script and downstream rebuild remain.
+
 ### Steps 6 and 12: report-independent checkpoints; rebuild pending (2026-12-15)
 
 - Elevation and peak-apply checkpoints ignore legacy report signatures; touching
