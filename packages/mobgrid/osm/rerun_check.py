@@ -60,6 +60,12 @@ class ProductComparison:
     details: list[dict[str, object]]
 
 
+@dataclass(frozen=True)
+class DensityComparison:
+    status: str
+    changes: list[tuple[int, str | None, str | None]]
+
+
 def _sql_path(path: Path) -> str:
     return str(path.resolve()).replace("\\", "/").replace("'", "''")
 
@@ -975,6 +981,55 @@ def _before_file_map(
     return result
 
 
+def _compare_density_classes(
+    connection: duckdb.DuckDBPyConnection, before: Path, after: Path
+) -> DensityComparison:
+    """Compare density classes by 1 km cell (section 9.6)."""
+    if not before.is_file() or not after.is_file():
+        return DensityComparison("not compared", [])
+    for path in (before, after):
+        source = _sql_path(path)
+        total, unique, nulls = connection.execute(
+            f"""
+            SELECT count(*), count(DISTINCT cell_id),
+                   count(*) FILTER (WHERE cell_id IS NULL OR density_class IS NULL)
+            FROM read_parquet('{source}')
+            """
+        ).fetchone()
+        if not total or total != unique or nulls:
+            raise ValueError(f"density classes require unique non-null cells: {path}")
+    rows = connection.execute(
+        f"""
+        SELECT coalesce(b.cell_id, a.cell_id), b.density_class, a.density_class
+        FROM read_parquet('{_sql_path(before)}') b
+        FULL OUTER JOIN read_parquet('{_sql_path(after)}') a USING (cell_id)
+        WHERE b.density_class IS DISTINCT FROM a.density_class
+        ORDER BY 1
+        """
+    ).fetchall()
+    return DensityComparison("changed" if rows else "identical", rows)
+
+
+def _density_class_table(comparison: DensityComparison) -> list[str]:
+    lines = ["## Cell density classes", "", f"Status: {comparison.status}", ""]
+    if comparison.changes:
+        lines.extend(
+            [
+                "Changed, added and removed cells are listed individually.",
+                "",
+                "| Cell ID | Before | After |",
+                "|---|---|---|",
+            ]
+        )
+        lines.extend(
+            f"| {cell} | {before if before is not None else 'missing'} | "
+            f"{after if after is not None else 'missing'} |"
+            for cell, before, after in comparison.changes
+        )
+        lines.append("")
+    return lines
+
+
 def _product_comparisons(
     *,
     connection: duckdb.DuckDBPyConnection,
@@ -1322,6 +1377,7 @@ def _render_report(
     comparisons: list[CostComparison],
     routes: list[dict[str, object]],
     products: list[ProductComparison] | None = None,
+    density: DensityComparison | None = None,
 ) -> str:
     changed = any(comparison.changed for comparison in comparisons)
     maximum_epsilon = max(comparison.rounding_epsilon for comparison in comparisons)
@@ -1360,6 +1416,7 @@ def _render_report(
         "",
         *_product_table(products or []),
         "",
+        *(_density_class_table(density) if density is not None else []),
         f"Verdict: {'changed' if changed else 'identical'}",
         "",
     ]
@@ -1498,6 +1555,16 @@ def main(argv: list[str] | None = None) -> int:
             area=args.area,
             distance_bands_km=avatar.peak_factors.route_distance_bands_km,
         )
+        density_path = Path(
+            od_config.cell_density_output_pattern.format(state=args.state)
+        )
+        if not density_path.is_absolute():
+            density_path = root / density_path
+        density_relative = str(density_path.relative_to(root))
+        density_backup = _before_file_map(before_root, {density_relative}).get(
+            density_relative, before_root / density_relative
+        )
+        density = _compare_density_classes(con, density_backup, density_path)
     finally:
         con.close()
 
@@ -1513,6 +1580,7 @@ def main(argv: list[str] | None = None) -> int:
                 comparisons=comparisons,
                 routes=routes,
                 products=products,
+                density=density,
             ),
             encoding="utf-8",
         )

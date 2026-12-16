@@ -3,6 +3,18 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Steps 6 and 10: pilot rebuild PowerShell and density (2026-12-16)
+
+- Fixed elevation stderr capture under Windows PowerShell 5.1; the reuse
+  message and native exit code remain mandatory before proceeding.
+- Replaced .NET file-copy and stopwatch calls with cmdlets for constrained
+  language mode; synthetic checks confirmed stderr capture and copy mtime.
+- Added cell-density rebuild after points, preserving its existing backup;
+  the rerun report compares density classes and lists changed/missing cells.
+- The cell list is explicitly requested even when fewer than 50 change; other
+  aggregate small-count suppression remains unchanged.
+- No rebuild or backups were run; pilot products and report remain pending.
+
 ### Steps 6, 9, 10 and 12: pilot rerun comparator (2026-12-16)
 
 - Extended `mobgrid.osm.rerun_check` to compare saved car costs/routes and

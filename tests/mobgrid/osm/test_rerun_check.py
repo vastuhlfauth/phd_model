@@ -8,12 +8,69 @@ import pyarrow.parquet as pq
 import pytest
 from mobgrid.osm.rerun_check import (
     CostComparison,
+    DensityComparison,
     _compare_costs,
+    _compare_density_classes,
     _compare_product,
+    _density_class_table,
     _npz_product_pair,
     _render_report,
     _route_band_summaries,
 )
+
+
+def test_density_classes_report_changed_added_and_removed_cells(tmp_path):
+    before = _write_cost_fixture(
+        tmp_path, "density_before.parquet",
+        [
+            {"cell_id": 1, "density_class": "dense"},
+            {"cell_id": 2, "density_class": "sparse"},
+            {"cell_id": 3, "density_class": "dense"},
+        ],
+    )
+    after = _write_cost_fixture(
+        tmp_path, "density_after.parquet",
+        [
+            {"cell_id": 1, "density_class": "dense"},
+            {"cell_id": 2, "density_class": "dense"},
+            {"cell_id": 4, "density_class": "sparse"},
+        ],
+    )
+    with duckdb.connect() as connection:
+        result = _compare_density_classes(connection, before, after)
+    assert result.status == "changed"
+    assert result.changes == [(2, "sparse", "dense"), (3, "dense", None),
+                              (4, None, "sparse")]
+    report = "\n".join(_density_class_table(result))
+    assert "| 2 | sparse | dense |" in report
+    assert "| 3 | dense | missing |" in report
+    assert "| 4 | missing | sparse |" in report
+
+
+def test_density_classes_compare_only_class_and_require_both_files(tmp_path):
+    before = _write_cost_fixture(
+        tmp_path, "before_density.parquet",
+        [{"cell_id": 1, "density_class": "dense", "activity_density_4km_log": 1.0}],
+    )
+    after = _write_cost_fixture(
+        tmp_path, "after_density.parquet",
+        [{"cell_id": 1, "density_class": "dense", "activity_density_4km_log": 2.0}],
+    )
+    with duckdb.connect() as connection:
+        assert _compare_density_classes(connection, before, after).status == "identical"
+        assert _compare_density_classes(
+            connection, tmp_path / "missing.parquet", after
+        ).status == "not compared"
+
+
+def test_density_classes_reject_duplicate_cell_ids(tmp_path):
+    before = _write_cost_fixture(
+        tmp_path, "duplicates.parquet",
+        [{"cell_id": 1, "density_class": "dense"},
+         {"cell_id": 1, "density_class": "sparse"}],
+    )
+    with duckdb.connect() as connection, pytest.raises(ValueError, match="unique"):
+        _compare_density_classes(connection, before, before)
 
 
 def _write_cost_fixture(tmp_path, name, rows):
@@ -246,9 +303,11 @@ def test_identical_verdict_when_no_cost_row_exceeds_rounding():
         before=Path("before"),
         comparisons=[same],
         routes=[],
+        density=DensityComparison("changed", [(42, "dense", "sparse")]),
     )
 
     assert "Verdict: identical" in text
+    assert "| 42 | dense | sparse |" in text
 
 
 def test_product_comparison_uses_semantic_parquet_rows_and_distance_bands(

@@ -25,10 +25,7 @@ function Backup-Target([string]$SourcePath) {
             if (-not (Test-Path -LiteralPath $alternate)) {
                 New-Item -ItemType Directory -Force -Path (Split-Path $alternate) |
                     Out-Null
-                [System.IO.File]::Copy($SourcePath, $alternate)
-                [System.IO.File]::SetLastWriteTimeUtc(
-                    $alternate, [System.IO.File]::GetLastWriteTimeUtc($SourcePath)
-                )
+                Copy-Item -LiteralPath $SourcePath -Destination $alternate
                 Write-Warning "Existing backup differs; current copy saved to $alternate"
             }
             else {
@@ -40,18 +37,22 @@ function Backup-Target([string]$SourcePath) {
 
     New-Item -ItemType Directory -Force -Path (Split-Path $destination) |
         Out-Null
-    [System.IO.File]::Copy($SourcePath, $destination)
-    [System.IO.File]::SetLastWriteTimeUtc(
-        $destination, [System.IO.File]::GetLastWriteTimeUtc($SourcePath)
-    )
+    Copy-Item -LiteralPath $SourcePath -Destination $destination
 }
 
 function Invoke-Stage([string]$Name, [string[]]$Arguments) {
-    $watch = [System.Diagnostics.Stopwatch]::StartNew()
+    $started = Get-Date
     Write-Host "`n=== $Name ==="
     if ($Name -eq "Elevation reuse check") {
-        $output = & $python @Arguments 2>&1
-        $exitCode = $LASTEXITCODE
+        $previousErrorActionPreference = $ErrorActionPreference
+        try {
+            $ErrorActionPreference = "Continue"
+            $output = & $python @Arguments 2>&1
+            $exitCode = $LASTEXITCODE
+        }
+        finally {
+            $ErrorActionPreference = $previousErrorActionPreference
+        }
         foreach ($line in $output) {
             Write-Host $line
         }
@@ -69,11 +70,11 @@ function Invoke-Stage([string]$Name, [string[]]$Arguments) {
     ) {
         throw "Elevation did not report reuse; stop before rebuilding dependent outputs."
     }
-    $watch.Stop()
-    Write-Host ("=== {0}: {1:N1} s ===" -f $Name, $watch.Elapsed.TotalSeconds)
+    $elapsed = (Get-Date) - $started
+    Write-Host ("=== {0}: {1:N1} s ===" -f $Name, $elapsed.TotalSeconds)
 }
 
-$backupWatch = [System.Diagnostics.Stopwatch]::StartNew()
+$backupStarted = Get-Date
 if (Test-Path -LiteralPath $networkBase) {
     Get-ChildItem -LiteralPath $networkBase -File -Force -Recurse |
         Where-Object {
@@ -131,10 +132,10 @@ if (Test-Path -LiteralPath $odDirectory) {
 foreach ($sourcePath in ($targets.Keys | Sort-Object)) {
     Backup-Target $sourcePath
 }
-$backupWatch.Stop()
+$backupElapsed = (Get-Date) - $backupStarted
 Write-Host (
     "=== Step 0 backup: {0} files considered; {1:N1} s ===" -f
-    $targets.Count, $backupWatch.Elapsed.TotalSeconds
+    $targets.Count, $backupElapsed.TotalSeconds
 )
 
 $stateArgs = @("--state", "2021", "--area", "pilot")
@@ -169,6 +170,9 @@ Invoke-Stage "Initial mode graphs" (
 )
 Invoke-Stage "Step 9 representative points" (
     @("-m", "mobgrid.layers.gridgraph", "points") + $stateArgs + @("--force")
+)
+Invoke-Stage "Step 10 cell density" @(
+    "-m", "mobgrid.od", "density", "--state", "2021"
 )
 Invoke-Stage "Split-point mode graphs" @(
     "-m", "mobgrid.graph.build", "--state", "2021", "--area", "pilot",
