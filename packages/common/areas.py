@@ -122,6 +122,9 @@ def prepare_area(spec: AreaSpec, repo_root: Path) -> Path:
     _link_directory(root / "data" / "raw", repo_root / "data" / "raw")
     if (repo_root / "packages").is_dir():
         _link_directory(root / "packages", repo_root / "packages")
+    shared = Path("data") / "interim" / "landgrid" / "ff_shared"
+    (repo_root / shared).mkdir(parents=True, exist_ok=True)
+    _link_directory(root / shared, repo_root / shared)
     for relative in SEED_FILES:
         source, target = repo_root / relative, root / relative
         if source.exists() and not target.exists():

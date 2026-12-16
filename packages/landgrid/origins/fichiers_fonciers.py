@@ -8,6 +8,7 @@ import hashlib
 import json
 import logging
 import math
+import os
 import statistics
 import sys
 import tempfile
@@ -33,6 +34,8 @@ from landgrid.origins.filosofi import (
 from landgrid.origins.job import open_restricted_connection
 
 LOGGER = logging.getLogger(__name__)
+# Per-department checkpoints; national areas link this folder to the repository's.
+SHARED_FF_DIRECTORY = "ff_shared"
 
 
 @dataclass(frozen=True)
@@ -784,6 +787,33 @@ def build_ff_cells_signature(
     }
     return hashlib.sha256(
         json.dumps(payload, sort_keys=True).encode("utf-8")
+    ).hexdigest()
+
+
+def build_ff_department_signature(
+    vintage: int,
+    config: OriginsConfig,
+    department: str,
+    filosofi_archive: Path,
+    natural_archive: Path,
+    grid_year: int,
+) -> str:
+    """Build the signature of one department checkpoint.
+
+    It depends on the department's own partitions, the Filosofi archives and the
+    configuration, not on the other departments of the area, so every area that
+    needs the department reuses the same checkpoint.
+    """
+    files = [
+        filosofi_archive,
+        natural_archive,
+        _partition_for_department(config, vintage, department),
+    ]
+    if config.vintages[vintage].second_home_source == "hybrid_2024":
+        files.append(_partition_for_department(config, 2024, department))
+    signature = build_ff_cells_signature(vintage, config, files)
+    return hashlib.sha256(
+        f"{signature}:{department}:{grid_year}".encode("utf-8")
     ).hexdigest()
 
 
@@ -2183,11 +2213,15 @@ def build_ff_cells(
             })
         department_diagnostics_all = {}
         staging_tables = []
-        checkpoint_directory = output_directory / (
+        checkpoint_directory = output_directory / SHARED_FF_DIRECTORY / (
             config.report.ff_checkpoint_pattern.format(vintage=vintage)
         )
         checkpoint_directory.mkdir(parents=True, exist_ok=True)
         for department in resolved_departments:
+            department_signature = build_ff_department_signature(
+                vintage, config, department, filosofi_archive, natural_archive,
+                grid_year,
+            )
             stage_path = checkpoint_directory / (
                 config.report.ff_checkpoint_data_pattern.format(department=department)
             )
@@ -2201,7 +2235,7 @@ def build_ff_cells(
                 stage_metadata = json.loads(
                     stage_metadata_path.read_text(encoding="utf-8")
                 )
-            if stage_metadata.get("signature") == signature:
+            if stage_metadata.get("signature") == department_signature:
                 table_name = f"_ff_department_{department.lower()}"
                 connection.execute(
                     f"CREATE TEMP VIEW {_quoted_identifier(table_name)} AS "
@@ -2219,17 +2253,20 @@ def build_ff_cells(
                     {},
                 )
                 stage_started = time.perf_counter()
-                temporary_stage = stage_path.with_suffix(".tmp.parquet")
+                temporary_stage = stage_path.with_suffix(f".{os.getpid()}.tmp.parquet")
                 write_parquet(
                     connection,
                     f"SELECT * FROM {_quoted_identifier(table_name)}",
                     temporary_stage,
                 )
                 temporary_stage.replace(stage_path)
-                temporary_metadata = stage_metadata_path.with_suffix(".tmp.json")
+                temporary_metadata = stage_metadata_path.with_suffix(
+                    f".{os.getpid()}.tmp.json"
+                )
                 temporary_metadata.write_text(
                     json.dumps({
-                        "signature": signature, "diagnostics": department_diagnostics
+                        "signature": department_signature,
+                        "diagnostics": department_diagnostics,
                     }, sort_keys=True),
                     encoding="utf-8",
                 )

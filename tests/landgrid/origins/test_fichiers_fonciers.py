@@ -552,6 +552,8 @@ def test_ff_build_resumes_completed_departments(
     def forbid_input_load(*args: object, **kwargs: object) -> None:
         raise AssertionError("cache should be checked before loading input")
 
+    original_map = ff._filosofi_200m_map
+    original_open = ff.open_restricted_connection
     monkeypatch.setattr(ff, "_filosofi_200m_map", forbid_input_load)
     monkeypatch.setattr(ff, "open_restricted_connection", forbid_input_load)
     cached = ff.build_ff_cells(2024, ["33", "34"], config_path=config_path)
@@ -565,6 +567,14 @@ def test_ff_build_resumes_completed_departments(
     source.write_bytes(source.read_bytes() + b"changed")
     with pytest.raises(AssertionError, match="cache should be checked"):
         ff.build_ff_cells(2024, ["33", "34"], config_path=config_path)
+    source.write_bytes(source.read_bytes()[: -len(b"changed")])
+
+    # A different department set reuses the unchanged department checkpoints.
+    monkeypatch.setattr(ff, "_filosofi_200m_map", original_map)
+    monkeypatch.setattr(ff, "open_restricted_connection", original_open)
+    calls.clear()
+    ff.build_ff_cells(2024, ["34"], config_path=config_path)
+    assert calls == []
 
 
 @pytest.mark.parametrize(
