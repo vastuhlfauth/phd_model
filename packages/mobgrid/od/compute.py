@@ -1980,9 +1980,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Validated O-D products. Summary: {result['summary']}")
         return 0
     if args.command == "report":
-        from mobgrid.od.report import generate_report
+        from mobgrid.od.report import generate_reports
 
-        report_path = generate_report(args.state, args.area, root=args.root)
-        print(f"Wrote O-D pilot report: {report_path}")
+        for report_path in generate_reports(args.state, args.area, root=args.root):
+            print(f"Wrote O-D pilot report: {report_path}")
         return 0
     raise ValueError(f"unknown O-D command: {args.command}")

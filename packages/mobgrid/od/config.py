@@ -182,6 +182,7 @@ class OdConfig(BaseModel):
     od_validation_sample_size: int = Field(gt=0)
     od_accessibility_minutes: list[int] = Field(min_length=1)
     od_national_cell_estimate: int = Field(gt=0)
+    walk_national_origin_estimate: int = Field(gt=0)
     cutoff_s_by_mode: dict[Literal["car", "bike", "walk"], PositiveSeconds]
     walk_resolution_m: PositiveResolution
     walk_intra_cell_mean_distance_m: PositiveMeters

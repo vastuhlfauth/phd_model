@@ -40,6 +40,7 @@ walk_resolution_m: 200
 # 200 m square, times the origin's median detour (W1 self-pair rule).
 walk_intra_cell_mean_distance_m: 104.3
 walk_report_path: docs/data/step10_walk_pilot.md
+walk_national_origin_estimate: 2300000 # 200 m origins, section 10.2 storage note.
 origin_batch_size: 16
 results_directory: data/results/od
 cell_density_output_pattern: data/results/od/state={state}/cell_density_1km.parquet

@@ -9,6 +9,7 @@ from typing import Any
 import duckdb
 import numpy as np
 import pyarrow as pa
+import pyarrow.parquet as pq
 from common.config import load_pilot_config
 from common.grid import _CELL_ID_BASE
 from landgrid.destinations import load_config as load_destinations_config
@@ -29,7 +30,7 @@ from mobgrid.od.compute import (
 from mobgrid.od.config import OdConfig, load_od_config
 from mobgrid.od.store import _parquet_sources
 
-_DENSITY_LABELS = ("sparse", "intermediate", "dense")
+_DENSITY_LABELS = ("low", "middle", "high")
 _LOCAL_DENSITY_CLASSES = ("dense", "intermediate", "sparse", "very_sparse")
 
 
@@ -430,6 +431,15 @@ def generate_report(
     )
     if validation.get("state") != state or validation.get("area") != area:
         raise ValueError("validation summary has mismatched scope")
+    if isinstance(validation.get("results"), list):
+        validation = {
+            **validation,
+            "results": [
+                row
+                for row in validation["results"]
+                if isinstance(row, dict) and row.get("mode") in ("car", "bike")
+            ],
+        }
     if (
         validation.get("seed") != od_config.od_validation_seed
         or validation.get("sample_size") != od_config.od_validation_sample_size
@@ -798,3 +808,269 @@ def generate_report(
     report_path.parent.mkdir(parents=True, exist_ok=True)
     report_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return report_path
+
+
+def _walk_nearest_shares(
+    connection: duckdb.DuckDBPyConnection,
+    nearest_files: tuple[Path, ...],
+    types: tuple[str, ...],
+    thresholds_min: tuple[int, ...],
+) -> list[dict[str, object]]:
+    """Resident share with the nearest equipment within each threshold, by type.
+
+    Origins come from the registered _od_report_origins table (Gironde residents,
+    weighted by population); the median is over origins reaching the type.
+    """
+    source = _parquet_sources(nearest_files)
+    shares = ", ".join(
+        f"coalesce(sum(o.population) FILTER (WHERE n.time_10s * 10 <= {m * 60}), 0)"
+        f" / sum(o.population)"
+        for m in thresholds_min
+    )
+    rows: list[dict[str, object]] = []
+    for kind in types:
+        values = connection.execute(
+            f"""
+            SELECT {shares}, median(n.time_10s * 10) / 60.0
+            FROM _od_report_origins o
+            LEFT JOIN (
+                SELECT origin_cell, time_10s
+                FROM read_parquet({source})
+                WHERE rank = 1 AND type = ?
+            ) n ON n.origin_cell = o.cell_id
+            """,
+            [kind],
+        ).fetchone()
+        assert values is not None
+        rows.append(
+            {
+                "type": kind,
+                "shares": [float(v) for v in values[:-1]],
+                "median_minutes": None if values[-1] is None else float(values[-1]),
+            }
+        )
+    return rows
+
+
+def _walk_stored_maxima(
+    connection: duckdb.DuckDBPyConnection,
+    od_files: tuple[Path, ...],
+    nearest_files: tuple[Path, ...],
+    energy_unit_kj: float,
+) -> dict[str, float]:
+    od_source = _parquet_sources(od_files)
+    nearest_source = _parquet_sources(nearest_files)
+    result: dict[str, float] = {}
+    for name, source in (("od", od_source), ("nearest", nearest_source)):
+        distance, energy, time = connection.execute(
+            f"""
+            SELECT max(distance_10m), max(energy_100j), max(time_10s)
+            FROM read_parquet({source})
+            """
+        ).fetchone()
+        result[f"{name}_distance_10m"] = float(distance)
+        result[f"{name}_energy_100j"] = float(energy)
+        result[f"{name}_time_10s"] = float(time)
+    result["energy_unit_kj"] = energy_unit_kj
+    return result
+
+
+def generate_walk_report(
+    state: int,
+    area: str,
+    *,
+    root: Path = Path("."),
+) -> Path:
+    """Write the walk pilot report from the stored walk products and run summary."""
+    root = root.resolve()
+    od_config: OdConfig = load_od_config(root / "config" / "od.yaml")
+    search_config = load_search_config(root / "config" / "search.yaml")
+    destinations = load_destinations_config(root / "config" / "destinations.yaml")
+    if state not in od_config.od_states:
+        raise ValueError(f"unsupported O-D state: {state}")
+    log_directory = root / od_config.log_directory
+    validation_path, validation = _latest_json(
+        log_directory, f"*_od_{state}_{area}_validation.json"
+    )
+    summary_path, summary = _latest_json(
+        log_directory, f"*_od_{state}_{area}_walk_summary.json"
+    )
+    if validation_path.stat().st_mtime_ns < summary_path.stat().st_mtime_ns:
+        raise ValueError("validate after the latest walk run before reporting")
+    if summary.get("state") != state or summary.get("area") != area:
+        raise ValueError("walk run summary has mismatched scope")
+    walk_validation = [
+        row
+        for row in validation.get("results", [])
+        if isinstance(row, dict) and row.get("mode") == "walk"
+    ]
+    if [str(row.get("period")) for row in walk_validation] != ["free_flow"] or any(
+        row.get("status") != "passed" for row in walk_validation
+    ):
+        raise ValueError("latest O-D validation does not pass for walk")
+    stats = summary["periods"]["free_flow"]
+    walk_info = summary["walk"]
+    searches = int(stats["searches"])
+    origin_count = int(stats["origins"])
+    resolution = od_config.walk_resolution_m
+    paths = resolve_run_paths(root, state, area, "walk", resolution)
+    directory = (
+        root
+        / od_config.results_directory
+        / f"state={state}"
+        / f"area={area}"
+        / f"scenario={od_config.od_scenario}"
+        / "mode=walk"
+        / "period=free_flow"
+    )
+    od_files = _partition_files(directory, "od")
+    curves = _partition_files(directory, "curves")
+    nearest = _partition_files(directory, "nearest")
+    types = (*destinations.service_groups, *destinations.nature_classes)
+    thresholds = (5, 10, 15)
+    with duckdb.connect() as connection:
+        origins = _load_origins(connection, paths, "walk", resolution)
+        connection.register("_od_report_origins", _resident_tertiles(origins))
+        access = _accessibility(
+            connection,
+            curves,
+            tuple(od_config.od_accessibility_minutes),
+            search_config.time_bin_s,
+        )
+        shares = _walk_nearest_shares(connection, nearest, types, thresholds)
+        maxima = _walk_stored_maxima(
+            connection, od_files, nearest, float(stats["energy_unit_kj"])
+        )
+    detours = pq.read_table(Path(walk_info["detour_path"])).to_pydict()
+    ratios = np.asarray(detours["detour_ratio"], dtype=np.float64)
+    fallback = np.asarray(detours["fallback"], dtype=bool)
+    fallback_cells = np.asarray(detours["origin_cell"], dtype=np.int64)[fallback]
+    measured = ratios[~fallback]
+    quantiles = np.percentile(measured, [0, 10, 25, 50, 75, 90, 100])
+    mean_distance = od_config.walk_intra_cell_mean_distance_m
+    unit_kj = maxima["energy_unit_kj"]
+    energy_limit_kj = 65535 * unit_kj
+    national = od_config.walk_national_origin_estimate
+    elapsed = float(stats["elapsed_s"])
+    lines = [
+        f"# Step 10 walk pilot: {state} / {area}",
+        "",
+        f"- Scenario / resolution: {od_config.od_scenario} / {resolution} m, "
+        f"free_flow, cutoff {od_config.cutoff_s_by_mode['walk']:g} s.",
+        f"- Reference body mass: {walk_info['reference_mass_kg']:g} kg; "
+        "door-to-door equals the network (no terminal legs).",
+        f"- Origins (Gironde residents' 200 m cells): {origin_count:,}; resident "
+        f"points flagged incl. halo: {int(walk_info['resident_points_flagged']):,}; "
+        f"cells sharing a foot node: {int(walk_info['shared_node_cells']):,}.",
+        f"- National estimate: {national:,} 200 m origins, scaled linearly.",
+        "",
+        "## Run time",
+        "",
+        "| ms/origin | Search time (s) | Cutoff-hit share | National estimate (h) |",
+        "|---:|---:|---:|---:|",
+        f"| {elapsed * 1000 / searches:.3f} | {elapsed:.1f} | "
+        f"{100 * int(stats['cutoff_hits']) / searches:.1f}% | "
+        f"{elapsed / searches * national / 3600:.1f} |",
+        "",
+        "## Output sizes and national estimates",
+        "",
+        "| Product | Pilot rows | Pilot MB | Estimated national MB | "
+        "Maximum curve-bin indices |",
+        "|---|---:|---:|---:|---|",
+    ]
+    lines.extend(
+        f"| {name.removesuffix('.parquet')} | {int(info['rows']):,} | "
+        f"{int(info['bytes']) / 1e6:.3f} | "
+        f"{int(info['bytes']) / origin_count * national / 1e6:.1f} | "
+        f"{stats['maximum_bins']} |"
+        for name, info in stats["outputs"].items()
+    )
+    lines.extend(
+        [
+            "",
+            "## Overflow check",
+            "",
+            f"- Rows overflowing {unit_kj:g} kJ in uint16 "
+            f"(limit {energy_limit_kj:,.1f} kJ): "
+            f"{int(stats['overflow_rows_at_100j']):,}.",
+            f"- Maximum stored O-D energy: "
+            f"{maxima['od_energy_100j'] * unit_kj:,.1f} kJ; "
+            f"nearest: {maxima['nearest_energy_100j'] * unit_kj:,.1f} kJ.",
+            f"- Maximum stored O-D distance: {maxima['od_distance_10m'] * 10:,.0f} m "
+            f"of {65535 * 10:,} m; nearest: "
+            f"{maxima['nearest_distance_10m'] * 10:,.0f} m.",
+            f"- Maximum stored O-D time: {maxima['od_time_10s'] * 10:,.0f} s.",
+            "",
+            "## Jobs within 15, 30 and 45 minutes on foot by residents tertile",
+            "",
+            "| Minutes | Residents tertile | Origins | P10 jobs | Median jobs | "
+            "P90 jobs |",
+            "|---:|---|---:|---:|---:|---:|",
+        ]
+    )
+    lines.extend(
+        f"| {row['minutes']} | {row['density_tertile']} | {row['origins']:,} | "
+        f"{row['p10']:.1f} | {row['median']:.1f} | {row['p90']:.1f} |"
+        for row in access
+    )
+    header = " | ".join(f"Within {m} min" for m in thresholds)
+    lines.extend(
+        [
+            "",
+            "## Nearest service or nature class on foot",
+            "",
+            "Shares are of Gironde residents (200 m cells weighted by population); "
+            "the median is over origins reaching the type within the cutoff.",
+            "",
+            f"| Type | {header} | Median minutes |",
+            "|---|---:|---:|---:|---:|",
+        ]
+    )
+    lines.extend(
+        f"| {row['type']} | "
+        + " | ".join(f"{100 * share:.1f}%" for share in row["shares"])
+        + f" | {_format_optional(row['median_minutes'])} |"
+        for row in shares
+    )
+    lines.extend(
+        [
+            "",
+            "## Self-pair detour",
+            "",
+            f"Self distance is {mean_distance:g} m times the origin's median detour "
+            "(network over straight distance to reached adjacent cells); time at "
+            "v0 and energy at the flat rate. The mean distance remains TODO(confirm).",
+            "",
+            "| Min | P10 | P25 | Median | P75 | P90 | Max | Origins |",
+            "|---:|---:|---:|---:|---:|---:|---:|---:|",
+            "| "
+            + " | ".join(f"{value:.3f}" for value in quantiles)
+            + f" | {len(measured):,} |",
+            "",
+            f"- Pilot median detour (fallback value): "
+            f"{float(walk_info['pilot_median_detour']):.4f}.",
+            f"- Origins on the fallback: {len(fallback_cells):,}"
+            + (f": {fallback_cells.tolist()}" if len(fallback_cells) else "."),
+            "",
+            "## Product validation",
+            "",
+            f"- Fixed seed: {validation['seed']}; origins: "
+            f"{validation['sample_size']}; status: passed.",
+        ]
+    )
+    report_path = (
+        od_config.walk_report_path
+        if od_config.walk_report_path.is_absolute()
+        else root / od_config.walk_report_path
+    )
+    report_path.parent.mkdir(parents=True, exist_ok=True)
+    report_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    return report_path
+
+
+def generate_reports(state: int, area: str, *, root: Path = Path(".")) -> list[Path]:
+    """Write the car/bike report and the walk report."""
+    return [
+        generate_report(state, area, root=root),
+        generate_walk_report(state, area, root=root),
+    ]

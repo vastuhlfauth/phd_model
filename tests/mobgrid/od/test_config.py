@@ -65,6 +65,7 @@ def test_od_config_rejects_duplicate_or_missing_mode_values():
         "walk_resolution_m": 200,
         "walk_intra_cell_mean_distance_m": 104.3,
         "walk_report_path": "docs/data/step10_walk_pilot.md",
+        "walk_national_origin_estimate": 2300000,
         "origin_batch_size": 16,
         "results_directory": "data/results/od",
         "cell_density_output_pattern": (
