@@ -1,5 +1,32 @@
 # Landgrid origins
 
+## 2026-12-17 - N1 national runner, part 1
+
+- Areas (item 1): one working folder per area, `data/areas/dXX`, with its own
+  `config/` copy, a generated `config/pilot.yaml` (département, halo from
+  `config/areas.yaml`, 50 km default), a junction to `data/raw` and to `packages`,
+  and seeded choice files and BPE reference. Chosen because stages already read
+  `root/config` and write under `root/data`: no change to the 76
+  `load_pilot_config` call sites. The pilot is the repo root (33, 50 km).
+  `common.area_compare` checks d33 against the pilot row for row (not run on real data).
+- Gironde (item 2): `inside_gironde`/`final_gironde` became `inside_core`/
+  `final_core` (destinations, services, nature, gridgraph reads both names);
+  `_create_gironde_origins`, `nature_report_gironde` and the JSON key
+  `gironde_beaches_over_minimum_m` renamed; labels "core"/"halo". The services
+  published-count check is now limited to `reference_department` (33).
+  `acquire/discovery.py` holds a national region table: unchanged. Jobs sources
+  were already parametric. Mobgrid report labels left as is.
+- National OSM (item 3): `python -m landgrid.osm.national jobs|nature --year Y`
+  writes `dept=XX` partitions; areas clip them. Measured on Monaco only.
+- Runner (item 4) and assembly (item 5): see decisions; checks in
+  `docs/data/national_landgrid_check.md` (written by the assembly).
+- Test areas (item 6): d90 origins 2021 done in 139 s; services fixes above;
+  extrapolation in `docs/data/national_test_areas.md` (about 96 h, 24 h, 12 h
+  for 1, 4, 8 workers, unmeasured).
+- Tests: areas 5, national 4, osm national 2, assembly 3, destinations/services/
+  nature 36, gridgraph 89 passed; Ruff clean.
+
+
 ## 2026-12-15 - Step 4 report-independent jobs checkpoints
 
 - Farm land, premises, public sites, market, public and agriculture allocation,

@@ -1,5 +1,13 @@
 ## Decisions taken while coding
 
+- 2026-12-17, N1 national landgrid: one working folder per area (not a
+  `--area` option); FF is recomputed per area; core cells come from the
+  `inside_core` flag of `destinations`; national assembly deduplicates the
+  Filosofi natural cells across overlapping halos; the pilot choice files
+  (composition method, jobs market key) are copied into every area; the
+  national OSM clip uses a 60 km margin and drops unlocated relations; jobs
+  and nature use separate national PBF scans.
+
 - 2026-12-17, step 10 W1 (walk): shared foot nodes get zero-cost alias nodes
   (lowest cell id keeps the real node); origins are Gironde 2021 `ind > 0`
   cells; self-pair detour ignores zero-distance neighbours, falls back to the

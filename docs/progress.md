@@ -150,6 +150,7 @@ decisions in `decisions.md`, and the step row, assumptions and open points below
 | 10a | Walk layer (8.2 a) | merged | `step/mobgrid-walk` | Walk pilot run and validated by the user (2026-12-16). Access/egress to stop areas, transfer footpaths and nearest stop classes move to the PT build. See `docs/progress/log_networks.md` (Step 10 W1). |
 | 11 | `mobgrid/budget` | merged | `step/mobgrid-budget-entd2008` | Merged as `63703d4`, `faa7219` (ENTD 2008) and `e9fb340` (time budget), test repairs in `9a840e8`. Notes moved to `docs/progress/log_time_budget.md` (Step 11: notes from the tables); budget test repairs preserve deliberate labels, scope, roster-key and fixture changes; real EMP 2019 remains pilot. |
 | 12 | `mobgrid/congestion` P4 | merged | `step/mobgrid-peak-factors` | Refit and apply with configured Duan smearing completed and reviewed on 2026-12-16: confirmed with the committed code. Reports committed; no pending runs. |
+| N1 | National landgrid runner (part 1) | in progress | `step/national-landgrid` | Code done and tested synthetically: areas, `inside_core`/`final_core` rename, national OSM passes, runner `python -m common.national`, assembly `python -m landgrid.national_assembly`. Pending (user runs): national OSM passes, test areas 90/75/48, national run, assembly. Details in `docs/progress/log_landgrid.md` (N1) and `docs/data/national_test_areas.md`. |
 
 Status values: not started, in progress, review, merged.
 
