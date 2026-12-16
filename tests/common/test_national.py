@@ -1,0 +1,90 @@
+from pathlib import Path
+
+import pytest
+import yaml
+from common import national
+from common.areas import resolve_area
+
+
+@pytest.fixture
+def repo(tmp_path: Path) -> Path:
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config" / "pilot.yaml").write_text(
+        yaml.safe_dump(
+            {
+                "department": "33",
+                "halo_km": 50,
+                "years": [2021, 2023],
+                "paths": {
+                    k: f"data/{k}"
+                    for k in ("raw", "interim", "base", "derived", "results")
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    (tmp_path / "data" / "raw").mkdir(parents=True)
+    return tmp_path
+
+
+def _names(steps):
+    return [step.key for step in steps]
+
+
+def test_build_steps_order_and_social_alias():
+    steps = national.build_steps(
+        [2023, 2021], ["social", "origins", "jobs"], Path("/n")
+    )
+    assert _names(steps) == [
+        "origins_2021", "origins_2023", "jobs_2021", "jobs_2023",
+        "destinations_2021", "destinations_2023",
+    ]
+    jobs = next(step for step in steps if step.key == "jobs_2023")
+    assert "--national-dir" in jobs.commands[0]
+    assert jobs.commands[0][jobs.commands[0].index("--year") + 1] == "2024"
+    with pytest.raises(ValueError):
+        national.build_steps([2021], ["bogus"], None)
+
+
+def test_run_area_resumes_and_isolates_failures(repo):
+    steps = national.build_steps([2021], ["origins", "services", "nature"], None)
+    calls = []
+
+    def runner(command, cwd, log):
+        calls.append((cwd.name, command[2]))
+        return 1 if command[2] == "landgrid.services" else 0
+
+    spec = resolve_area("d90", repo)
+    first = national.run_area(spec, repo, steps, runner=runner)
+    assert {k: v.status for k, v in first.steps.items()} == {
+        "origins_2021": "done", "services_2021": "failed", "nature_2021": "done",
+    }
+    calls.clear()
+    second = national.run_area(spec, repo, steps, runner=lambda *a: 0)
+    assert second.steps["origins_2021"].status == "reused"
+    assert second.steps["services_2021"].status == "done"
+    assert not calls
+
+
+def test_failed_origins_skip_dependents(repo):
+    steps = national.build_steps([2021], ["origins", "services"], None)
+    result = national.run_area(
+        resolve_area("d48", repo), repo, steps, runner=lambda *a: 1
+    )
+    assert [s.status for s in result.steps.values()] == ["failed", "skipped"]
+    table = national.summary_table([result], steps)
+    assert "| d48 | failed" in table and "Failures:" in table
+
+
+def test_run_all_continues_after_area_exception(repo):
+    steps_args = dict(repo_root=repo, workers=2, national_dir=None)
+
+    def runner(command, cwd, log):
+        if cwd.name == "d75":
+            raise RuntimeError("boom")
+        return 0
+
+    results, _ = national.run_all(
+        ["d75", "d90"], [2021], ["origins"], runner=runner, **steps_args
+    )
+    assert [r.steps["origins_2021"].status for r in results] == ["failed", "done"]

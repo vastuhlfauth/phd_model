@@ -1,0 +1,326 @@
+"""National runner: landgrid stages for every metropolitan département.
+
+``python -m common.national run --states 2021 2023 --stages origins,services,
+nature,social,jobs,destinations --workers 4`` prepares one working folder per
+area (``common.areas``), runs the stages of each area as subprocesses in that
+folder, and writes a table of areas x stages.
+
+Resumable per (area, state, stage) through ``logs/_runner/*.done`` markers in
+the area folder; a failing area is recorded and its dependent stages skipped
+while the other areas continue.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import subprocess
+import sys
+import time
+from collections.abc import Callable, Sequence
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass, field
+from datetime import date
+from pathlib import Path
+
+from common.areas import (
+    AreaSpec,
+    metropolitan_departments,
+    prepare_area,
+    resolve_area,
+)
+
+STAGES = ("origins", "services", "nature", "social", "jobs", "destinations")
+# social is written by the destinations command, so one run covers both.
+_ALIAS = {"social": "destinations"}
+_DEPENDS = {
+    "origins": (),
+    "services": ("origins",),
+    "nature": ("origins",),
+    "jobs": ("origins",),
+    "destinations": ("origins", "services", "nature", "jobs"),
+}
+_JOBS_GROUPS = ("BE,FZ,GZ,HZ,IZ,JZ-NZ,RZ-UZ", "OZ,PZ,QA,QB", "AZ")
+# State -> OSM snapshot year and Fichiers fonciers vintage (config/jobs.yaml).
+_OSM_YEAR = {2021: 2022, 2023: 2024}
+_FF_VINTAGE = {2021: 2022, 2023: 2024}
+NATIONAL_SUBDIR = Path("data") / "interim" / "landgrid" / "national"
+
+Command = list[str]
+
+
+@dataclass(frozen=True)
+class Step:
+    """One (stage, state) unit: an ordered list of commands run in the area."""
+
+    stage: str
+    state: int
+    commands: tuple[tuple[str, ...], ...]
+
+    @property
+    def key(self) -> str:
+        """Marker file stem."""
+        return f"{self.stage}_{self.state}"
+
+
+@dataclass
+class StepResult:
+    """Outcome of one step."""
+
+    status: str  # done, reused, failed, skipped
+    seconds: float = 0.0
+    detail: str = ""
+
+
+@dataclass
+class AreaResult:
+    """Outcomes of all steps of one area."""
+
+    area: str
+    steps: dict[str, StepResult] = field(default_factory=dict)
+
+
+def _module(name: str, *args: str | int) -> tuple[str, ...]:
+    return (sys.executable, "-m", name, *(str(arg) for arg in args))
+
+
+def _origins_commands(state: int) -> tuple[tuple[str, ...], ...]:
+    ff = _module("landgrid.origins.fichiers_fonciers", "--vintage", _FF_VINTAGE[state])
+    outputs = _module("landgrid.origins.outputs", "--year", state)
+    if state == 2021:
+        return (
+            ff,
+            _module("landgrid.origins.downscale", "--year", 2021),
+            _module("landgrid.origins.composition", "--year", 2021),
+            outputs,
+        )
+    return (
+        ff,
+        _module("landgrid.origins.temporal", "--base", 2021, "--target", state),
+        outputs,
+    )
+
+
+def _jobs_commands(
+    state: int, national_dir: Path | None
+) -> tuple[tuple[str, ...], ...]:
+    osm = list(
+        _module(
+            "landgrid.jobs.osm_public", "--year", _OSM_YEAR[state],
+            "--manifest", "config/sources.yaml", "--pilot-config", "config/pilot.yaml",
+        )
+    )
+    if national_dir is not None:
+        osm += ["--national-dir", str(national_dir)]
+    year = ("--year", state)
+    return (
+        tuple(osm),
+        _module("landgrid.jobs.controls", *year),
+        _module("landgrid.jobs.ff_premises", *year),
+        _module("landgrid.jobs.agriculture", *year),
+        _module("landgrid.jobs.public_sites", *year),
+        *(
+            _module("landgrid.jobs.allocate", *year, "--groups", groups)
+            for groups in _JOBS_GROUPS
+        ),
+        _module("landgrid.jobs.outputs", *year),
+    )
+
+
+def build_steps(
+    states: Sequence[int], stages: Sequence[str], national_dir: Path | None
+) -> list[Step]:
+    """Return the ordered steps of one area for the requested states and stages."""
+    wanted = {_ALIAS.get(stage, stage) for stage in stages}
+    unknown = wanted - set(_DEPENDS)
+    if unknown:
+        raise ValueError(f"unknown stages: {sorted(unknown)}")
+    nature_dir = ("--national-dir", str(national_dir)) if national_dir else ()
+    steps = []
+    for state in sorted(states):
+        if "origins" in wanted:
+            steps.append(Step("origins", state, _origins_commands(state)))
+    for state in sorted(states):
+        if "services" in wanted:
+            command = _module("landgrid.services", "--year", state)
+            steps.append(Step("services", state, (command,)))
+        if "nature" in wanted:
+            commands = [
+                _module("landgrid.nature", "polygons", "--year", state, *nature_dir)
+            ]
+            if state == max(states) and len(states) == 2:
+                commands.append(_module("landgrid.nature", "report"))
+            steps.append(Step("nature", state, tuple(commands)))
+        if "jobs" in wanted:
+            steps.append(Step("jobs", state, _jobs_commands(state, national_dir)))
+    for state in sorted(states):
+        if "destinations" in wanted:
+            steps.append(
+                Step("destinations", state,
+                     (_module("landgrid.destinations", "--year", state),))
+            )
+    return steps
+
+
+def _run_command(command: Sequence[str], cwd: Path, log: Path) -> int:
+    with log.open("a", encoding="utf-8") as stream:
+        stream.write(f"\n$ {' '.join(command)}\n")
+        stream.flush()
+        return subprocess.run(
+            list(command), cwd=cwd, stdout=stream, stderr=subprocess.STDOUT
+        ).returncode
+
+
+def _marker(root: Path, step: Step) -> Path:
+    return root / "logs" / "_runner" / f"{step.key}.done.json"
+
+
+def run_area(
+    spec: AreaSpec,
+    repo_root: Path,
+    steps: Sequence[Step],
+    *,
+    runner: Callable[[Sequence[str], Path, Path], int] = _run_command,
+    force: bool = False,
+) -> AreaResult:
+    """Run the steps of one area in order; failures skip dependent stages."""
+    result = AreaResult(spec.name)
+    root = prepare_area(spec, repo_root)
+    (root / "logs" / "_runner").mkdir(parents=True, exist_ok=True)
+    log = root / "logs" / f"{date.today().isoformat()}_national_{spec.name}.log"
+    failed: set[tuple[str, int]] = set()
+    for step in steps:
+        blockers = [
+            dep for dep in _DEPENDS[step.stage] if (dep, step.state) in failed
+        ]
+        if blockers:
+            result.steps[step.key] = StepResult("skipped", detail=f"after {blockers}")
+            failed.add((step.stage, step.state))
+            continue
+        marker = _marker(root, step)
+        if marker.exists() and not force:
+            result.steps[step.key] = StepResult("reused")
+            continue
+        started = time.perf_counter()
+        status = "done"
+        detail = ""
+        for command in step.commands:
+            code = runner(command, root, log)
+            if code != 0:
+                status, detail = "failed", f"exit {code}: {' '.join(command[2:5])}"
+                break
+        seconds = time.perf_counter() - started
+        result.steps[step.key] = StepResult(status, seconds, detail)
+        if status == "failed":
+            failed.add((step.stage, step.state))
+        else:
+            marker.write_text(json.dumps({"seconds": seconds}), encoding="utf-8")
+    return result
+
+
+def summary_table(results: Sequence[AreaResult], steps: Sequence[Step]) -> str:
+    """Render areas x steps as a Markdown table with status and elapsed time."""
+    keys = [step.key for step in steps]
+    lines = [
+        "| area | " + " | ".join(keys) + " |",
+        "|---|" + "---|" * len(keys),
+    ]
+    for item in results:
+        cells = []
+        for key in keys:
+            step = item.steps.get(key)
+            if step is None:
+                cells.append("")
+            elif step.status in ("done", "failed"):
+                cells.append(f"{step.status} {step.seconds:.0f}s")
+            else:
+                cells.append(step.status)
+        lines.append(f"| {item.area} | " + " | ".join(cells) + " |")
+    failures = [
+        f"- {item.area} {key}: {step.detail}"
+        for item in results
+        for key, step in item.steps.items()
+        if step.status == "failed"
+    ]
+    return "\n".join(lines + ([""] + ["Failures:"] + failures if failures else []))
+
+
+def run_all(
+    areas: Sequence[str],
+    states: Sequence[int],
+    stages: Sequence[str],
+    *,
+    repo_root: Path,
+    workers: int,
+    national_dir: Path | None,
+    force: bool = False,
+    runner: Callable[[Sequence[str], Path, Path], int] = _run_command,
+) -> tuple[list[AreaResult], list[Step]]:
+    """Run every area (in parallel) and return results in the requested order."""
+    steps = build_steps(states, stages, national_dir)
+
+    def work(name: str) -> AreaResult:
+        spec = resolve_area(name, repo_root)
+        try:
+            return run_area(spec, repo_root, steps, runner=runner, force=force)
+        except Exception as error:  # noqa: BLE001 - recorded, other areas go on
+            failed = AreaResult(spec.name)
+            failed.steps[steps[0].key] = StepResult("failed", detail=repr(error))
+            return failed
+
+    with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+        return list(pool.map(work, areas)), steps
+
+
+def _parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="common.national")
+    sub = parser.add_subparsers(dest="command", required=True)
+    run = sub.add_parser("run", help="run landgrid stages for many areas")
+    run.add_argument("--states", type=int, nargs="+", default=[2021, 2023])
+    run.add_argument("--stages", default=",".join(STAGES))
+    run.add_argument("--workers", type=int, default=1)
+    run.add_argument(
+        "--areas", nargs="+", help="dXX codes (default: all 96 départements)"
+    )
+    run.add_argument("--repo-root", type=Path, default=Path.cwd())
+    run.add_argument(
+        "--local-osm", action="store_true",
+        help="scan the PBF per area instead of clipping the national pass (slow)",
+    )
+    run.add_argument("--force", action="store_true")
+    return parser
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Entry point of ``python -m common.national run``."""
+    args = _parser().parse_args(argv)
+    repo_root = args.repo_root.resolve()
+    names = args.areas or [f"d{code}" for code in metropolitan_departments()]
+    national_dir = None if args.local_osm else repo_root / NATIONAL_SUBDIR
+    if national_dir is not None and not (national_dir / "departments.parquet").exists():
+        print(f"missing national OSM passes under {national_dir}; run them first "
+              "(python -m landgrid.osm.national jobs|nature) or use --local-osm")
+        return 2
+    started = time.perf_counter()
+    results, steps = run_all(
+        names, args.states, args.stages.split(","), repo_root=repo_root,
+        workers=args.workers, national_dir=national_dir, force=args.force,
+    )
+    table = summary_table(results, steps)
+    out = repo_root / "logs" / f"{date.today().isoformat()}_national_run_summary.md"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.write_text(
+        f"# National run\n\nElapsed {time.perf_counter() - started:.0f} s, "
+        f"{args.workers} workers.\n\n{table}\n",
+        encoding="utf-8",
+    )
+    print(table)
+    print(f"summary: {out}")
+    return 1 if any(
+        s.status == "failed" for r in results for s in r.steps.values()
+    ) else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
+
