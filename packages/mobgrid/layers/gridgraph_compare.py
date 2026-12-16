@@ -39,6 +39,13 @@ CombinedCarVariant = Literal["own_cell", "block5", "block5_transit"]
 _RING_ORDER = {"adjacent": 1, "knight": 2, "outer": 3}
 _TIME_COLUMN = {"car": "time_ff_s", "bike": "time_s"}
 _GRAPH_MODE = {"car": "car_local", "bike": "bike"}
+# Stored samples written before the rename carry the old tertile names.
+_TERTILE_NAMES = {"sparse": "low", "intermediate": "middle", "dense": "high"}
+_TERTILE_SQL = (
+    "CASE p.density_third WHEN 'sparse' THEN 'low' "
+    "WHEN 'intermediate' THEN 'middle' WHEN 'dense' THEN 'high' "
+    "ELSE p.density_third END"
+)
 
 _REFERENCE_SCHEMA = pa.schema([
     ("origin_cell", pa.int64()),
@@ -415,7 +422,7 @@ def sample_origin_cells(
     selections: list[np.ndarray] = []
     labels: list[str] = []
     for label, stratum in zip(
-        ("sparse", "intermediate", "dense"), strata, strict=True
+        ("low", "middle", "high"), strata, strict=True
     ):
         chosen = np.sort(rng.choice(stratum, sample_per_third, replace=False))
         selections.append(chosen)
@@ -2494,8 +2501,8 @@ def _report_metrics(
         f"       {expression} AS within_{index}"
         for index, expression in enumerate(tolerance_columns)
     )
-    select_density = ", p.density_third" if by_density else ""
-    group_density = ", p.density_third" if by_density else ""
+    select_density = f", {_TERTILE_SQL} AS density_third" if by_density else ""
+    group_density = f", {_TERTILE_SQL}" if by_density else ""
     band_cte = (
         "SELECT * FROM (VALUES " + _band_sql(settings)
         + ") AS b(band, lower_m, upper_m)"
@@ -2693,7 +2700,11 @@ def _combined_metric_rows(
                 key = (
                     str(period_values[start]),
                     str(graph_values[start]),
-                    str(density_values[start]) if density_values is not None else None,
+                    _TERTILE_NAMES.get(
+                        str(density_values[start]), str(density_values[start])
+                    )
+                    if density_values is not None
+                    else None,
                 )
                 if current_key is not None and key != current_key:
                     append_metrics()
@@ -3255,8 +3266,8 @@ def run_compare_report(root: Path = Path(".")) -> Path:
         "",
         f"- State / area: {state} / {area}",
         f"- Origins: fixed-seed sample of "
-        f"{settings.compare_sample_per_tertile} cells per sparse, intermediate and "
-        f"dense residents tertile inside Gironde (seed {settings.compare_seed}).",
+        f"{settings.compare_sample_per_tertile} cells per low, middle and "
+        f"high residents tertile inside Gironde (seed {settings.compare_seed}).",
         f"- Cutoffs: car {settings.compare_car_cutoff_s / 60:g} min; "
         f"bike {settings.compare_bike_cutoff_s / 60:g} min.",
         "- Reference: exact heap searches on `car_local.npz` and `bike.npz`, "

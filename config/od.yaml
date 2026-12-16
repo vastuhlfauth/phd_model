@@ -34,6 +34,13 @@ od_national_cell_estimate: 544000
 cutoff_s_by_mode:
   car: 7200 # TODO(confirm): 120 min aligns with section 10.2's 120 one-minute bins.
   bike: 3600 # TODO(confirm): 60 min; section 10.1 gives no bike cutoff.
+  walk: 2700 # 45 min, decided in sections 8.2 and 10.1.
+walk_resolution_m: 200
+# TODO(confirm): 0.5214 x 200 m, the mean distance between two random points of a
+# 200 m square, times the origin's median detour (W1 self-pair rule).
+walk_intra_cell_mean_distance_m: 104.3
+walk_report_path: docs/data/step10_walk_pilot.md
+walk_national_origin_estimate: 2300000 # 200 m origins, section 10.2 storage note.
 origin_batch_size: 16
 results_directory: data/results/od
 cell_density_output_pattern: data/results/od/state={state}/cell_density_1km.parquet

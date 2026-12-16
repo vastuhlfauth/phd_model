@@ -3,6 +3,32 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Step 10 W1: walk layer in the O-D engine (2026-12-17)
+
+- Branch `step/mobgrid-walk`. `mobgrid.od --mode walk` reuses the step 10
+  search and products on `foot.npz` at 200 m, 2,700 s, free_flow only.
+  Module `mobgrid/od/walk.py`; config keys `walk_*` in `config/od.yaml`.
+- O-D stored in full (every reached point cell); curves for jobs, 12 groups and
+  population; nearest for 17 service groups and 4 nature classes (stop classes
+  wait for the PT build). Door-to-door = network, 74 kg.
+- Origins: 55,256 Gironde 2021 resident cells (59,345 flagged resident points
+  include the halo and 2023-only cells). 32,602 cells share a foot node with
+  another cell: they get zero-cost alias nodes in an in-memory search graph.
+- Self pair: 104.3 m x origin median detour, applied at settlement. Detours
+  come from a pre-pass (about 4.6 ms/origin), cached in
+  `data/interim/od/.../mode=walk/walk_intra_detour.parquet`; neighbours with
+  zero network or straight distance are ignored; fallback = pilot median.
+- Smoke on real data: about 5.8 ms/origin for the main search, so the pilot
+  takes about 10 minutes: not run here. Sampled maxima fit uint16.
+- `validate` includes walk when its output exists; `report` writes
+  `step10_od_pilot.md` and `step10_walk_pilot.md`. Tertiles are now
+  low/middle/high; `step10_od_pilot.md` regenerated from stored outputs.
+  Run summary: full table first, then per-period sections.
+- Not touched: `gridgraph_compare.py` still words its tertiles sparse/
+  intermediate/dense.
+- Run: `python -m mobgrid.od run --state 2021 --area pilot --mode walk`, then
+  `validate`, then `report` (same `--state 2021 --area pilot`).
+
 ### Steps 6 and 12 confirmed with the committed code (2026-12-16)
 
 - User completed and reviewed the full 2021 pilot rebuild through step 10.

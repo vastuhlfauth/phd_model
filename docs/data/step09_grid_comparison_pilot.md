@@ -1,7 +1,7 @@
 # Grid graph against the full network: pilot comparison
 
 - State / area: 2021 / pilot
-- Origins: fixed-seed sample of 200 cells per sparse, intermediate and dense residents tertile inside Gironde (seed 20261211).
+- Origins: fixed-seed sample of 200 cells per low, middle and high residents tertile inside Gironde (seed 20261211).
 - Cutoffs: car 45 min; bike 40 min.
 - Reference: exact heap searches on `car_local.npz` and `bike.npz`, between the same 1 km representative points.
 - Car is local roads only; the trunk layer does not exist yet.
@@ -93,9 +93,9 @@ Car grid-edge searches retain the 2700 s cutoff and stop once all targets settle
 
 | Density third | Reference pairs | Bias | Median abs. relative error | Median abs. error (min) |
 |---|---:|---:|---:|---:|
-| dense | 553203 | 6.42% | 5.61% | 1.600 |
-| intermediate | 673761 | 5.05% | 4.53% | 1.270 |
-| sparse | 634039 | 4.46% | 3.89% | 1.070 |
+| high | 553203 | 6.42% | 5.61% | 1.600 |
+| low | 634039 | 4.46% | 3.89% | 1.070 |
+| middle | 673761 | 5.05% | 4.53% | 1.270 |
 
 ## Bike metrics by straight-distance band
 
@@ -156,6 +156,6 @@ Car grid-edge searches retain the 2700 s cutoff and stop once all targets settle
 
 | Density third | Reference pairs | Bias | Median abs. relative error | Median abs. error (min) |
 |---|---:|---:|---:|---:|
-| dense | 22885 | 3.89% | 1.55% | 0.445 |
-| intermediate | 23007 | 2.50% | 0.00% | 0.000 |
-| sparse | 20635 | 2.20% | 0.00% | 0.000 |
+| high | 22885 | 3.89% | 1.55% | 0.445 |
+| low | 20635 | 2.20% | 0.00% | 0.000 |
+| middle | 23007 | 2.50% | 0.00% | 0.000 |

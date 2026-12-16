@@ -182,7 +182,11 @@ class OdConfig(BaseModel):
     od_validation_sample_size: int = Field(gt=0)
     od_accessibility_minutes: list[int] = Field(min_length=1)
     od_national_cell_estimate: int = Field(gt=0)
-    cutoff_s_by_mode: dict[Literal["car", "bike"], PositiveSeconds]
+    walk_national_origin_estimate: int = Field(gt=0)
+    cutoff_s_by_mode: dict[Literal["car", "bike", "walk"], PositiveSeconds]
+    walk_resolution_m: PositiveResolution
+    walk_intra_cell_mean_distance_m: PositiveMeters
+    walk_report_path: Path
     origin_batch_size: int = Field(gt=0)
     results_directory: Path
     cell_density_output_pattern: str = Field(min_length=1)
@@ -210,8 +214,8 @@ class OdConfig(BaseModel):
     def require_both_modes(
         cls, value: dict[str, float]
     ) -> dict[str, float]:
-        if set(value) != {"car", "bike"}:
-            raise ValueError("O-D cutoffs must include car and bike")
+        if set(value) != {"car", "bike", "walk"}:
+            raise ValueError("O-D cutoffs must include car, bike and walk")
         return value
 
 

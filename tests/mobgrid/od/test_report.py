@@ -14,7 +14,30 @@ from mobgrid.od.report import (
     _require_current_run,
     _resident_tertiles,
     _terminal_leg_statistics,
+    _walk_nearest_shares,
 )
+
+
+def test_walk_nearest_shares_weight_residents_and_count_missing_as_far(tmp_path):
+    origins = pa.table({"cell_id": [1, 2, 3], "population": [10.0, 30.0, 60.0]})
+    nearest = tmp_path / "nearest.parquet"
+    pq.write_table(
+        pa.table(
+            {
+                "origin_cell": [1, 2],
+                "type": ["shop", "shop"],
+                "rank": [1, 1],
+                "time_10s": [30, 50],
+            }
+        ),
+        nearest,
+    )
+    with duckdb.connect() as connection:
+        connection.register("_od_report_origins", _resident_tertiles(origins))
+        (row,) = _walk_nearest_shares(connection, (nearest,), ("shop",), (5, 10))
+
+    assert row["shares"] == pytest.approx([0.1, 0.4])
+    assert row["median_minutes"] == pytest.approx((5 + 500 / 60) / 2)
 
 
 def test_accessibility_uses_residents_tertiles_and_zeroes_missing_bins(tmp_path):
@@ -45,7 +68,7 @@ def test_accessibility_uses_residents_tertiles_and_zeroes_missing_bins(tmp_path)
     assert rows == [
         {
             "minutes": 1,
-            "density_tertile": "sparse",
+            "density_tertile": "low",
             "origins": 2,
             "p10": 0.5,
             "median": 2.5,
@@ -53,7 +76,7 @@ def test_accessibility_uses_residents_tertiles_and_zeroes_missing_bins(tmp_path)
         },
         {
             "minutes": 1,
-            "density_tertile": "intermediate",
+            "density_tertile": "middle",
             "origins": 2,
             "p10": 31.0,
             "median": 35.0,
@@ -61,7 +84,7 @@ def test_accessibility_uses_residents_tertiles_and_zeroes_missing_bins(tmp_path)
         },
         {
             "minutes": 1,
-            "density_tertile": "dense",
+            "density_tertile": "high",
             "origins": 2,
             "p10": 51.0,
             "median": 55.0,
@@ -143,21 +166,16 @@ def test_accessibility_without_legs_uses_stored_network_times(tmp_path):
 
     with duckdb.connect() as connection:
         connection.register("_od_report_origins", _resident_tertiles(origins))
-        rows = _accessibility_without_legs(
-            connection, (od_path,), jobs_path, (1, 2)
-        )
+        rows = _accessibility_without_legs(connection, (od_path,), jobs_path, (1, 2))
 
-    by_key = {
-        (row["minutes"], row["density_tertile"]): row["median"]
-        for row in rows
-    }
+    by_key = {(row["minutes"], row["density_tertile"]): row["median"] for row in rows}
     assert by_key == {
-        (1, "sparse"): 7.5,
-        (1, "intermediate"): 0.0,
-        (1, "dense"): 0.0,
-        (2, "sparse"): 7.5,
-        (2, "intermediate"): 17.5,
-        (2, "dense"): 0.0,
+        (1, "low"): 7.5,
+        (1, "middle"): 0.0,
+        (1, "high"): 0.0,
+        (2, "low"): 7.5,
+        (2, "middle"): 17.5,
+        (2, "high"): 0.0,
     }
 
 

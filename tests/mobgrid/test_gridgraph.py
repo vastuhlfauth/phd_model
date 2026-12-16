@@ -542,15 +542,15 @@ def test_origin_sample_is_reproducible_and_balanced_by_population_third():
     populations = {
         label: [row["individuals"] for row in rows
                 if row["density_third"] == label]
-        for label in ("sparse", "intermediate", "dense")
+        for label in ("low", "middle", "high")
     }
     assert {label: len(values) for label, values in populations.items()} == {
-        "sparse": 2, "intermediate": 2, "dense": 2,
+        "low": 2, "middle": 2, "high": 2,
     }
-    assert max(populations["sparse"]) <= 4
-    assert min(populations["intermediate"]) >= 5
-    assert max(populations["intermediate"]) <= 8
-    assert min(populations["dense"]) >= 9
+    assert max(populations["low"]) <= 4
+    assert min(populations["middle"]) >= 5
+    assert max(populations["middle"]) <= 8
+    assert min(populations["high"]) >= 9
 
 
 def test_full_reference_search_returns_only_reached_point_cells():

@@ -27,16 +27,21 @@ from mobgrid.od.compute import (
     Mode,
     ProductInputs,
     TerminalValues,
+    _cell_node_index,
+    _column,
     _driving_energy_params,
+    _find_graph_nodes,
     _load_intra_edge_medians,
     _load_search_inputs,
     _period_graph,
     _source_secondary,
     _terminal_values,
     _tile_names,
+    _walk_detour_path,
     resolve_run_paths,
 )
 from mobgrid.od.config import OdConfig, load_od_config
+from mobgrid.od.walk import neighbour_detours, walk_self_trip
 from mobgrid.osm.config import load_network_config
 
 
@@ -72,9 +77,7 @@ def _reference_intra_cell(
         rho = network_time_s / free_flow_time_s
         free, congested, rho_max = _driving_energy_params(energy_config)
         fraction = np.clip((rho - 1.0) / (rho_max - 1.0), 0.0, 1.0)
-        energy_kj = (
-            free + (congested - free) * fraction
-        ) * network_time_s / 60.0
+        energy_kj = (free + (congested - free) * fraction) * network_time_s / 60.0
         return IntraCellReference(
             distance_m,
             network_time_s,
@@ -83,9 +86,7 @@ def _reference_intra_cell(
         )
     energy_body_kj = distance_m * medians.body_energy_kj_per_m
     energy_fixed_kj = (
-        distance_m * medians.fixed_energy_kj_per_m
-        + source_energy
-        + destination_energy
+        distance_m * medians.fixed_energy_kj_per_m + source_energy + destination_energy
     )
     return IntraCellReference(
         distance_m,
@@ -107,14 +108,18 @@ def _read_rows(
         raise FileNotFoundError(f"validation output is missing: {path}")
     selected = ", ".join(f'"{column}"' for column in columns)
     placeholders = ", ".join("?" for _ in origin_cells)
-    return connection.execute(
-        f"""
+    return (
+        connection.execute(
+            f"""
         SELECT {selected}
         FROM read_parquet(?)
         WHERE origin_cell IN ({placeholders})
         """,
-        [str(path), *[int(cell) for cell in origin_cells]],
-    ).to_arrow_table().to_pylist()
+            [str(path), *[int(cell) for cell in origin_cells]],
+        )
+        .to_arrow_table()
+        .to_pylist()
+    )
 
 
 def _compare_origin(
@@ -137,11 +142,14 @@ def _compare_origin(
     origin_node: int | None = None,
     intra_cell: IntraCellReference | None = None,
 ) -> dict[str, int]:
-    if any(int(row["origin_cell"]) != origin_cell for row in (
-        *od_rows,
-        *curve_rows,
-        *nearest_rows,
-    )):
+    if any(
+        int(row["origin_cell"]) != origin_cell
+        for row in (
+            *od_rows,
+            *curve_rows,
+            *nearest_rows,
+        )
+    ):
         raise AssertionError(
             f"partition returned rows for the wrong origin {origin_cell}"
         )
@@ -159,8 +167,7 @@ def _compare_origin(
     )
     distance_values = workspace.secondary[nodes, distance_index]
     energy_values = (
-        workspace.secondary[nodes, energy_index]
-        + terminal.destination_energy_kj[nodes]
+        workspace.secondary[nodes, energy_index] + terminal.destination_energy_kj[nodes]
     )
     if driving_energy_params is not None:
         free_flow_time_index = workspace.secondary_names.index("time_ff_s")
@@ -175,9 +182,13 @@ def _compare_origin(
             (ratios - 1.0) / (driving_energy_params[2] - 1.0), 0.0, 1.0
         )
         energy_values += (
-            driving_energy_params[0]
-            + (driving_energy_params[1] - driving_energy_params[0]) * congestion
-        ) * network_times / 60.0
+            (
+                driving_energy_params[0]
+                + (driving_energy_params[1] - driving_energy_params[0]) * congestion
+            )
+            * network_times
+            / 60.0
+        )
     if intra_cell is not None:
         if origin_node is None:
             raise ValueError("intra-cell reference requires an origin node")
@@ -432,6 +443,71 @@ def _partition_rows(
     )
 
 
+def _validation_modes(
+    root: Path, od_config: OdConfig, state: int, area: str
+) -> tuple[Mode, ...]:
+    """Validate car and bike always, and walk once its outputs exist."""
+    walk_output = (
+        root
+        / od_config.results_directory
+        / f"state={state}"
+        / f"area={area}"
+        / f"scenario={od_config.od_scenario}"
+        / "mode=walk"
+    )
+    return ("car", "bike", "walk") if walk_output.is_dir() else ("car", "bike")
+
+
+def _walk_sample_detours(
+    root: Path,
+    od_config: OdConfig,
+    energy_config: Any,
+    state: int,
+    area: str,
+    scenario: str,
+    inputs: Any,
+    workspace: SearchWorkspace,
+    sample_cells: np.ndarray,
+    sample_nodes: np.ndarray,
+) -> dict[int, float]:
+    """Recompute the sampled origins' median detours and check the stored ones."""
+    detour_path = _walk_detour_path(root, od_config, state, area, scenario)
+    stored = pq.read_table(detour_path).to_pydict()
+    stored_detour = dict(
+        zip(stored["origin_cell"], stored["detour_ratio"], strict=True)
+    )
+    stored_fallback = dict(zip(stored["origin_cell"], stored["fallback"], strict=True))
+    points = inputs.points
+    point_cells = _column(points, "cell_id", np.int64)
+    point_nodes, found = _find_graph_nodes(
+        _cell_node_index(inputs.node_to_cell), point_cells
+    )
+    if not np.all(found):
+        raise AssertionError("200 m points are absent from the walk graph")
+    ratios, counts = neighbour_detours(
+        inputs.graph,
+        workspace,
+        od_config.cutoff_s_by_mode["walk"],
+        sample_cells,
+        sample_nodes,
+        point_cells,
+        point_nodes,
+        _column(points, "x", np.float64),
+        _column(points, "y", np.float64),
+    )
+    detours: dict[int, float] = {}
+    for cell, ratio, count in zip(sample_cells, ratios, counts, strict=True):
+        cell = int(cell)
+        if (count == 0) != bool(stored_fallback[cell]):
+            raise AssertionError(f"walk detour fallback mismatch for origin {cell}")
+        # Fallback origins carry the stored pilot median.
+        value = stored_detour[cell] if count == 0 else float(ratio)
+        if abs(value - stored_detour[cell]) > 1e-9:
+            raise AssertionError(f"walk detour mismatch for origin {cell}")
+        detours[cell] = value
+    return detours
+
+
 def validate_od(
     state: int,
     area: str,
@@ -443,9 +519,7 @@ def validate_od(
     od_config: OdConfig = load_od_config(root / "config" / "od.yaml")
     search_config = load_search_config(root / "config" / "search.yaml")
     pilot = load_pilot_config(root / "config" / "pilot.yaml")
-    destination_config = load_destinations_config(
-        root / "config" / "destinations.yaml"
-    )
+    destination_config = load_destinations_config(root / "config" / "destinations.yaml")
     service_config = load_services_config(root / "config" / "services.yaml")
     energy_config = load_energy_config(root / "config" / "energy.yaml")
     if state not in od_config.od_states or state not in pilot.years:
@@ -463,10 +537,11 @@ def validate_od(
         raise ValueError("nature destination order does not match section 7.4")
 
     results: list[dict[str, object]] = []
-    for mode in ("car", "bike"):
-        paths = resolve_run_paths(
-            root, state, area, mode, od_config.od_resolution_m
+    for mode in _validation_modes(root, od_config, state, area):
+        resolution_m = (
+            od_config.walk_resolution_m if mode == "walk" else od_config.od_resolution_m
         )
+        paths = resolve_run_paths(root, state, area, mode, resolution_m)
         network = load_network_config(root / "config" / "network.yaml")
         with duckdb.connect() as connection:
             inputs = _load_search_inputs(
@@ -478,7 +553,7 @@ def validate_od(
                 destination_config,
                 service_config,
                 od_config.od_scenario,
-                od_config.od_resolution_m,
+                resolution_m,
             )
             if len(inputs.origin_cells) < od_config.od_validation_sample_size:
                 raise ValueError(
@@ -501,9 +576,7 @@ def validate_od(
                 mode, inputs.product_inputs.density_class_ids, energy_config
             )
             driving_energy_params = (
-                _driving_energy_params(energy_config)
-                if mode == "car"
-                else None
+                _driving_energy_params(energy_config) if mode == "car" else None
             )
             output_base = (
                 root
@@ -516,45 +589,70 @@ def validate_od(
             for period in periods:
                 graph: CSRGraph = (
                     inputs.graph
-                    if mode == "bike"
+                    if mode in ("bike", "walk")
                     else _period_graph(inputs.graph, period)
                 )
                 edge_path = paths.bike_edges if mode == "bike" else paths.car_grid_edges
-                intra_medians = _load_intra_edge_medians(
-                    connection,
-                    edge_path,
-                    mode,
-                    period,
-                    inputs.origin_cells,
-                    energy_config,
-                )
                 secondary_names = (
                     ("distance_m", "energy_kj", "energy_body_kj", "energy_fixed_kj")
                     if mode == "bike"
+                    else ("distance_m", "energy_kj")
+                    if mode == "walk"
                     else ("distance_m", "energy_kj", "time_ff_s")
                 )
                 workspace = SearchWorkspace(graph, secondary_names)
+                if mode == "walk":
+                    walk_detours = _walk_sample_detours(
+                        root,
+                        od_config,
+                        energy_config,
+                        state,
+                        area,
+                        destination_config.scenario,
+                        inputs,
+                        workspace,
+                        sample_cells,
+                        sample_nodes,
+                    )
+                    intra_medians = {}
+                else:
+                    intra_medians = _load_intra_edge_medians(
+                        connection,
+                        edge_path,
+                        mode,
+                        period,
+                        inputs.origin_cells,
+                        energy_config,
+                    )
                 od_rows, curve_rows, nearest_rows, energy_unit = _partition_rows(
                     connection,
                     output_base / f"period={period}",
                     sample_cells,
                     network.tile_size_m,
-                    od_config.od_resolution_m,
+                    resolution_m,
                     mode,
                 )
                 totals = {"od_rows": 0, "curve_rows": 0, "nearest_rows": 0}
-                for origin_cell, source in zip(
-                    sample_cells, sample_nodes, strict=True
-                ):
+                for origin_cell, source in zip(sample_cells, sample_nodes, strict=True):
                     source_offset_s = float(terminal.source_time_s[source])
-                    intra_cell = _reference_intra_cell(
-                        mode,
-                        intra_medians[int(origin_cell)],
-                        int(source),
-                        terminal,
-                        energy_config,
-                        od_config.intra_cell_mean_distance_m,
-                    )
+                    if mode == "walk":
+                        distance_m, time_s, energy_kj = walk_self_trip(
+                            od_config.walk_intra_cell_mean_distance_m,
+                            walk_detours[int(origin_cell)],
+                            energy_config,
+                        )
+                        intra_cell = IntraCellReference(
+                            distance_m, time_s, time_s, energy_kj
+                        )
+                    else:
+                        intra_cell = _reference_intra_cell(
+                            mode,
+                            intra_medians[int(origin_cell)],
+                            int(source),
+                            terminal,
+                            energy_config,
+                            od_config.intra_cell_mean_distance_m,
+                        )
                     result = search(
                         graph,
                         workspace,
@@ -579,7 +677,7 @@ def validate_od(
                             search_config.distance_bin_m,
                             search_config.energy_bin_kj,
                         ),
-                        od_config.od_resolution_m,
+                        resolution_m,
                         energy_unit,
                         od_rows.get(int(origin_cell), []),
                         curve_rows.get(int(origin_cell), []),
@@ -621,6 +719,8 @@ def validate_od(
         "",
         f"- Seed: {od_config.od_validation_seed}",
         f"- Origins per mode and period: {od_config.od_validation_sample_size}",
+        "- Modes validated: "
+        + ", ".join(dict.fromkeys(str(r["mode"]) for r in results)),
         "",
         "| Mode | Period | Origins | O-D rows | Curve rows | Nearest rows | Status |",
         "|---|---|---:|---:|---:|---:|---|",

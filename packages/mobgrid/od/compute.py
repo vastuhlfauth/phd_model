@@ -61,9 +61,18 @@ from mobgrid.od.store import (
     read_checkpoint,
     write_checkpoint,
 )
+from mobgrid.od.walk import (
+    FootGraph,
+    alias_foot_graph,
+    neighbour_detours,
+    read_detours,
+    resolve_detours,
+    walk_self_trip,
+    write_detours,
+)
 from mobgrid.osm.config import load_network_config
 
-Mode = Literal["car", "bike"]
+Mode = Literal["car", "bike", "walk"]
 _LOGGER = logging.getLogger(__name__)
 _SERVICE_BITS_START = 1
 _NATURE_BITS_START = 18
@@ -104,6 +113,7 @@ class RunPaths:
     services: Path
     nature: Path
     cell_density: Path
+    foot_graph: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -115,6 +125,9 @@ class SearchInputs:
     product_inputs: ProductInputs
     origin_cells: np.ndarray
     origin_nodes: np.ndarray
+    foot: FootGraph | None = None
+    points: pa.Table | None = None
+    origin_counts: dict[str, int] | None = None
 
 
 @dataclass(frozen=True)
@@ -345,6 +358,7 @@ def resolve_run_paths(
     settings = network.gridgraph
     base = _rooted(root, pilot.paths["base"]) / "network" / str(state) / area
     destination_directory = root / origins.report.output_directory
+    walk = mode == "walk"
     paths = RunPaths(
         base=base,
         bike_edges=base / settings.bike_grid_edges_pattern,
@@ -352,10 +366,13 @@ def resolve_run_paths(
         car_graph=base / "graph" / settings.combined_car_graph_block5_transit_pattern,
         car_grid_edges=base / settings.car_grid_edges_pattern,
         car_nodes=base / settings.combined_car_nodes_block5_transit_pattern,
-        points=base / settings.points_1000m_pattern,
+        points=base
+        / (settings.points_200m_pattern if walk else settings.points_1000m_pattern),
         boundary=root / settings.car_grid_gironde_boundary_path,
         jobs=destination_sources[f"jobs_{resolution_m}"],
-        origins=destination_directory
+        origins=destination_sources[f"origins_{resolution_m}"]
+        if walk
+        else destination_directory
         / origins.downscale.output_1km_pattern.format(year=state),
         destinations=root / destinations.destinations_pattern.format(year=state),
         services=destination_sources[f"services_{resolution_m}"],
@@ -364,6 +381,7 @@ def resolve_run_paths(
             root, load_od_config(root / "config" / "od.yaml")
             .cell_density_output_pattern.format(state=state)
         ),
+        foot_graph=base / "graph" / "foot.npz" if walk else None,
     )
     required_paths = (
         paths.points,
@@ -373,7 +391,8 @@ def resolve_run_paths(
         paths.destinations,
         paths.services,
         paths.nature,
-        paths.cell_density,
+        *(() if walk else (paths.cell_density,)),
+        *((paths.foot_graph,) if walk else ()),
         *((paths.bike_edges, paths.bike_graph) if mode == "bike" else ()),
         *(
             (paths.car_graph, paths.car_nodes, paths.car_grid_edges)
@@ -416,8 +435,9 @@ def _read_product_tables(
         [str(paths.jobs)],
     ).to_arrow_table()
     origins = connection.execute(
-        """
-        SELECT o.cell_id, o.individuals AS ind FROM read_parquet(?) o
+        f"""
+        SELECT o.cell_id, o.{"ind" if resolution_m == 200 else "individuals"} AS ind
+        FROM read_parquet(?) o
         INNER JOIN _od_graph_cells c USING (cell_id)
         """,
         [str(paths.origins)],
@@ -470,7 +490,7 @@ def _load_origins(
     mode: Mode,
     resolution_m: int,
 ) -> pa.Table:
-    node_column = "node_id" if mode == "car" else "bike_node_id"
+    node_column = "node_id" if mode in ("car", "walk") else "bike_node_id"
     connection.execute("LOAD spatial")
     connection.execute(
         """
@@ -486,13 +506,15 @@ def _load_origins(
     ).fetchone()[0]
     if boundary_count != 1:
         raise ValueError("Gironde boundary file has no usable geometry")
+    population_column = "ind" if mode == "walk" else "individuals"
+    role_filter = "" if mode == "walk" else "AND p.role = 'destination'"
     result = connection.execute(f"""
-        SELECT o.cell_id, o.individuals AS population
+        SELECT o.cell_id, o.{population_column} AS population
         FROM read_parquet(?) o
         JOIN read_parquet(?) p USING (cell_id)
         CROSS JOIN _od_boundary b
-        WHERE o.individuals > 0
-          AND p.role = 'destination'
+        WHERE o.{population_column} > 0
+          {role_filter}
           AND p.{node_column} IS NOT NULL
           AND ST_Covers(
               b.geom,
@@ -629,6 +651,81 @@ def _density_classes_by_node(
     return output
 
 
+def _load_walk_inputs(
+    connection: duckdb.DuckDBPyConnection,
+    paths: RunPaths,
+    state: int,
+    od_config: OdConfig,
+    destination_config: DestinationsConfig,
+    service_config: ServicesConfig,
+    scenario: str,
+    resolution_m: int,
+    points: pa.Table,
+) -> SearchInputs:
+    """Load the 200 m foot graph, products and Gironde resident origins."""
+    if paths.foot_graph is None:
+        raise ValueError("walk runs need the foot graph path")
+    foot = alias_foot_graph(
+        load_graph(paths.foot_graph),
+        _column(points, "cell_id", np.int64),
+        _column(points, "node_id", np.int64),
+    )
+    node_to_cell = foot.node_to_cell
+    recordable = node_to_cell >= 0
+    product_tables = _read_product_tables(
+        connection,
+        paths,
+        state,
+        scenario,
+        tuple(od_config.od_counted_types),
+        node_to_cell[recordable],
+        resolution_m,
+    )
+    product_inputs = build_product_inputs(
+        node_to_cell,
+        recordable,
+        *product_tables,
+        counted_types=tuple(od_config.od_counted_types),
+        service_groups=tuple(destination_config.service_groups),
+        nature_classes=tuple(destination_config.nature_classes),
+        service_k=tuple(
+            service_config.groups[name].k
+            for name in destination_config.service_groups
+        ),
+    )
+    # Section 10.1 records 200 m pairs in full: every point cell, flagged or not.
+    product_inputs = replace(product_inputs, od_flags=recordable.copy())
+    origin_table = _load_origins(connection, paths, "walk", resolution_m)
+    origin_cells = _column(origin_table, "cell_id", np.int64)
+    origin_nodes, found = _find_graph_nodes(
+        _cell_node_index(node_to_cell), origin_cells
+    )
+    if not np.all(found):
+        raise ValueError(
+            f"{np.count_nonzero(~found)} pilot origins are absent from the walk graph"
+        )
+    counts = {
+        "resident_points_flagged": int(
+            connection.execute(
+                "SELECT count(*) FROM read_parquet(?) WHERE residents",
+                [str(paths.points)],
+            ).fetchone()[0]
+        ),
+        "gironde_origins": len(origin_cells),
+        "shared_node_cells": foot.shared_node_cells,
+    }
+    return SearchInputs(
+        foot.graph,
+        node_to_cell,
+        product_inputs,
+        origin_cells,
+        origin_nodes,
+        foot,
+        points,
+        counts,
+    )
+
+
 def _load_search_inputs(
     connection: duckdb.DuckDBPyConnection,
     paths: RunPaths,
@@ -641,6 +738,18 @@ def _load_search_inputs(
     resolution_m: int,
 ) -> SearchInputs:
     points = pq.read_table(paths.points)
+    if mode == "walk":
+        return _load_walk_inputs(
+            connection,
+            paths,
+            state,
+            od_config,
+            destination_config,
+            service_config,
+            scenario,
+            resolution_m,
+            points,
+        )
     graph, node_to_cell, recordable = _load_graph(
         connection, paths, mode, points
     )
@@ -936,6 +1045,11 @@ def _terminal_values(
     source_energy = np.zeros_like(source_time)
     destination_energy = np.zeros_like(source_time)
 
+    if mode == "walk":
+        return TerminalValues(
+            source_time, destination_time, source_energy, destination_energy
+        )
+
     if mode == "bike":
         duration_s = config.bike.get_park_min * 60.0
         energy_kj = sedentary_energy_kj(
@@ -1221,12 +1335,14 @@ def _write_run_summary(
     area: str,
     mode: Mode,
     period_stats: dict[str, dict[str, object]],
+    extra: dict[str, object] | None = None,
 ) -> None:
     lines = [
         f"# O-D pilot run: {state} / {area} / {mode}",
         "",
         "- Status: complete",
         f"- Origins per period: {next(iter(period_stats.values()))['origins']:,}",
+        *(f"- {key}: {value}" for key, value in (extra or {}).items()),
         "",
         "| Period | ms/origin | Searches | Cutoff hits | Energy unit (kJ) |",
         "|---|---:|---:|---:|---:|",
@@ -1240,6 +1356,8 @@ def _write_run_summary(
             f"{hits:,} ({100 * hits / searches:.1f}%) | "
             f"{float(stats['energy_unit_kj']):g} |"
         )
+    for period, stats in period_stats.items():
+        elapsed = float(stats["elapsed_s"])
         lines.extend(
             [
                 "",
@@ -1257,6 +1375,94 @@ def _write_run_summary(
             )
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+def _walk_detour_path(
+    root: Path, od_config: OdConfig, state: int, area: str, scenario: str
+) -> Path:
+    return (
+        root
+        / od_config.interim_directory
+        / f"state={state}"
+        / f"area={area}"
+        / f"scenario={scenario}"
+        / "mode=walk"
+        / "walk_intra_detour.parquet"
+    )
+
+
+def _walk_intra_trips(
+    inputs: SearchInputs,
+    workspace: SearchWorkspace,
+    od_config: OdConfig,
+    energy: EnergyConfig,
+    cutoff_s: float,
+    detour_path: Path,
+    fingerprint: str,
+    log_path: Path,
+) -> tuple[dict[int, IntraCellTrip], dict[str, object]]:
+    """Self-pair trips of 200 m origins from their median neighbour detour.
+
+    Distance is the configured mean distance times the origin's median detour
+    (network over straight-line distance to its reached adjacent cells); origins
+    with none use the pilot median and are logged as a warning.
+    """
+    cached = read_detours(detour_path, fingerprint)
+    if cached is None:
+        points = inputs.points
+        if points is None:
+            raise ValueError("walk inputs lack the 200 m point table")
+        point_cells = _column(points, "cell_id", np.int64)
+        point_nodes, found = _find_graph_nodes(
+            _cell_node_index(inputs.node_to_cell), point_cells
+        )
+        if not np.all(found):
+            raise ValueError("200 m points are absent from the walk graph")
+        ratios, counts = neighbour_detours(
+            inputs.graph,
+            workspace,
+            cutoff_s,
+            inputs.origin_cells,
+            inputs.origin_nodes,
+            point_cells,
+            point_nodes,
+            _column(points, "x", np.float64),
+            _column(points, "y", np.float64),
+        )
+        detours, fallback, pilot_median = resolve_detours(ratios, counts)
+        write_detours(
+            detour_path,
+            fingerprint,
+            inputs.origin_cells,
+            detours,
+            counts,
+            fallback,
+            pilot_median,
+        )
+    else:
+        _, detours, counts, fallback, pilot_median = cached
+    if np.any(fallback):
+        listed = inputs.origin_cells[fallback]
+        message = (
+            f"{len(listed)} walk origins have no reached adjacent 200 m cell and "
+            f"use the pilot median detour {pilot_median:.4f}; first 10: "
+            f"{listed[:10].tolist()} (full list in {detour_path})"
+        )
+        _LOGGER.warning(message)
+        _append_log(log_path, "WARNING " + message)
+    trips = {}
+    for cell, detour in zip(inputs.origin_cells, detours, strict=True):
+        distance_m, time_s, energy_kj = walk_self_trip(
+            od_config.walk_intra_cell_mean_distance_m, float(detour), energy
+        )
+        trips[int(cell)] = IntraCellTrip(distance_m, time_s, time_s, energy_kj)
+    summary = {
+        "pilot_median_detour": pilot_median,
+        "fallback_origins": int(np.count_nonzero(fallback)),
+        "detour_path": str(detour_path),
+        "reference_mass_kg": energy.reference_mass_kg,
+    }
+    return trips, summary
 
 
 def run_od(
@@ -1297,9 +1503,10 @@ def run_od(
         "river",
     ):
         raise ValueError("nature destination order does not match section 7.4")
-    paths = resolve_run_paths(
-        root, state, area, mode, od_config.od_resolution_m
+    resolution_m = (
+        od_config.walk_resolution_m if mode == "walk" else od_config.od_resolution_m
     )
+    paths = resolve_run_paths(root, state, area, mode, resolution_m)
     config_values = tuple(
         path
         for path in (
@@ -1322,6 +1529,8 @@ def run_od(
     graph_inputs = (
         (paths.bike_edges, paths.bike_graph)
         if mode == "bike"
+        else (paths.foot_graph,)
+        if mode == "walk"
         else (paths.car_graph, paths.car_nodes)
     )
     input_paths = (
@@ -1333,7 +1542,7 @@ def run_od(
         paths.destinations,
         paths.services,
         paths.nature,
-        paths.cell_density,
+        *(() if mode == "walk" else (paths.cell_density,)),
         *config_values,
         *code_values,
         *((paths.car_grid_edges,) if mode == "car" else ()),
@@ -1348,6 +1557,7 @@ def run_od(
     summary_json_path = summary_path.with_suffix(".json")
     _append_log(log_path, f"Started {mode} {state} {area} force={force}")
     period_stats: dict[str, dict[str, object]] = {}
+    walk_summary: dict[str, object] = {}
     try:
         with duckdb.connect() as connection:
             inputs = _load_search_inputs(
@@ -1359,7 +1569,7 @@ def run_od(
                 destination_config,
                 service_config,
                 od_config.od_scenario,
-                od_config.od_resolution_m,
+                resolution_m,
             )
             graph = inputs.graph
             product_inputs = inputs.product_inputs
@@ -1369,9 +1579,7 @@ def run_od(
             origin_cells = inputs.origin_cells
             origin_nodes = inputs.origin_nodes
             tile_size = network.tile_size_m
-            origin_tiles = _tile_names(
-                origin_cells, tile_size, od_config.od_resolution_m
-            )
+            origin_tiles = _tile_names(origin_cells, tile_size, resolution_m)
             tile_keys = np.unique(origin_tiles)
             search_modes = (
                 tuple(od_config.od_car_periods) if mode == "car" else ("free_flow",)
@@ -1393,34 +1601,61 @@ def run_od(
                 / f"mode={mode}"
             )
             for period in search_modes:
-                period_graph = graph if mode == "bike" else _period_graph(graph, period)
+                period_graph = (
+                    graph if mode in ("bike", "walk") else _period_graph(graph, period)
+                )
                 period_label = period
                 workspace_names = (
                     ("distance_m", "energy_kj", "energy_body_kj", "energy_fixed_kj")
                     if mode == "bike"
+                    else ("distance_m", "energy_kj")
+                    if mode == "walk"
                     else ("distance_m", "energy_kj", "time_ff_s")
                 )
                 workspace = SearchWorkspace(period_graph, workspace_names)
                 cutoff_s = od_config.cutoff_s_by_mode[mode]
-                intra_medians = _load_intra_edge_medians(
-                    connection,
-                    paths.bike_edges if mode == "bike" else paths.car_grid_edges,
-                    mode,
-                    period,
-                    origin_cells,
-                    energy_config,
-                )
-                intra_trips = {
-                    int(cell): _intra_cell_trip(
-                        mode,
-                        intra_medians[int(cell)],
-                        int(node),
-                        terminal,
+                if mode == "walk":
+                    intra_trips, walk_summary = _walk_intra_trips(
+                        inputs,
+                        workspace,
+                        od_config,
                         energy_config,
-                        od_config.intra_cell_mean_distance_m,
+                        cutoff_s,
+                        _walk_detour_path(
+                            root, od_config, state, area, destination_config.scenario
+                        ),
+                        _fingerprint(
+                            input_paths,
+                            state=state,
+                            area=area,
+                            mode=mode,
+                            period="intra_detour",
+                            cutoff_s=cutoff_s,
+                            config=od_config,
+                        ),
+                        log_path,
                     )
-                    for cell, node in zip(origin_cells, origin_nodes, strict=True)
-                }
+                    walk_summary.update(inputs.origin_counts or {})
+                else:
+                    intra_medians = _load_intra_edge_medians(
+                        connection,
+                        paths.bike_edges if mode == "bike" else paths.car_grid_edges,
+                        mode,
+                        period,
+                        origin_cells,
+                        energy_config,
+                    )
+                    intra_trips = {
+                        int(cell): _intra_cell_trip(
+                            mode,
+                            intra_medians[int(cell)],
+                            int(node),
+                            terminal,
+                            energy_config,
+                            od_config.intra_cell_mean_distance_m,
+                        )
+                        for cell, node in zip(origin_cells, origin_nodes, strict=True)
+                    }
                 driving_energy_params = (
                     _driving_energy_params(energy_config)
                     if mode == "car"
@@ -1573,7 +1808,7 @@ def run_od(
                                 tuple(od_config.od_counted_types),
                                 product_inputs.nearest_types,
                                 mode,
-                                od_config.od_resolution_m,
+                                resolution_m,
                             )
                             od_buffer.extend(od_rows)
                             curve_buffer.extend(curve_rows)
@@ -1663,7 +1898,9 @@ def run_od(
                     f"period {period_label}: {search_count} searches; "
                     f"energy unit {finalized.energy_unit_kj:g} kJ",
                 )
-        _write_run_summary(summary_path, state, area, mode, period_stats)
+        _write_run_summary(
+            summary_path, state, area, mode, period_stats, walk_summary or None
+        )
         summary_json_path.write_text(
             json.dumps(
                 {
@@ -1671,6 +1908,7 @@ def run_od(
                     "area": area,
                     "mode": mode,
                     "periods": period_stats,
+                    **({"walk": walk_summary} if mode == "walk" else {}),
                 },
                 indent=2,
             )
@@ -1700,7 +1938,7 @@ def _parser() -> argparse.ArgumentParser:
     run_parser = commands.add_parser("run", help="run car or bike O-D searches")
     run_parser.add_argument("--state", type=int, required=True)
     run_parser.add_argument("--area", choices=("pilot",), required=True)
-    run_parser.add_argument("--mode", choices=("car", "bike"), required=True)
+    run_parser.add_argument("--mode", choices=("car", "bike", "walk"), required=True)
     run_parser.add_argument("--force", action="store_true")
     run_parser.add_argument("--root", type=Path, default=Path.cwd())
     validate_parser = commands.add_parser(
@@ -1743,9 +1981,9 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Validated O-D products. Summary: {result['summary']}")
         return 0
     if args.command == "report":
-        from mobgrid.od.report import generate_report
+        from mobgrid.od.report import generate_reports
 
-        report_path = generate_report(args.state, args.area, root=args.root)
-        print(f"Wrote O-D pilot report: {report_path}")
+        for report_path in generate_reports(args.state, args.area, root=args.root):
+            print(f"Wrote O-D pilot report: {report_path}")
         return 0
     raise ValueError(f"unknown O-D command: {args.command}")

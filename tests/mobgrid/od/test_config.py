@@ -42,8 +42,8 @@ def test_pilot_config_has_requested_periods_counts_and_todo_cutoffs():
     assert config.od_validation_sample_size == 50
     assert config.od_accessibility_minutes == [15, 30, 45]
     assert config.od_national_cell_estimate == 544000
-    assert config.cutoff_s_by_mode == {"car": 7200, "bike": 3600}
-    assert config.origin_batch_size == 16
+    assert config.cutoff_s_by_mode == {"car": 7200, "bike": 3600, "walk": 2700}
+    assert config.walk_resolution_m == 200
     assert config.cell_density_output_pattern.endswith(
         "state={state}/cell_density_1km.parquet"
     )
@@ -61,7 +61,11 @@ def test_od_config_rejects_duplicate_or_missing_mode_values():
         "od_validation_sample_size": 50,
         "od_accessibility_minutes": [15, 30, 45],
         "od_national_cell_estimate": 544000,
-        "cutoff_s_by_mode": {"car": 7200, "bike": 3600},
+        "cutoff_s_by_mode": {"car": 7200, "bike": 3600, "walk": 2700},
+        "walk_resolution_m": 200,
+        "walk_intra_cell_mean_distance_m": 104.3,
+        "walk_report_path": "docs/data/step10_walk_pilot.md",
+        "walk_national_origin_estimate": 2300000,
         "origin_batch_size": 16,
         "results_directory": "data/results/od",
         "cell_density_output_pattern": (
@@ -82,7 +86,7 @@ def test_od_config_rejects_duplicate_or_missing_mode_values():
         OdConfig.model_validate(raw)
     raw["od_car_periods"] = ["free_flow"]
     raw["cutoff_s_by_mode"] = {"car": 7200}
-    with pytest.raises(ValueError, match="car and bike"):
+    with pytest.raises(ValueError, match="car, bike and walk"):
         OdConfig.model_validate(raw)
 
 
