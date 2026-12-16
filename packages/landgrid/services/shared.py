@@ -5,6 +5,7 @@ from pathlib import Path
 import duckdb
 import pyarrow as pa
 
+from landgrid.contours import contours_table
 from landgrid.services.code_list import ServiceGroups
 
 SOURCE_IDS = {
@@ -131,18 +132,19 @@ def _build_pilot_halo(
     halo_km: float,
 ) -> None:
     """Build the services pilot halo in EPSG:3035 metres."""
+    source = contours_table(connection, contours_path)
     connection.execute(
-        """
+        f"""
         CREATE TEMP TABLE pilot_halo AS
         WITH communes AS (
             SELECT ST_Transform(ST_MakeValid(geom), 'EPSG:4326', 'EPSG:3035',
                                 always_xy := true) AS geom
-            FROM ST_Read(?)
+            FROM {source}
             WHERE departement = ?
         )
         SELECT ST_Buffer(ST_Union_Agg(geom), ?) AS geom FROM communes
         """,
-        [str(contours_path), department, halo_km * 1000],
+        [department, halo_km * 1000],
     )
 
 

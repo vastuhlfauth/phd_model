@@ -15,6 +15,7 @@ from acquire.manifest import SourceFile, load_manifest
 from common.config import load_pilot_config
 from common.duckdb_io import open_connection
 
+from landgrid.contours import contours_table
 from landgrid.nature import access_points as cells_logic
 from landgrid.nature import polygons as polygon_logic
 from landgrid.nature.config import NatureConfig, load_nature_config
@@ -137,15 +138,16 @@ def _create_services_geometry(
     halo_km: float,
 ) -> None:
     """Create the services halo and core geometry in EPSG:3035."""
+    source = contours_table(connection, contours_path)
     connection.execute(
-        """
+        f"""
         CREATE OR REPLACE TEMP TABLE _nature_department_communes AS
         SELECT ST_Transform(ST_MakeValid(geom), 'EPSG:4326', 'EPSG:3035',
                             always_xy := true) AS geom
-        FROM ST_Read(?)
+        FROM {source}
         WHERE departement = ?
         """,
-        [str(contours_path), department],
+        [department],
     )
     _build_pilot_halo(connection, contours_path, department, halo_km)
     connection.execute(

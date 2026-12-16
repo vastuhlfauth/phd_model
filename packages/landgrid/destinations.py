@@ -17,6 +17,7 @@ from common.duckdb_io import open_connection
 from common.grid import _CELL_ID_BASE
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from landgrid.contours import contours_table
 from landgrid.nature.pipeline import (
     _file_signature,
     _find_source,
@@ -370,14 +371,15 @@ def _create_boundary(
     con: duckdb.DuckDBPyConnection, contours: Path, department: str
 ) -> None:
     """Load unbuffered 2026 department communes, matching the nature report."""
+    source = contours_table(con, contours)
     con.execute(
-        """
+        f"""
         CREATE OR REPLACE TEMP TABLE department_boundary AS
         SELECT ST_Transform(ST_MakeValid(geom), 'EPSG:4326', 'EPSG:3035',
                             always_xy := true) AS geom
-        FROM ST_Read(?) WHERE departement = ?
+        FROM {source} WHERE departement = ?
     """,
-        [str(contours), department],
+        [department],
     )
     if (
         con.execute(

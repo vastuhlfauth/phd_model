@@ -21,6 +21,7 @@ from pathlib import Path
 
 import duckdb
 
+from landgrid.contours import contours_table
 from landgrid.osm import extract
 
 logger = logging.getLogger(__name__)
@@ -55,6 +56,7 @@ def write_departments(
     target = national_dir / DEPARTMENTS_FILE
     if target.exists():
         return target
+    source = contours_table(connection, contours_path)
     connection.execute(
         f"""
         COPY (
@@ -63,12 +65,12 @@ def write_departments(
                 SELECT departement,
                        ST_Transform(ST_MakeValid(geom), 'EPSG:4326', 'EPSG:3035',
                                     true) AS geom
-                FROM ST_Read(?)
+                FROM {source}
             )
             GROUP BY departement
         ) TO '{extract._sql_path(target)}' (FORMAT PARQUET)
         """,
-        [_SIMPLIFY_M, str(contours_path)],
+        [_SIMPLIFY_M],
     )
     return target
 

@@ -9,6 +9,7 @@ import duckdb
 from common.grid import cell_id, cell_origin_m
 from duckdb.sqltypes import BIGINT, DOUBLE
 
+from landgrid.contours import contours_table
 from landgrid.jobs.controls import _file_signatures
 from landgrid.origins.job import logged_job
 from landgrid.services.code_list import ServicesConfig, load_config
@@ -552,16 +553,16 @@ def run(root: Path, year: int) -> None:
             _load_codes(connection, labels, config)
             _load_selected(connection, root, config, files, year, vintage)
             halo_bounds = _build_geometry(connection, files, department, halo_km)
+            contours_source = contours_table(connection, files["2025"]["contours"])
             connection.execute(
-                """
+                f"""
                 CREATE TEMP TABLE communes AS
                 SELECT code, departement,
                        ST_Transform(ST_MakeValid(geom), 'EPSG:4326', 'EPSG:3035',
                                     always_xy := true) AS geom
-                FROM ST_Read(?)
+                FROM {contours_source}
                 WHERE departement NOT LIKE '97%' AND departement NOT LIKE '98%'
-            """,
-                [str(files["2025"]["contours"])],
+            """
             )
             connection.execute(
                 """
