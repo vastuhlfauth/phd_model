@@ -28,6 +28,8 @@ Newest entry first. Add yours at the top.
   intermediate/dense.
 - Run: `python -m mobgrid.od run --state 2021 --area pilot --mode walk`, then
   `validate`, then `report` (same `--state 2021 --area pilot`).
+- Pilot run by the user on 2026-12-16: 55,256 origins, 3.75 ms per origin,
+  validation passed, 436 origins on the detour fallback.
 
 ### Steps 6 and 12 confirmed with the committed code (2026-12-16)
 
