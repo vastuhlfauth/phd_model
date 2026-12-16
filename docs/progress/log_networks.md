@@ -15,6 +15,19 @@ Newest entry first. Add yours at the top.
 - Synthetic stale/fresh baseline and cost tests: 17 passed; Ruff clean.
   No real-data command was run. Backup/script and downstream rebuild remain.
 
+### Steps 6, 9 and 10: ordered pilot rebuild script (2026-12-16)
+
+- Added `scripts/rebuild_pilot_2021.ps1` with an exit-code gate and elapsed
+  time for every stage. It requires the elevation CLI to report reuse.
+- Step 0 backs up missing outputs and preserves modification times; existing
+  snapshots are never overwritten. Different existing snapshots are retained
+  and current copies go under `current_before_rebuild`.
+- Rebuild includes baseline/matching, fit/features/costs, AVATAR, base and
+  split-point graphs, trunk-boundary nodes, both grids, comparisons, trunk and
+  combined graph, and bike/car O-D through survey check. No landgrid or
+  parking-sensitivity stage is included.
+- Script parsed without executing it. No backups or real-data stages were run.
+
 ### Steps 6 and 12: report-independent checkpoints; rebuild pending (2026-12-15)
 
 - Elevation and peak-apply checkpoints ignore legacy report signatures; touching
