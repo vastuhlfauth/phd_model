@@ -1050,7 +1050,12 @@ def generate_walk_report(
             f"- Pilot median detour (fallback value): "
             f"{float(walk_info['pilot_median_detour']):.4f}.",
             f"- Origins on the fallback: {len(fallback_cells):,}"
-            + (f": {fallback_cells.tolist()}" if len(fallback_cells) else "."),
+            + (
+                f"; first 10: {fallback_cells[:10].tolist()} (full list in "
+                f"`{walk_info['detour_path']}`, column `fallback`)."
+                if len(fallback_cells)
+                else "."
+            ),
             "",
             "## Product validation",
             "",

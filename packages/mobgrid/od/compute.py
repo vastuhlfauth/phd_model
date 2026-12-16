@@ -1445,7 +1445,8 @@ def _walk_intra_trips(
         listed = inputs.origin_cells[fallback]
         message = (
             f"{len(listed)} walk origins have no reached adjacent 200 m cell and "
-            f"use the pilot median detour {pilot_median:.4f}: {listed.tolist()}"
+            f"use the pilot median detour {pilot_median:.4f}; first 10: "
+            f"{listed[:10].tolist()} (full list in {detour_path})"
         )
         _LOGGER.warning(message)
         _append_log(log_path, "WARNING " + message)
