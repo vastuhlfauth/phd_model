@@ -66,6 +66,7 @@ class ServicesConfig(ServiceGroups):
     cells_pattern: str
     report: str
     reference_counts: str
+    reference_department: str = "33"
     checkpoint_pattern: str
     input_checkpoint_pattern: str
     input_checkpoint_metadata_pattern: str

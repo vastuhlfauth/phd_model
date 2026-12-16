@@ -9,6 +9,7 @@ points_pattern: data/interim/landgrid/services_{year}_points.parquet
 cells_pattern: data/interim/landgrid/services_{year}_{resolution}m.parquet
 report: docs/data/step05_services_pilot.md
 reference_counts: docs/data/bpe/counts_by_code.csv
+reference_department: "33"
 checkpoint_pattern: data/interim/landgrid/services_{year}_checkpoint.json
 input_checkpoint_pattern: data/interim/landgrid/services_{year}_input.parquet
 input_checkpoint_metadata_pattern: data/interim/landgrid/services_{year}_input.json

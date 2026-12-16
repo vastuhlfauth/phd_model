@@ -292,8 +292,13 @@ def _create_reconciliation(
     department: str,
     reference: Path,
     halo_bounds: tuple[float, float, float, float],
+    check_reference: bool = True,
 ) -> None:
-    """Reconcile final geometry against the checker's published totals."""
+    """Reconcile final geometry against the checker's published totals.
+
+    The published group counts exist for the reference département only; other
+    areas skip that comparison.
+    """
     connection.execute(
         """
         CREATE TEMP TABLE reconciliation_input AS
@@ -339,7 +344,7 @@ def _create_reconciliation(
     """,
         [vintage, str(reference), vintage],
     ).fetchone()[0]
-    if mismatches:
+    if check_reference and mismatches:
         raise ValueError(f"{mismatches} published BPE group counts do not match")
     unaccounted = connection.execute(
         """
@@ -575,7 +580,12 @@ def run(root: Path, year: int) -> None:
             place_services(connection, vintage, year, department, child, parent)
             aggregate_services(connection, year, config.scenario)
             _create_reconciliation(
-                connection, vintage, department, reference, halo_bounds
+                connection,
+                vintage,
+                department,
+                reference,
+                halo_bounds,
+                check_reference=department == config.reference_department,
             )
             connection.execute("""
                 CREATE TEMP VIEW output_points AS

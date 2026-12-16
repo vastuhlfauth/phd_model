@@ -26,6 +26,7 @@ AREAS_DIR = Path("data") / "areas"
 SEED_FILES = (
     "data/interim/landgrid/composition_method_choice_2021.json",
     "data/interim/landgrid/jobs_market_key_choice.json",
+    "docs/data/bpe/counts_by_code.csv",
 )
 _CONFIG_SUFFIXES = {".yaml", ".csv"}
 
@@ -119,6 +120,8 @@ def prepare_area(spec: AreaSpec, repo_root: Path) -> Path:
         yaml.safe_dump(pilot, sort_keys=False), encoding="utf-8"
     )
     _link_directory(root / "data" / "raw", repo_root / "data" / "raw")
+    if (repo_root / "packages").is_dir():
+        _link_directory(root / "packages", repo_root / "packages")
     for relative in SEED_FILES:
         source, target = repo_root / relative, root / relative
         if source.exists() and not target.exists():
