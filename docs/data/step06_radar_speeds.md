@@ -122,17 +122,17 @@ The previous fit is retained here for comparison.
 | Context rule | Group | Selected variables | Coefficients | Held-out error (%) | Model-limit error (%) |
 |---|---|---|---|---:|---:|
 | Previous | A | intercept only | intercept=0.00490226 | 5.30 | 5.52 |
-| Previous | B | intersection_density_400m, activity_density_4km_log | intercept=-0.184677; intersection_density_400m=-0.165107; activity_density_4km_log=-0.0291968 | 9.17 | 9.59 |
+| Previous | B | intersection_density_400m, activity_density_4km_log | intercept=-0.184677; intersection_density_400m=-0.165113; activity_density_4km_log=-0.0291858 | 9.17 | 9.59 |
 | Previous | C | diagnostic only | — | n/a | n/a |
 | Current | A | intercept only | intercept=0.00490226 | 5.30 | 5.52 |
-| Current | B | intersection_density_400m, activity_density_4km_log | intercept=-0.184677; intersection_density_400m=-0.165107; activity_density_4km_log=-0.0291968 | 9.17 | 9.59 |
+| Current | B | intersection_density_400m, activity_density_4km_log | intercept=-0.184677; intersection_density_400m=-0.165113; activity_density_4km_log=-0.0291858 | 9.17 | 9.59 |
 | Current | C | diagnostic only | — | n/a | n/a |
 
 #### Single Group B model-limit error by context
 
 | Context | Previous (%) | Current (%) |
 |---|---:|---:|
-| rural | 7.99 | 7.99 |
+| rural | 7.98 | 7.98 |
 | urban | 30.66 | 30.66 |
 
 
@@ -182,6 +182,13 @@ Minimum modal recorded-limit share: 80%.
 - Model-limit held-out error (within training group): 5.52%
 - Selected features: intercept only
 
+#### Held-out error by context
+
+| Category | Segments | Recorded limit (%) | Model limit (%) |
+|---|---:|---:|---:|
+| rural | 328 | 3.81 | 3.97 |
+| urban | 292 | 18.12 | 15.83 |
+
 #### Held-out error by road class
 
 | Category | Segments | Recorded limit (%) | Model limit (%) |
@@ -190,13 +197,6 @@ Minimum modal recorded-limit share: 80%.
 | motorway_link | 114 | 22.62 | 33.20 |
 | trunk | 138 | 2.28 | 2.97 |
 | trunk_link | <50 | 7.36 | 20.88 |
-
-#### Held-out error by context
-
-| Category | Segments | Recorded limit (%) | Model limit (%) |
-|---|---:|---:|---:|
-| rural | 328 | 3.81 | 3.97 |
-| urban | 292 | 18.12 | 15.83 |
 
 #### Held-out error by speed limit class
 
@@ -244,31 +244,31 @@ Final coefficients (standardized continuous predictors):
 - Model-limit held-out error (within training group): 9.59%
 - Selected features: intersection_density_400m, activity_density_4km_log
 
-#### Held-out error by road class
-
-| Category | Segments | Recorded limit (%) | Model limit (%) |
-|---|---:|---:|---:|
-| primary | 3,295 | 9.47 | 9.72 |
-| primary_link | <50 | 20.51 | 49.44 |
-| secondary | 4,285 | 8.28 | 8.82 |
-| secondary_link | <50 | 59.53 | 43.72 |
-| tertiary | 1,687 | 12.21 | 13.66 |
-| tertiary_link | <50 | 19.66 | 19.66 |
-| unclassified | 1,559 | 10.33 | 9.95 |
-
 #### Held-out error by context
 
 | Category | Segments | Recorded limit (%) | Model limit (%) |
 |---|---:|---:|---:|
-| rural | 7,293 | 8.10 | 7.99 |
-| urban | 3,582 | 19.41 | 30.66 |
+| rural | 7,293 | 8.11 | 7.98 |
+| urban | 3,582 | 19.40 | 30.66 |
+
+#### Held-out error by road class
+
+| Category | Segments | Recorded limit (%) | Model limit (%) |
+|---|---:|---:|---:|
+| primary | 3,295 | 9.47 | 9.73 |
+| primary_link | <50 | 20.51 | 49.44 |
+| secondary | 4,285 | 8.28 | 8.82 |
+| secondary_link | <50 | 59.53 | 43.72 |
+| tertiary | 1,687 | 12.13 | 13.66 |
+| tertiary_link | <50 | 19.66 | 19.66 |
+| unclassified | 1,559 | 10.33 | 9.95 |
 
 #### Held-out error by speed limit class
 
 | Category | Segments | Recorded limit (%) | Model limit (%) |
 |---|---:|---:|---:|
-| 110 | 108 | 13.34 | 29.73 |
-| 130 | <50 | 91.13 | 38.52 |
+| 110 | 108 | 13.34 | 29.72 |
+| 130 | <50 | 91.13 | 38.53 |
 | 50 | 358 | 26.44 | 25.09 |
 | 70 | 943 | 10.92 | 9.29 |
 | 80-90 | 9,419 | 8.86 | 9.51 |
@@ -286,8 +286,8 @@ Final coefficients (standardized continuous predictors):
 | dual_carriageway | 16.54 | 0.01 |
 | intersection_spacing_log | 15.02 | 1.53 |
 | intersection_density_400m | 9.79 | 6.76 |
-| activity_density_400m_log | 13.24 | 3.31 |
-| activity_density_4km_log | 14.14 | 2.42 |
+| activity_density_400m_log | 13.29 | 3.27 |
+| activity_density_4km_log | 14.16 | 2.40 |
 | curvature | 15.92 | 0.64 |
 | mean_grade | 16.41 | 0.14 |
 
@@ -305,8 +305,8 @@ Selected: `intersection_density_400m`.
 | one_way | 9.84 | -0.05 |
 | dual_carriageway | 9.80 | -0.01 |
 | intersection_spacing_log | 9.84 | -0.05 |
-| activity_density_400m_log | 9.26 | 0.54 |
-| activity_density_4km_log | 9.17 | 0.62 |
+| activity_density_400m_log | 9.27 | 0.52 |
+| activity_density_4km_log | 9.17 | 0.63 |
 | curvature | 9.37 | 0.42 |
 | mean_grade | 9.62 | 0.18 |
 
@@ -316,17 +316,17 @@ Selected: `activity_density_4km_log`.
 
 | Candidate tried | Held-out error (%) | Reduction (percentage points) |
 |---|---:|---:|
-| speed_limit_class | 9.37 | -0.20 |
+| speed_limit_class | 9.38 | -0.21 |
 | road_class | 9.01 | 0.16 |
 | context | 8.84 | 0.33 |
-| link_indicator | 9.16 | 0.01 |
-| lanes | 9.26 | -0.09 |
-| one_way | 9.21 | -0.04 |
+| link_indicator | 9.15 | 0.01 |
+| lanes | 9.28 | -0.11 |
+| one_way | 9.20 | -0.04 |
 | dual_carriageway | 9.18 | -0.01 |
-| intersection_spacing_log | 9.50 | -0.33 |
-| activity_density_400m_log | 9.30 | -0.13 |
+| intersection_spacing_log | 9.50 | -0.34 |
+| activity_density_400m_log | 9.29 | -0.13 |
 | curvature | 8.88 | 0.29 |
-| mean_grade | 9.12 | 0.05 |
+| mean_grade | 9.11 | 0.05 |
 
 Stopped: best reduction below configured tolerance.
 
@@ -335,8 +335,8 @@ Final coefficients (standardized continuous predictors):
 | Term | Level / baseline | Coefficient |
 |---|---|---:|
 | intercept | — | -0.184677 |
-| intersection_density_400m | — | -0.165107 |
-| activity_density_4km_log | — | -0.0291968 |
+| intersection_density_400m | — | -0.165113 |
+| activity_density_4km_log | — | -0.0291858 |
 
 ### Group B50
 
@@ -344,31 +344,31 @@ Final coefficients (standardized continuous predictors):
 - Segments excluded by limit consistency: 237.
 - 10 km tiles: 62
 - Intercept-only held-out error: 11.56%
-- Final held-out error: 7.51%
-- Model-limit held-out error (within training group): 13.81%
+- Final held-out error: 7.52%
+- Model-limit held-out error (within training group): 13.79%
 - Selected features: activity_density_400m_log, road_class, intersection_density_400m
-
-#### Held-out error by road class
-
-| Category | Segments | Recorded limit (%) | Model limit (%) |
-|---|---:|---:|---:|
-| primary | 119 | 5.46 | 8.55 |
-| secondary | 136 | 8.58 | 13.46 |
-| tertiary | 60 | 20.52 | 43.02 |
-| unclassified | <50 | 16.94 | 52.89 |
 
 #### Held-out error by context
 
 | Category | Segments | Recorded limit (%) | Model limit (%) |
 |---|---:|---:|---:|
-| rural | 202 | 7.42 | 28.49 |
-| urban | 156 | 9.87 | 10.74 |
+| rural | 202 | 7.42 | 28.50 |
+| urban | 156 | 9.84 | 10.72 |
+
+#### Held-out error by road class
+
+| Category | Segments | Recorded limit (%) | Model limit (%) |
+|---|---:|---:|---:|
+| primary | 119 | 5.52 | 8.58 |
+| secondary | 136 | 8.60 | 13.44 |
+| tertiary | 60 | 20.54 | 43.02 |
+| unclassified | <50 | 16.99 | 52.87 |
 
 #### Held-out error by speed limit class
 
 | Category | Segments | Recorded limit (%) | Model limit (%) |
 |---|---:|---:|---:|
-| 50 | 358 | 7.51 | 13.81 |
+| 50 | 358 | 7.52 | 13.79 |
 
 #### Forward-selection step 1
 
@@ -383,8 +383,8 @@ Final coefficients (standardized continuous predictors):
 | dual_carriageway | 11.33 | 0.24 |
 | intersection_spacing_log | 10.74 | 0.83 |
 | intersection_density_400m | 9.70 | 1.86 |
-| activity_density_400m_log | 9.19 | 2.38 |
-| activity_density_4km_log | 12.12 | -0.56 |
+| activity_density_400m_log | 9.20 | 2.36 |
+| activity_density_4km_log | 12.06 | -0.49 |
 | curvature | 12.02 | -0.46 |
 | mean_grade | 11.06 | 0.51 |
 
@@ -395,17 +395,17 @@ Selected: `activity_density_400m_log`.
 | Candidate tried | Held-out error (%) | Reduction (percentage points) |
 |---|---:|---:|
 | speed_limit_class | n/a | n/a |
-| road_class | 8.14 | 1.05 |
-| context | 8.58 | 0.61 |
+| road_class | 8.13 | 1.07 |
+| context | 8.57 | 0.63 |
 | link_indicator | n/a | n/a |
-| lanes | 9.70 | -0.51 |
-| one_way | 9.15 | 0.04 |
-| dual_carriageway | 9.14 | 0.05 |
-| intersection_spacing_log | 8.30 | 0.89 |
-| intersection_density_400m | 9.14 | 0.04 |
-| activity_density_4km_log | 8.68 | 0.50 |
-| curvature | 9.19 | -0.00 |
-| mean_grade | 9.44 | -0.25 |
+| lanes | 9.75 | -0.55 |
+| one_way | 9.16 | 0.04 |
+| dual_carriageway | 9.15 | 0.05 |
+| intersection_spacing_log | 8.32 | 0.88 |
+| intersection_density_400m | 9.15 | 0.05 |
+| activity_density_4km_log | 8.69 | 0.51 |
+| curvature | 9.21 | -0.01 |
+| mean_grade | 9.44 | -0.24 |
 
 Selected: `road_class`.
 
@@ -414,16 +414,16 @@ Selected: `road_class`.
 | Candidate tried | Held-out error (%) | Reduction (percentage points) |
 |---|---:|---:|
 | speed_limit_class | n/a | n/a |
-| context | 7.65 | 0.49 |
+| context | 7.67 | 0.47 |
 | link_indicator | n/a | n/a |
-| lanes | 8.48 | -0.34 |
-| one_way | 8.05 | 0.08 |
-| dual_carriageway | 7.99 | 0.15 |
-| intersection_spacing_log | 7.60 | 0.53 |
-| intersection_density_400m | 7.51 | 0.63 |
+| lanes | 8.47 | -0.34 |
+| one_way | 8.03 | 0.10 |
+| dual_carriageway | 8.00 | 0.14 |
+| intersection_spacing_log | 7.57 | 0.56 |
+| intersection_density_400m | 7.52 | 0.61 |
 | activity_density_4km_log | 7.86 | 0.27 |
-| curvature | 8.37 | -0.24 |
-| mean_grade | 8.50 | -0.36 |
+| curvature | 8.38 | -0.25 |
+| mean_grade | 8.52 | -0.39 |
 
 Selected: `intersection_density_400m`.
 
@@ -434,13 +434,13 @@ Selected: `intersection_density_400m`.
 | speed_limit_class | n/a | n/a |
 | context | 8.82 | -1.31 |
 | link_indicator | n/a | n/a |
-| lanes | 7.89 | -0.38 |
-| one_way | 7.81 | -0.30 |
-| dual_carriageway | 7.38 | 0.13 |
-| intersection_spacing_log | 7.79 | -0.28 |
-| activity_density_4km_log | 7.49 | 0.02 |
-| curvature | 8.20 | -0.69 |
-| mean_grade | 8.32 | -0.81 |
+| lanes | 7.89 | -0.37 |
+| one_way | 7.82 | -0.31 |
+| dual_carriageway | 7.39 | 0.13 |
+| intersection_spacing_log | 7.75 | -0.23 |
+| activity_density_4km_log | 7.45 | 0.06 |
+| curvature | 8.19 | -0.67 |
+| mean_grade | 8.35 | -0.83 |
 
 Stopped: best reduction below configured tolerance.
 
@@ -448,12 +448,12 @@ Final coefficients (standardized continuous predictors):
 
 | Term | Level / baseline | Coefficient |
 |---|---|---:|
-| intercept | — | 0.064839 |
-| activity_density_400m_log | — | -0.0801735 |
-| road_class | secondary / baseline primary | 0.0207067 |
-| road_class | tertiary / baseline primary | -0.113258 |
-| road_class | unclassified / baseline primary | -0.107824 |
-| intersection_density_400m | — | -0.0124821 |
+| intercept | — | 0.0648593 |
+| activity_density_400m_log | — | -0.0800544 |
+| road_class | secondary / baseline primary | 0.0206876 |
+| road_class | tertiary / baseline primary | -0.113388 |
+| road_class | unclassified / baseline primary | -0.107798 |
+| intersection_density_400m | — | -0.0126074 |
 
 ### Group B70+
 
@@ -462,8 +462,15 @@ Final coefficients (standardized continuous predictors):
 - 10 km tiles: 112
 - Intercept-only held-out error: 16.74%
 - Final held-out error: 9.19%
-- Model-limit held-out error (within training group): 9.60%
+- Model-limit held-out error (within training group): 9.59%
 - Selected features: intersection_density_400m, activity_density_4km_log
+
+#### Held-out error by context
+
+| Category | Segments | Recorded limit (%) | Model limit (%) |
+|---|---:|---:|---:|
+| rural | 7,091 | 8.14 | 8.00 |
+| urban | 3,426 | 19.32 | 31.20 |
 
 #### Held-out error by road class
 
@@ -473,25 +480,18 @@ Final coefficients (standardized continuous predictors):
 | primary_link | <50 | 21.02 | 49.75 |
 | secondary | 4,149 | 8.21 | 8.78 |
 | secondary_link | <50 | 59.06 | 44.15 |
-| tertiary | 1,627 | 12.14 | 13.64 |
-| tertiary_link | <50 | 19.50 | 19.50 |
+| tertiary | 1,627 | 12.15 | 13.64 |
+| tertiary_link | <50 | 19.49 | 19.49 |
 | unclassified | 1,516 | 10.43 | 10.16 |
-
-#### Held-out error by context
-
-| Category | Segments | Recorded limit (%) | Model limit (%) |
-|---|---:|---:|---:|
-| rural | 7,091 | 8.13 | 8.00 |
-| urban | 3,426 | 19.32 | 31.20 |
 
 #### Held-out error by speed limit class
 
 | Category | Segments | Recorded limit (%) | Model limit (%) |
 |---|---:|---:|---:|
 | 110 | 108 | 13.82 | 30.29 |
-| 130 | <50 | 90.14 | 37.81 |
-| 70 | 943 | 11.18 | 9.17 |
-| 80-90 | 9,419 | 8.89 | 9.60 |
+| 130 | <50 | 90.15 | 37.81 |
+| 70 | 943 | 11.17 | 9.17 |
+| 80-90 | 9,419 | 8.89 | 9.59 |
 
 #### Forward-selection step 1
 
@@ -506,8 +506,8 @@ Final coefficients (standardized continuous predictors):
 | dual_carriageway | 16.45 | 0.29 |
 | intersection_spacing_log | 15.10 | 1.64 |
 | intersection_density_400m | 9.80 | 6.94 |
-| activity_density_400m_log | 13.33 | 3.41 |
-| activity_density_4km_log | 14.21 | 2.53 |
+| activity_density_400m_log | 13.34 | 3.39 |
+| activity_density_4km_log | 14.23 | 2.51 |
 | curvature | 16.03 | 0.71 |
 | mean_grade | 16.55 | 0.19 |
 
@@ -525,7 +525,7 @@ Selected: `intersection_density_400m`.
 | one_way | 9.83 | -0.02 |
 | dual_carriageway | 9.83 | -0.03 |
 | intersection_spacing_log | 9.81 | -0.00 |
-| activity_density_400m_log | 9.22 | 0.59 |
+| activity_density_400m_log | 9.26 | 0.54 |
 | activity_density_4km_log | 9.19 | 0.62 |
 | curvature | 9.44 | 0.36 |
 | mean_grade | 9.60 | 0.20 |
@@ -538,14 +538,14 @@ Selected: `activity_density_4km_log`.
 |---|---:|---:|
 | speed_limit_class | 9.30 | -0.11 |
 | road_class | 9.04 | 0.15 |
-| context | 8.88 | 0.31 |
+| context | 8.87 | 0.32 |
 | link_indicator | 9.17 | 0.02 |
 | lanes | 9.26 | -0.07 |
-| one_way | 9.20 | -0.01 |
+| one_way | 9.21 | -0.02 |
 | dual_carriageway | 9.19 | -0.00 |
 | intersection_spacing_log | 9.54 | -0.35 |
-| activity_density_400m_log | 9.33 | -0.14 |
-| curvature | 8.87 | 0.32 |
+| activity_density_400m_log | 9.31 | -0.12 |
+| curvature | 8.87 | 0.31 |
 | mean_grade | 9.11 | 0.08 |
 
 Stopped: best reduction below configured tolerance.
@@ -555,8 +555,8 @@ Final coefficients (standardized continuous predictors):
 | Term | Level / baseline | Coefficient |
 |---|---|---:|
 | intercept | — | -0.187322 |
-| intersection_density_400m | — | -0.167979 |
-| activity_density_4km_log | — | -0.0295894 |
+| intersection_density_400m | — | -0.167987 |
+| activity_density_4km_log | — | -0.0295715 |
 
 ### Group C
 
@@ -570,43 +570,43 @@ B50 uses recorded limits below 70 km/h; B70+ uses limits at or above it. At pred
 
 | Limit | Regime | Dimension | Category | Segments | Single B (%) | Regime (%) |
 |---|---|---|---|---:|---:|---:|
-| recorded | B50 | overall | all | 358 | 26.44 | 7.51 |
-| recorded | B50 | road_class | primary | 119 | 25.09 | 5.46 |
-| recorded | B50 | road_class | secondary | 136 | 28.16 | 8.58 |
-| recorded | B50 | road_class | tertiary | 60 | 25.59 | 20.52 |
-| recorded | B50 | road_class | unclassified | <50 | 21.39 | 16.94 |
+| recorded | B50 | overall | all | 358 | 26.44 | 7.52 |
+| recorded | B50 | road_class | primary | 119 | 25.09 | 5.52 |
+| recorded | B50 | road_class | secondary | 136 | 28.16 | 8.60 |
+| recorded | B50 | road_class | tertiary | 60 | 25.59 | 20.54 |
+| recorded | B50 | road_class | unclassified | <50 | 21.39 | 16.99 |
 | recorded | B50 | context | rural | 202 | 23.97 | 7.42 |
-| recorded | B50 | context | urban | 156 | 38.45 | 9.87 |
+| recorded | B50 | context | urban | 156 | 38.45 | 9.84 |
 | recorded | B70+ | overall | all | 10,517 | 9.07 | 9.19 |
-| recorded | B70+ | road_class | primary | 3,176 | 9.35 | 9.52 |
+| recorded | B70+ | road_class | primary | 3,176 | 9.37 | 9.52 |
 | recorded | B70+ | road_class | primary_link | <50 | 20.51 | 21.02 |
-| recorded | B70+ | road_class | secondary | 4,149 | 8.21 | 8.21 |
+| recorded | B70+ | road_class | secondary | 4,149 | 8.20 | 8.21 |
 | recorded | B70+ | road_class | secondary_link | <50 | 59.53 | 59.06 |
-| recorded | B70+ | road_class | tertiary | 1,627 | 12.09 | 12.14 |
-| recorded | B70+ | road_class | tertiary_link | <50 | 19.66 | 19.50 |
+| recorded | B70+ | road_class | tertiary | 1,627 | 12.09 | 12.15 |
+| recorded | B70+ | road_class | tertiary_link | <50 | 19.66 | 19.49 |
 | recorded | B70+ | road_class | unclassified | 1,516 | 10.27 | 10.43 |
-| recorded | B70+ | context | rural | 7,091 | 8.04 | 8.13 |
-| recorded | B70+ | context | urban | 3,426 | 19.06 | 19.32 |
-| model | B50 | overall | all | 3,940 | 31.70 | 15.99 |
-| model | B50 | road_class | primary | 1,270 | 32.90 | 15.36 |
-| model | B50 | road_class | primary_link | <50 | 69.88 | 37.06 |
+| recorded | B70+ | context | rural | 7,091 | 8.04 | 8.14 |
+| recorded | B70+ | context | urban | 3,426 | 19.04 | 19.32 |
+| model | B50 | overall | all | 3,940 | 31.70 | 16.00 |
+| model | B50 | road_class | primary | 1,270 | 32.90 | 15.37 |
+| model | B50 | road_class | primary_link | <50 | 69.88 | 37.10 |
 | model | B50 | road_class | secondary | 1,769 | 29.39 | 15.27 |
 | model | B50 | road_class | secondary_link | <50 | 43.72 | 14.39 |
-| model | B50 | road_class | tertiary | 627 | 36.93 | 19.28 |
+| model | B50 | road_class | tertiary | 627 | 36.93 | 19.30 |
 | model | B50 | road_class | tertiary_link | <50 | 58.08 | 36.17 |
-| model | B50 | road_class | unclassified | 246 | 41.78 | 29.27 |
-| model | B50 | context | rural | 615 | 29.16 | 13.77 |
+| model | B50 | road_class | unclassified | 246 | 41.77 | 29.27 |
+| model | B50 | context | rural | 615 | 29.15 | 13.76 |
 | model | B50 | context | urban | 3,325 | 32.76 | 16.71 |
-| model | B70+ | overall | all | 6,935 | 7.77 | 7.82 |
-| model | B70+ | road_class | primary | 2,025 | 8.06 | 8.12 |
+| model | B70+ | overall | all | 6,935 | 7.78 | 7.82 |
+| model | B70+ | road_class | primary | 2,025 | 8.05 | 8.12 |
 | model | B70+ | road_class | primary_link | <50 | 20.51 | 21.02 |
-| model | B70+ | road_class | secondary | 2,516 | 7.28 | 7.28 |
+| model | B70+ | road_class | secondary | 2,516 | 7.28 | 7.27 |
 | model | B70+ | road_class | secondary_link | <50 | 59.53 | 59.06 |
-| model | B70+ | road_class | tertiary | 1,060 | 9.68 | 9.90 |
-| model | B70+ | road_class | tertiary_link | <50 | 16.92 | 17.13 |
-| model | B70+ | road_class | unclassified | 1,313 | 8.93 | 9.18 |
-| model | B70+ | context | rural | 6,678 | 7.59 | 7.68 |
-| model | B70+ | context | urban | 257 | 18.50 | 18.78 |
+| model | B70+ | road_class | tertiary | 1,060 | 9.67 | 9.89 |
+| model | B70+ | road_class | tertiary_link | <50 | 16.90 | 17.11 |
+| model | B70+ | road_class | unclassified | 1,313 | 8.93 | 9.17 |
+| model | B70+ | context | rural | 6,678 | 7.58 | 7.68 |
+| model | B70+ | context | urban | 257 | 18.51 | 18.78 |
 
 ## Output
 
@@ -618,8 +618,8 @@ Directed edges; fit definitions and centroid-based radii. Activity densities are
 
 | Group | Variable | Edges | Missing | Min | P25 | Median | P75 | Max |
 |---|---|---:|---:|---:|---:|---:|---:|---:|
-| A | activity_density_400m | 3,604 | 0.0% | 0 | 0 | 2.07 | 689 | 9.1e+03 |
-| A | activity_density_400m_log | 3,604 | 0.0% | 0 | 0 | 1.12 | 6.54 | 9.12 |
+| A | activity_density_400m | 3,604 | 0.0% | 0 | 0 | 2.02 | 689 | 9.1e+03 |
+| A | activity_density_400m_log | 3,604 | 0.0% | 0 | 0 | 1.1 | 6.54 | 9.12 |
 | A | activity_density_4km | 3,604 | 0.0% | 0 | 0 | 54.7 | 814 | 6.85e+03 |
 | A | activity_density_4km_log | 3,604 | 0.0% | 0 | 0 | 4.02 | 6.7 | 8.83 |
 | A | curvature | 3,604 | 0.0% | 0 | 0.00236 | 0.301 | 3 | 79.6 |
@@ -634,8 +634,8 @@ Directed edges; fit definitions and centroid-based radii. Activity densities are
 | A | one_way | 3,604 | 0.0% | 0 | 1 | 1 | 1 | 1 |
 | A | untagged | 3,604 | 0.0% | 0 | 0 | 0 | 1 | 1 |
 | A | urban | 3,604 | 0.0% | 0 | 0 | 0 | 1 | 1 |
-| B | activity_density_400m | 534,916 | 0.0% | 0 | 0 | 0 | 57.1 | 3.42e+04 |
-| B | activity_density_400m_log | 534,916 | 0.0% | 0 | 0 | 0 | 4.06 | 10.4 |
+| B | activity_density_400m | 534,916 | 0.0% | 0 | 0 | 0 | 57.5 | 3.42e+04 |
+| B | activity_density_400m_log | 534,916 | 0.0% | 0 | 0 | 0 | 4.07 | 10.4 |
 | B | activity_density_4km | 534,916 | 0.0% | 0 | 0 | 0 | 66.9 | 9.4e+03 |
 | B | activity_density_4km_log | 534,916 | 0.0% | 0 | 0 | 0 | 4.22 | 9.15 |
 | B | curvature | 534,916 | 0.0% | 0 | 0 | 1.25 | 4.11 | 512 |

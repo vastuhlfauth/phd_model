@@ -99,6 +99,25 @@ def _checkpoint_signature_matches(
     }
 
 
+def _peak_apply_checkpoint_matches(
+    checkpoint: Path,
+    signature: dict[str, object],
+    output: Path,
+    periods: Sequence[Path],
+) -> bool:
+    """Validate peak data products independently of the diagnostic report."""
+    if not checkpoint.is_file() or not output.is_file():
+        return False
+    if not all(path.is_file() for path in periods):
+        return False
+    saved = json.loads(checkpoint.read_text(encoding="utf-8"))
+    return {k: v for k, v in saved.items() if k != "report"} == {
+        "signature": signature,
+        "output": _file_signature(output),
+        "period_outputs": [_file_signature(path) for path in periods],
+    }
+
+
 def _avatar_factors_logic_sha256() -> str:
     """Fingerprint the functions that compute every avatar_factors step."""
     source = "\n".join(
@@ -3692,26 +3711,16 @@ def main(argv: list[str] | None = None) -> int:
                         "school-holiday-weekday",
                     )
                 ]
-                valid = (
-                    apply_checkpoint.is_file()
-                    and factors_output.is_file()
-                    and report_output.is_file()
-                    and all(path.is_file() for path in period_outputs)
-                    and json.loads(apply_checkpoint.read_text(encoding="utf-8"))
-                    == {
-                        "signature": signature,
-                        "output": file_signature(factors_output),
-                        "period_outputs": [
-                            file_signature(path) for path in period_outputs
-                        ],
-                        "report": file_signature(report_output),
-                    }
+                valid = _peak_apply_checkpoint_matches(
+                    apply_checkpoint, signature, factors_output, period_outputs
                 )
                 if not args.force and valid:
                     logger.info(
                         "apply: checkpoint valid -> %s",
                         factors_output,
                     )
+                    if not report_output.is_file():
+                        logger.warning("apply report is missing: %s", report_output)
                 else:
                     peak_model = json.loads(
                         peak_model_path.read_text(encoding="utf-8")
@@ -4162,7 +4171,6 @@ def main(argv: list[str] | None = None) -> int:
                                     file_signature(path)
                                     for path in period_outputs
                                 ],
-                                "report": file_signature(report_output),
                             },
                             indent=2,
                             sort_keys=True,

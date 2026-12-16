@@ -17,6 +17,7 @@ from landgrid.jobs.agriculture import _allocation_config
 from landgrid.jobs.allocate import _centres, _public_config, split_population
 from landgrid.jobs.controls import (
     JobsConfig,
+    _data_outputs_match,
     _file_signatures,
     _read_passage,
     _source_path,
@@ -190,12 +191,24 @@ def _check_allocation_checkpoint(
     ):
         raise ValueError(f"allocation checkpoint is incomplete: {checkpoint.name}")
     input_paths = [root / name for name in input_signatures]
-    output_paths = [root / name for name in output_signatures]
+    if stage == "market":
+        report = root / config.report.output_directory / (
+            config.market.validation_pattern.format(year=year)
+        )
+    elif stage == "public":
+        report = root / config.report.output_directory / (
+            _public_config(root, config).validation_pattern.format(year=year)
+        )
+    else:
+        report = root / config.report.output_directory / (
+            _allocation_config(root).validation_pattern.format(year=year)
+        )
+    output_paths = [root / name for name in output_signatures if root / name != report]
     if (
         not all(path.is_file() for path in input_paths)
         or input_signatures != _file_signatures(input_paths, root)
         or not all(path.is_file() for path in output_paths)
-        or output_signatures != _file_signatures(output_paths, root)
+        or not _data_outputs_match(output_signatures, output_paths, report, root)
         or str(product.relative_to(root)) not in output_signatures
     ):
         raise ValueError(f"allocation checkpoint is stale: {checkpoint.name}")
@@ -606,12 +619,16 @@ def build_jobs_outputs(year: int, root: Path = Path(".")) -> Path:
         [str(path.relative_to(root)) for path in inputs],
         config.report.small_count_threshold,
     ) as job:
-        if all(path.is_file() for path in (*written, checkpoint)):
+        if all(path.is_file() for path in (output_200m, output_1km, checkpoint)):
             previous = json.loads(checkpoint.read_text(encoding="utf-8"))
             if (
                 previous.get("signature") == signature
-                and previous.get("outputs") == _file_signatures(written, root)
+                and _data_outputs_match(
+                    previous.get("outputs"), [output_200m, output_1km], report, root
+                )
             ):
+                if not report.is_file():
+                    job.warnings.append(f"Report missing: {report}")
                 job.outputs = [
                     str(path.relative_to(root)) for path in (*written, checkpoint)
                 ]
@@ -728,7 +745,7 @@ def build_jobs_outputs(year: int, root: Path = Path(".")) -> Path:
                 json.dumps(
                     {
                         "signature": signature,
-                        "outputs": _file_signatures(written, root),
+                        "outputs": _file_signatures([output_200m, output_1km], root),
                     },
                     indent=2,
                 )

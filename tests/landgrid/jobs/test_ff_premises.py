@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -6,7 +7,11 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 from landgrid.jobs import ff_premises
-from landgrid.jobs.controls import _jobs_config_signature, load_jobs_config
+from landgrid.jobs.controls import (
+    _file_signatures,
+    _jobs_config_signature,
+    load_jobs_config,
+)
 from landgrid.jobs.ff_premises import stage_premises
 
 
@@ -277,9 +282,17 @@ def test_build_and_resume_premises_with_synthetic_inputs(
         "SELECT sum(weight), count(*) FROM read_parquet(?)", [str(result)]
     ).fetchone() == (20.0, 2)
     mtime = result.stat().st_mtime_ns
+    report_path = result.with_name("jobs_ff_premises_2021_report.md")
+    summary = result.with_name(config.premises.summary_pattern.format(year=2021))
+    legacy = json.loads(summary.read_text(encoding="utf-8"))
+    legacy["outputs"].update(_file_signatures([report_path], tmp_path))
+    summary.write_text(json.dumps(legacy), encoding="utf-8")
+    original_report = report_path.read_text(encoding="utf-8")
+    report_path.write_text("changed report", encoding="utf-8")
     config.public_sites.amenity["OZ"].append("synthetic_change")
     assert ff_premises.build_premises(2021, tmp_path) == result
     assert result.stat().st_mtime_ns == mtime
+    report_path.write_text(original_report, encoding="utf-8")
     report = result.with_name("jobs_ff_premises_2021_report.md").read_text(
         encoding="utf-8"
     )

@@ -3,6 +3,136 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Steps 6 and 12 confirmed with the committed code (2026-12-16)
+
+- User completed and reviewed the full 2021 pilot rebuild through step 10.
+  The comparison's literal "changed" verdict is rounding only, not a stale
+  implementation: car edges differ by at most 0.33 s from fourth-decimal
+  refit changes, routes by +0.04 to +0.24 s, car O-D by one 10 s storage unit.
+- Points differ only in `distance_to_weighted_centre_m` (at most 2e-8 m).
+  Foot/bike graphs differ only in `member_edge_rows` after source row reorder.
+  Active costs, bike grid, bike O-D and density classes are identical.
+- Steps 6 and 12 have no pending reruns. Regenerated step 6/9/10/12 reports
+  and `step06_12_rerun_check.md` are committed; step 9 includes the transit
+  points introduced on 14 December.
+- Known issue: graph membership stores row positions into `edges.parquet`;
+  rewrites can reorder them. Migrate to stable edge keys in future, not here.
+- Keep `data/interim/pre_rerun_1215` in place. The 2-minute parking sensitivity
+  in `data/results/od_sensitivity/` predates the rebuild and was not rerun.
+- Documentation/report closure only; no new tests or computations required.
+
+### Steps 6-12: signed deltas for stored O-D costs (2026-12-16)
+
+- The user's post-rebuild comparison failed when a uint16 O-D cost decreased:
+  DuckDB subtracted unsigned operands before converting the result to double.
+- Cast both operands before subtraction, shared by overall and distance-band
+  summaries. Stored data, units and changed-row detection are unchanged.
+- Synthetic tests now use actual uint16 time/network-time/distance columns,
+  exercising decreases and increases; the decrease reproduced the exact error.
+- Focused comparison tests: 13 passed; Ruff and Pylance clean.
+- No real comparison or rebuild was run. User-generated reports remain
+  untouched; rerun the comparison command to generate its pending report.
+
+### Step 6: all-edge features consume the fit baseline (2026-12-16)
+
+- The user's rebuild reused elevation, built the unfitted baseline in 620.2 s,
+  and matched/refitted in 99.9 s, then stopped before all-edge computation.
+- Root cause: training recorded unfitted baseline costs, but `speed_features`
+  fingerprinted production car costs. The saved training checkpoint matches
+  exactly when checked read-only against its actual baseline inputs.
+- Added validated `speed_features --baseline-costs` and passed the same path
+  as matching in the rebuild script. Default production mode is unchanged;
+  baseline mode cannot be combined with the context-only refresh.
+- Synthetic production/baseline, resume and stale-baseline checks: 4 passed;
+  Ruff clean. No checkpoint re-signing or real computation was performed.
+- Rerun the corrected script; rebuild and comparison remain pending. The
+  user's generated radar report and existing backups were left untouched.
+
+### Steps 6 and 10: pilot rebuild PowerShell and density (2026-12-16)
+
+- Fixed elevation stderr capture under Windows PowerShell 5.1; the reuse
+  message and native exit code remain mandatory before proceeding.
+- Replaced .NET file-copy and stopwatch calls with cmdlets for constrained
+  language mode; synthetic checks confirmed stderr capture and copy mtime.
+- Added cell-density rebuild after points, preserving its existing backup;
+  the rerun report compares density classes and lists changed/missing cells.
+- The cell list is explicitly requested even when fewer than 50 change; other
+  aggregate small-count suppression remains unchanged.
+- No rebuild or backups were run; pilot products and report remain pending.
+
+### Steps 6, 9, 10 and 12: pilot rerun comparator (2026-12-16)
+
+- Extended `mobgrid.osm.rerun_check` to compare saved car costs/routes and
+  downstream active costs, graphs, points, grids, trunk products and O-D files.
+- Exact checks use unordered Parquet rows and graph-array values. Changed
+  products report paired time deltas; O-D time deltas are split by saved
+  distance band. Missing backups are reported as not compared.
+- The report is written to `docs/data/step06_12_rerun_check.md`. Nine focused
+  synthetic tests pass; Ruff and Pylance diagnostics are clean.
+- No backups, comparison, or real-data rebuild was run. The user's script
+  command and comparison command remain to be run; the 2-minute parking
+  sensitivity predates the rebuild and remains untouched.
+
+### Steps 6, 9 and 10: ordered pilot rebuild script (2026-12-16)
+
+- Added `scripts/rebuild_pilot_2021.ps1` with an exit-code gate and elapsed
+  time for every stage. It requires the elevation CLI to report reuse.
+- Step 0 backs up missing outputs and preserves modification times; existing
+  snapshots are never overwritten. Different existing snapshots are retained
+  and current copies go under `current_before_rebuild`.
+- Rebuild includes baseline/matching, fit/features/costs, AVATAR, base and
+  split-point graphs, trunk-boundary nodes, both grids, comparisons, trunk and
+  combined graph, and bike/car O-D through survey check. No landgrid or
+  parking-sensitivity stage is included.
+- Own-cell connectors regenerate bridge links; block-5 transit connectors are
+  built separately for the selected combined graph.
+- Script parsed without executing it. No backups or real-data stages were run.
+
+### Step 6: current-edge unfitted routing baseline (2026-12-16)
+
+- Added `costs --prepare-fit-baseline`: checkpoint no-fit car costs from the
+  current elevated edges, rebuild sampled comparison routes on a fresh graph,
+  and record edge, node, cost and routing-graph provenance.
+- Radar matching accepts `--baseline-costs` and validates its edge/config
+  checkpoint; the ordinary route still validates the production car costs.
+- Step order: elevation; prepare baseline; radar match and fit against its
+  no-fit costs; build features; fitted car and active costs; AVATAR model/apply.
+- Synthetic stale/fresh baseline and cost tests: 17 passed; Ruff clean.
+  No real-data command was run. Backup/script and downstream rebuild remain.
+
+### Steps 6 and 12: report-independent checkpoints; rebuild pending (2026-12-15)
+
+- Elevation and peak-apply checkpoints ignore legacy report signatures; touching
+  their reports no longer invalidates matching data checkpoints. The old
+  elevation signature matches current data; the peak-apply input is stale.
+- Separate jobs checkpoint fixes cover seven landgrid stages and their
+  downstream validators. No landgrid run is part of the pilot rebuild.
+- An unfitted cost baseline must be built from current elevated edges, with
+  its real provenance, before radar matching and refitting. The existing radar
+  command currently requires the stale production car checkpoint; a safe
+  bootstrap and replacement of the stale routing baseline remain unimplemented.
+- No additional backup, rebuild script, downstream comparison or real-data
+  rebuild has been completed. Do not run the earlier command sequence.
+- The 2-minute parking sensitivity in `data/results/od_sensitivity/` predates
+  the eventual rebuild and must not be rerun as part of it.
+- Synthetic checkpoint tests: 59 network and 92 landgrid passed; Ruff clean.
+
+### Steps 6 and 12: car-cost rerun blocked by stale checkpoints (2026-12-15)
+
+- The user backed up the prior costs and ran radar matching/fit (317.8 s)
+  and all-edge features (3,541.8 s). The cost stage then rebuilt elevation
+  and replaced the edges and nodes, invalidating those feature checkpoints.
+- My earlier command order failed to preflight elevation; it must not be
+  repeated unchanged. Existing car costs and their checkpoint are also stale.
+- The saved no-fit routing baseline fingerprints older edges, nodes and car
+  graph. A correct recovery must rebuild it rather than reuse it.
+- The peak-model command was interrupted after writing period factors; peak
+  apply did not complete. The model, apply and comparison remain pending.
+- The active-cost checkpoint is stale too; an ordinary cost rebuild would
+  regenerate walk/bike costs. Preserve those outputs and resolve scope before
+  any such rebuild. The pre-rerun backup lacks `active_costs.parquet`.
+- The generated radar report is an uncommitted user output and was preserved.
+
 ### Step 10: pilot closed at the provisional 5-min default (2026-12-15)
 
 - Provenance resolved: the car outputs computed with 2 min dense parking were

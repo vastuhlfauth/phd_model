@@ -1,13 +1,18 @@
+from pathlib import Path
+
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 from mobgrid.osm import radar_speeds
+from mobgrid.osm.config import load_network_config
 from mobgrid.osm.costs import _save_checkpoint
 from mobgrid.osm.radar_speeds import (
     _PREVIOUS_MATCHING_SHA256,
     _matching_checkpoint_matches_fit_only,
     _matching_logic_sha256,
 )
+
+ROOT = Path(__file__).resolve().parents[3]
 
 
 @pytest.mark.parametrize(
@@ -97,3 +102,47 @@ def test_matching_fingerprint_ignores_reports_but_detects_matching_changes(monke
     assert _matching_logic_sha256() == digest
     monkeypatch.setattr(radar_speeds, "match_points", replacement)
     assert _matching_logic_sha256() != digest
+
+
+def _write_unfitted_checkpoint(tmp_path, network):
+    from mobgrid.osm.costs import (
+        _CAR_BUILD_VERSION,
+        _file_signature,
+        _unfitted_car_config,
+    )
+
+    edges = tmp_path / "edges.parquet"
+    costs = tmp_path / "unfitted" / "car_costs.parquet"
+    checkpoint = costs.parent / "car.json"
+    edges.parent.mkdir(parents=True, exist_ok=True)
+    costs.parent.mkdir(parents=True, exist_ok=True)
+    edges.write_bytes(b"current edges")
+    costs.write_bytes(b"unfitted costs")
+    unfitted = _unfitted_car_config(network)
+    signature = {
+        "version": _CAR_BUILD_VERSION,
+        "edges": _file_signature(edges),
+        "config": unfitted.car_speed.model_dump(mode="json"),
+    }
+    _save_checkpoint(checkpoint, signature, costs)
+    return edges, costs, checkpoint
+
+
+def test_radar_matching_accepts_fresh_unfitted_baseline(tmp_path):
+    network = load_network_config(ROOT / "config" / "network.yaml")
+    edges, costs, checkpoint = _write_unfitted_checkpoint(tmp_path, network)
+
+    assert radar_speeds._validate_unfitted_baseline_costs(
+        edges, costs, checkpoint, network
+    ) == costs
+
+
+def test_radar_matching_rejects_stale_unfitted_baseline(tmp_path):
+    network = load_network_config(ROOT / "config" / "network.yaml")
+    edges, costs, checkpoint = _write_unfitted_checkpoint(tmp_path, network)
+    edges.write_bytes(b"changed edges")
+
+    with pytest.raises(ValueError, match="unfitted baseline.*stale"):
+        radar_speeds._validate_unfitted_baseline_costs(
+            edges, costs, checkpoint, network
+        )

@@ -1,11 +1,108 @@
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
 import duckdb
 import pytest
-from landgrid.jobs.controls import load_jobs_config
+from landgrid.jobs import outputs
+from landgrid.jobs.controls import _file_signatures, load_jobs_config
 from landgrid.jobs.outputs import (
     _build_benchmark_forecasts,
     _render_validation_report,
     aggregate_jobs,
 )
+
+
+def test_outputs_reuse_legacy_checkpoint_after_report_change(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    config = load_jobs_config()
+    public = outputs._public_config(Path.cwd(), config)
+    farm = outputs._allocation_config(Path.cwd())
+    origins = SimpleNamespace(
+        report=SimpleNamespace(
+            output_directory=config.report.output_directory,
+            ff_cell_communes_pattern="residences_{vintage}.parquet",
+            metadata_pattern="metadata_{vintage}.json",
+        ),
+        downscale=SimpleNamespace(
+            output_pattern="origins_{year}.parquet", cell_resolution_m=200
+        ),
+        validation=SimpleNamespace(eurostat_resolution_m=1000),
+    )
+    directory = tmp_path / config.report.output_directory
+    directory.mkdir(parents=True)
+    year = 2021
+    products = [
+        directory / pattern.format(year=year)
+        for pattern in (
+            config.market.output_pattern, public.output_pattern, farm.output_pattern,
+            config.market.checkpoint_pattern, public.checkpoint_pattern,
+            farm.checkpoint_pattern, config.report.commune_pattern,
+            config.report.epci_pattern, config.premises.all_output_pattern,
+            origins.downscale.output_pattern,
+        )
+    ]
+    products += [
+        directory / origins.report.ff_cell_communes_pattern.format(vintage=2022),
+        directory / origins.report.metadata_pattern.format(vintage=2022),
+        tmp_path / "passage.zip",
+        tmp_path / "contours.geojson",
+    ]
+    for path in products:
+        path.write_text("synthetic", encoding="utf-8")
+    choice = directory / config.market.choice_file
+    choice.write_text(
+        json.dumps({"chosen_methods": dict.fromkeys(config.job_groups, "synthetic")}),
+        encoding="utf-8",
+    )
+    inputs = products[:3] + products[3:6] + products[6:8] + [choice] + products[8:]
+    output_200m = directory / config.outputs.output_200m_pattern.format(year=year)
+    output_1km = directory / config.outputs.output_1km_pattern.format(year=year)
+    report = directory / config.outputs.validation_pattern.format(year=year)
+    checkpoint = directory / config.outputs.checkpoint_pattern.format(year=year)
+    for path in (output_200m, output_1km, report):
+        path.write_text("synthetic", encoding="utf-8")
+    signature = {
+        "version": 1,
+        "inputs": _file_signatures(inputs, tmp_path),
+        "configuration": {
+            "groups": config.job_groups,
+            "na5": config.na5,
+            "size_classes": [
+                item.model_dump(mode="json") for item in config.noise_size_classes_jobs
+            ],
+            "outputs": config.outputs.model_dump(mode="json"),
+            "tolerance": config.report.conservation_relative_tolerance,
+            "small_count_threshold": config.report.small_count_threshold,
+            "resolutions": [200, 1000],
+        },
+    }
+    checkpoint.write_text(json.dumps({
+        "signature": signature,
+        "outputs": _file_signatures([output_200m, output_1km, report], tmp_path),
+    }), encoding="utf-8")
+    report.write_text("changed report", encoding="utf-8")
+    monkeypatch.setattr(outputs, "load_jobs_config", lambda _: config)
+    monkeypatch.setattr(outputs, "load_origins_config", lambda _: origins)
+    monkeypatch.setattr(outputs, "_public_config", lambda *_: public)
+    monkeypatch.setattr(outputs, "_allocation_config", lambda _: farm)
+    monkeypatch.setattr(outputs, "_check_allocation_checkpoint", lambda *_: None)
+    monkeypatch.setattr(outputs, "load_manifest", lambda _: [])
+    monkeypatch.setattr(outputs, "_source_path", lambda _, source: Path(
+        "passage.zip"
+        if source == config.geography.passage_source else "contours.geojson"
+    ))
+    monkeypatch.setattr(
+        outputs, "open_restricted_connection",
+        lambda *_: pytest.fail("the data checkpoint should be reused"),
+    )
+    assert outputs.build_jobs_outputs(year, tmp_path) == report
+    saved = json.loads(checkpoint.read_text(encoding="utf-8"))["outputs"]
+    output_1km.write_text("changed data", encoding="utf-8")
+    assert not outputs._data_outputs_match(
+        saved, [output_200m, output_1km], report, tmp_path
+    )
 
 
 def _connection() -> duckdb.DuckDBPyConnection:

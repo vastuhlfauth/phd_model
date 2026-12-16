@@ -11,7 +11,12 @@ import pytest
 import shapely
 from mobgrid.osm import speed_features, speed_fit
 from mobgrid.osm.config import load_network_config
-from mobgrid.osm.costs import _checkpoint_matches, _file_signature, _save_checkpoint
+from mobgrid.osm.costs import (
+    _checkpoint_matches,
+    _file_signature,
+    _save_checkpoint,
+    _unfitted_cost_signature,
+)
 from shapely import LineString
 
 
@@ -74,8 +79,9 @@ def test_refresh_urban_columns_joins_costs_and_refreshes_signatures(tmp_path):
     con.close()
 
 
+@pytest.mark.parametrize("use_baseline", [False, True])
 def test_all_edge_features_match_fit_and_spatial_reference_values(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, use_baseline
 ):
     con = duckdb.connect()
     con.execute("LOAD spatial")
@@ -214,6 +220,16 @@ def test_all_edge_features_match_fit_and_spatial_reference_values(
     shutil.copyfile(edges, base / "edges.parquet")
     shutil.copyfile(nodes, base / "nodes.parquet")
     shutil.copyfile(edges, base / "car_costs.parquet")
+    costs_path = base / "car_costs.parquet"
+    if use_baseline:
+        costs_path = root / "baseline" / "car_costs.parquet"
+        costs_path.parent.mkdir()
+        shutil.copyfile(edges, costs_path)
+        _save_checkpoint(
+            costs_path.parent / "car.json",
+            _unfitted_cost_signature(base / "edges.parquet", network),
+            costs_path,
+        )
     shutil.copyfile(origins, land / "origins_2021_200m_composition.parquet")
     shutil.copyfile(jobs, land / "jobs_2021_200m.parquet")
     cfg = network.radar_speeds.model_copy(
@@ -239,7 +255,7 @@ def test_all_edge_features_match_fit_and_spatial_reference_values(
     signature = {
         "edges": _file_signature(base / "edges.parquet"),
         "nodes": _file_signature(base / "nodes.parquet"),
-        "costs": _file_signature(base / "car_costs.parquet"),
+        "costs": _file_signature(costs_path),
         "origins": _file_signature(land / "origins_2021_200m_composition.parquet"),
         "jobs": _file_signature(land / "jobs_2021_200m.parquet"),
         "matched": [_file_signature(matched_file)],
@@ -264,10 +280,16 @@ def test_all_edge_features_match_fit_and_spatial_reference_values(
             paths={"base": "data/base", "interim": "data/interim"},
         ),
     )
-    monkeypatch.setattr(
-        speed_features.radar_speeds, "load_segments", lambda *args: (segments, None)
-    )
+    def load_segments(_connection, _edges, actual_costs, _network):
+        assert actual_costs == costs_path
+        return segments, None
+
+    monkeypatch.setattr(speed_features.radar_speeds, "load_segments", load_segments)
     args = ["--state", "2021", "--pilot-config", str(root / "config" / "pilot.yaml")]
+    if use_baseline:
+        with pytest.raises(ValueError, match="radar fit features.*stale"):
+            speed_features.main(args)
+        args += ["--baseline-costs", str(costs_path.relative_to(root))]
     assert speed_features.main(args) == 0
     result = pq.read_table(out / "edge_features_2021.parquet")
     assert result.num_rows == 8
@@ -282,6 +304,11 @@ def test_all_edge_features_match_fit_and_spatial_reference_values(
     assert part.stat().st_mtime_ns == modified
     assert fit_file.stat().st_mtime_ns == fit_modified
     assert report.read_text(encoding="utf-8").count("## All car-edge features") == 1
+    if use_baseline:
+        with costs_path.open("ab") as stream:
+            stream.write(b"changed")
+        with pytest.raises(ValueError, match="unfitted baseline costs.*stale"):
+            speed_features.main(args)
 
 
 def test_dual_carriageway_uses_opposite_oneway_segment(tmp_path):

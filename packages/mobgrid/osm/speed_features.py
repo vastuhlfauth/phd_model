@@ -25,6 +25,7 @@ from mobgrid.osm.costs import (
     _checkpoint_matches,
     _file_signature,
     _save_checkpoint,
+    _validate_unfitted_costs,
 )
 
 logger = logging.getLogger(__name__)
@@ -372,7 +373,13 @@ def main(argv: list[str] | None = None) -> int:
     """Run resumable pilot edge-feature batches without refitting (sections 8.1, 12)."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--state", type=int, required=True)
-    parser.add_argument(
+    cost_source = parser.add_mutually_exclusive_group()
+    cost_source.add_argument(
+        "--baseline-costs",
+        type=Path,
+        help="use the same checkpointed unfitted costs as radar matching and fit",
+    )
+    cost_source.add_argument(
         "--refresh-urban-only",
         action="store_true",
         help=(
@@ -403,6 +410,13 @@ def main(argv: list[str] | None = None) -> int:
         base / "nodes.parquet",
         base / "car_costs.parquet",
     )
+    if args.baseline_costs is not None:
+        costs = (
+            args.baseline_costs
+            if args.baseline_costs.is_absolute()
+            else root / args.baseline_costs
+        )
+        _validate_unfitted_costs(edges, costs, costs.parent / "car.json", network)
     land = root / pilot.paths["interim"] / "landgrid"
     origins = land / f"origins_{args.state}_200m_composition.parquet"
     jobs = land / f"jobs_{args.state}_200m.parquet"

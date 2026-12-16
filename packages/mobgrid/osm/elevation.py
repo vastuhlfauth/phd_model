@@ -1386,7 +1386,6 @@ def _completion_signature(
     edges: Path,
     nodes: Path,
     way_elevations: Path,
-    report: Path,
     network: NetworkConfig,
     energy: EnergyConfig,
 ) -> dict[str, object]:
@@ -1398,7 +1397,6 @@ def _completion_signature(
         "edges": _file_signature(edges),
         "nodes": _file_signature(nodes),
         "way_elevations": _file_signature(way_elevations),
-        "report": _file_signature(report),
         "window_m": network.elevation_smoothing_window_m,
         "walking_range": list(energy.walking.gradient_valid_range),
         "bike_range": [
@@ -1460,25 +1458,15 @@ def main(argv: list[str] | None = None) -> int:
     logger.setLevel(logging.INFO)
     started = time.perf_counter()
     try:
-        required = (ways_path, edges_path, nodes_path, way_elevations, report_path)
+        required = (ways_path, edges_path, nodes_path, way_elevations)
         reused = False
         if checkpoint.is_file() and all(path.is_file() for path in required):
             previous = json.loads(checkpoint.read_text(encoding="utf-8"))
             current = _completion_signature(
                 ways_path, elevation_paths, edges_path, nodes_path, way_elevations,
-                report_path, network, energy,
+                network, energy,
             )
-            reused = previous == current
-            old_report = root / "docs" / "data" / "step06_elevation_pilot_2021.md"
-            if (
-                not reused and args.report is None
-                and args.state == 2021 and args.area == "pilot"
-                and old_report.is_file()
-                and previous == {**current, "report": _file_signature(old_report)}
-                and old_report.read_bytes() == report_path.read_bytes()
-            ):
-                _write_json(checkpoint, current)
-                reused = True
+            reused = {k: v for k, v in previous.items() if k != "report"} == current
         if reused:
             logger.info("reusing completed elevation outputs")
         else:
@@ -1503,7 +1491,7 @@ def main(argv: list[str] | None = None) -> int:
                 checkpoint,
                 _completion_signature(
                     ways_path, elevation_paths, edges_path, nodes_path,
-                    way_elevations, report_path, network, energy,
+                    way_elevations, network, energy,
                 ),
             )
         if args.smoothing_windows is not None:
@@ -1528,11 +1516,17 @@ def main(argv: list[str] | None = None) -> int:
                 checkpoint,
                 _completion_signature(
                     ways_path, elevation_paths, edges_path, nodes_path,
-                    way_elevations, report_path, network, energy,
+                    way_elevations, network, energy,
                 ),
             )
         elapsed = time.perf_counter() - started
         summary_path.parent.mkdir(parents=True, exist_ok=True)
+        report_text = ""
+        if report_path.is_file():
+            report_text = report_path.read_text(encoding="utf-8")
+        else:
+            logger.warning("elevation report is missing: %s", report_path)
+            report_text = f"Elevation report missing: {report_path}\n"
         summary_path.write_text(
             f"# OSM elevation run summary\n\n"
             f"- Inputs: `{ways_path}`, `{nodes_path}`, `{edges_path}`, "
@@ -1542,7 +1536,7 @@ def main(argv: list[str] | None = None) -> int:
             f"- Status: {'reused completed outputs' if reused else 'completed'}\n"
             f"- Elapsed: {elapsed:.1f} seconds\n"
             f"- Warnings and counts: see coverage and profile counts below.\n\n"
-            + report_path.read_text(encoding="utf-8"),
+            + report_text,
             encoding="utf-8",
         )
         logger.info("wrote elevation summary %s in %.1f seconds", summary_path, elapsed)

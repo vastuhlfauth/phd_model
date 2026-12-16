@@ -12,7 +12,11 @@ from landgrid.jobs.agriculture import (
     fit_farm_weights,
     merge_farm_pieces,
 )
-from landgrid.jobs.controls import _jobs_config_signature, load_jobs_config
+from landgrid.jobs.controls import (
+    _file_signatures,
+    _jobs_config_signature,
+    load_jobs_config,
+)
 
 
 def test_farm_collection_retains_only_polygon_area(tmp_path: Path) -> None:
@@ -519,6 +523,17 @@ def test_two_year_farm_workflow_and_full_fit(
     choice_path.write_text(json.dumps(choice), encoding="utf-8")
     before = (directory / "jobs_2021_agriculture_scores.json").read_bytes()
     result = agriculture.build_farm_allocation(2021, tmp_path)
+    allocation_report = directory / "jobs_2021_agriculture_validation.md"
+    allocation_checkpoint = directory / "jobs_2021_agriculture_checkpoint.json"
+    original_allocation_report = allocation_report.read_text(encoding="utf-8")
+    legacy_allocation = json.loads(allocation_checkpoint.read_text(encoding="utf-8"))
+    legacy_allocation["outputs"].update(_file_signatures([allocation_report], tmp_path))
+    allocation_checkpoint.write_text(json.dumps(legacy_allocation), encoding="utf-8")
+    allocation_report.write_text("changed allocation report", encoding="utf-8")
+    allocation_time = result.stat().st_mtime_ns
+    agriculture.build_farm_allocation(2021, tmp_path)
+    assert result.stat().st_mtime_ns == allocation_time
+    allocation_report.write_text(original_allocation_report, encoding="utf-8")
     farm_checkpoint = json.loads(
         (directory / "jobs_2021_agriculture_checkpoint.json").read_text(
             encoding="utf-8"
@@ -710,6 +725,12 @@ def test_build_farm_land_from_osm_features_to_cell_table(
     (config_dir / "jobs.yaml").write_text("unrelated configuration change")
     agriculture._check_farm_source(tmp_path, config, 2021)
     timestamp = output.stat().st_mtime_ns
+    checkpoint = directory / config.agriculture.checkpoint_pattern.format(year=2021)
+    legacy = json.loads(checkpoint.read_text(encoding="utf-8"))
+    legacy["outputs"].update(_file_signatures([report], tmp_path))
+    checkpoint.write_text(json.dumps(legacy), encoding="utf-8")
+    report.write_text("changed report", encoding="utf-8")
+    agriculture._check_farm_source(tmp_path, config, 2021)
     agriculture.build_farm_land(2021, tmp_path)
     assert output.stat().st_mtime_ns == timestamp
     checkpoint = directory / config.agriculture.checkpoint_pattern.format(year=2021)
