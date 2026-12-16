@@ -1,7 +1,10 @@
 ## Decisions taken while coding
 
 - 2026-12-17, N1 national landgrid: one working folder per area (not a
-  `--area` option); FF is recomputed per area; core cells come from the
+  `--area` option); FF is computed once per département and vintage and shared
+  by all areas (`ff_shared`); nature features go to every département their
+  bounding box meets, jobs stay on centroids; commune contours are read once
+  into a shared Parquet; core cells come from the
   `inside_core` flag of `destinations`; national assembly deduplicates the
   Filosofi natural cells across overlapping halos; the pilot choice files
   (composition method, jobs market key) are copied into every area; the

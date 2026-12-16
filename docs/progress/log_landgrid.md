@@ -25,6 +25,15 @@
   for 1, 4, 8 workers, unmeasured).
 - Tests: areas 5, national 4, osm national 2, assembly 3, destinations/services/
   nature 36, gridgraph 89 passed; Ruff clean.
+- Follow-up (user answers): FF is computed once per département and vintage in
+  `data/interim/landgrid/ff_shared` (junction in every area; signature does not
+  depend on other départements); nature features are partitioned by bounding-box
+  extent (1 km tolerance), deduplicated by (osm_kind, osm_id) when an area reads
+  them, and unlocated relations are counted in `nature_features_{year}_summary.json`;
+  jobs keep centroid partitioning, untouched. Commune contours are converted once
+  to Parquet (`data/interim/landgrid/shared`, `landgrid.contours`) and read by
+  destinations, services, nature and the national department table; jobs and the
+  2021 origins report still read the GeoJSON. Mobgrid "Gironde" labels: N2b.
 
 
 ## 2026-12-15 - Step 4 report-independent jobs checkpoints

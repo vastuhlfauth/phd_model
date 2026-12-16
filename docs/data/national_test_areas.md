@@ -13,6 +13,9 @@ PBF could be run inside the two-minute limit).
 The d90 origins run used the pilot choice files seeded by the runner, and the
 composition hash check accepted them. FF aggregation (98 s of the 118 s FF step)
 reads 96 coverage partitions whatever the area, so it is a fixed cost per area.
+FF classification is now shared per département and vintage (`ff_shared`): the
+first area computes a département, later areas reuse it, so the d90 FF staging
+is not repeated for d75 or d48 beyond their own and neighbouring départements.
 
 ## Area-specific failures found
 
