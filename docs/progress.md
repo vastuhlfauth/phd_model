@@ -7,6 +7,7 @@ Read this file at the start of every task and update it at the end.
 This file holds the current state only. Search the history for your step; don't read it whole.
 
 - `docs/progress/log_networks.md`: steps 6, 8, 9 and 10. Latest entries:
+  - Steps 6 and 12 confirmed with the committed code (2026-12-16)
   - Steps 6-12: signed deltas for stored O-D costs (2026-12-16)
   - Step 6: all-edge features consume the fit baseline (2026-12-16)
   - Steps 6 and 10: pilot rebuild PowerShell and density (2026-12-16)
@@ -139,14 +140,14 @@ decisions in `decisions.md`, and the step row, assumptions and open points below
 | 3 | `landgrid/origins` | merged | `step/landgrid-origins` | Proportional wins within tolerance of the best regression; otherwise the lower-error regression wins. Configured section 6.6 1 km aliases, FF stocks and derived ratios are implemented; run the 2021/2023 commands. Eurostat mapping is an approved exception pending a spec update. |
 | 4 | `landgrid/jobs` | merged | `step/landgrid-jobs` | Gironde jobs 2021 and 2023 at 200 m and 1 km; keys chosen per group (section 7.2) |
 | 5 | `landgrid/services`, `nature`, `social`, `destinations` | merged | `step/landgrid-services` | Merged on 2026-12-10. Services (17 BPE groups), nature (forest from 0.5 ha, parks, sea beaches, rivers; cells crossed by edges), social and destination flags for 2021 and 2023 at 200 m and 1 km, all real runs done; reports `step05_services_pilot`, `step05_nature_pilot`, `step05_destinations_pilot`. J4fix (jobs polygon parts) rerun and checked. |
-| 6 | `mobgrid/osm` | merged | `step/mobgrid-speed-fit` | User reached post-rebuild comparison; it failed on decreasing uint16 O-D costs. Signed-delta correction is implemented; comparison report and rebuilt-output verification remain pending. |
+| 6 | `mobgrid/osm` | merged | `step/mobgrid-speed-fit` | 2021 pilot rebuilt and reviewed on 2026-12-16: confirmed with the committed code; differences are refit/storage rounding only. Reports committed; no pending runs. |
 | 7 | `mobgrid/energy` | review | `step/mobgrid-energy` | Notes moved to `docs/progress/log_networks.md` (Step 7: notes from the steps table) |
 | 8 | `mobgrid/graph` | merged | `step/mobgrid-osm` | Compact CSR, bounded heap/Dial searches and three products tested synthetically; pilot benchmark favours Dial for all modes |
-| 9 | `mobgrid/layers/gridgraph.py` | merged | `step/mobgrid-gridgraph` | Merged as `a850d40`; 24 neighbours, all edges kept, no correction factor; 2700 s car edge cutoff. Pilot outputs await the scripted rebuild and comparison. |
+| 9 | `mobgrid/layers/gridgraph.py` | merged | `step/mobgrid-gridgraph` | Merged as `a850d40`; 24 neighbours, all edges kept, no correction factor; 2700 s car edge cutoff. Pilot rebuild reviewed on 2026-12-16; reports include the 14 December transit points. |
 | 9a | `mobgrid/layers/trunk.py` | merged | `step/mobgrid-trunk` | Trunk layer merged as `034812e` and brought forward before step 10 (decision 2026-12-13). T4 selected `block5` (+3.2% bias, 2.3% median error) over `own_cell` (+5.7%, 4.7%); G9e combined graph includes routing-only transit nodes. |
-| 10 | `mobgrid/od` | merged | `step/mobgrid-od` | Pilot closed on 2026-12-15: car in four periods and bike, validated, with the provisional 5-minute dense parking. The 2-minute car outputs are kept outside the baseline as a sensitivity (`data/results/od_sensitivity/parking_dense_2min/`); the survey comparison and terminal-leg calibration wait for the section 10.4 mobility model. Cell density and O-D outputs await the scripted rebuild and comparison. Car search 87-137 ms per origin, about 13-21 h per period nationally on one core. |
+| 10 | `mobgrid/od` | merged | `step/mobgrid-od` | Pilot rebuilt and reviewed on 2026-12-16: bike O-D and density classes identical, car O-D differs by one 10 s storage unit. Provisional 5-minute dense parking retained. The 2-minute outputs in `data/results/od_sensitivity/parking_dense_2min/` predate this rebuild and were not rerun. Survey comparison and terminal-leg calibration wait for section 10.4. |
 | 11 | `mobgrid/budget` | review | `step/mobgrid-budget-entd2008` | Notes moved to `docs/progress/log_time_budget.md` (Step 11: notes from the tables); budget test repairs preserve deliberate labels, scope, roster-key and fixture changes; real EMP 2019 remains pilot. |
-| 12 | `mobgrid/congestion` P4 | merged | `step/mobgrid-peak-factors` | Model rerun interrupted; refit and reapply remain pending after step 6 recovery and are included in the pilot rebuild script. Route runtime exceeds the two-minute target. |
+| 12 | `mobgrid/congestion` P4 | merged | `step/mobgrid-peak-factors` | Refit and apply with configured Duan smearing completed and reviewed on 2026-12-16: confirmed with the committed code. Reports committed; no pending runs. |
 
 Status values: not started, in progress, review, merged.
 
@@ -166,6 +167,12 @@ Status values: not started, in progress, review, merged.
 - [Census workplace employment](data/census_jobs.md) (step 4)
 - [Overture places](data/overture_places.md) (step 4)
 - [OSM jobs features](data/osm_jobs.md) (step 4)
+
+## Known issues
+
+- Graph `member_edge_rows` stores row positions into `edges.parquet`, which
+  change when the file is rewritten in another row order. Use stable edge
+  keys instead in a future change; no graph-format change in this closure.
 
 ## Assumptions to check
 
@@ -275,16 +282,13 @@ Status values: not started, in progress, review, merged.
   minutes, so rerun `python -m docs.data.bpe_check --commune-only` locally if
   needed. Section 7.3's blanket sub-100 m claim needs review against the
   recorded precision classes.
-- 2026-12-08, step 12 AVATAR P4: the completed unsmeared apply report has
-  the old rounded route changes; route calculation takes 338.365 s. The
-  enabled smearing option requires a model refit to populate the stored OOF
-  factors, followed by another apply; smeared results remain unverified.
+- 2026-12-16, steps 6 and 12: full pilot rebuild reviewed and confirmed with
+  the committed code, including Duan smearing. The comparator's "changed"
+  verdict reflects refit/storage rounding; no further rerun is pending.
 - 2026-12-04, step 6: the two Group B regimes and no-borrowing fallback
-  are an approved exception pending a section 8.1 update. The new pilot
-  coefficients, held-out errors, speeds and OSRM-sample changes await the
-  user-run fit, edge-feature and cost commands; existing reports describe
-  the old fit. Elevation changed the edge fingerprint after radar matching,
-  so fit-only cannot reuse the previous matches.
+  are an approved exception pending a section 8.1 update. Pilot coefficients,
+  held-out errors, speeds and OSRM-sample changes were rebuilt and reviewed
+  on 2026-12-16; reports now describe the committed fit.
 - 2026-12-04, step 6: edge predictors retain the fit's group, dual-carriageway,
   absolute-grade and centroid definitions; the 2021 all-edge pilot build and
   matched-edge comparison are complete.
@@ -300,19 +304,19 @@ Status values: not started, in progress, review, merged.
   density is selected and implemented as an exception to section 8.1. The
   2021 A/B fit is wired into the cost stage with training-range clipping and
   unchanged control delays; the real pilot cost rebuild and
-  `docs/data/step06_speed_fit.md` aggregate comparison remain to be run.
+  `docs/data/step06_speed_fit.md` aggregate comparison are complete.
   The before-fit comparison uses separately checkpointed no-fit costs and
   routes on the current network/context, not the older joined costs/graph.
   Both graph contractions retain every sample endpoint. Synthetic CLI/resume
-  and a small real fitted comparison pass; the full pilot is still unverified.
+  and a small real fitted comparison pass; the full pilot was confirmed
+  with the committed code on 2026-12-16.
 - 2026-12-04, step 6 AVATAR: speed availability is a one-hour corrected-data
   snapshot, not an exhaustive capability or history inventory. Operator
   licences and raw-data access require confirmation; predicted values are
   not direct observations. See `docs/data/avatar.md`.
 - 2026-12-07, step 12 AVATAR P2: implementation and synthetic CLI validation
-  are complete; real P1 Parquet outputs and calendar caches are absent, so the
-  national/period execution and generated report remain for the local run.
-  Reference (b) remains the provisional default (section 12).
+  are complete; pilot period inputs, model and apply were rebuilt and reviewed
+  on 2026-12-16. Reference (b) remains the provisional default (section 12).
 - 2026-12-07, step 12 AVATAR P3c: period handling, weekday model filtering,
   inbound edge bearings, Spearman ranks, sparse categorical levels,
   coefficient reporting, OOF residuals, transfer selection and checkpoint
@@ -561,14 +565,9 @@ Each item stays open until a value is decided; the value goes into `config/`.
 - [x] Step 9a T3: user ran the full-car comparison and generated
   `docs/data/step09_combined_comparison_pilot.md`; combined-car free-flow bias
   was 5.7%.
-- [ ] Step 9a G9e: run the graph build/check, car and bike grid edges,
-  block5 connectors and combined graph, then the block5_transit and bike/car
-  grid comparisons and compare-report. Do not run these real-data jobs here;
-  config changes invalidate prior grid-edge and graph checkpoints. The first
-  points run wrote 25,189 destination and 6,694 transit rows. The user completed
-  the rebuilt chain through block5_transit combined; the comparison checkpoint
-  validator now selects that variant's own files. Its existing checkpoint passes;
-  resume at trunk compare without rebuilding points, grids or the combined graph.
+- [x] Step 9a G9e: graph/points, car and bike grids, connectors, combined graph
+  and comparisons rebuilt and reviewed on 2026-12-16; reports include the
+  14 December transit points.
 - [ ] Step 5: run S5d for both states and regenerate the destination report;
   verify the full-halo runtime and population checks.
 - [x] Step 6: implement the selected intersection-density context rule,

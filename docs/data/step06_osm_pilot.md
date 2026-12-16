@@ -906,12 +906,12 @@ Unmapped non-empty values and values mapped to `null` in `config/network.yaml` a
 | path | 19.47 | 4.64 | 10.90 | 9.0% |
 | pedestrian | 16.56 | 4.75 | 9.45 | 91.9% |
 | platform | n/a | 4.80 | 12.90 | n/a |
-| primary | 57.65 | 4.78 | 12.47 | 20.6% |
-| primary_link | 40.10 | 4.77 | 12.12 | 71.2% |
+| primary | 57.64 | 4.78 | 12.47 | 20.6% |
+| primary_link | 40.09 | 4.77 | 12.12 | 71.2% |
 | residential | 37.43 | 4.75 | 12.30 | 57.6% |
 | road | 67.42 | 4.71 | 12.15 | 6.5% |
-| secondary | 59.20 | 4.77 | 12.42 | 17.1% |
-| secondary_link | 26.87 | 4.77 | 11.24 | 76.5% |
+| secondary | 59.19 | 4.77 | 12.42 | 17.1% |
+| secondary_link | 26.86 | 4.77 | 11.24 | 76.5% |
 | service | 18.41 | 4.70 | 12.06 | 32.6% |
 | steps | n/a | 4.34 | 4.50 | n/a |
 | tertiary | 61.07 | 4.76 | 12.35 | 10.7% |
@@ -919,12 +919,12 @@ Unmapped non-empty values and values mapped to `null` in `config/network.yaml` a
 | track | 19.58 | 4.72 | 9.69 | 10.1% |
 | trunk | 99.75 | 4.80 | 12.86 | 14.8% |
 | trunk_link | 56.12 | 4.76 | 12.06 | 49.2% |
-| unclassified | 67.97 | 4.71 | 12.20 | 4.2% |
+| unclassified | 67.96 | 4.71 | 12.20 | 4.2% |
 
 ## Graph build
 
 - State / area: 2021 / pilot
-- One-to-one edge-cost validation: 3.49 s
+- One-to-one edge-cost validation: 1.15 s
 - Memory counts include forward and transposed CSR arrays.
 - Legacy memory is estimated for the new contracted topology, without the new membership map; it is not a measurement of the old pilot graph.
 
@@ -940,7 +940,7 @@ Unmapped non-empty values and values mapped to `null` in `config/network.yaml` a
 
 | Mode | Join and CSR (s) | Largest SCC (s) | Kept-node flags (s) | Contraction (s) | Write (s) |
 |---|---:|---:|---:|---:|---:|
-| car | 9.12 | 2.60 | 6.37 | 7.40 | 1.28 |
-| bike | 10.83 | 2.14 | 7.34 | 10.16 | 2.32 |
-| foot | 13.48 | 2.68 | 9.87 | 13.05 | 2.15 |
-| car_local | 8.90 | 2.41 | 6.46 | 7.27 | 1.27 |
+| car | 2.45 | 0.67 | 1.68 | 1.72 | 0.68 |
+| bike | 2.78 | 0.58 | 1.92 | 2.21 | 1.13 |
+| foot | 3.30 | 0.72 | 2.16 | 3.02 | 1.19 |
+| car_local | 2.31 | 0.71 | 1.38 | 1.85 | 0.74 |

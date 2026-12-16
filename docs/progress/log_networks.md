@@ -3,6 +3,24 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Steps 6 and 12 confirmed with the committed code (2026-12-16)
+
+- User completed and reviewed the full 2021 pilot rebuild through step 10.
+  The comparison's literal "changed" verdict is rounding only, not a stale
+  implementation: car edges differ by at most 0.33 s from fourth-decimal
+  refit changes, routes by +0.04 to +0.24 s, car O-D by one 10 s storage unit.
+- Points differ only in `distance_to_weighted_centre_m` (at most 2e-8 m).
+  Foot/bike graphs differ only in `member_edge_rows` after source row reorder.
+  Active costs, bike grid, bike O-D and density classes are identical.
+- Steps 6 and 12 have no pending reruns. Regenerated step 6/9/10/12 reports
+  and `step06_12_rerun_check.md` are committed; step 9 includes the transit
+  points introduced on 14 December.
+- Known issue: graph membership stores row positions into `edges.parquet`;
+  rewrites can reorder them. Migrate to stable edge keys in future, not here.
+- Keep `data/interim/pre_rerun_1215` in place. The 2-minute parking sensitivity
+  in `data/results/od_sensitivity/` predates the rebuild and was not rerun.
+- Documentation/report closure only; no new tests or computations required.
+
 ### Steps 6-12: signed deltas for stored O-D costs (2026-12-16)
 
 - The user's post-rebuild comparison failed when a uint16 O-D cost decreased:

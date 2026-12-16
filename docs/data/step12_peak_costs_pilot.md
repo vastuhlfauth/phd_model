@@ -34,7 +34,7 @@ Control delays are unchanged on these classes; control delay contribution is at 
 | motorway_link | urban | school-term-weekday | interpeak | 0.704 | 0.709 | 1.050 |
 | trunk | rural | school-holiday-weekday | AM peak | 0.203 | 0.173 | 1.027 |
 | trunk | rural | school-holiday-weekday | PM peak | 0.298 | 0.240 | 1.226 |
-| trunk | rural | school-holiday-weekday | interpeak | 0.295 | 0.232 | 1.057 |
+| trunk | rural | school-holiday-weekday | interpeak | 0.295 | 0.232 | 1.058 |
 | trunk | rural | school-term-weekday | AM peak | 0.278 | 0.207 | 1.091 |
 | trunk | rural | school-term-weekday | PM peak | 0.295 | 0.232 | 1.121 |
 | trunk | rural | school-term-weekday | interpeak | 0.295 | 0.232 | 1.070 |
@@ -112,12 +112,12 @@ Free-flow, AM, PM and interpeak school-term routes on the 1,500 OSRM sample pair
 | AM peak 0-10 km | 619 | 2.5 | 0.0 | 0.4% |
 | AM peak 10-20 km | 241 | 32.5 | 0.0 | 2.9% |
 | AM peak 20-50 km | 358 | 106.8 | 0.0 | 5.7% |
-| AM peak >=50 km | 244 | 297.4 | 139.6 | 9.1% |
+| AM peak >=50 km | 244 | 297.4 | 139.5 | 9.1% |
 | PM peak | 1459 | 96.6 | 0.0 | 4.2% |
 | PM peak 0-10 km | 619 | 2.8 | 0.0 | 0.5% |
 | PM peak 10-20 km | 243 | 38.3 | 0.0 | 3.3% |
 | PM peak 20-50 km | 356 | 124.3 | 0.0 | 6.7% |
-| PM peak >=50 km | 241 | 355.5 | 145.7 | 10.9% |
+| PM peak >=50 km | 241 | 355.5 | 145.6 | 10.9% |
 | interpeak | 1472 | 25.3 | 0.0 | 1.0% |
 | interpeak 0-10 km | 618 | 0.7 | 0.0 | 0.1% |
 | interpeak 10-20 km | 238 | 5.6 | 0.0 | 0.5% |

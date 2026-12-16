@@ -57,30 +57,30 @@ Aggregates only; station-period factors and the JSON model remain under `data/in
 
 | Road group | Destination | Median inbound | Mean inbound |
 | --- | --- | ---: | ---: |
-| A630 ring road |  | 0.847697 | 0.597927 |
-| A630 ring road | Vers A10 | -0.893032 | -0.380051 |
-| A630 ring road | Vers A63 | 0.158328 | -0.306032 |
-| A630 ring road | Vers A630 | -0.183170 | -0.133630 |
-| A630 ring road | Vers Mérignac | 0.319882 | 0.074179 |
-| A630 ring road | Vers N230 | 0.163915 | 0.163915 |
-| A630 ring road | Vers Pont D’Acquitaine | 0.452620 | 0.394863 |
-| A630 ring road | Vers Pont D’Aquitaine | 0.020529 | -0.118708 |
-| A630 ring road | Vers Pont Mitterand | 0.101107 | -0.108699 |
-| A630 ring road | Vers Pont Mitterrand | 0.395743 | 0.102795 |
-| A630 ring road | Vers Toulouse | -1.204805 | -1.205217 |
-| N230 |  | 0.521967 | 0.521967 |
-| N230 | Vers N230 | -0.257052 | -0.257052 |
-| N230 | Vers Paris | 0.047185 | 0.010821 |
-| N230 | Vers Pont Mitterand | -0.046432 | 0.008718 |
-| N230 | Vers Pont Mitterrand | -0.309404 | -0.361793 |
-| other motorways | Vers A10 | 0.325246 | 0.325246 |
-| other motorways | Vers A630 | -0.311306 | -0.311306 |
-| other motorways | Vers Bayonne | -1.181549 | -0.993025 |
-| other motorways | Vers Bordeaux | 1.173650 | 1.019347 |
-| other motorways | Vers Toulouse | -1.201846 | -1.084011 |
-| other roads | Vers A630 | -1.180850 | -1.180850 |
-| other roads | Vers Bordeaux Centre | 1.186082 | 1.186082 |
-| other trunk roads | Vers Bordeaux | 0.944162 | 1.093086 |
+| A630 ring road |  | 0.847685 | 0.597926 |
+| A630 ring road | Vers A10 | -0.893028 | -0.380055 |
+| A630 ring road | Vers A63 | 0.158330 | -0.306033 |
+| A630 ring road | Vers A630 | -0.183180 | -0.133629 |
+| A630 ring road | Vers Mérignac | 0.319878 | 0.074192 |
+| A630 ring road | Vers N230 | 0.163928 | 0.163928 |
+| A630 ring road | Vers Pont D’Acquitaine | 0.452612 | 0.394860 |
+| A630 ring road | Vers Pont D’Aquitaine | 0.020521 | -0.118705 |
+| A630 ring road | Vers Pont Mitterand | 0.101115 | -0.108701 |
+| A630 ring road | Vers Pont Mitterrand | 0.395758 | 0.102792 |
+| A630 ring road | Vers Toulouse | -1.204818 | -1.205234 |
+| N230 |  | 0.521965 | 0.521965 |
+| N230 | Vers N230 | -0.257048 | -0.257048 |
+| N230 | Vers Paris | 0.047173 | 0.010823 |
+| N230 | Vers Pont Mitterand | -0.046421 | 0.008712 |
+| N230 | Vers Pont Mitterrand | -0.309403 | -0.361786 |
+| other motorways | Vers A10 | 0.325245 | 0.325245 |
+| other motorways | Vers A630 | -0.311305 | -0.311305 |
+| other motorways | Vers Bayonne | -1.181530 | -0.992951 |
+| other motorways | Vers Bordeaux | 1.173629 | 1.019338 |
+| other motorways | Vers Toulouse | -1.201890 | -1.084037 |
+| other roads | Vers A630 | -1.180873 | -1.180873 |
+| other roads | Vers Bordeaux Centre | 1.186105 | 1.186105 |
+| other trunk roads | Vers Bordeaux | 0.944146 | 1.093067 |
 
 ## Radial-road inbound destination check
 
@@ -98,12 +98,12 @@ Aggregates only; station-period factors and the JSON model remain under `data/in
 | Model | Step | Selected | Held-out error |
 | --- | ---: | --- | ---: |
 | AM peak|school-holiday-weekday | 1 | inbound | 7.783% |
-| AM peak|school-term-weekday | 1 | inbound | 24.110% |
-| AM peak|school-term-weekday | 2 | intersection_spacing_m | 23.103% |
+| AM peak|school-term-weekday | 1 | inbound | 24.109% |
+| AM peak|school-term-weekday | 2 | intersection_spacing_m | 23.102% |
 | PM peak|school-holiday-weekday | 1 | road_class_group | 25.189% |
 | PM peak|school-holiday-weekday | 2 | activity_density_400m_log | 23.443% |
 | PM peak|school-term-weekday | 1 | lanes_value | 23.171% |
-| interpeak|school-holiday-weekday | 1 | activity_density_400m_log | 9.747% |
+| interpeak|school-holiday-weekday | 1 | activity_density_400m_log | 9.746% |
 | interpeak|school-holiday-weekday | 2 | intersection_spacing_m | 8.603% |
 | interpeak|school-term-weekday | 1 | road_class_group | 5.820% |
 
@@ -112,25 +112,25 @@ Aggregates only; station-period factors and the JSON model remain under `data/in
 | Model | Term | Level | Baseline | Standardised coefficient | Own-unit coefficient | Training mean | Training SD | exp(intercept) |
 | --- | --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
 | AM peak|school-holiday-weekday | (intercept) | n/a | n/a | 0.104383 | n/a | n/a | n/a | 1.110026 |
-| AM peak|school-holiday-weekday | inbound | n/a | n/a | 0.064485 | 0.092640 | 0.016288 | 0.696083 | 1.110026 |
+| AM peak|school-holiday-weekday | inbound | n/a | n/a | 0.064486 | 0.092640 | 0.016288 | 0.696086 | 1.110026 |
 | AM peak|school-term-weekday | (intercept) | n/a | n/a | 0.361500 | n/a | n/a | n/a | 1.435481 |
-| AM peak|school-term-weekday | inbound | n/a | n/a | 0.181615 | 0.260910 | 0.016288 | 0.696083 | 1.435481 |
+| AM peak|school-term-weekday | inbound | n/a | n/a | 0.181614 | 0.260908 | 0.016288 | 0.696086 | 1.435481 |
 | AM peak|school-term-weekday | intersection_spacing_m | n/a | n/a | -0.063481 | -0.000125 | 728.310799 | 506.240065 | 1.435481 |
-| PM peak|school-holiday-weekday | (intercept) | n/a | n/a | 0.303836 | n/a | n/a | n/a | 1.397047 |
-| PM peak|school-holiday-weekday | road_class_group | trunk | motorway | 0.142775 | 0.142775 | 0.213793 | 0.409982 | 1.397047 |
-| PM peak|school-holiday-weekday | activity_density_400m_log | n/a | n/a | -0.047728 | -0.030254 | 7.290285 | 1.577607 | 1.397047 |
+| PM peak|school-holiday-weekday | (intercept) | n/a | n/a | 0.303837 | n/a | n/a | n/a | 1.397047 |
+| PM peak|school-holiday-weekday | road_class_group | trunk | motorway | 0.142771 | 0.142771 | 0.213793 | 0.409982 | 1.397047 |
+| PM peak|school-holiday-weekday | activity_density_400m_log | n/a | n/a | -0.047741 | -0.030263 | 7.290298 | 1.577557 | 1.397047 |
 | PM peak|school-term-weekday | (intercept) | n/a | n/a | 0.403809 | n/a | n/a | n/a | 1.497518 |
 | PM peak|school-term-weekday | lanes_value | n/a | n/a | 0.056909 | 0.103472 | 2.551724 | 0.549997 | 1.497518 |
 | interpeak|school-holiday-weekday | (intercept) | n/a | n/a | 0.142238 | n/a | n/a | n/a | 1.152851 |
-| interpeak|school-holiday-weekday | activity_density_400m_log | n/a | n/a | -0.057209 | -0.036263 | 7.290285 | 1.577607 | 1.152851 |
-| interpeak|school-holiday-weekday | intersection_spacing_m | n/a | n/a | -0.020833 | -0.000041 | 728.310799 | 506.240065 | 1.152851 |
+| interpeak|school-holiday-weekday | activity_density_400m_log | n/a | n/a | -0.057227 | -0.036276 | 7.290298 | 1.577557 | 1.152851 |
+| interpeak|school-holiday-weekday | intersection_spacing_m | n/a | n/a | -0.020855 | -0.000041 | 728.310799 | 506.240065 | 1.152851 |
 | interpeak|school-term-weekday | (intercept) | n/a | n/a | 0.107436 | n/a | n/a | n/a | 1.134990 |
 | interpeak|school-term-weekday | road_class_group | trunk | motorway | 0.089751 | 0.089751 | 0.213793 | 0.409982 | 1.134990 |
 
 ## Inbound coefficient signs
 
-- AM peak|school-holiday-weekday: inbound standardised coefficient 0.064485
-- AM peak|school-term-weekday: inbound standardised coefficient 0.181615
+- AM peak|school-holiday-weekday: inbound standardised coefficient 0.064486
+- AM peak|school-term-weekday: inbound standardised coefficient 0.181614
 - PM peak|school-holiday-weekday: inbound not selected
 - PM peak|school-term-weekday: inbound not selected
 - interpeak|school-holiday-weekday: inbound not selected
@@ -141,7 +141,7 @@ Aggregates only; station-period factors and the JSON model remain under `data/in
 | Model | Intercept baseline | Road-group baseline | Selected model |
 | --- | ---: | ---: | ---: |
 | AM peak|school-holiday-weekday | 10.721% | 9.711% | 7.783% |
-| AM peak|school-term-weekday | 36.917% | 34.036% | 23.103% |
+| AM peak|school-term-weekday | 36.917% | 34.036% | 23.102% |
 | PM peak|school-holiday-weekday | 28.113% | 25.448% | 23.443% |
 | PM peak|school-term-weekday | 27.685% | 25.974% | 23.171% |
 | interpeak|school-holiday-weekday | 11.171% | 8.760% | 8.603% |
@@ -152,7 +152,7 @@ Aggregates only; station-period factors and the JSON model remain under `data/in
 | Model | A630 to other roads | Other roads to A630 |
 | --- | ---: | ---: |
 | AM peak|school-holiday-weekday | 7.062% (baseline 10.541%; inbound) | 7.295% (baseline 11.659%; lanes_value) |
-| AM peak|school-term-weekday | 17.473% (baseline 31.698%; inbound, intersection_density_400m) | 25.910% (baseline 42.070%; inbound, road_class_group, intersection_spacing_m) |
+| AM peak|school-term-weekday | 17.473% (baseline 31.698%; inbound, intersection_density_400m) | 25.911% (baseline 42.070%; inbound, road_class_group, intersection_spacing_m) |
 | PM peak|school-holiday-weekday | 18.865% (baseline 23.902%; activity_density_400m_log, activity_density_4km_log) | 35.615% (baseline 36.998%; lanes_value, intersection_density_400m) |
 | PM peak|school-term-weekday | 17.118% (baseline 21.755%; activity_density_4km_log, intersection_density_400m) | 36.093% (baseline 36.595%; lanes_value, activity_density_4km_log, inbound) |
 | interpeak|school-holiday-weekday | 9.331% (baseline 9.799%; activity_density_400m_log) | 15.578% (baseline 17.370%; activity_density_4km_log, intersection_density_400m) |
@@ -166,19 +166,19 @@ Aggregates only; station-period factors and the JSON model remain under `data/in
 | N230 | 12.910% |
 | other motorways | 10.593% |
 | other roads | 22.919% |
-| other trunk roads | 4.741% |
+| other trunk roads | 4.738% |
 
 ## Largest station residuals
 
 | Station | Road | Destination | Period | Observed | Predicted | Relative residual |
 | --- | --- | --- | --- | ---: | ---: | ---: |
 | 33-A630_BretelleA62SortieSens2-31+258 | A630 ring road |  | AM peak | 1.040 | 1.961 | 88.529% |
-| 33-A630-32+374 | A630 ring road | Vers Pont Mitterrand | AM peak | 1.016 | 1.783 | 75.519% |
-| 33-A63-1+132 | other motorways | Vers Bordeaux | AM peak | 1.010 | 1.740 | 72.292% |
+| 33-A630-32+374 | A630 ring road | Vers Pont Mitterrand | AM peak | 1.016 | 1.783 | 75.520% |
+| 33-A63-1+132 | other motorways | Vers Bordeaux | AM peak | 1.010 | 1.740 | 72.293% |
 | 33-A630_BretelleA63Sens2-24+550 | A630 ring road |  | PM peak | 4.587 | 1.400 | 69.483% |
 | 33-A63-5+220 | other motorways | Vers A10 | PM peak | 5.007 | 1.563 | 68.790% |
-| 33-A63-25+730 | other motorways | Vers Bordeaux | AM peak | 1.139 | 1.914 | 68.117% |
-| 33-A630-33+433 | A630 ring road | Vers Pont Mitterrand | AM peak | 1.016 | 1.698 | 67.084% |
+| 33-A63-25+730 | other motorways | Vers Bordeaux | AM peak | 1.139 | 1.914 | 68.129% |
+| 33-A630-33+433 | A630 ring road | Vers Pont Mitterrand | AM peak | 1.016 | 1.698 | 67.085% |
 | 33-A630-7+913 | A630 ring road | Vers Pont D’Acquitaine | PM peak | 4.250 | 1.408 | 66.865% |
 | 33-A630-24+550 | A630 ring road | Vers Pont Mitterrand | PM peak | 4.621 | 1.561 | 66.220% |
 | 33-A630-1+43 | A630 ring road |  | AM peak | 5.258 | 1.788 | 65.990% |

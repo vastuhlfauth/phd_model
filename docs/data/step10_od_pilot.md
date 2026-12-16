@@ -31,31 +31,31 @@ The car walking split and class-to-Shoup parking mapping remain TODO(confirm).
 
 | Mode | Period | ms/origin | Pilot search time (s) | Cutoff-hit share | National estimate (h) | Energy unit (kJ) | Rows overflowing 0.1 kJ |
 |---|---|---:|---:|---:|---:|---:|---:|
-| car | free_flow | 137.225 | 944.5 | 100.0% | 20.7 | 0.1 | 0 |
-| car | am_school_term_weekday | 86.882 | 598.0 | 100.0% | 13.1 | 0.1 | 0 |
-| car | interpeak_school_term_weekday | 87.393 | 601.5 | 100.0% | 13.2 | 0.1 | 0 |
-| car | pm_school_term_weekday | 110.912 | 763.4 | 100.0% | 16.8 | 0.1 | 0 |
-| bike | free_flow | 3.253 | 22.4 | 100.0% | 0.5 | 0.1 | 0 |
+| car | free_flow | 39.382 | 271.1 | 100.0% | 6.0 | 0.1 | 0 |
+| car | am_school_term_weekday | 36.001 | 247.8 | 100.0% | 5.4 | 0.1 | 0 |
+| car | interpeak_school_term_weekday | 40.746 | 280.5 | 100.0% | 6.2 | 0.1 | 0 |
+| car | pm_school_term_weekday | 38.417 | 264.4 | 100.0% | 5.8 | 0.1 | 0 |
+| bike | free_flow | 2.603 | 17.9 | 100.0% | 0.4 | 0.1 | 0 |
 
 ## Output sizes and national estimates
 
 | Mode | Period | Product | Pilot rows | Pilot MB | Estimated national MB | Maximum curve-bin indices |
 |---|---|---|---:|---:|---:|---|
-| car | free_flow | od | 41,206,204 | 267.141 | 21113.5 | {'energy': 66, 'time': 119, 'distance': 751} |
-| car | free_flow | curves | 65,747,392 | 292.418 | 23111.4 | {'energy': 66, 'time': 119, 'distance': 751} |
-| car | free_flow | nearest | 348,241 | 2.170 | 171.5 | {'energy': 66, 'time': 119, 'distance': 751} |
-| car | am_school_term_weekday | od | 39,736,845 | 260.125 | 20559.1 | {'distance': 661, 'time': 119, 'energy': 77} |
-| car | am_school_term_weekday | curves | 62,956,475 | 282.646 | 22339.0 | {'distance': 661, 'time': 119, 'energy': 77} |
-| car | am_school_term_weekday | nearest | 348,509 | 2.187 | 172.8 | {'distance': 661, 'time': 119, 'energy': 77} |
-| car | interpeak_school_term_weekday | od | 40,876,597 | 265.799 | 21007.5 | {'energy': 69, 'distance': 751, 'time': 119} |
-| car | interpeak_school_term_weekday | curves | 65,241,559 | 291.464 | 23036.0 | {'energy': 69, 'distance': 751, 'time': 119} |
-| car | interpeak_school_term_weekday | nearest | 348,239 | 2.176 | 171.9 | {'energy': 69, 'distance': 751, 'time': 119} |
-| car | pm_school_term_weekday | od | 39,448,307 | 258.712 | 20447.4 | {'time': 119, 'energy': 79, 'distance': 616} |
-| car | pm_school_term_weekday | curves | 62,590,934 | 281.140 | 22220.0 | {'time': 119, 'energy': 79, 'distance': 616} |
-| car | pm_school_term_weekday | nearest | 348,480 | 2.181 | 172.4 | {'time': 119, 'energy': 79, 'distance': 616} |
-| bike | free_flow | od | 1,180,426 | 12.283 | 970.8 | {'time': 59, 'energy': 164, 'distance': 58} |
-| bike | free_flow | curves | 12,775,926 | 53.374 | 4218.4 | {'time': 59, 'energy': 164, 'distance': 58} |
-| bike | free_flow | nearest | 249,359 | 1.676 | 132.4 | {'time': 59, 'energy': 164, 'distance': 58} |
+| car | free_flow | od | 41,206,224 | 267.081 | 21108.8 | {'time': 119, 'distance': 751, 'energy': 66} |
+| car | free_flow | curves | 65,746,770 | 292.387 | 23108.9 | {'time': 119, 'distance': 751, 'energy': 66} |
+| car | free_flow | nearest | 348,240 | 2.170 | 171.5 | {'time': 119, 'distance': 751, 'energy': 66} |
+| car | am_school_term_weekday | od | 39,736,937 | 260.028 | 20551.4 | {'energy': 77, 'time': 119, 'distance': 661} |
+| car | am_school_term_weekday | curves | 62,956,661 | 282.656 | 22339.8 | {'energy': 77, 'time': 119, 'distance': 661} |
+| car | am_school_term_weekday | nearest | 348,508 | 2.186 | 172.8 | {'energy': 77, 'time': 119, 'distance': 661} |
+| car | interpeak_school_term_weekday | od | 40,876,618 | 265.847 | 21011.3 | {'distance': 751, 'time': 119, 'energy': 69} |
+| car | interpeak_school_term_weekday | curves | 65,241,377 | 291.460 | 23035.6 | {'distance': 751, 'time': 119, 'energy': 69} |
+| car | interpeak_school_term_weekday | nearest | 348,238 | 2.175 | 171.9 | {'distance': 751, 'time': 119, 'energy': 69} |
+| car | pm_school_term_weekday | od | 39,448,389 | 258.697 | 20446.2 | {'time': 119, 'energy': 79, 'distance': 616} |
+| car | pm_school_term_weekday | curves | 62,591,210 | 281.133 | 22219.4 | {'time': 119, 'energy': 79, 'distance': 616} |
+| car | pm_school_term_weekday | nearest | 348,479 | 2.182 | 172.4 | {'time': 119, 'energy': 79, 'distance': 616} |
+| bike | free_flow | od | 1,180,426 | 12.283 | 970.8 | {'energy': 164, 'distance': 58, 'time': 59} |
+| bike | free_flow | curves | 12,775,926 | 53.374 | 4218.4 | {'energy': 164, 'distance': 58, 'time': 59} |
+| bike | free_flow | nearest | 249,359 | 1.676 | 132.4 | {'energy': 164, 'distance': 58, 'time': 59} |
 
 ## Jobs within 15, 30 and 45 minutes by residents tertile
 
@@ -65,18 +65,18 @@ The car walking split and class-to-Shoup parking mapping remain TODO(confirm).
 | car | free_flow | with | 15 | intermediate | 2,294 | 2254.0 | 6591.6 | 13613.4 |
 | car | free_flow | with | 15 | dense | 2,294 | 4143.9 | 9335.0 | 29452.3 |
 | car | free_flow | with | 30 | sparse | 2,295 | 10697.9 | 24784.5 | 82042.7 |
-| car | free_flow | with | 30 | intermediate | 2,294 | 13847.5 | 38173.9 | 105686.9 |
-| car | free_flow | with | 30 | dense | 2,294 | 17008.0 | 58468.3 | 357305.9 |
+| car | free_flow | with | 30 | intermediate | 2,294 | 13855.7 | 38174.9 | 105686.9 |
+| car | free_flow | with | 30 | dense | 2,294 | 17008.0 | 58501.3 | 357305.9 |
 | car | free_flow | with | 45 | sparse | 2,295 | 25878.1 | 90107.2 | 476765.3 |
 | car | free_flow | with | 45 | intermediate | 2,294 | 30520.8 | 142522.9 | 519320.0 |
-| car | free_flow | with | 45 | dense | 2,294 | 51297.7 | 342420.9 | 627706.6 |
+| car | free_flow | with | 45 | dense | 2,294 | 51278.6 | 342420.9 | 627696.9 |
 | car | free_flow | without | 15 | sparse | 2,295 | 1645.1 | 5835.6 | 16405.8 |
-| car | free_flow | without | 15 | intermediate | 2,294 | 3050.8 | 8535.8 | 23240.0 |
+| car | free_flow | without | 15 | intermediate | 2,294 | 3050.8 | 8536.7 | 23240.0 |
 | car | free_flow | without | 15 | dense | 2,294 | 5177.0 | 13140.6 | 96728.6 |
 | car | free_flow | without | 30 | sparse | 2,295 | 14119.5 | 30326.0 | 178035.1 |
-| car | free_flow | without | 30 | intermediate | 2,294 | 16088.0 | 47761.8 | 214370.7 |
-| car | free_flow | without | 30 | dense | 2,294 | 18765.2 | 108642.9 | 499953.3 |
-| car | free_flow | without | 45 | sparse | 2,295 | 28550.6 | 163452.1 | 576429.0 |
+| car | free_flow | without | 30 | intermediate | 2,294 | 16088.0 | 47761.8 | 214568.6 |
+| car | free_flow | without | 30 | dense | 2,294 | 18765.2 | 108641.4 | 499953.3 |
+| car | free_flow | without | 45 | sparse | 2,295 | 28550.6 | 163452.1 | 576437.2 |
 | car | free_flow | without | 45 | intermediate | 2,294 | 35373.9 | 264776.0 | 597163.0 |
 | car | free_flow | without | 45 | dense | 2,294 | 68013.3 | 499580.7 | 639627.8 |
 | car | am_school_term_weekday | with | 15 | sparse | 2,295 | 1312.5 | 4479.3 | 10331.6 |
@@ -84,49 +84,49 @@ The car walking split and class-to-Shoup parking mapping remain TODO(confirm).
 | car | am_school_term_weekday | with | 15 | dense | 2,294 | 4124.6 | 9071.7 | 26508.6 |
 | car | am_school_term_weekday | with | 30 | sparse | 2,295 | 9742.9 | 23110.6 | 59620.8 |
 | car | am_school_term_weekday | with | 30 | intermediate | 2,294 | 13443.6 | 32492.1 | 69127.5 |
-| car | am_school_term_weekday | with | 30 | dense | 2,294 | 16369.1 | 48118.4 | 224735.2 |
-| car | am_school_term_weekday | with | 45 | sparse | 2,295 | 23926.7 | 67352.0 | 245416.8 |
+| car | am_school_term_weekday | with | 30 | dense | 2,294 | 16369.1 | 48119.4 | 224735.2 |
+| car | am_school_term_weekday | with | 45 | sparse | 2,295 | 23926.7 | 67352.0 | 245404.8 |
 | car | am_school_term_weekday | with | 45 | intermediate | 2,294 | 27834.2 | 83817.8 | 280355.2 |
-| car | am_school_term_weekday | with | 45 | dense | 2,294 | 36710.7 | 150822.7 | 555678.1 |
+| car | am_school_term_weekday | with | 45 | dense | 2,294 | 36710.7 | 150822.2 | 555679.9 |
 | car | am_school_term_weekday | without | 15 | sparse | 2,295 | 1628.5 | 5802.7 | 14871.8 |
 | car | am_school_term_weekday | without | 15 | intermediate | 2,294 | 3050.8 | 8338.8 | 20079.4 |
-| car | am_school_term_weekday | without | 15 | dense | 2,294 | 5117.3 | 12309.3 | 67052.3 |
-| car | am_school_term_weekday | without | 30 | sparse | 2,295 | 12600.1 | 27383.6 | 92319.0 |
+| car | am_school_term_weekday | without | 15 | dense | 2,294 | 5117.3 | 12308.3 | 67052.3 |
+| car | am_school_term_weekday | without | 30 | sparse | 2,295 | 12600.1 | 27383.6 | 92245.5 |
 | car | am_school_term_weekday | without | 30 | intermediate | 2,294 | 15258.2 | 38873.4 | 111086.2 |
 | car | am_school_term_weekday | without | 30 | dense | 2,294 | 17883.7 | 61278.3 | 371963.0 |
-| car | am_school_term_weekday | without | 45 | sparse | 2,295 | 25407.8 | 86029.5 | 377295.6 |
+| car | am_school_term_weekday | without | 45 | sparse | 2,295 | 25407.8 | 86035.7 | 377295.6 |
 | car | am_school_term_weekday | without | 45 | intermediate | 2,294 | 31500.7 | 108602.8 | 417326.9 |
-| car | am_school_term_weekday | without | 45 | dense | 2,294 | 44365.0 | 223107.1 | 581543.2 |
-| car | interpeak_school_term_weekday | with | 15 | sparse | 2,295 | 1315.2 | 4497.6 | 10728.6 |
-| car | interpeak_school_term_weekday | with | 15 | intermediate | 2,294 | 2254.0 | 6568.2 | 13418.0 |
-| car | interpeak_school_term_weekday | with | 15 | dense | 2,294 | 4143.9 | 9216.5 | 28368.3 |
+| car | am_school_term_weekday | without | 45 | dense | 2,294 | 44365.0 | 223107.1 | 581557.7 |
+| car | interpeak_school_term_weekday | with | 15 | sparse | 2,295 | 1315.2 | 4497.6 | 10720.9 |
+| car | interpeak_school_term_weekday | with | 15 | intermediate | 2,294 | 2254.0 | 6569.5 | 13418.0 |
+| car | interpeak_school_term_weekday | with | 15 | dense | 2,294 | 4143.9 | 9216.5 | 28452.1 |
 | car | interpeak_school_term_weekday | with | 30 | sparse | 2,295 | 10336.2 | 24401.5 | 75251.4 |
-| car | interpeak_school_term_weekday | with | 30 | intermediate | 2,294 | 13797.7 | 37176.1 | 89382.4 |
-| car | interpeak_school_term_weekday | with | 30 | dense | 2,294 | 16848.0 | 54443.1 | 313788.4 |
+| car | interpeak_school_term_weekday | with | 30 | intermediate | 2,294 | 13813.2 | 37176.1 | 89382.4 |
+| car | interpeak_school_term_weekday | with | 30 | dense | 2,294 | 16848.0 | 54443.1 | 313907.3 |
 | car | interpeak_school_term_weekday | with | 45 | sparse | 2,295 | 25645.4 | 81817.0 | 408133.5 |
-| car | interpeak_school_term_weekday | with | 45 | intermediate | 2,294 | 30341.1 | 115270.3 | 456419.2 |
-| car | interpeak_school_term_weekday | with | 45 | dense | 2,294 | 48985.0 | 261269.8 | 604938.0 |
-| car | interpeak_school_term_weekday | without | 15 | sparse | 2,295 | 1645.1 | 5816.5 | 16042.8 |
-| car | interpeak_school_term_weekday | without | 15 | intermediate | 2,294 | 3050.8 | 8440.4 | 22250.2 |
+| car | interpeak_school_term_weekday | with | 45 | intermediate | 2,294 | 30351.8 | 115270.6 | 456419.2 |
+| car | interpeak_school_term_weekday | with | 45 | dense | 2,294 | 48985.0 | 261269.8 | 604941.0 |
+| car | interpeak_school_term_weekday | without | 15 | sparse | 2,295 | 1645.1 | 5817.0 | 16042.8 |
+| car | interpeak_school_term_weekday | without | 15 | intermediate | 2,294 | 3050.8 | 8437.8 | 22250.2 |
 | car | interpeak_school_term_weekday | without | 15 | dense | 2,294 | 5158.1 | 12950.4 | 87944.4 |
-| car | interpeak_school_term_weekday | without | 30 | sparse | 2,295 | 13928.9 | 29472.2 | 154182.7 |
-| car | interpeak_school_term_weekday | without | 30 | intermediate | 2,294 | 16007.9 | 45334.3 | 182202.1 |
+| car | interpeak_school_term_weekday | without | 30 | sparse | 2,295 | 13929.0 | 29472.2 | 154182.7 |
+| car | interpeak_school_term_weekday | without | 30 | intermediate | 2,294 | 16007.9 | 45334.3 | 182204.0 |
 | car | interpeak_school_term_weekday | without | 30 | dense | 2,294 | 18671.7 | 83851.7 | 461830.0 |
 | car | interpeak_school_term_weekday | without | 45 | sparse | 2,295 | 28418.0 | 129862.6 | 540453.5 |
-| car | interpeak_school_term_weekday | without | 45 | intermediate | 2,294 | 34973.7 | 201650.7 | 572288.0 |
-| car | interpeak_school_term_weekday | without | 45 | dense | 2,294 | 60647.8 | 421596.5 | 618635.9 |
+| car | interpeak_school_term_weekday | without | 45 | intermediate | 2,294 | 34973.7 | 201451.2 | 572288.0 |
+| car | interpeak_school_term_weekday | without | 45 | dense | 2,294 | 60717.9 | 421596.5 | 618635.9 |
 | car | pm_school_term_weekday | with | 15 | sparse | 2,295 | 1315.2 | 4475.8 | 10331.6 |
 | car | pm_school_term_weekday | with | 15 | intermediate | 2,294 | 2254.0 | 6554.4 | 13017.3 |
 | car | pm_school_term_weekday | with | 15 | dense | 2,294 | 4124.6 | 9073.5 | 26204.1 |
 | car | pm_school_term_weekday | with | 30 | sparse | 2,295 | 9735.6 | 23105.1 | 60237.1 |
-| car | pm_school_term_weekday | with | 30 | intermediate | 2,294 | 13432.9 | 32332.6 | 70058.8 |
+| car | pm_school_term_weekday | with | 30 | intermediate | 2,294 | 13432.9 | 32332.6 | 70062.0 |
 | car | pm_school_term_weekday | with | 30 | dense | 2,294 | 16303.4 | 48082.5 | 212622.4 |
 | car | pm_school_term_weekday | with | 45 | sparse | 2,295 | 23992.2 | 67053.0 | 251414.6 |
 | car | pm_school_term_weekday | with | 45 | intermediate | 2,294 | 27675.9 | 83836.9 | 286355.8 |
-| car | pm_school_term_weekday | with | 45 | dense | 2,294 | 35645.3 | 155071.2 | 540219.1 |
+| car | pm_school_term_weekday | with | 45 | dense | 2,294 | 35648.2 | 155071.2 | 540211.0 |
 | car | pm_school_term_weekday | without | 15 | sparse | 2,295 | 1630.9 | 5799.8 | 14847.2 |
 | car | pm_school_term_weekday | without | 15 | intermediate | 2,294 | 3050.8 | 8360.5 | 20395.3 |
-| car | pm_school_term_weekday | without | 15 | dense | 2,294 | 5105.8 | 12374.9 | 66047.3 |
+| car | pm_school_term_weekday | without | 15 | dense | 2,294 | 5105.8 | 12368.8 | 66047.3 |
 | car | pm_school_term_weekday | without | 30 | sparse | 2,295 | 12548.0 | 27273.3 | 99123.4 |
 | car | pm_school_term_weekday | without | 30 | intermediate | 2,294 | 15242.1 | 38354.9 | 118132.1 |
 | car | pm_school_term_weekday | without | 30 | dense | 2,294 | 17706.2 | 62431.5 | 351939.7 |
@@ -268,10 +268,10 @@ Median stored total trip energy divided by network distance; terminal walking an
 
 | Period | Median kJ/km | O-D rows |
 |---|---:|---:|
-| free_flow | 4.96 | 41,206,126 |
-| am_school_term_weekday | 5.75 | 39,736,767 |
-| interpeak_school_term_weekday | 5.22 | 40,876,519 |
-| pm_school_term_weekday | 5.86 | 39,448,229 |
+| free_flow | 4.96 | 41,206,146 |
+| am_school_term_weekday | 5.75 | 39,736,859 |
+| interpeak_school_term_weekday | 5.22 | 40,876,540 |
+| pm_school_term_weekday | 5.86 | 39,448,311 |
 
 ## Intra-cell trips
 
@@ -306,8 +306,8 @@ Median door-to-door self-trip time and distance from stored self rows.
 
 | Mode | Period | Origins | O-D rows | Curve rows | Nearest rows | Status |
 |---|---|---:|---:|---:|---:|---|
-| car | free_flow | 50 | 295552 | 473566 | 2511 | passed |
-| car | am_school_term_weekday | 50 | 283099 | 452230 | 2512 | passed |
-| car | interpeak_school_term_weekday | 50 | 292650 | 470969 | 2511 | passed |
-| car | pm_school_term_weekday | 50 | 280135 | 450294 | 2513 | passed |
+| car | free_flow | 50 | 295552 | 473568 | 2511 | passed |
+| car | am_school_term_weekday | 50 | 283100 | 452230 | 2512 | passed |
+| car | interpeak_school_term_weekday | 50 | 292651 | 470970 | 2511 | passed |
+| car | pm_school_term_weekday | 50 | 280136 | 450290 | 2513 | passed |
 | bike | free_flow | 50 | 8759 | 94786 | 1798 | passed |

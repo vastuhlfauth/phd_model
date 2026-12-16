@@ -15,19 +15,19 @@
 | Gironde | motorway_link | 714 | 136.211 | 0 | 0.000 | 714 | 136.211 | PASS |
 | Gironde | path | 60 | 9.895 | 60 | 9.895 | 0 | 0.000 | PASS |
 | Gironde | pedestrian | 265 | 11.751 | 265 | 11.751 | 0 | 0.000 | PASS |
-| Gironde | primary | 13,515 | 1673.521 | 13,506 | 1668.835 | 9 | 4.686 | PASS |
+| Gironde | primary | 13,537 | 1673.521 | 13,528 | 1668.835 | 9 | 4.686 | PASS |
 | Gironde | primary_link | 241 | 17.495 | 239 | 17.349 | 2 | 0.145 | PASS |
-| Gironde | residential | 132,285 | 11221.758 | 132,285 | 11221.758 | 0 | 0.000 | PASS |
+| Gironde | residential | 132,321 | 11221.758 | 132,321 | 11221.758 | 0 | 0.000 | PASS |
 | Gironde | road | 20 | 1.442 | 20 | 1.442 | 0 | 0.000 | PASS |
-| Gironde | secondary | 32,591 | 4264.732 | 32,591 | 4264.732 | 0 | 0.000 | PASS |
+| Gironde | secondary | 32,805 | 4264.732 | 32,805 | 4264.732 | 0 | 0.000 | PASS |
 | Gironde | secondary_link | 179 | 5.900 | 179 | 5.900 | 0 | 0.000 | PASS |
 | Gironde | service | 112,613 | 7568.513 | 112,613 | 7568.513 | 0 | 0.000 | PASS |
-| Gironde | tertiary | 53,518 | 8281.416 | 53,518 | 8281.416 | 0 | 0.000 | PASS |
+| Gironde | tertiary | 53,688 | 8281.416 | 53,688 | 8281.416 | 0 | 0.000 | PASS |
 | Gironde | tertiary_link | 256 | 11.285 | 256 | 11.285 | 0 | 0.000 | PASS |
 | Gironde | track | 685 | 154.890 | 685 | 154.890 | 0 | 0.000 | PASS |
 | Gironde | trunk | 322 | 156.942 | 165 | 71.637 | 157 | 85.305 | PASS |
 | Gironde | trunk_link | 277 | 37.307 | 0 | 0.000 | 277 | 37.307 | PASS |
-| Gironde | unclassified | 66,897 | 15916.398 | 66,897 | 15916.398 | 0 | 0.000 | PASS |
+| Gironde | unclassified | 67,219 | 15916.398 | 67,219 | 15916.398 | 0 | 0.000 | PASS |
 | Halo | bridleway | 10 | 10.575 | 10 | 10.575 | 0 | 0.000 | PASS |
 | Halo | cycleway | 174 | 99.495 | 174 | 99.495 | 0 | 0.000 | PASS |
 | Halo | footway | 36 | 4.429 | 36 | 4.429 | 0 | 0.000 | PASS |
@@ -36,19 +36,19 @@
 | Halo | motorway_link | 347 | 73.989 | 0 | 0.000 | 347 | 73.989 | PASS |
 | Halo | path | 87 | 19.348 | 87 | 19.348 | 0 | 0.000 | PASS |
 | Halo | pedestrian | 73 | 3.532 | 73 | 3.532 | 0 | 0.000 | PASS |
-| Halo | primary | 25,803 | 3795.529 | 25,697 | 3765.786 | 106 | 29.743 | PASS |
+| Halo | primary | 26,116 | 3795.529 | 26,010 | 3765.786 | 106 | 29.743 | PASS |
 | Halo | primary_link | 443 | 41.422 | 437 | 40.956 | 6 | 0.466 | PASS |
-| Halo | residential | 155,523 | 11994.075 | 155,523 | 11994.075 | 0 | 0.000 | PASS |
+| Halo | residential | 155,623 | 11994.075 | 155,623 | 11994.075 | 0 | 0.000 | PASS |
 | Halo | road | 90 | 16.601 | 90 | 16.601 | 0 | 0.000 | PASS |
-| Halo | secondary | 56,318 | 8421.946 | 56,318 | 8421.946 | 0 | 0.000 | PASS |
+| Halo | secondary | 57,172 | 8421.946 | 57,172 | 8421.946 | 0 | 0.000 | PASS |
 | Halo | secondary_link | 268 | 13.231 | 268 | 13.231 | 0 | 0.000 | PASS |
 | Halo | service | 214,847 | 16906.527 | 214,847 | 16906.527 | 0 | 0.000 | PASS |
-| Halo | tertiary | 91,456 | 16592.504 | 91,456 | 16592.504 | 0 | 0.000 | PASS |
+| Halo | tertiary | 92,880 | 16592.504 | 92,880 | 16592.504 | 0 | 0.000 | PASS |
 | Halo | tertiary_link | 118 | 7.480 | 118 | 7.480 | 0 | 0.000 | PASS |
 | Halo | track | 539 | 110.746 | 539 | 110.746 | 0 | 0.000 | PASS |
-| Halo | trunk | 494 | 345.695 | 177 | 102.791 | 317 | 242.904 | PASS |
+| Halo | trunk | 496 | 345.695 | 179 | 102.791 | 317 | 242.904 | PASS |
 | Halo | trunk_link | 239 | 51.982 | 0 | 0.000 | 239 | 51.982 | PASS |
-| Halo | unclassified | 195,834 | 43567.418 | 195,834 | 43567.418 | 0 | 0.000 | PASS |
+| Halo | unclassified | 198,480 | 43567.418 | 198,480 | 43567.418 | 0 | 0.000 | PASS |
 
 ## Nodes and contraction
 
@@ -109,7 +109,7 @@
 | am_school_term_weekday | Halo | primary_link | 6 | 0.0% | 1.000 |
 | am_school_term_weekday | Halo | trunk | 142 | 0.0% | 1.000 |
 | am_school_term_weekday | Halo | trunk_link | 190 | 0.0% | 1.000 |
-| interpeak_school_holiday_weekday | Gironde | motorway | 287 | 99.3% | 1.222 |
+| interpeak_school_holiday_weekday | Gironde | motorway | 287 | 99.3% | 1.223 |
 | interpeak_school_holiday_weekday | Gironde | motorway_link | 488 | 99.2% | 1.217 |
 | interpeak_school_holiday_weekday | Gironde | primary | 5 | 0.0% | 1.000 |
 | interpeak_school_holiday_weekday | Gironde | primary_link | 2 | 0.0% | 1.000 |
@@ -171,21 +171,20 @@ AVATAR factors apply only where `avatar_factors apply` set them; unaffected halo
 
 | Scope | Car edges | Local + trunk | Car km | Local + trunk km |
 |---|---:|---:|---:|---:|
-| Gironde | 418,499 | 418,499 | 50279.365 | 50279.365 |
-| Halo | 745,740 | 745,740 | 102936.209 | 102936.209 |
+| Gironde | 419,263 | 419,263 | 50279.365 | 50279.365 |
+| Halo | 751,079 | 751,079 | 102936.209 | 102936.209 |
 
 ## Connectors and combined car graph
 
 | Direction | Attachment | Connectors |
 |---|---|---:|
-| entry | neighbour_cell | 14 |
-| entry | own_cell | 403 |
-| exit | neighbour_cell | 17 |
-| exit | own_cell | 402 |
+| entry | own_cell | 417 |
+| exit | neighbour_cell | 1 |
+| exit | own_cell | 418 |
 
 | P10 s | Median s | P90 s |
 |---:|---:|---:|
-| 21.8 | 78.6 | 250.2 |
+| 21.0 | 77.5 | 250.2 |
 
 ### Boundary directions without a connector
 
@@ -569,13 +568,13 @@ Residents sum known values only; missing population is not zero.
 
 ## Timings
 
-- Layer summary: `logs\2026-12-13_trunk_2021_pilot_summary.md`
+- Layer summary: `logs\2026-12-16_trunk_2021_pilot_summary.md`
 
 | Stage | Seconds |
 |---|---:|
-| preflight | 0.039 |
-| filter and inputs | 2.908 |
-| directed contraction and aggregation | 0.337 |
-| write and checkpoint | 0.016 |
-| total | 3.348 |
-| Report aggregation and rendering | 1.775 |
+| preflight | 0.035 |
+| filter and inputs | 1.908 |
+| directed contraction and aggregation | 0.288 |
+| write and checkpoint | 0.015 |
+| total | 2.297 |
+| Report aggregation and rendering | 1.857 |

@@ -102,7 +102,7 @@ Free flow is compared with interpeak survey trips and is shown alongside the int
 | france_excluding_idf | interpeak | free_flow | 20–40 | unweighted | 30.0 | 30.0 | 34.8 | 40.0 | 26.2 | 30.7 | 30.8 | 35.2 | 1.02 |
 | france_excluding_idf | interpeak | free_flow | 20–40 | origin_residents_x_destination_jobs | 30.0 | 30.0 | 34.8 | 40.0 | 29.5 | 33.3 | 33.9 | 37.7 | 1.11 |
 | france_excluding_idf | interpeak | free_flow | 2–5 | unweighted | 5.0 | 10.0 | 9.4 | 10.0 | 4.7 | 5.5 | 6.0 | 6.5 | 0.55 |
-| france_excluding_idf | interpeak | free_flow | 2–5 | origin_residents_x_destination_jobs | 5.0 | 10.0 | 9.4 | 10.0 | 13.3 | 15.7 | 15.6 | 17.7 | 1.57 |
+| france_excluding_idf | interpeak | free_flow | 2–5 | origin_residents_x_destination_jobs | 5.0 | 10.0 | 9.4 | 10.0 | 13.3 | 15.7 | 15.5 | 17.7 | 1.57 |
 | france_excluding_idf | interpeak | free_flow | 40–80 | unweighted | 45.0 | 60.0 | 59.6 | 65.0 | 45.0 | 51.7 | 52.5 | 59.3 | 0.86 |
 | france_excluding_idf | interpeak | free_flow | 40–80 | origin_residents_x_destination_jobs | 45.0 | 60.0 | 59.6 | 65.0 | 44.3 | 50.7 | 51.7 | 57.7 | 0.84 |
 | france_excluding_idf | interpeak | free_flow | 5–10 | unweighted | 10.0 | 15.0 | 14.8 | 15.0 | 8.2 | 9.7 | 10.0 | 11.0 | 0.64 |
@@ -115,7 +115,7 @@ Free flow is compared with interpeak survey trips and is shown alongside the int
 | france_excluding_idf | pm | pm_school_term_weekday | 20–40 | origin_residents_x_destination_jobs | 30.0 | 30.0 | 35.1 | 40.0 | 36.5 | 41.0 | 41.4 | 46.3 | 1.37 |
 | france_excluding_idf | pm | pm_school_term_weekday | 2–5 | unweighted | 5.0 | 10.0 | 9.6 | 10.0 | 4.7 | 5.5 | 6.0 | 6.5 | 0.55 |
 | france_excluding_idf | pm | pm_school_term_weekday | 2–5 | origin_residents_x_destination_jobs | 5.0 | 10.0 | 9.6 | 10.0 | 13.5 | 15.8 | 15.6 | 17.7 | 1.58 |
-| france_excluding_idf | pm | pm_school_term_weekday | 40–80 | unweighted | 45.0 | 60.0 | 59.0 | 65.0 | 51.3 | 60.8 | 60.9 | 70.2 | 1.01 |
+| france_excluding_idf | pm | pm_school_term_weekday | 40–80 | unweighted | 45.0 | 60.0 | 59.0 | 65.0 | 51.3 | 60.8 | 60.9 | 70.3 | 1.01 |
 | france_excluding_idf | pm | pm_school_term_weekday | 40–80 | origin_residents_x_destination_jobs | 45.0 | 60.0 | 59.0 | 65.0 | 56.0 | 63.7 | 63.8 | 71.5 | 1.06 |
 | france_excluding_idf | pm | pm_school_term_weekday | 5–10 | unweighted | 10.0 | 15.0 | 15.4 | 15.0 | 8.2 | 9.7 | 10.2 | 11.0 | 0.64 |
 | france_excluding_idf | pm | pm_school_term_weekday | 5–10 | origin_residents_x_destination_jobs | 10.0 | 15.0 | 15.4 | 15.0 | 19.8 | 23.2 | 23.1 | 26.7 | 1.54 |
@@ -150,7 +150,7 @@ Free flow is compared with interpeak survey trips and is shown alongside the int
 | nouvelle_aquitaine | interpeak | free_flow | 20–40 | unweighted | 30.0 | 30.0 | 33.5 | 40.0 | 26.2 | 30.7 | 30.8 | 35.2 | 1.02 |
 | nouvelle_aquitaine | interpeak | free_flow | 20–40 | origin_residents_x_destination_jobs | 30.0 | 30.0 | 33.5 | 40.0 | 29.5 | 33.3 | 33.9 | 37.7 | 1.11 |
 | nouvelle_aquitaine | interpeak | free_flow | 2–5 | unweighted | 5.0 | 10.0 | 9.5 | 10.0 | 4.7 | 5.5 | 6.0 | 6.5 | 0.55 |
-| nouvelle_aquitaine | interpeak | free_flow | 2–5 | origin_residents_x_destination_jobs | 5.0 | 10.0 | 9.5 | 10.0 | 13.3 | 15.7 | 15.6 | 17.7 | 1.57 |
+| nouvelle_aquitaine | interpeak | free_flow | 2–5 | origin_residents_x_destination_jobs | 5.0 | 10.0 | 9.5 | 10.0 | 13.3 | 15.7 | 15.5 | 17.7 | 1.57 |
 | nouvelle_aquitaine | interpeak | free_flow | 40–80 | unweighted | 40.0 | 60.0 | 61.3 | 72.0 | 45.0 | 51.7 | 52.5 | 59.3 | 0.86 |
 | nouvelle_aquitaine | interpeak | free_flow | 40–80 | origin_residents_x_destination_jobs | 40.0 | 60.0 | 61.3 | 72.0 | 44.3 | 50.7 | 51.7 | 57.7 | 0.84 |
 | nouvelle_aquitaine | interpeak | free_flow | 5–10 | unweighted | 10.0 | 15.0 | 14.5 | 15.0 | 8.2 | 9.7 | 10.0 | 11.0 | 0.64 |
@@ -163,7 +163,7 @@ Free flow is compared with interpeak survey trips and is shown alongside the int
 | nouvelle_aquitaine | pm | pm_school_term_weekday | 20–40 | origin_residents_x_destination_jobs | 30.0 | 30.0 | 33.5 | 40.0 | 36.5 | 41.0 | 41.4 | 46.3 | 1.37 |
 | nouvelle_aquitaine | pm | pm_school_term_weekday | 2–5 | unweighted | 5.0 | 10.0 | 9.6 | 10.0 | 4.7 | 5.5 | 6.0 | 6.5 | 0.55 |
 | nouvelle_aquitaine | pm | pm_school_term_weekday | 2–5 | origin_residents_x_destination_jobs | 5.0 | 10.0 | 9.6 | 10.0 | 13.5 | 15.8 | 15.6 | 17.7 | 1.58 |
-| nouvelle_aquitaine | pm | pm_school_term_weekday | 40–80 | unweighted | 45.0 | 60.0 | 61.0 | 75.0 | 51.3 | 60.8 | 60.9 | 70.2 | 1.01 |
+| nouvelle_aquitaine | pm | pm_school_term_weekday | 40–80 | unweighted | 45.0 | 60.0 | 61.0 | 75.0 | 51.3 | 60.8 | 60.9 | 70.3 | 1.01 |
 | nouvelle_aquitaine | pm | pm_school_term_weekday | 40–80 | origin_residents_x_destination_jobs | 45.0 | 60.0 | 61.0 | 75.0 | 56.0 | 63.7 | 63.8 | 71.5 | 1.06 |
 | nouvelle_aquitaine | pm | pm_school_term_weekday | 5–10 | unweighted | 10.0 | 10.0 | 14.4 | 15.0 | 8.2 | 9.7 | 10.2 | 11.0 | 0.97 |
 | nouvelle_aquitaine | pm | pm_school_term_weekday | 5–10 | origin_residents_x_destination_jobs | 10.0 | 10.0 | 14.4 | 15.0 | 19.8 | 23.2 | 23.1 | 26.7 | 2.32 |
@@ -178,12 +178,12 @@ Free flow is compared with interpeak survey trips and is shown alongside the int
 | france_excluding_idf | am | am_school_term_weekday | 1–2 | origin_residents_x_destination_jobs | 12.0 | 12.8 | 17.0 | 20.0 | 7.5 | 8.4 | 9.2 | 9.5 | 0.66 |
 | france_excluding_idf | am | am_school_term_weekday | 20–40 | unweighted | 40.0 | 50.0 | 49.2 | 60.0 | 53.7 | 57.9 | 57.0 | 61.2 | 1.16 |
 | france_excluding_idf | am | am_school_term_weekday | 20–40 | origin_residents_x_destination_jobs | 40.0 | 50.0 | 49.2 | 60.0 | 37.5 | 41.9 | 43.3 | 48.1 | 0.84 |
-| france_excluding_idf | am | am_school_term_weekday | 2–5 | unweighted | 14.5 | 24.0 | 24.1 | 32.3 | 34.9 | 40.6 | 39.2 | 45.1 | 1.69 |
+| france_excluding_idf | am | am_school_term_weekday | 2–5 | unweighted | 14.5 | 24.0 | 24.1 | 32.3 | 34.8 | 40.6 | 39.2 | 45.1 | 1.69 |
 | france_excluding_idf | am | am_school_term_weekday | 2–5 | origin_residents_x_destination_jobs | 14.5 | 24.0 | 24.1 | 32.3 | 12.2 | 13.8 | 14.6 | 15.7 | 0.57 |
 | france_excluding_idf | am | am_school_term_weekday | 40–80 | unweighted | 40.0 | 53.3 | 52.5 | 65.0 | 56.8 | 60.0 | 60.2 | 63.4 | 1.13 |
 | france_excluding_idf | am | am_school_term_weekday | 40–80 | origin_residents_x_destination_jobs | 40.0 | 53.3 | 52.5 | 65.0 | 50.5 | 55.4 | 55.4 | 59.8 | 1.04 |
 | france_excluding_idf | am | am_school_term_weekday | 5–10 | unweighted | 21.5 | 30.0 | 31.9 | 40.0 | 44.2 | 49.6 | 47.8 | 53.4 | 1.65 |
-| france_excluding_idf | am | am_school_term_weekday | 5–10 | origin_residents_x_destination_jobs | 21.5 | 30.0 | 31.9 | 40.0 | 16.9 | 19.0 | 20.5 | 22.2 | 0.63 |
+| france_excluding_idf | am | am_school_term_weekday | 5–10 | origin_residents_x_destination_jobs | 21.5 | 30.0 | 31.9 | 40.0 | 16.9 | 19.0 | 20.6 | 22.2 | 0.63 |
 | france_excluding_idf | interpeak | interpeak_school_term_weekday | 10–20 | unweighted | 30.0 | 40.0 | 40.5 | 48.0 | 50.4 | 55.1 | 53.8 | 58.4 | 1.38 |
 | france_excluding_idf | interpeak | interpeak_school_term_weekday | 10–20 | origin_residents_x_destination_jobs | 30.0 | 40.0 | 40.5 | 48.0 | 29.0 | 34.5 | 34.7 | 39.8 | 0.86 |
 | france_excluding_idf | interpeak | interpeak_school_term_weekday | 1–2 | unweighted | 10.8 | 12.0 | 15.1 | 18.0 | 23.2 | 27.9 | 27.1 | 31.6 | 2.32 |
@@ -193,7 +193,7 @@ Free flow is compared with interpeak survey trips and is shown alongside the int
 | france_excluding_idf | interpeak | interpeak_school_term_weekday | 2–5 | unweighted | 14.2 | 24.0 | 23.4 | 30.0 | 34.9 | 40.6 | 39.3 | 45.1 | 1.69 |
 | france_excluding_idf | interpeak | interpeak_school_term_weekday | 2–5 | origin_residents_x_destination_jobs | 14.2 | 24.0 | 23.4 | 30.0 | 12.1 | 13.7 | 14.6 | 15.7 | 0.57 |
 | france_excluding_idf | interpeak | interpeak_school_term_weekday | 40–80 | unweighted | 45.0 | 58.7 | 57.3 | 70.0 | 59.6 | 63.7 | 65.8 | 71.0 | 1.09 |
-| france_excluding_idf | interpeak | interpeak_school_term_weekday | 40–80 | origin_residents_x_destination_jobs | 45.0 | 58.7 | 57.3 | 70.0 | 57.2 | 63.8 | 64.4 | 71.4 | 1.09 |
+| france_excluding_idf | interpeak | interpeak_school_term_weekday | 40–80 | origin_residents_x_destination_jobs | 45.0 | 58.7 | 57.3 | 70.0 | 57.2 | 63.9 | 64.4 | 71.4 | 1.09 |
 | france_excluding_idf | interpeak | interpeak_school_term_weekday | 5–10 | unweighted | 21.4 | 30.0 | 30.5 | 36.0 | 44.4 | 49.6 | 48.0 | 53.5 | 1.65 |
 | france_excluding_idf | interpeak | interpeak_school_term_weekday | 5–10 | origin_residents_x_destination_jobs | 21.4 | 30.0 | 30.5 | 36.0 | 16.8 | 19.0 | 21.1 | 23.6 | 0.63 |
 | france_excluding_idf | interpeak | free_flow | 10–20 | unweighted | 30.0 | 40.0 | 40.5 | 48.0 | 50.8 | 55.3 | 54.1 | 58.6 | 1.38 |
@@ -226,12 +226,12 @@ Free flow is compared with interpeak survey trips and is shown alongside the int
 | nouvelle_aquitaine | am | am_school_term_weekday | 1–2 | origin_residents_x_destination_jobs | 12.0 | 12.0 | 16.0 | 18.0 | 7.5 | 8.4 | 9.2 | 9.5 | 0.70 |
 | nouvelle_aquitaine | am | am_school_term_weekday | 20–40 | unweighted | 42.0 | 50.4 | 52.0 | 60.0 | 53.7 | 57.9 | 57.0 | 61.2 | 1.15 |
 | nouvelle_aquitaine | am | am_school_term_weekday | 20–40 | origin_residents_x_destination_jobs | 42.0 | 50.4 | 52.0 | 60.0 | 37.5 | 41.9 | 43.3 | 48.1 | 0.83 |
-| nouvelle_aquitaine | am | am_school_term_weekday | 2–5 | unweighted | 14.2 | 24.0 | 27.5 | 36.0 | 34.9 | 40.6 | 39.2 | 45.1 | 1.69 |
+| nouvelle_aquitaine | am | am_school_term_weekday | 2–5 | unweighted | 14.2 | 24.0 | 27.5 | 36.0 | 34.8 | 40.6 | 39.2 | 45.1 | 1.69 |
 | nouvelle_aquitaine | am | am_school_term_weekday | 2–5 | origin_residents_x_destination_jobs | 14.2 | 24.0 | 27.5 | 36.0 | 12.2 | 13.8 | 14.6 | 15.7 | 0.57 |
 | nouvelle_aquitaine | am | am_school_term_weekday | 40–80 | unweighted | 37.0 | 56.0 | 51.7 | 63.2 | 56.8 | 60.0 | 60.2 | 63.4 | 1.07 |
 | nouvelle_aquitaine | am | am_school_term_weekday | 40–80 | origin_residents_x_destination_jobs | 37.0 | 56.0 | 51.7 | 63.2 | 50.5 | 55.4 | 55.4 | 59.8 | 0.99 |
 | nouvelle_aquitaine | am | am_school_term_weekday | 5–10 | unweighted | 24.0 | 32.0 | 35.2 | 42.9 | 44.2 | 49.6 | 47.8 | 53.4 | 1.55 |
-| nouvelle_aquitaine | am | am_school_term_weekday | 5–10 | origin_residents_x_destination_jobs | 24.0 | 32.0 | 35.2 | 42.9 | 16.9 | 19.0 | 20.5 | 22.2 | 0.59 |
+| nouvelle_aquitaine | am | am_school_term_weekday | 5–10 | origin_residents_x_destination_jobs | 24.0 | 32.0 | 35.2 | 42.9 | 16.9 | 19.0 | 20.6 | 22.2 | 0.59 |
 | nouvelle_aquitaine | interpeak | interpeak_school_term_weekday | 10–20 | unweighted | 30.0 | 40.0 | 39.6 | 45.0 | 50.4 | 55.1 | 53.8 | 58.4 | 1.38 |
 | nouvelle_aquitaine | interpeak | interpeak_school_term_weekday | 10–20 | origin_residents_x_destination_jobs | 30.0 | 40.0 | 39.6 | 45.0 | 29.0 | 34.5 | 34.7 | 39.8 | 0.86 |
 | nouvelle_aquitaine | interpeak | interpeak_school_term_weekday | 1–2 | unweighted | 12.0 | 12.0 | 15.4 | 18.0 | 23.2 | 27.9 | 27.1 | 31.6 | 2.32 |
@@ -241,7 +241,7 @@ Free flow is compared with interpeak survey trips and is shown alongside the int
 | nouvelle_aquitaine | interpeak | interpeak_school_term_weekday | 2–5 | unweighted | 12.0 | 24.0 | 23.6 | 32.0 | 34.9 | 40.6 | 39.3 | 45.1 | 1.69 |
 | nouvelle_aquitaine | interpeak | interpeak_school_term_weekday | 2–5 | origin_residents_x_destination_jobs | 12.0 | 24.0 | 23.6 | 32.0 | 12.1 | 13.7 | 14.6 | 15.7 | 0.57 |
 | nouvelle_aquitaine | interpeak | interpeak_school_term_weekday | 40–80 | unweighted | 36.5 | 60.0 | 56.4 | 71.0 | 59.6 | 63.7 | 65.8 | 71.0 | 1.06 |
-| nouvelle_aquitaine | interpeak | interpeak_school_term_weekday | 40–80 | origin_residents_x_destination_jobs | 36.5 | 60.0 | 56.4 | 71.0 | 57.2 | 63.8 | 64.4 | 71.4 | 1.06 |
+| nouvelle_aquitaine | interpeak | interpeak_school_term_weekday | 40–80 | origin_residents_x_destination_jobs | 36.5 | 60.0 | 56.4 | 71.0 | 57.2 | 63.9 | 64.4 | 71.4 | 1.06 |
 | nouvelle_aquitaine | interpeak | interpeak_school_term_weekday | 5–10 | unweighted | 24.0 | 32.0 | 32.8 | 36.8 | 44.4 | 49.6 | 48.0 | 53.5 | 1.55 |
 | nouvelle_aquitaine | interpeak | interpeak_school_term_weekday | 5–10 | origin_residents_x_destination_jobs | 24.0 | 32.0 | 32.8 | 36.8 | 16.8 | 19.0 | 21.1 | 23.6 | 0.59 |
 | nouvelle_aquitaine | interpeak | free_flow | 10–20 | unweighted | 30.0 | 40.0 | 39.6 | 45.0 | 50.8 | 55.3 | 54.1 | 58.6 | 1.38 |
@@ -276,13 +276,13 @@ This model-side table contains only the local class, not EMP commune density.
 | Model period | Band (km) | Model weighting | Local density class | Pairs | Terminal-time share |
 | --- | --- | --- | --- | --- | --- |
 | free_flow | 10–20 | origin_residents_x_destination_jobs | dense | 65929 | 21.3% |
-| free_flow | 10–20 | origin_residents_x_destination_jobs | intermediate | 188427 | 21.2% |
-| free_flow | 10–20 | origin_residents_x_destination_jobs | sparse | 1292973 | 18.4% |
-| free_flow | 10–20 | origin_residents_x_destination_jobs | very_sparse | 479623 | 11.5% |
+| free_flow | 10–20 | origin_residents_x_destination_jobs | intermediate | 188430 | 21.2% |
+| free_flow | 10–20 | origin_residents_x_destination_jobs | sparse | 1292985 | 18.4% |
+| free_flow | 10–20 | origin_residents_x_destination_jobs | very_sparse | 479601 | 11.5% |
 | free_flow | 10–20 | unweighted | dense | 65929 | 16.1% |
-| free_flow | 10–20 | unweighted | intermediate | 188573 | 13.6% |
-| free_flow | 10–20 | unweighted | sparse | 1293480 | 10.4% |
-| free_flow | 10–20 | unweighted | very_sparse | 479805 | 9.7% |
+| free_flow | 10–20 | unweighted | intermediate | 188576 | 13.6% |
+| free_flow | 10–20 | unweighted | sparse | 1293492 | 10.4% |
+| free_flow | 10–20 | unweighted | very_sparse | 479783 | 9.7% |
 | free_flow | 1–2 | origin_residents_x_destination_jobs | dense | 757 | 59.9% |
 | free_flow | 1–2 | origin_residents_x_destination_jobs | intermediate | 2328 | 54.7% |
 | free_flow | 1–2 | origin_residents_x_destination_jobs | sparse | 15103 | 43.1% |
@@ -291,46 +291,46 @@ This model-side table contains only the local class, not EMP commune density.
 | free_flow | 1–2 | unweighted | intermediate | 2328 | 56.2% |
 | free_flow | 1–2 | unweighted | sparse | 15103 | 50.0% |
 | free_flow | 1–2 | unweighted | very_sparse | 4635 | 46.3% |
-| free_flow | 20–40 | origin_residents_x_destination_jobs | dense | 255598 | 13.0% |
-| free_flow | 20–40 | origin_residents_x_destination_jobs | intermediate | 719333 | 14.5% |
-| free_flow | 20–40 | origin_residents_x_destination_jobs | sparse | 4023113 | 14.1% |
-| free_flow | 20–40 | origin_residents_x_destination_jobs | very_sparse | 1564271 | 11.2% |
-| free_flow | 20–40 | unweighted | dense | 255598 | 7.3% |
-| free_flow | 20–40 | unweighted | intermediate | 720173 | 7.0% |
-| free_flow | 20–40 | unweighted | sparse | 4025811 | 6.4% |
-| free_flow | 20–40 | unweighted | very_sparse | 1565042 | 5.8% |
+| free_flow | 20–40 | origin_residents_x_destination_jobs | dense | 255599 | 13.0% |
+| free_flow | 20–40 | origin_residents_x_destination_jobs | intermediate | 719329 | 14.5% |
+| free_flow | 20–40 | origin_residents_x_destination_jobs | sparse | 4023338 | 14.1% |
+| free_flow | 20–40 | origin_residents_x_destination_jobs | very_sparse | 1564281 | 11.2% |
+| free_flow | 20–40 | unweighted | dense | 255599 | 7.3% |
+| free_flow | 20–40 | unweighted | intermediate | 720169 | 7.0% |
+| free_flow | 20–40 | unweighted | sparse | 4026036 | 6.4% |
+| free_flow | 20–40 | unweighted | very_sparse | 1565052 | 5.8% |
 | free_flow | 2–5 | origin_residents_x_destination_jobs | dense | 5117 | 41.0% |
 | free_flow | 2–5 | origin_residents_x_destination_jobs | intermediate | 16056 | 39.3% |
-| free_flow | 2–5 | origin_residents_x_destination_jobs | sparse | 105604 | 29.9% |
+| free_flow | 2–5 | origin_residents_x_destination_jobs | sparse | 105603 | 29.9% |
 | free_flow | 2–5 | origin_residents_x_destination_jobs | very_sparse | 30951 | 28.0% |
 | free_flow | 2–5 | unweighted | dense | 5117 | 43.3% |
 | free_flow | 2–5 | unweighted | intermediate | 16056 | 35.6% |
-| free_flow | 2–5 | unweighted | sparse | 105604 | 30.7% |
+| free_flow | 2–5 | unweighted | sparse | 105603 | 30.7% |
 | free_flow | 2–5 | unweighted | very_sparse | 30957 | 28.2% |
-| free_flow | 40–80 | origin_residents_x_destination_jobs | dense | 698444 | 4.7% |
-| free_flow | 40–80 | origin_residents_x_destination_jobs | intermediate | 1826449 | 7.8% |
-| free_flow | 40–80 | origin_residents_x_destination_jobs | sparse | 9392796 | 9.2% |
-| free_flow | 40–80 | origin_residents_x_destination_jobs | very_sparse | 4007803 | 8.8% |
-| free_flow | 40–80 | unweighted | dense | 699834 | 3.8% |
-| free_flow | 40–80 | unweighted | intermediate | 1829110 | 3.4% |
-| free_flow | 40–80 | unweighted | sparse | 9400358 | 3.9% |
-| free_flow | 40–80 | unweighted | very_sparse | 4013820 | 3.9% |
+| free_flow | 40–80 | origin_residents_x_destination_jobs | dense | 698450 | 4.7% |
+| free_flow | 40–80 | origin_residents_x_destination_jobs | intermediate | 1826466 | 7.8% |
+| free_flow | 40–80 | origin_residents_x_destination_jobs | sparse | 9393053 | 9.2% |
+| free_flow | 40–80 | origin_residents_x_destination_jobs | very_sparse | 4007805 | 8.8% |
+| free_flow | 40–80 | unweighted | dense | 699840 | 3.8% |
+| free_flow | 40–80 | unweighted | intermediate | 1829127 | 3.4% |
+| free_flow | 40–80 | unweighted | sparse | 9400614 | 3.9% |
+| free_flow | 40–80 | unweighted | very_sparse | 4013821 | 3.9% |
 | free_flow | 5–10 | origin_residents_x_destination_jobs | dense | 17220 | 27.7% |
 | free_flow | 5–10 | origin_residents_x_destination_jobs | intermediate | 52730 | 29.3% |
-| free_flow | 5–10 | origin_residents_x_destination_jobs | sparse | 367084 | 20.7% |
+| free_flow | 5–10 | origin_residents_x_destination_jobs | sparse | 367092 | 20.7% |
 | free_flow | 5–10 | origin_residents_x_destination_jobs | very_sparse | 121122 | 16.8% |
 | free_flow | 5–10 | unweighted | dense | 17220 | 27.6% |
 | free_flow | 5–10 | unweighted | intermediate | 52730 | 22.0% |
-| free_flow | 5–10 | unweighted | sparse | 367111 | 17.9% |
+| free_flow | 5–10 | unweighted | sparse | 367119 | 17.9% |
 | free_flow | 5–10 | unweighted | very_sparse | 121176 | 16.7% |
-| am_school_term_weekday | 10–20 | origin_residents_x_destination_jobs | dense | 70667 | 18.3% |
-| am_school_term_weekday | 10–20 | origin_residents_x_destination_jobs | intermediate | 199346 | 18.7% |
-| am_school_term_weekday | 10–20 | origin_residents_x_destination_jobs | sparse | 1316504 | 17.1% |
-| am_school_term_weekday | 10–20 | origin_residents_x_destination_jobs | very_sparse | 481049 | 11.6% |
-| am_school_term_weekday | 10–20 | unweighted | dense | 70667 | 14.1% |
-| am_school_term_weekday | 10–20 | unweighted | intermediate | 199488 | 12.8% |
-| am_school_term_weekday | 10–20 | unweighted | sparse | 1317013 | 10.4% |
-| am_school_term_weekday | 10–20 | unweighted | very_sparse | 481231 | 9.7% |
+| am_school_term_weekday | 10–20 | origin_residents_x_destination_jobs | dense | 70668 | 18.3% |
+| am_school_term_weekday | 10–20 | origin_residents_x_destination_jobs | intermediate | 199340 | 18.7% |
+| am_school_term_weekday | 10–20 | origin_residents_x_destination_jobs | sparse | 1316502 | 17.1% |
+| am_school_term_weekday | 10–20 | origin_residents_x_destination_jobs | very_sparse | 481027 | 11.6% |
+| am_school_term_weekday | 10–20 | unweighted | dense | 70668 | 14.1% |
+| am_school_term_weekday | 10–20 | unweighted | intermediate | 199482 | 12.8% |
+| am_school_term_weekday | 10–20 | unweighted | sparse | 1317011 | 10.4% |
+| am_school_term_weekday | 10–20 | unweighted | very_sparse | 481209 | 9.7% |
 | am_school_term_weekday | 1–2 | origin_residents_x_destination_jobs | dense | 758 | 59.9% |
 | am_school_term_weekday | 1–2 | origin_residents_x_destination_jobs | intermediate | 2329 | 54.7% |
 | am_school_term_weekday | 1–2 | origin_residents_x_destination_jobs | sparse | 15105 | 43.1% |
@@ -340,45 +340,45 @@ This model-side table contains only the local class, not EMP commune density.
 | am_school_term_weekday | 1–2 | unweighted | sparse | 15105 | 50.0% |
 | am_school_term_weekday | 1–2 | unweighted | very_sparse | 4635 | 46.3% |
 | am_school_term_weekday | 20–40 | origin_residents_x_destination_jobs | dense | 262816 | 9.7% |
-| am_school_term_weekday | 20–40 | origin_residents_x_destination_jobs | intermediate | 752796 | 11.6% |
+| am_school_term_weekday | 20–40 | origin_residents_x_destination_jobs | intermediate | 752797 | 11.6% |
 | am_school_term_weekday | 20–40 | origin_residents_x_destination_jobs | sparse | 4230231 | 12.0% |
-| am_school_term_weekday | 20–40 | origin_residents_x_destination_jobs | very_sparse | 1613075 | 10.6% |
+| am_school_term_weekday | 20–40 | origin_residents_x_destination_jobs | very_sparse | 1613089 | 10.6% |
 | am_school_term_weekday | 20–40 | unweighted | dense | 262816 | 6.1% |
-| am_school_term_weekday | 20–40 | unweighted | intermediate | 753651 | 6.0% |
+| am_school_term_weekday | 20–40 | unweighted | intermediate | 753652 | 6.0% |
 | am_school_term_weekday | 20–40 | unweighted | sparse | 4233124 | 6.1% |
-| am_school_term_weekday | 20–40 | unweighted | very_sparse | 1613870 | 5.8% |
+| am_school_term_weekday | 20–40 | unweighted | very_sparse | 1613884 | 5.8% |
 | am_school_term_weekday | 2–5 | origin_residents_x_destination_jobs | dense | 5285 | 40.9% |
 | am_school_term_weekday | 2–5 | origin_residents_x_destination_jobs | intermediate | 16144 | 39.2% |
-| am_school_term_weekday | 2–5 | origin_residents_x_destination_jobs | sparse | 105662 | 29.9% |
+| am_school_term_weekday | 2–5 | origin_residents_x_destination_jobs | sparse | 105661 | 29.9% |
 | am_school_term_weekday | 2–5 | origin_residents_x_destination_jobs | very_sparse | 30951 | 28.0% |
 | am_school_term_weekday | 2–5 | unweighted | dense | 5285 | 42.9% |
 | am_school_term_weekday | 2–5 | unweighted | intermediate | 16144 | 35.6% |
-| am_school_term_weekday | 2–5 | unweighted | sparse | 105662 | 30.7% |
+| am_school_term_weekday | 2–5 | unweighted | sparse | 105661 | 30.7% |
 | am_school_term_weekday | 2–5 | unweighted | very_sparse | 30957 | 28.2% |
 | am_school_term_weekday | 40–80 | origin_residents_x_destination_jobs | dense | 703483 | 3.9% |
-| am_school_term_weekday | 40–80 | origin_residents_x_destination_jobs | intermediate | 1886237 | 6.2% |
-| am_school_term_weekday | 40–80 | origin_residents_x_destination_jobs | sparse | 10152562 | 7.4% |
-| am_school_term_weekday | 40–80 | origin_residents_x_destination_jobs | very_sparse | 4458128 | 7.4% |
+| am_school_term_weekday | 40–80 | origin_residents_x_destination_jobs | intermediate | 1886278 | 6.2% |
+| am_school_term_weekday | 40–80 | origin_residents_x_destination_jobs | sparse | 10152506 | 7.4% |
+| am_school_term_weekday | 40–80 | origin_residents_x_destination_jobs | very_sparse | 4458138 | 7.4% |
 | am_school_term_weekday | 40–80 | unweighted | dense | 705332 | 3.2% |
-| am_school_term_weekday | 40–80 | unweighted | intermediate | 1889916 | 2.9% |
-| am_school_term_weekday | 40–80 | unweighted | sparse | 10162245 | 3.4% |
-| am_school_term_weekday | 40–80 | unweighted | very_sparse | 4464370 | 3.5% |
-| am_school_term_weekday | 5–10 | origin_residents_x_destination_jobs | dense | 18951 | 26.9% |
-| am_school_term_weekday | 5–10 | origin_residents_x_destination_jobs | intermediate | 54538 | 28.0% |
-| am_school_term_weekday | 5–10 | origin_residents_x_destination_jobs | sparse | 368213 | 20.6% |
+| am_school_term_weekday | 40–80 | unweighted | intermediate | 1889957 | 2.9% |
+| am_school_term_weekday | 40–80 | unweighted | sparse | 10162189 | 3.4% |
+| am_school_term_weekday | 40–80 | unweighted | very_sparse | 4464380 | 3.5% |
+| am_school_term_weekday | 5–10 | origin_residents_x_destination_jobs | dense | 18950 | 26.9% |
+| am_school_term_weekday | 5–10 | origin_residents_x_destination_jobs | intermediate | 54542 | 28.0% |
+| am_school_term_weekday | 5–10 | origin_residents_x_destination_jobs | sparse | 368212 | 20.6% |
 | am_school_term_weekday | 5–10 | origin_residents_x_destination_jobs | very_sparse | 121129 | 16.8% |
-| am_school_term_weekday | 5–10 | unweighted | dense | 18951 | 26.2% |
-| am_school_term_weekday | 5–10 | unweighted | intermediate | 54538 | 21.8% |
-| am_school_term_weekday | 5–10 | unweighted | sparse | 368240 | 17.9% |
+| am_school_term_weekday | 5–10 | unweighted | dense | 18950 | 26.2% |
+| am_school_term_weekday | 5–10 | unweighted | intermediate | 54542 | 21.8% |
+| am_school_term_weekday | 5–10 | unweighted | sparse | 368239 | 17.9% |
 | am_school_term_weekday | 5–10 | unweighted | very_sparse | 121183 | 16.7% |
-| interpeak_school_term_weekday | 10–20 | origin_residents_x_destination_jobs | dense | 67899 | 20.4% |
+| interpeak_school_term_weekday | 10–20 | origin_residents_x_destination_jobs | dense | 67900 | 20.4% |
 | interpeak_school_term_weekday | 10–20 | origin_residents_x_destination_jobs | intermediate | 192126 | 20.6% |
-| interpeak_school_term_weekday | 10–20 | origin_residents_x_destination_jobs | sparse | 1301753 | 18.1% |
-| interpeak_school_term_weekday | 10–20 | origin_residents_x_destination_jobs | very_sparse | 480160 | 11.5% |
-| interpeak_school_term_weekday | 10–20 | unweighted | dense | 67899 | 15.4% |
+| interpeak_school_term_weekday | 10–20 | origin_residents_x_destination_jobs | sparse | 1301757 | 18.1% |
+| interpeak_school_term_weekday | 10–20 | origin_residents_x_destination_jobs | very_sparse | 480137 | 11.5% |
+| interpeak_school_term_weekday | 10–20 | unweighted | dense | 67900 | 15.4% |
 | interpeak_school_term_weekday | 10–20 | unweighted | intermediate | 192272 | 13.3% |
-| interpeak_school_term_weekday | 10–20 | unweighted | sparse | 1302263 | 10.4% |
-| interpeak_school_term_weekday | 10–20 | unweighted | very_sparse | 480342 | 9.7% |
+| interpeak_school_term_weekday | 10–20 | unweighted | sparse | 1302267 | 10.4% |
+| interpeak_school_term_weekday | 10–20 | unweighted | very_sparse | 480319 | 9.7% |
 | interpeak_school_term_weekday | 1–2 | origin_residents_x_destination_jobs | dense | 758 | 59.9% |
 | interpeak_school_term_weekday | 1–2 | origin_residents_x_destination_jobs | intermediate | 2328 | 54.7% |
 | interpeak_school_term_weekday | 1–2 | origin_residents_x_destination_jobs | sparse | 15105 | 43.1% |
@@ -387,46 +387,46 @@ This model-side table contains only the local class, not EMP commune density.
 | interpeak_school_term_weekday | 1–2 | unweighted | intermediate | 2328 | 56.2% |
 | interpeak_school_term_weekday | 1–2 | unweighted | sparse | 15105 | 50.0% |
 | interpeak_school_term_weekday | 1–2 | unweighted | very_sparse | 4635 | 46.3% |
-| interpeak_school_term_weekday | 20–40 | origin_residents_x_destination_jobs | dense | 259027 | 11.9% |
-| interpeak_school_term_weekday | 20–40 | origin_residents_x_destination_jobs | intermediate | 737961 | 13.6% |
-| interpeak_school_term_weekday | 20–40 | origin_residents_x_destination_jobs | sparse | 4100588 | 13.5% |
-| interpeak_school_term_weekday | 20–40 | origin_residents_x_destination_jobs | very_sparse | 1574507 | 11.1% |
-| interpeak_school_term_weekday | 20–40 | unweighted | dense | 259027 | 6.8% |
-| interpeak_school_term_weekday | 20–40 | unweighted | intermediate | 738771 | 6.6% |
-| interpeak_school_term_weekday | 20–40 | unweighted | sparse | 4103379 | 6.3% |
-| interpeak_school_term_weekday | 20–40 | unweighted | very_sparse | 1575306 | 5.8% |
+| interpeak_school_term_weekday | 20–40 | origin_residents_x_destination_jobs | dense | 259026 | 11.9% |
+| interpeak_school_term_weekday | 20–40 | origin_residents_x_destination_jobs | intermediate | 737960 | 13.6% |
+| interpeak_school_term_weekday | 20–40 | origin_residents_x_destination_jobs | sparse | 4100590 | 13.5% |
+| interpeak_school_term_weekday | 20–40 | origin_residents_x_destination_jobs | very_sparse | 1574528 | 11.1% |
+| interpeak_school_term_weekday | 20–40 | unweighted | dense | 259026 | 6.8% |
+| interpeak_school_term_weekday | 20–40 | unweighted | intermediate | 738770 | 6.6% |
+| interpeak_school_term_weekday | 20–40 | unweighted | sparse | 4103381 | 6.3% |
+| interpeak_school_term_weekday | 20–40 | unweighted | very_sparse | 1575327 | 5.8% |
 | interpeak_school_term_weekday | 2–5 | origin_residents_x_destination_jobs | dense | 5168 | 40.9% |
 | interpeak_school_term_weekday | 2–5 | origin_residents_x_destination_jobs | intermediate | 16100 | 39.3% |
-| interpeak_school_term_weekday | 2–5 | origin_residents_x_destination_jobs | sparse | 105647 | 29.9% |
+| interpeak_school_term_weekday | 2–5 | origin_residents_x_destination_jobs | sparse | 105646 | 29.9% |
 | interpeak_school_term_weekday | 2–5 | origin_residents_x_destination_jobs | very_sparse | 30951 | 28.0% |
 | interpeak_school_term_weekday | 2–5 | unweighted | dense | 5168 | 43.1% |
 | interpeak_school_term_weekday | 2–5 | unweighted | intermediate | 16100 | 35.6% |
-| interpeak_school_term_weekday | 2–5 | unweighted | sparse | 105647 | 30.7% |
+| interpeak_school_term_weekday | 2–5 | unweighted | sparse | 105646 | 30.7% |
 | interpeak_school_term_weekday | 2–5 | unweighted | very_sparse | 30957 | 28.2% |
-| interpeak_school_term_weekday | 40–80 | origin_residents_x_destination_jobs | dense | 692334 | 4.4% |
-| interpeak_school_term_weekday | 40–80 | origin_residents_x_destination_jobs | intermediate | 1835983 | 7.4% |
-| interpeak_school_term_weekday | 40–80 | origin_residents_x_destination_jobs | sparse | 9720729 | 8.7% |
-| interpeak_school_term_weekday | 40–80 | origin_residents_x_destination_jobs | very_sparse | 4175242 | 8.4% |
-| interpeak_school_term_weekday | 40–80 | unweighted | dense | 694136 | 3.6% |
-| interpeak_school_term_weekday | 40–80 | unweighted | intermediate | 1839529 | 3.2% |
-| interpeak_school_term_weekday | 40–80 | unweighted | sparse | 9729530 | 3.7% |
-| interpeak_school_term_weekday | 40–80 | unweighted | very_sparse | 4181320 | 3.8% |
-| interpeak_school_term_weekday | 5–10 | origin_residents_x_destination_jobs | dense | 17731 | 27.4% |
+| interpeak_school_term_weekday | 40–80 | origin_residents_x_destination_jobs | dense | 692350 | 4.4% |
+| interpeak_school_term_weekday | 40–80 | origin_residents_x_destination_jobs | intermediate | 1836005 | 7.4% |
+| interpeak_school_term_weekday | 40–80 | origin_residents_x_destination_jobs | sparse | 9720686 | 8.7% |
+| interpeak_school_term_weekday | 40–80 | origin_residents_x_destination_jobs | very_sparse | 4175331 | 8.4% |
+| interpeak_school_term_weekday | 40–80 | unweighted | dense | 694152 | 3.6% |
+| interpeak_school_term_weekday | 40–80 | unweighted | intermediate | 1839551 | 3.2% |
+| interpeak_school_term_weekday | 40–80 | unweighted | sparse | 9729487 | 3.7% |
+| interpeak_school_term_weekday | 40–80 | unweighted | very_sparse | 4181409 | 3.8% |
+| interpeak_school_term_weekday | 5–10 | origin_residents_x_destination_jobs | dense | 17730 | 27.4% |
 | interpeak_school_term_weekday | 5–10 | origin_residents_x_destination_jobs | intermediate | 53387 | 28.9% |
-| interpeak_school_term_weekday | 5–10 | origin_residents_x_destination_jobs | sparse | 367797 | 20.7% |
+| interpeak_school_term_weekday | 5–10 | origin_residents_x_destination_jobs | sparse | 367795 | 20.7% |
 | interpeak_school_term_weekday | 5–10 | origin_residents_x_destination_jobs | very_sparse | 121132 | 16.8% |
-| interpeak_school_term_weekday | 5–10 | unweighted | dense | 17731 | 27.1% |
+| interpeak_school_term_weekday | 5–10 | unweighted | dense | 17730 | 27.1% |
 | interpeak_school_term_weekday | 5–10 | unweighted | intermediate | 53387 | 21.9% |
-| interpeak_school_term_weekday | 5–10 | unweighted | sparse | 367824 | 17.9% |
+| interpeak_school_term_weekday | 5–10 | unweighted | sparse | 367822 | 17.9% |
 | interpeak_school_term_weekday | 5–10 | unweighted | very_sparse | 121186 | 16.7% |
-| pm_school_term_weekday | 10–20 | origin_residents_x_destination_jobs | dense | 73329 | 17.7% |
+| pm_school_term_weekday | 10–20 | origin_residents_x_destination_jobs | dense | 73330 | 17.7% |
 | pm_school_term_weekday | 10–20 | origin_residents_x_destination_jobs | intermediate | 201539 | 18.6% |
-| pm_school_term_weekday | 10–20 | origin_residents_x_destination_jobs | sparse | 1317710 | 17.3% |
-| pm_school_term_weekday | 10–20 | origin_residents_x_destination_jobs | very_sparse | 480980 | 11.5% |
-| pm_school_term_weekday | 10–20 | unweighted | dense | 73329 | 13.5% |
+| pm_school_term_weekday | 10–20 | origin_residents_x_destination_jobs | sparse | 1317711 | 17.3% |
+| pm_school_term_weekday | 10–20 | origin_residents_x_destination_jobs | very_sparse | 480958 | 11.5% |
+| pm_school_term_weekday | 10–20 | unweighted | dense | 73330 | 13.5% |
 | pm_school_term_weekday | 10–20 | unweighted | intermediate | 201684 | 12.6% |
-| pm_school_term_weekday | 10–20 | unweighted | sparse | 1318221 | 10.4% |
-| pm_school_term_weekday | 10–20 | unweighted | very_sparse | 481162 | 9.7% |
+| pm_school_term_weekday | 10–20 | unweighted | sparse | 1318222 | 10.4% |
+| pm_school_term_weekday | 10–20 | unweighted | very_sparse | 481140 | 9.7% |
 | pm_school_term_weekday | 1–2 | origin_residents_x_destination_jobs | dense | 758 | 59.9% |
 | pm_school_term_weekday | 1–2 | origin_residents_x_destination_jobs | intermediate | 2329 | 54.7% |
 | pm_school_term_weekday | 1–2 | origin_residents_x_destination_jobs | sparse | 15105 | 43.1% |
@@ -435,37 +435,37 @@ This model-side table contains only the local class, not EMP commune density.
 | pm_school_term_weekday | 1–2 | unweighted | intermediate | 2329 | 56.2% |
 | pm_school_term_weekday | 1–2 | unweighted | sparse | 15105 | 50.0% |
 | pm_school_term_weekday | 1–2 | unweighted | very_sparse | 4635 | 46.3% |
-| pm_school_term_weekday | 20–40 | origin_residents_x_destination_jobs | dense | 266390 | 8.8% |
-| pm_school_term_weekday | 20–40 | origin_residents_x_destination_jobs | intermediate | 761493 | 11.4% |
-| pm_school_term_weekday | 20–40 | origin_residents_x_destination_jobs | sparse | 4250220 | 12.0% |
-| pm_school_term_weekday | 20–40 | origin_residents_x_destination_jobs | very_sparse | 1613524 | 10.7% |
-| pm_school_term_weekday | 20–40 | unweighted | dense | 266390 | 5.7% |
-| pm_school_term_weekday | 20–40 | unweighted | intermediate | 762354 | 5.8% |
-| pm_school_term_weekday | 20–40 | unweighted | sparse | 4253123 | 6.1% |
-| pm_school_term_weekday | 20–40 | unweighted | very_sparse | 1614338 | 5.8% |
+| pm_school_term_weekday | 20–40 | origin_residents_x_destination_jobs | dense | 266384 | 8.8% |
+| pm_school_term_weekday | 20–40 | origin_residents_x_destination_jobs | intermediate | 761497 | 11.4% |
+| pm_school_term_weekday | 20–40 | origin_residents_x_destination_jobs | sparse | 4250256 | 12.0% |
+| pm_school_term_weekday | 20–40 | origin_residents_x_destination_jobs | very_sparse | 1613540 | 10.7% |
+| pm_school_term_weekday | 20–40 | unweighted | dense | 266384 | 5.7% |
+| pm_school_term_weekday | 20–40 | unweighted | intermediate | 762358 | 5.8% |
+| pm_school_term_weekday | 20–40 | unweighted | sparse | 4253159 | 6.1% |
+| pm_school_term_weekday | 20–40 | unweighted | very_sparse | 1614354 | 5.8% |
 | pm_school_term_weekday | 2–5 | origin_residents_x_destination_jobs | dense | 5298 | 40.9% |
 | pm_school_term_weekday | 2–5 | origin_residents_x_destination_jobs | intermediate | 16149 | 39.2% |
-| pm_school_term_weekday | 2–5 | origin_residents_x_destination_jobs | sparse | 105670 | 29.9% |
+| pm_school_term_weekday | 2–5 | origin_residents_x_destination_jobs | sparse | 105669 | 29.9% |
 | pm_school_term_weekday | 2–5 | origin_residents_x_destination_jobs | very_sparse | 30951 | 28.0% |
 | pm_school_term_weekday | 2–5 | unweighted | dense | 5298 | 42.9% |
 | pm_school_term_weekday | 2–5 | unweighted | intermediate | 16149 | 35.6% |
-| pm_school_term_weekday | 2–5 | unweighted | sparse | 105670 | 30.7% |
+| pm_school_term_weekday | 2–5 | unweighted | sparse | 105669 | 30.7% |
 | pm_school_term_weekday | 2–5 | unweighted | very_sparse | 30957 | 28.2% |
-| pm_school_term_weekday | 40–80 | origin_residents_x_destination_jobs | dense | 708425 | 3.7% |
-| pm_school_term_weekday | 40–80 | origin_residents_x_destination_jobs | intermediate | 1895726 | 6.1% |
-| pm_school_term_weekday | 40–80 | origin_residents_x_destination_jobs | sparse | 10195123 | 7.4% |
-| pm_school_term_weekday | 40–80 | origin_residents_x_destination_jobs | very_sparse | 4485537 | 7.5% |
-| pm_school_term_weekday | 40–80 | unweighted | dense | 710288 | 3.0% |
-| pm_school_term_weekday | 40–80 | unweighted | intermediate | 1899401 | 2.8% |
-| pm_school_term_weekday | 40–80 | unweighted | sparse | 10205031 | 3.3% |
-| pm_school_term_weekday | 40–80 | unweighted | very_sparse | 4491769 | 3.5% |
-| pm_school_term_weekday | 5–10 | origin_residents_x_destination_jobs | dense | 19333 | 26.8% |
+| pm_school_term_weekday | 40–80 | origin_residents_x_destination_jobs | dense | 708431 | 3.7% |
+| pm_school_term_weekday | 40–80 | origin_residents_x_destination_jobs | intermediate | 1895735 | 6.1% |
+| pm_school_term_weekday | 40–80 | origin_residents_x_destination_jobs | sparse | 10195139 | 7.4% |
+| pm_school_term_weekday | 40–80 | origin_residents_x_destination_jobs | very_sparse | 4485564 | 7.5% |
+| pm_school_term_weekday | 40–80 | unweighted | dense | 710294 | 3.0% |
+| pm_school_term_weekday | 40–80 | unweighted | intermediate | 1899410 | 2.8% |
+| pm_school_term_weekday | 40–80 | unweighted | sparse | 10205047 | 3.3% |
+| pm_school_term_weekday | 40–80 | unweighted | very_sparse | 4491796 | 3.5% |
+| pm_school_term_weekday | 5–10 | origin_residents_x_destination_jobs | dense | 19332 | 26.8% |
 | pm_school_term_weekday | 5–10 | origin_residents_x_destination_jobs | intermediate | 54780 | 28.0% |
-| pm_school_term_weekday | 5–10 | origin_residents_x_destination_jobs | sparse | 368404 | 20.6% |
+| pm_school_term_weekday | 5–10 | origin_residents_x_destination_jobs | sparse | 368403 | 20.6% |
 | pm_school_term_weekday | 5–10 | origin_residents_x_destination_jobs | very_sparse | 121132 | 16.8% |
-| pm_school_term_weekday | 5–10 | unweighted | dense | 19333 | 26.0% |
+| pm_school_term_weekday | 5–10 | unweighted | dense | 19332 | 26.0% |
 | pm_school_term_weekday | 5–10 | unweighted | intermediate | 54780 | 21.7% |
-| pm_school_term_weekday | 5–10 | unweighted | sparse | 368431 | 17.9% |
+| pm_school_term_weekday | 5–10 | unweighted | sparse | 368430 | 17.9% |
 | pm_school_term_weekday | 5–10 | unweighted | very_sparse | 121186 | 16.7% |
 
 ## 4. Survey commune class and model local class (orientation only)
@@ -673,7 +673,7 @@ The following are different classifications: survey `DENSITECOM_ORI` is an EMP c
 | france_excluding_idf | pm | pm_school_term_weekday | 20–40 | origin_residents_x_destination_jobs | 3 | 30.0 | 32.1 | sparse | 42.8 | 42.3 |
 | france_excluding_idf | pm | pm_school_term_weekday | 20–40 | origin_residents_x_destination_jobs | 4 | 30.0 | 31.1 | very_sparse | 38.8 | 39.3 |
 | france_excluding_idf | pm | pm_school_term_weekday | 2–5 | unweighted | 1 | 10.0 | 12.4 | dense | 14.2 | 14.2 |
-| france_excluding_idf | pm | pm_school_term_weekday | 2–5 | unweighted | 2 | 10.0 | 9.3 | intermediate | 8.0 | 8.3 |
+| france_excluding_idf | pm | pm_school_term_weekday | 2–5 | unweighted | 2 | 10.0 | 9.3 | intermediate | 8.0 | 8.2 |
 | france_excluding_idf | pm | pm_school_term_weekday | 2–5 | unweighted | 3 | 5.0 | 6.9 | sparse | 5.5 | 5.6 |
 | france_excluding_idf | pm | pm_school_term_weekday | 2–5 | unweighted | 4 | 5.0 | 7.3 | very_sparse | 4.8 | 4.8 |
 | france_excluding_idf | pm | pm_school_term_weekday | 2–5 | origin_residents_x_destination_jobs | 1 | 10.0 | 12.4 | dense | 16.2 | 16.2 |
@@ -891,7 +891,7 @@ The following are different classifications: survey `DENSITECOM_ORI` is an EMP c
 | nouvelle_aquitaine | pm | pm_school_term_weekday | 20–40 | origin_residents_x_destination_jobs | 3 | 30.0 | 30.7 | sparse | 42.8 | 42.3 |
 | nouvelle_aquitaine | pm | pm_school_term_weekday | 20–40 | origin_residents_x_destination_jobs | 4 | 30.0 | 31.3 | very_sparse | 38.8 | 39.3 |
 | nouvelle_aquitaine | pm | pm_school_term_weekday | 2–5 | unweighted | 1 | 10.0 | 12.8 | dense | 14.2 | 14.2 |
-| nouvelle_aquitaine | pm | pm_school_term_weekday | 2–5 | unweighted | 2 | 10.0 | 9.4 | intermediate | 8.0 | 8.3 |
+| nouvelle_aquitaine | pm | pm_school_term_weekday | 2–5 | unweighted | 2 | 10.0 | 9.4 | intermediate | 8.0 | 8.2 |
 | nouvelle_aquitaine | pm | pm_school_term_weekday | 2–5 | unweighted | 3 | 5.0 | 7.3 | sparse | 5.5 | 5.6 |
 | nouvelle_aquitaine | pm | pm_school_term_weekday | 2–5 | unweighted | 4 | 5.0 | 7.3 | very_sparse | 4.8 | 4.8 |
 | nouvelle_aquitaine | pm | pm_school_term_weekday | 2–5 | origin_residents_x_destination_jobs | 1 | 10.0 | 12.8 | dense | 16.2 | 16.2 |
