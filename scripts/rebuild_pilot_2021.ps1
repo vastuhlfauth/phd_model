@@ -202,6 +202,10 @@ Invoke-Stage "Grid comparison" (
 )
 Invoke-Stage "Grid comparison report" @("-m", "mobgrid.layers.gridgraph", "compare-report")
 
+Invoke-Stage "Own-cell trunk bridges" @(
+    "-m", "mobgrid.layers.trunk", "connectors", "--state", "2021", "--area", "pilot",
+    "--variant", "own_cell", "--force"
+)
 Invoke-Stage "Trunk connectors" @(
     "-m", "mobgrid.layers.trunk", "connectors", "--state", "2021", "--area", "pilot",
     "--variant", "block5_transit", "--force"

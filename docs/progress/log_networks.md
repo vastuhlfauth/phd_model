@@ -3,18 +3,6 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
-### Step 6: current-edge unfitted routing baseline (2026-12-16)
-
-- Added `costs --prepare-fit-baseline`: checkpoint no-fit car costs from the
-  current elevated edges, rebuild sampled comparison routes on a fresh graph,
-  and record edge, node, cost and routing-graph provenance.
-- Radar matching accepts `--baseline-costs` and validates its edge/config
-  checkpoint; the ordinary route still validates the production car costs.
-- Step order: elevation; prepare baseline; radar match and fit against its
-  no-fit costs; build features; fitted car and active costs; AVATAR model/apply.
-- Synthetic stale/fresh baseline and cost tests: 17 passed; Ruff clean.
-  No real-data command was run. Backup/script and downstream rebuild remain.
-
 ### Steps 6, 9 and 10: ordered pilot rebuild script (2026-12-16)
 
 - Added `scripts/rebuild_pilot_2021.ps1` with an exit-code gate and elapsed
@@ -26,7 +14,21 @@ Newest entry first. Add yours at the top.
   split-point graphs, trunk-boundary nodes, both grids, comparisons, trunk and
   combined graph, and bike/car O-D through survey check. No landgrid or
   parking-sensitivity stage is included.
+- Own-cell connectors regenerate bridge links; block-5 transit connectors are
+  built separately for the selected combined graph.
 - Script parsed without executing it. No backups or real-data stages were run.
+
+### Step 6: current-edge unfitted routing baseline (2026-12-16)
+
+- Added `costs --prepare-fit-baseline`: checkpoint no-fit car costs from the
+  current elevated edges, rebuild sampled comparison routes on a fresh graph,
+  and record edge, node, cost and routing-graph provenance.
+- Radar matching accepts `--baseline-costs` and validates its edge/config
+  checkpoint; the ordinary route still validates the production car costs.
+- Step order: elevation; prepare baseline; radar match and fit against its
+  no-fit costs; build features; fitted car and active costs; AVATAR model/apply.
+- Synthetic stale/fresh baseline and cost tests: 17 passed; Ruff clean.
+  No real-data command was run. Backup/script and downstream rebuild remain.
 
 ### Steps 6 and 12: report-independent checkpoints; rebuild pending (2026-12-15)
 
