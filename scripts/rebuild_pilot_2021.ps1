@@ -153,7 +153,8 @@ Invoke-Stage "Radar matching and fit" @(
     "--baseline-costs", $baselineCosts
 )
 Invoke-Stage "All-edge speed features" @(
-    "-m", "mobgrid.osm.speed_features", "--state", "2021"
+    "-m", "mobgrid.osm.speed_features", "--state", "2021",
+    "--baseline-costs", $baselineCosts
 )
 Invoke-Stage "Fitted car and active costs" (
     @("-m", "mobgrid.osm.costs") + $stateArgs

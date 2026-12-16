@@ -3,6 +3,21 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Step 6: all-edge features consume the fit baseline (2026-12-16)
+
+- The user's rebuild reused elevation, built the unfitted baseline in 620.2 s,
+  and matched/refitted in 99.9 s, then stopped before all-edge computation.
+- Root cause: training recorded unfitted baseline costs, but `speed_features`
+  fingerprinted production car costs. The saved training checkpoint matches
+  exactly when checked read-only against its actual baseline inputs.
+- Added validated `speed_features --baseline-costs` and passed the same path
+  as matching in the rebuild script. Default production mode is unchanged;
+  baseline mode cannot be combined with the context-only refresh.
+- Synthetic production/baseline, resume and stale-baseline checks: 4 passed;
+  Ruff clean. No checkpoint re-signing or real computation was performed.
+- Rerun the corrected script; rebuild and comparison remain pending. The
+  user's generated radar report and existing backups were left untouched.
+
 ### Steps 6 and 10: pilot rebuild PowerShell and density (2026-12-16)
 
 - Fixed elevation stderr capture under Windows PowerShell 5.1; the reuse
