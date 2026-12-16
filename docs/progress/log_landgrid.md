@@ -1,5 +1,19 @@
 # Landgrid origins
 
+## 2026-12-16 - N1 runner and nature assembly repair
+
+- The runner checks national département polygons only when nature or jobs are
+  selected. Social is an independent origins-only step with its own status;
+  destinations still builds its existing flags and social outputs.
+- Nature relation assembly nodes crossing member lines before building areas;
+  jobs retain the original assembly. Synthetic tests cover crossing rings and
+  holes, but the reported national TopologyException has not been rerun.
+- Nature candidate checkpoints now have input signatures and survive assembly
+  errors. Previously generated candidates have no signature and cannot be
+  verified; the first retry must rescan the PBF, including old partial passes.
+- Tests: runner, destinations, nature polygons and S5c3 synthetic tests passed;
+  Ruff clean. User must run both national nature passes and the test areas.
+
 ## 2026-12-17 - N1 national runner, part 1
 
 - Areas (item 1): one working folder per area, `data/areas/dXX`, with its own

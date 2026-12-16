@@ -99,9 +99,13 @@ def test_feature_extraction_output_is_labelled_3035(
                map {'natural': 'wood'} AS tags,
                ST_MakeEnvelope(0, 0, 10, 10) AS geom
     """)
-    monkeypatch.setattr(extract, "_write_candidate_stage", lambda *args: None)
-    monkeypatch.setattr(extract, "assemble_features", lambda *args: None)
+    def write_candidate(*args):
+        args[3].write_bytes(b"synthetic candidate")
+
+    monkeypatch.setattr(extract, "_write_candidate_stage", write_candidate)
+    monkeypatch.setattr(extract, "assemble_features", lambda *args, **kwargs: None)
     output = tmp_path / "features.parquet"
+    (tmp_path / "input.pbf").write_bytes(b"synthetic")
     _extract_features(
         connection, pbf_path=tmp_path / "input.pbf",
         checkpoint_directory=tmp_path / "checkpoints", output_path=output,
@@ -112,6 +116,44 @@ def test_feature_extraction_output_is_labelled_3035(
         "DESCRIBE SELECT geom FROM read_parquet(?)", [str(output)]
     ).fetchone()
     assert schema[1] == "GEOMETRY('EPSG:3035')"
+
+
+def test_failed_nature_assembly_reuses_verified_candidates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from landgrid.osm import extract
+
+    connection = duckdb.connect()
+    calls = []
+
+    def write_candidate(*args):
+        calls.append("scan")
+        args[3].write_bytes(b"synthetic candidate")
+
+    def fail_assembly(*args, **kwargs):
+        raise RuntimeError("assembly failed")
+
+    monkeypatch.setattr(extract, "_write_candidate_stage", write_candidate)
+    monkeypatch.setattr(extract, "assemble_features", fail_assembly)
+    (tmp_path / "input.pbf").write_bytes(b"synthetic")
+    for _ in range(2):
+        with pytest.raises(RuntimeError, match="assembly failed"):
+            _extract_features(
+                connection, pbf_path=tmp_path / "input.pbf",
+                checkpoint_directory=tmp_path / "checkpoints",
+                output_path=tmp_path / "features.parquet", signature="test",
+                class_tags={"forest": [{"natural": "wood"}]}, force=False,
+            )
+    assert calls == ["scan"]
+    (tmp_path / "input.pbf").write_bytes(b"changed input")
+    with pytest.raises(RuntimeError, match="assembly failed"):
+        _extract_features(
+            connection, pbf_path=tmp_path / "input.pbf",
+            checkpoint_directory=tmp_path / "checkpoints",
+            output_path=tmp_path / "features.parquet", signature="test",
+            class_tags={"forest": [{"natural": "wood"}]}, force=False,
+        )
+    assert calls == ["scan", "scan"]
 
 
 def test_collection_relation_preserves_separate_polygon_parts() -> None:

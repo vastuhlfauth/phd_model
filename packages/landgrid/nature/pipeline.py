@@ -210,20 +210,37 @@ def _extract_features(
     if force:
         _clear_extract_pass_checkpoints(checkpoint_directory)
     candidate_path = checkpoint_directory / "candidates.parquet"
-    extract._write_candidate_stage(
-        connection,
-        pbf_path,
-        checkpoint_directory,
-        candidate_path,
-        signature,
-        feature_filter,
-        node_filter,
+    candidate_marker = checkpoint_directory / "candidates.json"
+    candidate_signature = hashlib.sha256(
+        json.dumps(
+            {
+                "signature": signature,
+                "pbf": _file_signature(pbf_path),
+                "feature_filter": feature_filter,
+                "node_filter": node_filter,
+            },
+            sort_keys=True,
+        ).encode()
+    ).hexdigest()
+    _run_stage(
+        [candidate_path], candidate_marker, candidate_signature,
+        lambda: extract._write_candidate_stage(
+            connection,
+            pbf_path,
+            checkpoint_directory,
+            candidate_path,
+            candidate_signature,
+            feature_filter,
+            node_filter,
+        ),
+        force=force,
     )
     extract.assemble_features(
         connection,
         candidate_path,
         _tag_filter("w.tags", class_tags, include_coastline=True),
         _tag_filter("n.tags", class_tags, include_coastline=True),
+        node_relations=True,
     )
     geometry_filter = (
         "" if keep_unlocated else "AND geom IS NOT NULL AND NOT ST_IsEmpty(geom)"
@@ -236,6 +253,7 @@ def _extract_features(
     """
     extract._write_parquet_stage(connection, query, output_path)
     candidate_path.unlink(missing_ok=True)
+    candidate_marker.unlink(missing_ok=True)
 
 
 def _clip_national_features(

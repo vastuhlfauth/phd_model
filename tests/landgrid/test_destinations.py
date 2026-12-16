@@ -9,6 +9,7 @@ from landgrid.destinations import (
     build_tables,
     load_config,
     run_checkpointed_build,
+    run_social_build,
 )
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -84,6 +85,26 @@ def test_bits_thresholds_population_and_centres(inputs):
         == 51
     )
     assert con.execute("SELECT count(*) FROM social_200").fetchone()[0] == 5
+
+
+def test_social_build_needs_only_origins_and_matches_destination_tables(
+    inputs, tmp_path
+):
+    con, paths = inputs
+    config = load_config(ROOT / "config" / "destinations.yaml")
+    social_paths = {res: tmp_path / f"social_{res}.parquet" for res in (200, 1000)}
+    origins = {key: value for key, value in paths.items() if key.startswith("origins")}
+    run_social_build(con, 2021, config, origins, social_paths)
+    build_tables(con, 2021, config, paths)
+    for res, output in social_paths.items():
+        assert con.execute(
+            f"SELECT * FROM social_{res} EXCEPT ALL SELECT * FROM read_parquet(?)",
+            [str(output)],
+        ).fetchall() == []
+        assert con.execute(
+            f"SELECT * FROM read_parquet(?) EXCEPT ALL SELECT * FROM social_{res}",
+            [str(output)],
+        ).fetchall() == []
 
 
 def test_broken_nesting_fails(inputs, tmp_path: Path):

@@ -120,6 +120,37 @@ def test_shared_assembly_keeps_multipolygon_holes(tmp_path: Path) -> None:
         "SELECT ST_NumInteriorRings(geom) FROM osm_assembled "
         "WHERE osm_kind='relation' AND osm_id=20"
     ).fetchone()[0] == 1
+    assemble_features(connection, candidates, "false", "false", node_relations=True)
+    assert connection.execute(
+        "SELECT ST_NumInteriorRings(geom) FROM osm_assembled "
+        "WHERE osm_kind='relation' AND osm_id=20"
+    ).fetchone()[0] == 1
+
+
+def test_nature_relation_nodes_self_crossing_rings(tmp_path: Path) -> None:
+    connection = duckdb.connect()
+    connection.execute("LOAD spatial")
+    connection.execute("""
+        CREATE TABLE candidates (
+            kind VARCHAR, id BIGINT, tags MAP(VARCHAR, VARCHAR), refs BIGINT[],
+            lat DOUBLE, lon DOUBLE, ref_types VARCHAR[], ref_roles VARCHAR[]
+        );
+        INSERT INTO candidates VALUES
+        ('node',1,map(),NULL,44.0,-0.5,NULL,NULL),
+        ('node',2,map(),NULL,44.01,-0.49,NULL,NULL),
+        ('node',3,map(),NULL,44.01,-0.5,NULL,NULL),
+        ('node',4,map(),NULL,44.0,-0.49,NULL,NULL),
+        ('way',10,map(),[1,2,3,4,1],NULL,NULL,NULL,NULL),
+        ('relation',20,map {'natural':'wood'},[10],NULL,NULL,['way'],['outer'])
+    """)
+    candidates = tmp_path / "candidates.parquet"
+    connection.execute("COPY candidates TO ? (FORMAT PARQUET)", [str(candidates)])
+    assemble_features(connection, candidates, "false", "false", node_relations=True)
+    valid, empty, area = connection.execute(
+        "SELECT ST_IsValid(geom), ST_IsEmpty(geom), ST_Area(geom) "
+        "FROM osm_assembled WHERE osm_kind='relation' AND osm_id=20"
+    ).fetchone()
+    assert valid and not empty and area > 0
 
 
 def test_beach_retention_includes_exactly_500_m() -> None:

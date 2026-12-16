@@ -31,19 +31,34 @@ def _names(steps):
     return [step.key for step in steps]
 
 
-def test_build_steps_order_and_social_alias():
+def test_build_steps_order_and_social_stage():
     steps = national.build_steps(
         [2023, 2021], ["social", "origins", "jobs"], Path("/n")
     )
     assert _names(steps) == [
-        "origins_2021", "origins_2023", "jobs_2021", "jobs_2023",
-        "destinations_2021", "destinations_2023",
+        "origins_2021", "origins_2023", "jobs_2021", "social_2021",
+        "jobs_2023", "social_2023",
     ]
     jobs = next(step for step in steps if step.key == "jobs_2023")
     assert "--national-dir" in jobs.commands[0]
     assert jobs.commands[0][jobs.commands[0].index("--year") + 1] == "2024"
     with pytest.raises(ValueError):
         national.build_steps([2021], ["bogus"], None)
+
+
+def test_non_osm_stages_do_not_require_national_tables(repo, monkeypatch):
+    seen = []
+
+    def fake_run_all(areas, states, stages, **kwargs):
+        seen.extend(national.build_steps(states, stages, kwargs["national_dir"]))
+        return [], seen
+
+    monkeypatch.setattr(national, "run_all", fake_run_all)
+    assert national.main([
+        "run", "--repo-root", str(repo), "--areas", "d90", "--states", "2021",
+        "--stages", "origins,services,social",
+    ]) == 0
+    assert _names(seen) == ["origins_2021", "services_2021", "social_2021"]
 
 
 def test_run_area_resumes_and_isolates_failures(repo):
@@ -74,6 +89,14 @@ def test_failed_origins_skip_dependents(repo):
     assert [s.status for s in result.steps.values()] == ["failed", "skipped"]
     table = national.summary_table([result], steps)
     assert "| d48 | failed" in table and "Failures:" in table
+
+
+def test_failed_social_skips_destinations(repo):
+    steps = national.build_steps([2021], ["social", "destinations"], None)
+    result = national.run_area(
+        resolve_area("d48", repo), repo, steps, runner=lambda *a: 1
+    )
+    assert [s.status for s in result.steps.values()] == ["failed", "skipped"]
 
 
 def test_run_all_continues_after_area_exception(repo):

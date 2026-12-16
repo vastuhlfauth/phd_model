@@ -100,9 +100,10 @@ def _validate_inputs(
     config: DestinationsConfig,
     year: int,
     paths: dict[str, Path],
+    kinds: tuple[str, ...] = ("jobs", "origins", "services", "nature"),
 ) -> None:
     """Validate values, keys, grid nesting and per-type counts."""
-    for kind in ("jobs", "origins", "services", "nature"):
+    for kind in kinds:
         for res in config.resolutions_m:
             table = f"{kind}_{res}"
             con.read_parquet(str(paths[table])).create_view(table, replace=True)
@@ -163,7 +164,7 @@ def _validate_inputs(
         f"((cell_id // {_CELL_ID_BASE}) // {ratio}) * {_CELL_ID_BASE} "
         f"+ (cell_id % {_CELL_ID_BASE}) // {ratio}"
     )
-    for kind in ("jobs", "origins", "services", "nature"):
+    for kind in kinds:
         if kind in ("services", "nature"):
             group = '"group"' if kind == "services" else "class"
             value = '"count"' if kind == "services" else "access_points"
@@ -454,6 +455,49 @@ def run_state(root: Path, year: int) -> None:
             con.close()
 
 
+def run_social_build(
+    con: duckdb.DuckDBPyConnection,
+    year: int,
+    config: DestinationsConfig,
+    paths: dict[str, Path],
+    outputs: dict[int, Path],
+) -> None:
+    """Write section 7.5 social population per cell at both resolutions."""
+    _validate_inputs(con, config, year, paths, ("origins",))
+    for res, path in outputs.items():
+        social_logic.create_social(con, res, year, config.scenario)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary = path.with_suffix(".tmp.parquet")
+        con.execute(
+            f"COPY (SELECT * FROM social_{res}) TO ? (FORMAT PARQUET)",
+            [str(temporary)],
+        )
+        temporary.replace(path)
+
+
+def run_social_state(root: Path, year: int) -> None:
+    """Build social population outputs without other destination inputs."""
+    config = load_config(root / "config" / "destinations.yaml")
+    if year not in config.states:
+        raise ValueError(f"unsupported state {year}")
+    paths = input_paths(root, config, year)
+    outputs = {
+        res: root / config.social_pattern.format(year=year, resolution=res)
+        for res in config.resolutions_m
+    }
+    inputs = [paths[f"origins_{res}"] for res in config.resolutions_m]
+    with logged_job(
+        root / config.log_directory, f"social_{year}",
+        [str(path) for path in inputs], 0,
+    ) as summary:
+        con = open_connection()
+        try:
+            run_social_build(con, year, config, paths, outputs)
+            summary.outputs.extend(str(path) for path in outputs.values())
+        finally:
+            con.close()
+
+
 def _report_state(
     con: duckdb.DuckDBPyConnection,
     config: DestinationsConfig,
@@ -721,7 +765,7 @@ def write_report(root: Path) -> Path:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", nargs="?", choices=["report"])
+    parser.add_argument("command", nargs="?", choices=["report", "social"])
     parser.add_argument("--year", type=int)
     parser.add_argument("--root", type=Path, default=Path.cwd())
     args = parser.parse_args()
@@ -731,6 +775,8 @@ def main() -> None:
         write_report(args.root)
     elif args.year is None:
         parser.error("--year is required for a build")
+    elif args.command == "social":
+        run_social_state(args.root, args.year)
     else:
         run_state(args.root, args.year)
 

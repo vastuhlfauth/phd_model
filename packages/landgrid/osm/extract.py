@@ -17,6 +17,8 @@ def assemble_features(
     candidate_path: str | Path,
     feature_filter: str,
     node_filter: str,
+    *,
+    node_relations: bool = False,
 ) -> None:
     """Assemble candidate OSM ways and relations in EPSG:3035 (section 7)."""
     candidate = _sql_path(candidate_path)
@@ -33,6 +35,12 @@ def assemble_features(
         raise ValueError(
             f"candidate checkpoint is missing {missing} way-node references"
         )
+    relation_lines = (
+        "ST_Collect(list(w.geom ORDER BY m.sequence) "
+        "FILTER (WHERE w.id IS NOT NULL))"
+    )
+    if node_relations:
+        relation_lines = f"ST_Node({relation_lines})"
     connection.execute(
         f"""
         CREATE OR REPLACE TEMP TABLE _osm_jobs_way_lines AS
@@ -62,9 +70,7 @@ def assemble_features(
         relation_areas AS (
             SELECT r.id, r.tags,
                    CASE WHEN count(w.id) = 0 THEN NULL
-                        ELSE ST_MakeValid(ST_BuildArea(ST_Collect(list(
-                            w.geom ORDER BY m.sequence
-                        ) FILTER (WHERE w.id IS NOT NULL))))
+                        ELSE ST_MakeValid(ST_BuildArea({relation_lines}))
                    END AS geom
             FROM read_parquet('{candidate}') r
             LEFT JOIN relation_members m

@@ -31,14 +31,13 @@ from common.areas import (
 )
 
 STAGES = ("origins", "services", "nature", "social", "jobs", "destinations")
-# social is written by the destinations command, so one run covers both.
-_ALIAS = {"social": "destinations"}
 _DEPENDS = {
     "origins": (),
     "services": ("origins",),
     "nature": ("origins",),
+    "social": ("origins",),
     "jobs": ("origins",),
-    "destinations": ("origins", "services", "nature", "jobs"),
+    "destinations": ("origins", "services", "nature", "social", "jobs"),
 }
 _JOBS_GROUPS = ("BE,FZ,GZ,HZ,IZ,JZ-NZ,RZ-UZ", "OZ,PZ,QA,QB", "AZ")
 # State -> OSM snapshot year and Fichiers fonciers vintage (config/jobs.yaml).
@@ -131,7 +130,7 @@ def build_steps(
     states: Sequence[int], stages: Sequence[str], national_dir: Path | None
 ) -> list[Step]:
     """Return the ordered steps of one area for the requested states and stages."""
-    wanted = {_ALIAS.get(stage, stage) for stage in stages}
+    wanted = set(stages)
     unknown = wanted - set(_DEPENDS)
     if unknown:
         raise ValueError(f"unknown stages: {sorted(unknown)}")
@@ -153,6 +152,9 @@ def build_steps(
             steps.append(Step("nature", state, tuple(commands)))
         if "jobs" in wanted:
             steps.append(Step("jobs", state, _jobs_commands(state, national_dir)))
+        if "social" in wanted:
+            command = _module("landgrid.destinations", "social", "--year", state)
+            steps.append(Step("social", state, (command,)))
     for state in sorted(states):
         if "destinations" in wanted:
             steps.append(
@@ -297,13 +299,18 @@ def main(argv: list[str] | None = None) -> int:
     repo_root = args.repo_root.resolve()
     names = args.areas or [f"d{code}" for code in metropolitan_departments()]
     national_dir = None if args.local_osm else repo_root / NATIONAL_SUBDIR
-    if national_dir is not None and not (national_dir / "departments.parquet").exists():
+    stages = args.stages.split(",")
+    if (
+        national_dir is not None
+        and {"jobs", "nature"}.intersection(stages)
+        and not (national_dir / "departments.parquet").exists()
+    ):
         print(f"missing national OSM passes under {national_dir}; run them first "
               "(python -m landgrid.osm.national jobs|nature) or use --local-osm")
         return 2
     started = time.perf_counter()
     results, steps = run_all(
-        names, args.states, args.stages.split(","), repo_root=repo_root,
+        names, args.states, stages, repo_root=repo_root,
         workers=args.workers, national_dir=national_dir, force=args.force,
     )
     table = summary_table(results, steps)
