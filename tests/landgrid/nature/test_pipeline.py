@@ -240,7 +240,7 @@ def test_report_includes_beach_bands_limitation_and_attribution(
                     "year": year,
                     "classes": [
                         {
-                            "scope": "Gironde",
+                            "scope": "core",
                             "class": class_name,
                             "polygon_count": 1,
                             "area_ha": 1.5,
@@ -249,7 +249,7 @@ def test_report_includes_beach_bands_limitation_and_attribution(
                     ],
                     "size_bands": [
                         {
-                            "scope": "Gironde",
+                            "scope": "core",
                             "class": "forest",
                             "band": "1-5 ha",
                             "polygon_count": 1,
@@ -257,7 +257,7 @@ def test_report_includes_beach_bands_limitation_and_attribution(
                     ],
                     "beach_bands": [
                         {
-                            "scope": "Gironde",
+                            "scope": "core",
                             "band": "100-500 m",
                             "beach_count": 1,
                         },
@@ -267,7 +267,7 @@ def test_report_includes_beach_bands_limitation_and_attribution(
                             "beach_count": 1,
                         },
                     ],
-                    "gironde_beaches_over_minimum_m": [
+                    "core_beaches_over_minimum_m": [
                         {
                             "name": "Lac Test",
                             "distance_m": 625.0,
@@ -285,7 +285,7 @@ def test_report_includes_beach_bands_limitation_and_attribution(
                     ],
                     "forest_minimum": [
                         {
-                            "scope": "Gironde",
+                            "scope": "core",
                             "before_count": 2,
                             "before_area_ha": 2.0,
                             "after_count": 1,
@@ -317,7 +317,7 @@ def test_report_includes_beach_bands_limitation_and_attribution(
     assert "625.0" in report
     assert "GEOMETRYCOLLECTION" in report
     assert "Forest minimum" in report
-    assert "Gironde change" in report
+    assert "Core change" in report
     assert "Protected-area" not in report
     assert "area box with no vertex inside it can be missed" in report
     assert "Open Database License (ODbL) 1.0" in report
@@ -372,7 +372,7 @@ def test_build_stage_writes_polygon_parquet_and_report_aggregates(
         "area_m2",
         "geom",
         "source_osm_ids",
-        "inside_gironde",
+        "inside_core",
         "beach_distance_m",
     } <= schema
     assert "protect_class" not in schema
@@ -380,7 +380,7 @@ def test_build_stage_writes_polygon_parquet_and_report_aggregates(
     forest = next(
         row
         for row in data["classes"]
-        if row["class"] == "forest" and row["scope"] == "Gironde"
+        if row["class"] == "forest" and row["scope"] == "core"
     )
     assert forest["polygon_count"] == 1
     assert forest["area_ha"] == 1.0

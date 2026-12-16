@@ -184,12 +184,12 @@ def test_beach_bands_include_exclusions_and_named_distances() -> None:
         forest_min_area_m2=5000,
     )
 
-    gironde = {
+    core = {
         row["band"]: row["beach_count"]
         for row in data["beach_bands"]
-        if row["scope"] == "Gironde"
+        if row["scope"] == "core"
     }
-    assert gironde == {
+    assert core == {
         "0-100 m": 1,
         "100-500 m": 1,
         "500-2000 m": 1,
@@ -202,5 +202,5 @@ def test_beach_bands_include_exclusions_and_named_distances() -> None:
     ] == [1, 1, 1, 1]
     assert [
         (row["name"], row["distance_m"])
-        for row in data["gironde_beaches_over_minimum_m"]
+        for row in data["core_beaches_over_minimum_m"]
     ] == [("Coast", 800.0), ("Distant", 2600.0)]

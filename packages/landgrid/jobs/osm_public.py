@@ -1,4 +1,4 @@
-"""Extract OSM jobs features for the Gironde pilot (section 7.2)."""
+"""Extract OSM jobs features for an area (core and halo) (section 7.2)."""
 
 from __future__ import annotations
 

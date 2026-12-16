@@ -194,7 +194,7 @@ def _create_membership(con: duckdb.DuckDBPyConnection, source: str) -> None:
     """Mark cell centres covered by a department commune, EPSG:3035 metres."""
     con.execute(f"""
         CREATE OR REPLACE TEMP TABLE cell_membership AS
-        SELECT c.res, c.cell_id, bool_or(d.geom IS NOT NULL) AS inside_gironde
+        SELECT c.res, c.cell_id, bool_or(d.geom IS NOT NULL) AS inside_core
         FROM (
             SELECT res, cell_id,
                    ST_Point((cell_id % {_CELL_ID_BASE}) * res + res / 2.0,
@@ -273,9 +273,9 @@ def build_tables(
         """
         CREATE OR REPLACE TEMP TABLE destination_cells AS
         SELECT ?::INTEGER AS year, ?::VARCHAR AS scenario, e.res, e.cell_id,
-               sum(1::BIGINT << e.bit)::BIGINT AS flags, m.inside_gironde
+               sum(1::BIGINT << e.bit)::BIGINT AS flags, m.inside_core
         FROM expected_flags e JOIN cell_membership m USING (res, cell_id)
-        GROUP BY e.res, e.cell_id, m.inside_gironde
+        GROUP BY e.res, e.cell_id, m.inside_core
     """,
         [year, config.scenario],
     )
@@ -486,9 +486,9 @@ def _report_state(
     social_bit = config.bit_names().index("social")
     for res in config.resolutions_m:
         for area, predicate in (
-            ("Gironde", "m.inside_gironde"),
+            ("Core", "m.inside_core"),
             ("Halo (inclusive)", "TRUE"),
-            ("Outside Gironde", "NOT m.inside_gironde"),
+            ("Outside core", "NOT m.inside_core"),
         ):
             types = con.execute(
                 f"""
@@ -613,17 +613,17 @@ def write_report(root: Path) -> Path:
         lines = [
             "# Step 5 destinations pilot",
             "",
-            "Gironde membership uses the EPSG:3035 cell centre and 2026 commune "
-            "boundaries. Halo counts include Gironde; outside-Gironde counts are "
+            "Core membership uses the EPSG:3035 cell centre and 2026 commune "
+            "boundaries. Halo counts include the core; outside-core counts are "
             "shown for coverage.",
             "",
-            "Jobs and population derive from Gironde-scoped pilot sources, not full "
-            "halo coverage; services and nature reach 50 km beyond Gironde. Some "
-            "source cells have centres outside Gironde, as the tables show. Origins "
+            "Jobs and population derive from core-scoped area sources, not full "
+            "halo coverage; services and nature reach the halo beyond the core. Some "
+            "source cells have centres outside the core, as the tables show. Origins "
             "near the border therefore cannot rely on complete jobs or residents "
             "beyond it until the national run.",
             "The reference jobs and population figures describe all source cells, "
-            "including those with centres outside Gironde.",
+            "including those with centres outside the core.",
             "",
             "Grid checks verify nested parent IDs in all four inputs and exact "
             "service and nature child sums. IDs alone cannot independently prove "
@@ -699,7 +699,7 @@ def write_report(root: Path) -> Path:
         )
         by_key = {(r["year"], r["res"], r["area"]): r for r in rows}
         for res in config.resolutions_m:
-            for area in ("Gironde", "Halo (inclusive)", "Outside Gironde"):
+            for area in ("Core", "Halo (inclusive)", "Outside core"):
                 old = by_key[(2021, res, area)]["types"]
                 new = by_key[(2023, res, area)]["types"]
                 for bit, name in enumerate(config.bit_names()):

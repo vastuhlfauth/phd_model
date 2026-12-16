@@ -19,10 +19,10 @@ from landgrid.services.code_list import load_config as load_services_config
 logger = logging.getLogger(__name__)
 
 
-def _create_gironde_origins(
+def _create_core_origins(
     connection: duckdb.DuckDBPyConnection, resolution_m: int
 ) -> None:
-    """Select populated origins whose centres lie in Gironde (section 7.4)."""
+    """Select populated origins whose centres lie in the core (section 7.4)."""
     invalid = connection.execute(
         "SELECT count(*) FROM origins WHERE cell_id IS NULL OR ind IS NULL "
         "OR ind < 0 OR NOT isfinite(ind)"
@@ -30,7 +30,7 @@ def _create_gironde_origins(
     if invalid:
         raise ValueError(f"{invalid} invalid origin cells")
     connection.execute(f"""
-        CREATE OR REPLACE TEMP TABLE _nature_gironde_origins AS
+        CREATE OR REPLACE TEMP TABLE _nature_core_origins AS
         WITH points AS (
             SELECT o.cell_id, o.ind,
                    ST_Point((o.cell_id % {_CELL_ID_BASE}) * ? + ? / 2.0,
@@ -41,9 +41,9 @@ def _create_gironde_origins(
         JOIN _nature_department_communes d ON ST_Covers(d.geom, p.geom)
     """, [resolution_m] * 4)
     if connection.execute(
-        "SELECT count(*) FROM _nature_gironde_origins"
+        "SELECT count(*) FROM _nature_core_origins"
     ).fetchone()[0] == 0:
-        raise ValueError("no populated Gironde origin cells")
+        raise ValueError("no populated core origin cells")
 
 
 def _population_statistics(
@@ -55,7 +55,7 @@ def _population_statistics(
     """Return population-weighted nearest-centre statistics in metres (section 7.4)."""
     connection.execute(
         "CREATE OR REPLACE TEMP TABLE _nature_remaining AS "
-        "SELECT * FROM _nature_gironde_origins"
+        "SELECT * FROM _nature_core_origins"
     )
     connection.execute(f"""
         CREATE OR REPLACE TEMP TABLE _nature_destinations AS
@@ -186,7 +186,7 @@ def _destination_section(root: Path, config: NatureConfig) -> list[str]:
                 "CREATE OR REPLACE TEMP TABLE origins AS "
                 "SELECT cell_id, ind FROM read_parquet(?)", [str(origin_path)]
             )
-            _create_gironde_origins(connection, child_resolution)
+            _create_core_origins(connection, child_resolution)
             for resolution, path in (
                 (child_resolution, child_path), (parent_resolution, parent_path)
             ):
@@ -200,19 +200,19 @@ def _destination_section(root: Path, config: NatureConfig) -> list[str]:
                             (cell_id % {_CELL_ID_BASE}) * ? + ? / 2.0,
                             (cell_id // {_CELL_ID_BASE}) * ? + ? / 2.0
                         ) AS geom FROM destinations
-                    ), gironde AS (
+                    ), core AS (
                         SELECT DISTINCT p.class, p.cell_id FROM points p
                         JOIN _nature_department_communes d ON ST_Covers(d.geom, p.geom)
                     )
-                    SELECT p.class, count(*) AS halo, count(g.cell_id) AS gironde
-                    FROM points p LEFT JOIN gironde g USING (class, cell_id)
+                    SELECT p.class, count(*) AS halo, count(g.cell_id) AS core
+                    FROM points p LEFT JOIN core g USING (class, cell_id)
                     GROUP BY p.class
                 """, [resolution] * 4).fetchall()
                 found = {row[0]: row[1:] for row in rows}
                 for class_name in config.class_tags:
-                    halo, gironde = found.get(class_name, (0, 0))
+                    halo, core = found.get(class_name, (0, 0))
                     counts.extend([
-                        (year, resolution, class_name, "Gironde", gironde),
+                        (year, resolution, class_name, "core", core),
                         (year, resolution, class_name, "halo", halo),
                     ])
                 if resolution == child_resolution:
@@ -234,7 +234,7 @@ def _destination_section(root: Path, config: NatureConfig) -> list[str]:
         connection.close()
     lines = [
         "", "## Destination cells", "",
-        "Gironde membership uses the cell centre; halo counts cover the full output.",
+        "Core membership uses the cell centre; halo counts cover the full output.",
         "", "| State | Resolution (m) | Scope | Class | Cells |",
         "|---:|---:|---|---|---:|",
     ]
@@ -243,7 +243,7 @@ def _destination_section(root: Path, config: NatureConfig) -> list[str]:
     bands = config.population_distance_bands_m
     lines.extend([
         "", "### Population check", "",
-        "Gironde population is weighted by `ind`; distances are between cell centres.",
+        "Core population is weighted by `ind`; distances are between cell centres.",
         "", "| State | Class | Own cell | Median (m) | P75 (m) | P90 (m) | "
         + " | ".join(f"Within {band:g} m" for band in bands) + " |",
         "|---:|---|---:|---:|---:|---:|"
@@ -293,7 +293,7 @@ def _read_state_data(root: Path, config: NatureConfig, year: int) -> dict[str, A
     if data.get("year") != year:
         raise ValueError(f"nature report data has the wrong year for state {year}")
     required = {
-        "classes", "size_bands", "beach_bands", "gironde_beaches_over_minimum_m",
+        "classes", "size_bands", "beach_bands", "core_beaches_over_minimum_m",
         "geometry_types", "forest_minimum",
     }
     if not required.issubset(data):
@@ -320,7 +320,7 @@ def write_report(root: Path, config: NatureConfig) -> Path:
         "# Nature polygons pilot",
         "",
         "Nature polygons are selected from the configured OSM snapshots, "
-        "clipped to the services halo, and dissolved by class. The Gironde "
+        "clipped to the services halo, and dissolved by class. The core "
         "column reports area intersecting the department; the halo column "
         "reports the full clipped area.",
         "",
@@ -388,13 +388,13 @@ def write_report(root: Path, config: NatureConfig) -> Path:
                 f"{row['after_area_ha']:.2f} |"
             )
     lines.extend([
-        "", f"## Gironde change from {first_year} to {last_year}", "",
+        "", f"## Core change from {first_year} to {last_year}", "",
         "| Class | Count change | Area change (ha) |", "|---|---:|---:|",
     ])
     first = {row["class"]: row for row in state_data[first_year]["classes"]
-             if row["scope"] == "Gironde"}
+             if row["scope"] == "core"}
     last = {row["class"]: row for row in state_data[last_year]["classes"]
-            if row["scope"] == "Gironde"}
+            if row["scope"] == "core"}
     for class_name in config.class_tags:
         count_change = (
             last[class_name]["polygon_count"] - first[class_name]["polygon_count"]
@@ -427,7 +427,7 @@ def write_report(root: Path, config: NatureConfig) -> Path:
     lines.extend(
         [
             "",
-            "## Named Gironde beaches more than "
+            "## Named core beaches more than "
             f"{named_beach_minimum_m:g} m from the coastline",
             "",
             "| State | Beach | Distance (m) | OSM feature |",
@@ -436,7 +436,7 @@ def write_report(root: Path, config: NatureConfig) -> Path:
     )
     named_rows = 0
     for year, data in state_data.items():
-        for row in data["gironde_beaches_over_minimum_m"]:
+        for row in data["core_beaches_over_minimum_m"]:
             named_rows += 1
             lines.append(
                 f"| {year} | {_markdown_cell(row['name'])} | "

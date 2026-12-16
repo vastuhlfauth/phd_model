@@ -70,7 +70,7 @@ def test_bits_thresholds_population_and_centres(inputs):
     rows = {
         (res, cell): (flags, inside)
         for res, cell, flags, inside in con.execute(
-            "SELECT res, cell_id, flags, inside_gironde FROM destination_cells"
+            "SELECT res, cell_id, flags, inside_core FROM destination_cells"
         ).fetchall()
     }
     assert rows[200, 0] == (sum(1 << bit for bit in range(1, 22)), True)
@@ -178,5 +178,5 @@ def test_report_uses_all_residents_and_jobs(inputs, tmp_path: Path):
     )
     assert halo["jobs"] == pytest.approx((3, 2, 2.5 / 3))
     assert halo["social"] == pytest.approx((5, 1, 51 / 152))
-    inside = next(row for row in rows if row["res"] == 200 and row["area"] == "Gironde")
+    inside = next(row for row in rows if row["res"] == 200 and row["area"] == "Core")
     assert inside["jobs"] == pytest.approx((1, 0, 0))

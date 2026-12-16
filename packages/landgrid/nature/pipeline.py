@@ -136,7 +136,7 @@ def _create_services_geometry(
     department: str,
     halo_km: float,
 ) -> None:
-    """Create the services halo and Gironde geometry in EPSG:3035."""
+    """Create the services halo and core geometry in EPSG:3035."""
     connection.execute(
         """
         CREATE OR REPLACE TEMP TABLE _nature_department_communes AS

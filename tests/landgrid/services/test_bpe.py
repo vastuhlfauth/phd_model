@@ -88,7 +88,7 @@ def test_synthetic_files_location_and_nesting(
     con.execute("INSERT INTO origins VALUES (?, 200)", [cell_id(3000250, 4001250, 200)])
     place_services(con, vintage, year, "33", 200, 1000)
     rows = con.execute("""
-        SELECT DEPCOM, placement_method, cell_id_200m, inside_gironde
+        SELECT DEPCOM, placement_method, cell_id_200m, inside_core
         FROM service_points ORDER BY DEPCOM, placement_method
     """).fetchall()
     expected = 4 if vintage == "2021" else 7
@@ -117,11 +117,11 @@ def test_reconciliation_separate_terms_balance() -> None:
             missing_coordinates BOOLEAN, dropped BOOLEAN
         );
         INSERT INTO reconciliation_input VALUES
-            ('g', 'Gironde', true, true, false, false),
-            ('g', 'Gironde', false, true, true, false),
-            ('g', 'Gironde', true, false, false, true),
-            ('g', 'Gironde', true, false, false, false),
-            ('g', 'Gironde', false, true, false, false)
+            ('g', 'core', true, true, false, false),
+            ('g', 'core', false, true, true, false),
+            ('g', 'core', true, false, false, true),
+            ('g', 'core', true, false, false, false),
+            ('g', 'core', false, true, false, false)
     """)
     reconcile_counts(con)
     assert con.execute("""
@@ -229,8 +229,8 @@ def test_end_to_end_and_checkpoint_with_synthetic_inputs(tmp_path: Path) -> None
     (data / "typequ.csv").write_text("TYPEQU,LIB\nC201,school\n", encoding="utf-8")
     (data / "counts.csv").write_text(
         "vintage,area,level,group,equipment_count\n"
-        "2021,Gironde,group,school,2\n2021,halo_50km,group,school,1\n"
-        "2025,Gironde,group,school,2\n2025,halo_50km,group,school,1\n",
+        "2021,core,group,school,2\n2021,halo_50km,group,school,1\n"
+        "2025,core,group,school,2\n2025,halo_50km,group,school,1\n",
         encoding="utf-8",
     )
     con = _connection()
@@ -316,7 +316,7 @@ def test_end_to_end_and_checkpoint_with_synthetic_inputs(tmp_path: Path) -> None
     counts = data / "counts.csv"
     counts.write_text(
         counts.read_text(encoding="utf-8").replace(
-            "2025,Gironde,group,school,2", "2025,Gironde,group,school,3"
+            "2025,core,group,school,2", "2025,core,group,school,3"
         ),
         encoding="utf-8",
     )

@@ -4025,7 +4025,7 @@ def _nature_reachability(
     reachable = np.zeros(len(geometry), dtype=np.bool_)
     np.logical_or.at(reachable, polygon_index, np.isin(cells, point_cells))
     classes = np.asarray(polygons["class"].to_pylist())
-    inside = np.asarray(polygons["inside_gironde"].to_pylist(), dtype=np.bool_)
+    inside = np.asarray(polygons["inside_core"].to_pylist(), dtype=np.bool_)
     areas = np.asarray(polygons["area_m2"].to_pylist(), dtype=np.float64) / 10000
     result = {}
     for name in sorted(set(classes)):
@@ -4111,7 +4111,7 @@ def _dwelling_gain(
     )
     if not np.allclose(totals, array(points, "total_weight"), rtol=0, atol=1e-8):
         raise ValueError("restaged dwelling totals do not match point weights")
-    flags = array(points, "inside_gironde")
+    flags = array(points, "inside_core")
     result = {}
     for flag in (True, False):
         group = flags == flag
@@ -4188,7 +4188,7 @@ def run_report(state: int, area: str, *, root: Path = Path(".")) -> Path:
                        ST_Contains(d.geom, ST_Point(
                            ((p.cell_id % {_CELL_ID_BASE}) + 0.5) * {resolution},
                            ((p.cell_id // {_CELL_ID_BASE}) + 0.5) * {resolution}
-                       )) AS inside_gironde
+                       )) AS inside_core
                 FROM read_parquet(?) p CROSS JOIN report_department d
                 WHERE p.method = 'node_in_cell' AND p.weight_source = 'dwellings'
             """, [str(path)]).to_arrow_table()
@@ -4212,7 +4212,8 @@ def run_report(state: int, area: str, *, root: Path = Path(".")) -> Path:
         ]
         for year in sorted(pilot.years):
             polygons = connection.execute("""
-                SELECT class, inside_gironde, area_m2, ST_AsWKB(geom) AS geom
+                SELECT class, COLUMNS('^inside_(core|gironde)$') AS inside_core,
+                       area_m2, ST_AsWKB(geom) AS geom
                 FROM read_parquet(?)
             """, [str(_rooted_path(root, nature.polygons_pattern.format(year=year)))]
             ).to_arrow_table()

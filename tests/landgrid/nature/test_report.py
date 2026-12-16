@@ -8,7 +8,7 @@ import pytest
 from common.grid import cell_id
 from landgrid.nature.config import load_nature_config
 from landgrid.nature.report import (
-    _create_gironde_origins,
+    _create_core_origins,
     _destination_section,
     _file_signature,
     _population_statistics,
@@ -35,7 +35,7 @@ def test_population_statistics_uses_cell_centres_and_population_weights() -> Non
         SELECT ST_MakeEnvelope(0, 0, 2000, 2000) AS geom
     """)
 
-    _create_gironde_origins(con, 200)
+    _create_core_origins(con, 200)
     stats = _population_statistics(con, "forest", 200, [500, 1000, 2000, 5000])
 
     assert stats["own"] == pytest.approx(0.2)
@@ -106,7 +106,7 @@ def test_destination_report_reconciles_scopes_and_checks_checkpoint(
         }), encoding="utf-8")
     con.close()
     section = "\n".join(_destination_section(tmp_path, config))
-    assert "| 2021 | 200 | Gironde | forest | 1 |" in section
+    assert "| 2021 | 200 | core | forest | 1 |" in section
     assert "| 2021 | 200 | halo | forest | 2 |" in section
     assert "| 2023 | forest | 100.0% | 0 |" in section
     assert "| 2021 | forest | 2 |" in section

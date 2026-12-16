@@ -176,7 +176,7 @@ def _build_geometry(
 def _coordinate_quality(
     connection: duckdb.DuckDBPyConnection, department: str
 ) -> pa.Table:
-    """Count coordinate-quality modalities nationally and in Gironde (section 7.3)."""
+    """Count coordinate-quality modalities nationally and in the core (section 7.3)."""
     rows = []
     quality_fields = {
         "2021": ("quality_xy",),
@@ -194,7 +194,7 @@ def _coordinate_quality(
         ):
             for area, where in (
                 ("national", "TRUE"),
-                ("Gironde", "DEP = ?"),
+                ("Core", "DEP = ?"),
             ):
                 for field in fields:
                     sql = f"""
@@ -207,7 +207,7 @@ def _coordinate_quality(
                         GROUP BY 1
                         ORDER BY 1
                     """
-                    params = [department] if area == "Gironde" else []
+                    params = [department] if area == "Core" else []
                     for modality, equipment, missing in connection.execute(
                         sql, params
                     ).fetchall():

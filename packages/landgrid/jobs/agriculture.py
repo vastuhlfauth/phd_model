@@ -1106,7 +1106,7 @@ def _allocation_report(
         lines.append(f"| {method} | {level} | {value} |")
     lines += [
         "", "## Known gaps", "",
-        "Forestry (division 02, southern Gironde pine forest) and oyster farming",
+        "Forestry (division 02, Landes de Gascogne pine forest) and oyster farming",
         "(division 03, Arcachon basin) have no dedicated key. Val de l'Eyre is",
         "a forested EPCI; the basin spans Bassin d'Arcachon Nord (COBAN) and",
         "Bassin d'Arcachon Sud (COBAS). The largest forest/coast EPCI cannot be",

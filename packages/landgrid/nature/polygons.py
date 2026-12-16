@@ -83,7 +83,7 @@ def build_polygons(
         CREATE OR REPLACE TEMP TABLE beach_audit AS
         WITH beaches AS (
             SELECT f.osm_kind, f.osm_id, f.tags, f.geom,
-                   ST_Intersects(f.geom, d.geom) AS inside_gironde
+                   ST_Intersects(f.geom, d.geom) AS inside_core
             FROM nature_classified f
             CROSS JOIN pilot_halo h CROSS JOIN pilot_department d
             WHERE f.class = 'sea_beach' AND NOT ST_IsEmpty(f.geom)
@@ -97,14 +97,14 @@ def build_polygons(
         ), distant_named AS (
             SELECT b.osm_kind, b.osm_id, min(ST_Distance(b.geom, c.geom)) AS distance_m
             FROM beaches b CROSS JOIN nature_coast c
-            WHERE b.inside_gironde AND b.tags['name'] IS NOT NULL
+            WHERE b.inside_core AND b.tags['name'] IS NOT NULL
               AND NOT EXISTS (
                   SELECT 1 FROM nearby n
                   WHERE n.osm_kind = b.osm_kind AND n.osm_id = b.osm_id
               )
             GROUP BY b.osm_kind, b.osm_id
         )
-        SELECT b.osm_kind, b.osm_id, b.tags['name'] AS name, b.inside_gironde,
+        SELECT b.osm_kind, b.osm_id, b.tags['name'] AS name, b.inside_core,
                coalesce(n.distance_m, g.distance_m) AS distance_m,
                coalesce(coalesce(n.distance_m, g.distance_m) <= ?, false) AS retained
         FROM beaches b LEFT JOIN nearby n USING (osm_kind, osm_id)
@@ -176,7 +176,7 @@ def build_polygons(
     _step(connection, "flags", """
         CREATE OR REPLACE TEMP TABLE nature_polygons AS
         SELECT p.class, p.polygon_id, p.area_m2, p.geom, s.source_osm_ids,
-               ST_Intersects(p.geom, d.geom) AS inside_gironde, s.beach_distance_m
+               ST_Intersects(p.geom, d.geom) AS inside_core, s.beach_distance_m
         FROM nature_parts p JOIN nature_provenance s USING (polygon_id)
         CROSS JOIN pilot_department d
     """)
@@ -217,8 +217,8 @@ def report_aggregates(
         f"WHEN area_ha <= {upper!r} THEN {_sql_literal(label)}"
         for upper, label in zip(size_bands_ha, size_labels)
     )
-    _step(connection, "report Gironde intersections", """
-        CREATE OR REPLACE TEMP TABLE nature_report_gironde AS
+    _step(connection, "report core intersections", """
+        CREATE OR REPLACE TEMP TABLE nature_report_core AS
         SELECT p.class, p.area_m2,
                ST_Area(ST_Intersection(p.geom, d.geom)) / 10000.0 AS area_ha
         FROM nature_parts_before_minimum p CROSS JOIN pilot_department d
@@ -230,8 +230,8 @@ def report_aggregates(
         FROM nature_parts_before_minimum
         WHERE class <> 'forest' OR area_m2 >= ?
         UNION ALL
-        SELECT class, 'Gironde', area_ha
-        FROM nature_report_gironde
+        SELECT class, 'core', area_ha
+        FROM nature_report_core
         WHERE area_ha > 0 AND (class <> 'forest' OR area_m2 >= ?)
     """, [forest_min_area_m2, forest_min_area_m2])
     class_rows = connection.execute("""
@@ -249,17 +249,17 @@ def report_aggregates(
     )
     beach_rows = connection.execute(f"""
         WITH bands AS (
-            SELECT inside_gironde, CASE {distance_cases}
+            SELECT inside_core, CASE {distance_cases}
                 ELSE {_sql_literal(beach_labels[-1])} END AS band FROM beach_audit
         )
         SELECT scope, band, count(*) FROM (
             SELECT 'halo' AS scope, band FROM bands
-            UNION ALL SELECT 'Gironde', band FROM bands WHERE inside_gironde
+            UNION ALL SELECT 'core', band FROM bands WHERE inside_core
         ) GROUP BY scope, band
     """).fetchall()
     named_rows = connection.execute("""
         SELECT name, distance_m, osm_kind, osm_id FROM beach_audit
-        WHERE inside_gironde AND distance_m > ?
+        WHERE inside_core AND distance_m > ?
           AND name IS NOT NULL AND trim(name) <> ''
         ORDER BY name, distance_m, osm_kind, osm_id
     """, [beach_distance_m]).fetchall()
@@ -273,8 +273,8 @@ def report_aggregates(
             SELECT 'halo' AS scope, area_m2 / 10000.0 AS area_ha, area_m2
             FROM nature_parts_before_minimum WHERE class = 'forest'
             UNION ALL
-            SELECT 'Gironde', area_ha, area_m2
-            FROM nature_report_gironde WHERE class = 'forest'
+            SELECT 'core', area_ha, area_m2
+            FROM nature_report_core WHERE class = 'forest'
         )
         SELECT scope, count(*) FILTER (WHERE area_ha > 0),
                coalesce(sum(area_ha), 0),
@@ -292,18 +292,18 @@ def report_aggregates(
             {"scope": s, "class": c,
              "polygon_count": class_values.get((s, c), (0, 0))[0],
              "area_ha": class_values.get((s, c), (0, 0))[1]}
-            for s in ("Gironde", "halo") for c in class_names
+            for s in ("core", "halo") for c in class_names
         ],
         "size_bands": [
             {"scope": s, "class": c, "band": b,
              "polygon_count": size_values.get((s, c, b), 0)}
-            for s in ("Gironde", "halo") for c in class_names for b in size_labels
+            for s in ("core", "halo") for c in class_names for b in size_labels
         ],
         "beach_bands": [
             {"scope": s, "band": b, "beach_count": beach_values.get((s, b), 0)}
-            for s in ("Gironde", "halo") for b in beach_labels
+            for s in ("core", "halo") for b in beach_labels
         ],
-        "gironde_beaches_over_minimum_m": [
+        "core_beaches_over_minimum_m": [
             {"name": n, "distance_m": d, "osm_kind": k, "osm_id": i}
             for n, d, k, i in named_rows
         ],
@@ -314,7 +314,7 @@ def report_aggregates(
         "forest_minimum": [
             {"scope": s, "before_count": values[0], "before_area_ha": values[1],
              "after_count": values[2], "after_area_ha": values[3]}
-            for s in ("Gironde", "halo")
+            for s in ("core", "halo")
             for values in [forest_values.get(s, (0, 0.0, 0, 0.0))]
         ],
     }

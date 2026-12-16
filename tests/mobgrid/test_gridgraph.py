@@ -2454,7 +2454,7 @@ def test_weighted_median_is_not_cell_centre_snap():
 def test_report_nature_boundary_reachability():
     polygons = pa.table({
         "class": ["forest", "forest", "park"],
-        "inside_gironde": [True, False, True],
+        "inside_core": [True, False, True],
         "area_m2": [10000.0, 40000.0, 2500.0],
         "geom": [
             shapely.to_wkb(shapely.box(10, 10, 90, 90)),
@@ -2476,7 +2476,7 @@ def test_report_dwelling_gain_uses_all_cells_and_different_nodes():
         "node_id": [1, 3],
         "x": [20.0, 300.0],
         "y": [100.0, 100.0],
-        "inside_gironde": [True, True],
+        "inside_core": [True, True],
         "total_weight": [10.0, 10.0],
     })
     dwellings = pa.table({

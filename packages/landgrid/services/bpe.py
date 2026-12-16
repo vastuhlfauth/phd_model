@@ -138,7 +138,7 @@ def place_services(
         SELECT p.*,
                coalesce(ST_Covers(h.geom, original_point), false) AS original_halo,
                coalesce(ST_Covers(h.geom, final_point), false) AS final_halo,
-               coalesce(ST_Covers(d.geom, final_point), false) AS final_gironde,
+               coalesce(ST_Covers(d.geom, final_point), false) AS final_core,
                coalesce(ST_Covers(h.geom, ST_PointOnSurface(commune_geometry)),
                         false) AS commune_halo
         FROM placed p CROSS JOIN pilot_halo h CROSS JOIN pilot_department d
@@ -162,7 +162,7 @@ def place_services(
                ST_X(final_point) AS x, ST_Y(final_point) AS y,
                service_cell_id(ST_Y(final_point), ST_X(final_point)) AS cell_id_200m,
                service_parent_id(cell_id_200m) AS cell_id_1km,
-               placement_method, final_gironde AS inside_gironde, source_id
+               placement_method, final_core AS inside_core, source_id
         FROM service_candidates WHERE final_halo
     """,
         [year],
@@ -297,9 +297,9 @@ def _create_reconciliation(
     connection.execute(
         """
         CREATE TEMP TABLE reconciliation_input AS
-        SELECT group_name, 'Gironde' AS area,
+        SELECT group_name, 'core' AS area,
                coalesce(DEP = ? AND (? <> '2025' OR epsg = '2154'), false) AS baseline,
-               (final_halo AND final_gironde) AS retained,
+               (final_halo AND final_core) AS retained,
                missing_coordinates, (final_point IS NULL) AS dropped
         FROM service_candidates
         UNION ALL
@@ -324,7 +324,7 @@ def _create_reconciliation(
         """
         WITH expected AS (
             SELECT DISTINCT group_name, area FROM service_codes
-            CROSS JOIN (VALUES ('Gironde'), ('halo_50km')) a(area)
+            CROSS JOIN (VALUES ('core'), ('halo_50km')) a(area)
             WHERE vintage = ?
         ), reference AS (
             SELECT "group" AS group_name, area, equipment_count
@@ -399,8 +399,8 @@ def _render_report(root: Path, config: ServicesConfig) -> None:
     lines = [
         "# Step 5 services pilot",
         "",
-        "Area membership uses final points; the published halo includes Gironde.",
-        "The published Gironde counts already include its unlocated records.",
+        "Area membership uses final points; the published halo includes the core.",
+        "The published core counts already include its unlocated records.",
         "Added unlocated records are those absent from the published area count.",
         "Moves include differences between source-department and final-point scopes.",
         "",
@@ -482,7 +482,7 @@ def _render_report(root: Path, config: ServicesConfig) -> None:
 
 
 def run(root: Path, year: int) -> None:
-    """Build Gironde service products for one state (sections 7.3 and 7.6)."""
+    """Build core service products for one state (sections 7.3 and 7.6)."""
     root = root.resolve()
     config_path = root / "config" / "services.yaml"
     config = load_config(config_path)
