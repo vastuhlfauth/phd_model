@@ -3,6 +3,18 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Steps 6-12: signed deltas for stored O-D costs (2026-12-16)
+
+- The user's post-rebuild comparison failed when a uint16 O-D cost decreased:
+  DuckDB subtracted unsigned operands before converting the result to double.
+- Cast both operands before subtraction, shared by overall and distance-band
+  summaries. Stored data, units and changed-row detection are unchanged.
+- Synthetic tests now use actual uint16 time/network-time/distance columns,
+  exercising decreases and increases; the decrease reproduced the exact error.
+- Focused comparison tests: 13 passed; Ruff and Pylance clean.
+- No real comparison or rebuild was run. User-generated reports remain
+  untouched; rerun the comparison command to generate its pending report.
+
 ### Step 6: all-edge features consume the fit baseline (2026-12-16)
 
 - The user's rebuild reused elevation, built the unfitted baseline in 620.2 s,

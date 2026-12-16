@@ -300,7 +300,9 @@ def _parquet_product_pair(
         before_name = f"b.{_quoted_identifier(name)}"
         after_name = f"a.{_quoted_identifier(name)}"
         unit_scale = 10.0 if name.endswith(("_10s", "_10m")) else 1.0
-        delta = f"({after_name} - {before_name}) * {unit_scale!r}::DOUBLE"
+        delta = (
+            f"({after_name}::DOUBLE - {before_name}::DOUBLE) * {unit_scale!r}"
+        )
         row = connection.execute(
             f"""
             SELECT count(*) FILTER (

@@ -310,24 +310,41 @@ def test_identical_verdict_when_no_cost_row_exceeds_rounding():
     assert "| 42 | dense | sparse |" in text
 
 
+@pytest.mark.parametrize("change", [-1, 1])
 def test_product_comparison_uses_semantic_parquet_rows_and_distance_bands(
-    tmp_path,
+    tmp_path, change,
 ):
+    """Section 10.3: uint16 10-second/metre costs allow signed rerun deltas."""
+    schema = pa.schema(
+        [
+            ("origin_cell", pa.int64()),
+            ("destination_cell", pa.int64()),
+            ("level", pa.uint16()),
+            ("time_10s", pa.uint16()),
+            ("network_time_10s", pa.uint16()),
+            ("distance_10m", pa.uint16()),
+        ]
+    )
     rows = [
         {
             "origin_cell": index,
             "destination_cell": index + 100,
             "level": 1,
-            "time_10s": 10,
+            "time_10s": 491,
+            "network_time_10s": 490,
             "distance_10m": 50,
         }
         for index in range(55)
     ]
-    before = _write_cost_fixture(tmp_path, "before_od.parquet", rows)
+    before = tmp_path / "before_od.parquet"
+    pq.write_table(pa.Table.from_pylist(rows, schema=schema), before)
     after_rows = [dict(row) for row in reversed(rows)]
     for row in after_rows[:3]:
-        row["time_10s"] += 1
-    after = _write_cost_fixture(tmp_path, "after_od.parquet", after_rows)
+        row["time_10s"] += change
+        row["network_time_10s"] += change
+        row["distance_10m"] += change
+    after = tmp_path / "after_od.parquet"
+    pq.write_table(pa.Table.from_pylist(after_rows, schema=schema), after)
     connection = duckdb.connect()
     try:
         result = _compare_product(
@@ -345,10 +362,15 @@ def test_product_comparison_uses_semantic_parquet_rows_and_distance_bands(
     assert result.changed_rows == 3
     assert result.row_count == 55
     time_metric = next(row for row in result.details if row["metric"] == "time_s")
-    assert time_metric["mean_delta"] == pytest.approx(10.0)
-    assert time_metric["median_delta"] == pytest.approx(10.0)
+    assert time_metric["mean_delta"] == pytest.approx(10.0 * change)
+    assert time_metric["median_delta"] == pytest.approx(10.0 * change)
     assert time_metric["bands"][0]["band"] == "0-1 km"
     assert time_metric["bands"][0]["changed_rows"] == 3
+    assert time_metric["bands"][0]["mean_delta"] == pytest.approx(10.0 * change)
+    assert time_metric["bands"][0]["median_delta"] == pytest.approx(10.0 * change)
+    for metric in result.details:
+        assert metric["mean_delta"] == pytest.approx(10.0 * change)
+        assert metric["median_delta"] == pytest.approx(10.0 * change)
 
 
 def test_exact_product_comparison_ignores_parquet_row_order(tmp_path):
