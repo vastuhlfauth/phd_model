@@ -193,7 +193,13 @@ def _extract_features(
     signature: str,
     class_tags: dict[str, list[dict[str, str]]],
     force: bool,
+    keep_unlocated: bool = False,
 ) -> None:
+    """Extract the nature features; ``keep_unlocated`` keeps NULL geometries.
+
+    The national pass keeps them only to count the relations that could not be
+    assembled; they are never partitioned.
+    """
     feature_filter = _tag_filter(
         "tags", class_tags, include_coastline=True
     )
@@ -217,11 +223,14 @@ def _extract_features(
         _tag_filter("w.tags", class_tags, include_coastline=True),
         _tag_filter("n.tags", class_tags, include_coastline=True),
     )
+    geometry_filter = (
+        "" if keep_unlocated else "AND geom IS NOT NULL AND NOT ST_IsEmpty(geom)"
+    )
     query = f"""
         SELECT osm_kind, osm_id, tags, ST_SetCRS(geom, 'EPSG:3035') AS geom
         FROM osm_assembled
         WHERE {_tag_filter("tags", class_tags, include_coastline=True)}
-          AND geom IS NOT NULL AND NOT ST_IsEmpty(geom)
+          {geometry_filter}
     """
     extract._write_parquet_stage(connection, query, output_path)
     candidate_path.unlink(missing_ok=True)
@@ -243,6 +252,7 @@ def _clip_national_features(
         SELECT n.osm_kind, n.osm_id, n.tags, ST_SetCRS(n.geom, 'EPSG:3035') AS geom
         FROM read_parquet([{listing}]) n CROSS JOIN pilot_halo h
         WHERE ST_Intersects(n.geom, h.geom)
+        QUALIFY row_number() OVER (PARTITION BY n.osm_kind, n.osm_id) = 1
     """
     extract._write_parquet_stage(connection, query, output_path)
 
@@ -281,15 +291,31 @@ def run_national(
             checkpoint_directory=national_dir / f"nature_{year}_checkpoint",
             output_path=raw,
             signature=hashlib.sha256(
-                f"{pbf_path.stat().st_size}:{area_wkb.hex()}".encode()
+                f"{pbf_path.stat().st_size}:{area_wkb.hex()}:unlocated".encode()
             ).hexdigest(),
             class_tags=config.class_tags,
             force=False,
+            keep_unlocated=True,
         )
         national.write_departments(connection, contours_path, national_dir)
-        national.partition_by_department(
-            connection, raw, national_dir, f"nature_features_{year}", "geom"
+        dropped = connection.execute(
+            f"""
+            SELECT osm_kind, count(*) FROM read_parquet('{extract._sql_path(raw)}')
+            WHERE geom IS NULL OR ST_IsEmpty(geom) GROUP BY osm_kind
+            """
+        ).fetchall()
+        written = national.partition_by_extent(
+            connection, raw, national_dir, f"nature_features_{year}"
         )
+        report = {
+            "year": year,
+            "features_written": written,
+            "unlocated_dropped": {str(kind): int(count) for kind, count in dropped},
+        }
+        (national_dir / f"nature_features_{year}_summary.json").write_text(
+            json.dumps(report, indent=2), encoding="utf-8"
+        )
+        logger.warning("national nature %s: %s", year, report)
     finally:
         connection.close()
     return 0

@@ -4,9 +4,13 @@ The 4 GB France PBF is scanned once per snapshot and tag family (jobs, nature).
 The assembled national table is partitioned by département of the feature
 centroid. An area then reads the partitions of the départements within
 ``MARGIN_KM`` of its geometry and clips them, instead of scanning the PBF.
+Jobs are keyed on the centroid; nature features are written to every
+département their bounding box meets (``partition_by_extent``) and read back
+deduplicated, because rivers and large polygons cross several départements.
 
-Known difference from the per-area scan: a feature whose centroid lies more than
-``MARGIN_KM`` outside the area but whose geometry reaches into it is not seen.
+Known difference from the per-area scan, for jobs: a feature whose centroid lies
+more than ``MARGIN_KM`` outside the area but whose geometry reaches into it is
+not seen.
 """
 
 from __future__ import annotations
@@ -22,6 +26,7 @@ from landgrid.osm import extract
 logger = logging.getLogger(__name__)
 
 MARGIN_KM = 60.0
+EXTENT_TOLERANCE_M = 1000.0
 DEPARTMENTS_FILE = "departments.parquet"
 _SIMPLIFY_M = 500.0
 
@@ -136,6 +141,77 @@ def partition_by_department(
         """
     )
     return target
+
+
+def partition_by_extent(
+    connection: duckdb.DuckDBPyConnection,
+    source: Path,
+    national_dir: Path,
+    name: str,
+) -> int:
+    """Write ``source`` to ``national_dir/name/dept=XX`` by geometry extent.
+
+    Each feature (columns ``osm_kind``, ``osm_id``, ``geom`` in EPSG:3035) goes to
+    every département whose polygon meets its bounding box (with
+    ``EXTENT_TOLERANCE_M`` for the simplified polygons), so a river keeps one
+    copy per département it crosses whatever its centroid. A feature whose box
+    meets no département takes the nearest one. Rows with a NULL or empty
+    geometry are not written. Readers deduplicate on ``(osm_kind, osm_id)``.
+    Returns the number of features written (before duplication).
+    """
+    connection.execute("LOAD spatial")
+    departments = extract._sql_path(national_dir / DEPARTMENTS_FILE)
+    target = national_dir / name
+    connection.execute(
+        f"""
+        CREATE OR REPLACE TEMP TABLE _extent_departments AS
+        SELECT departement, ST_GeomFromWKB(geom_wkb) AS geom,
+               ST_Buffer(ST_GeomFromWKB(geom_wkb), {EXTENT_TOLERANCE_M}) AS wide
+        FROM read_parquet('{departments}')
+        """
+    )
+    connection.execute(
+        f"""
+        CREATE OR REPLACE TEMP TABLE _extent_features AS
+        SELECT row_number() OVER () AS _rid, s.*,
+               ST_MakeEnvelope(ST_XMin(s.geom), ST_YMin(s.geom),
+                               ST_XMax(s.geom), ST_YMax(s.geom)) AS _box
+        FROM read_parquet('{extract._sql_path(source)}') s
+        WHERE s.geom IS NOT NULL AND NOT ST_IsEmpty(s.geom)
+        """
+    )
+    connection.execute(
+        """
+        CREATE OR REPLACE TEMP TABLE _extent_keys AS
+        WITH hit AS (
+            SELECT f._rid, d.departement AS dept
+            FROM _extent_features f JOIN _extent_departments d
+              ON ST_Intersects(d.wide, f._box)
+        ),
+        miss AS (
+            SELECT f._rid, arg_min(d.departement, ST_Distance(d.geom, f._box)) AS dept
+            FROM _extent_features f CROSS JOIN _extent_departments d
+            WHERE f._rid NOT IN (SELECT _rid FROM hit)
+            GROUP BY f._rid
+        )
+        SELECT * FROM hit UNION ALL SELECT * FROM miss
+        """
+    )
+    if target.exists():
+        for path in target.rglob("*.parquet"):
+            path.unlink()
+    target.mkdir(parents=True, exist_ok=True)
+    connection.execute(
+        f"""
+        COPY (
+            SELECT f.* EXCLUDE (_rid, _box), k.dept
+            FROM _extent_features f JOIN _extent_keys k USING (_rid)
+        ) TO '{extract._sql_path(target)}'
+        (FORMAT PARQUET, COMPRESSION ZSTD, PARTITION_BY (dept), OVERWRITE_OR_IGNORE)
+        """
+    )
+    count = connection.execute("SELECT count(*) FROM _extent_features").fetchone()
+    return int(count[0])
 
 
 def area_partition_glob(
