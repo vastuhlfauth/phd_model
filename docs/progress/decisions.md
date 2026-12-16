@@ -1,5 +1,11 @@
 ## Decisions taken while coding
 
+- 2026-12-17, step 10 W1 (walk): shared foot nodes get zero-cost alias nodes
+  (lowest cell id keeps the real node); origins are Gironde 2021 `ind > 0`
+  cells; self-pair detour ignores zero-distance neighbours, falls back to the
+  pilot median with a warning; validation covers walk only if its output
+  exists; the national walk estimate (2.3 M origins) is in `config/od.yaml`.
+
 - 2026-12-16, pilot rebuild review: accept steps 6 and 12 as confirmed with
   the committed code; the literal comparator verdict reflects refit/storage
   rounding. Keep the pre-rerun backup and pre-rebuild 2-minute parking

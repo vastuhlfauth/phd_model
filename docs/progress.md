@@ -7,6 +7,7 @@ Read this file at the start of every task and update it at the end.
 This file holds the current state only. Search the history for your step; don't read it whole.
 
 - `docs/progress/log_networks.md`: steps 6, 8, 9 and 10. Latest entries:
+  - Step 10 W1: walk layer in the O-D engine (2026-12-17)
   - Steps 6 and 12 confirmed with the committed code (2026-12-16)
   - Steps 6-12: signed deltas for stored O-D costs (2026-12-16)
   - Step 6: all-edge features consume the fit baseline (2026-12-16)
@@ -146,6 +147,7 @@ decisions in `decisions.md`, and the step row, assumptions and open points below
 | 9 | `mobgrid/layers/gridgraph.py` | merged | `step/mobgrid-gridgraph` | Merged as `a850d40`; 24 neighbours, all edges kept, no correction factor; 2700 s car edge cutoff. Pilot rebuild reviewed on 2026-12-16; reports include the 14 December transit points. |
 | 9a | `mobgrid/layers/trunk.py` | merged | `step/mobgrid-trunk` | Trunk layer merged as `034812e` and brought forward before step 10 (decision 2026-12-13). T4 selected `block5` (+3.2% bias, 2.3% median error) over `own_cell` (+5.7%, 4.7%); G9e combined graph includes routing-only transit nodes. |
 | 10 | `mobgrid/od` | merged | `step/mobgrid-od` | Pilot rebuilt and reviewed on 2026-12-16: bike O-D and density classes identical, car O-D differs by one 10 s storage unit. Provisional 5-minute dense parking retained. The 2-minute outputs in `data/results/od_sensitivity/parking_dense_2min/` predate this rebuild and were not rerun. Survey comparison and terminal-leg calibration wait for section 10.4. |
+| 10a | Walk layer (8.2 a) | in progress | `step/mobgrid-walk` | Walk mode in `mobgrid.od` (200 m foot O-D in full, curves, nearest), validation and report are coded and tested on fixtures; pilot run, validate and report are for the user (about 10 min). Access/egress to stop areas, transfer footpaths and nearest stop classes move to the PT build. See `docs/progress/log_networks.md` (Step 10 W1). |
 | 11 | `mobgrid/budget` | merged | `step/mobgrid-budget-entd2008` | Merged as `63703d4`, `faa7219` (ENTD 2008) and `e9fb340` (time budget), test repairs in `9a840e8`. Notes moved to `docs/progress/log_time_budget.md` (Step 11: notes from the tables); budget test repairs preserve deliberate labels, scope, roster-key and fixture changes; real EMP 2019 remains pilot. |
 | 12 | `mobgrid/congestion` P4 | merged | `step/mobgrid-peak-factors` | Refit and apply with configured Duan smearing completed and reviewed on 2026-12-16: confirmed with the committed code. Reports committed; no pending runs. |
 
@@ -175,6 +177,13 @@ Status values: not started, in progress, review, merged.
   keys instead in a future change; no graph-format change in this closure.
 
 ## Assumptions to check
+
+- 2026-12-17, step 10 W1: walk self pair = 104.3 m (0.5214 x 200 m,
+  `walk_intra_cell_mean_distance_m`, TODO(confirm)) times the origin's median
+  detour (network over straight distance to its reached 8 neighbours), time at
+  v0 on the flat, energy at the flat rate, 74 kg. Origins with no reached
+  neighbour use the pilot median detour and are listed in a warning. The
+  stored walk O-D, curves and nearest use the real 74 kg reference mass.
 
 - 2026-12-14, step 10 S10a: use one exact heap search per 1 km origin and
   period; the 2021 baseline pilot uses 12 job groups until section 10.2's
