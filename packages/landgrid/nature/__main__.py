@@ -14,13 +14,19 @@ def main() -> None:
     polygons.add_argument("--year", type=int, required=True)
     polygons.add_argument("--force", action="store_true")
     polygons.add_argument("--root", type=Path, default=Path.cwd())
+    polygons.add_argument(
+        "--national-dir", type=Path,
+        help="clip features from this national partitioned pass instead of the PBF",
+    )
 
     report = commands.add_parser("report", help="write the two-state nature report")
     report.add_argument("--root", type=Path, default=Path.cwd())
     args = parser.parse_args()
 
     if args.command == "polygons":
-        run_polygons(args.root, args.year, force=args.force)
+        run_polygons(
+            args.root, args.year, force=args.force, national_dir=args.national_dir
+        )
         return
     try:
         destination = write_nature_report(args.root)

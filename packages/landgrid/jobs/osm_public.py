@@ -17,7 +17,7 @@ from acquire.manifest import SourceFile, load_manifest
 from common.config import load_pilot_config
 from common.duckdb_io import open_connection
 
-from landgrid.osm import extract
+from landgrid.osm import extract, national
 
 logger = logging.getLogger(__name__)
 
@@ -305,6 +305,94 @@ def _write_features(
         temporary.unlink(missing_ok=True)
 
 
+def clip_national_jobs(
+    connection: duckdb.DuckDBPyConnection,
+    national_dir: Path,
+    output_path: Path,
+    area: AreaGeometry,
+    *,
+    year: int,
+) -> int:
+    """Write an area's OSM jobs features by clipping the national partitions.
+
+    Same columns as ``_write_features``; geometries are re-clipped to the area.
+    Relations without assembled geometry are not located and are dropped.
+    """
+    files = national.area_partition_glob(
+        connection, national_dir, f"osm_jobs_{year}", area.geometry_wkb
+    )
+    output = Path(output_path)
+    output.parent.mkdir(parents=True, exist_ok=True)
+    temporary = output.with_suffix(".tmp.parquet")
+    listing = ", ".join(f"'{path}'" for path in files)
+    connection.execute(
+        "CREATE OR REPLACE TEMP TABLE _osm_jobs_area AS "
+        "SELECT ST_GeomFromWKB(?) AS geom",
+        [area.geometry_wkb],
+    )
+    query = f"""
+        WITH clipped AS (
+            SELECT n.* EXCLUDE (geometry_wkb, geometry_type, dept),
+                   ST_Intersection(ST_GeomFromWKB(n.geometry_wkb), a.geom) AS geom
+            FROM read_parquet([{listing}]) n CROSS JOIN _osm_jobs_area a
+            WHERE n.geometry_wkb IS NOT NULL
+              AND ST_Intersects(ST_GeomFromWKB(n.geometry_wkb), a.geom)
+        )
+        SELECT * EXCLUDE (geom), ST_GeometryType(geom) AS geometry_type,
+               ST_AsWKB(geom) AS geometry_wkb
+        FROM clipped
+    """
+    try:
+        connection.execute(
+            f"COPY ({query}) TO '{_sql_path(temporary)}' "
+            "(FORMAT PARQUET, COMPRESSION ZSTD)"
+        )
+        temporary.replace(output)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return _feature_counts(connection, output)[0]
+
+
+def run_national(
+    root: Path, year: int, pbf_override: Path | None, output_dir: Path | None
+) -> int:
+    """Scan the France PBF of one snapshot once and partition it by département."""
+    sources = load_manifest(root / "config" / "sources.yaml")
+    pilot = load_pilot_config(root / "config" / "pilot.yaml")
+    pbf = pbf_override or _source_path(sources, _source_for_year(sources, year).id)
+    contours_path = _source_path(sources, _latest_contours_source(sources).id)
+    national_dir = output_dir or root / pilot.paths["interim"] / "landgrid" / "national"
+    task = f"national_osm_jobs_{year}"
+    _configure_logging(root / "logs" / f"{date.today().isoformat()}_{task}.log")
+    connection = open_connection()
+    try:
+        started = time.perf_counter()
+        national.write_departments(connection, contours_path, national_dir)
+        area = AreaGeometry(
+            national.national_area_wkb(connection, national_dir, pilot.halo_km), 0
+        )
+        raw = national_dir / f"osm_jobs_{year}_all.parquet"
+        summary = extract_osm_pbf(
+            connection, pbf, national_dir / f"osm_jobs_{year}_checkpoint",
+            raw, area, year=year,
+        )
+        national.write_departments(connection, contours_path, national_dir)
+        national.partition_by_department(
+            connection, raw, national_dir, f"osm_jobs_{year}",
+            "ST_GeomFromWKB(geometry_wkb)",
+        )
+        elapsed = time.perf_counter() - started
+        _write_summary(
+            summary,
+            root / "logs" / f"{date.today().isoformat()}_{task}_summary.md",
+        )
+        logger.info("national jobs pass %s: %d features in %.0f s",
+                    year, summary.feature_count, elapsed)
+    finally:
+        connection.close()
+    return 0
+
+
 def _file_signature(path: str | Path) -> dict[str, int | str]:
     candidate = Path(path)
     stat = candidate.stat()
@@ -553,6 +641,10 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--year", type=int, required=True)
     parser.add_argument("--manifest", type=Path, required=True)
     parser.add_argument("--pilot-config", type=Path, required=True)
+    parser.add_argument(
+        "--national-dir", type=Path,
+        help="clip this national partitioned pass instead of scanning the PBF",
+    )
     return parser
 
 
@@ -568,7 +660,9 @@ def main(argv: list[str] | None = None) -> int:
     pilot = load_pilot_config(args.pilot_config)
     pbf_source = _source_for_year(sources, args.year)
     contours_source = _latest_contours_source(sources)
-    pbf_path = _source_path(sources, pbf_source.id)
+    pbf_path = (
+        None if args.national_dir else _source_path(sources, pbf_source.id)
+    )
     contours_path = _source_path(sources, contours_source.id)
     output = (
         Path(pilot.paths["interim"])
@@ -584,6 +678,12 @@ def main(argv: list[str] | None = None) -> int:
             department=pilot.department,
             halo_km=pilot.halo_km,
         )
+        if args.national_dir:
+            count = clip_national_jobs(
+                connection, args.national_dir, output, area, year=args.year
+            )
+            logger.info("clipped %s national features to %s", count, output)
+            return 0
         summary = extract_osm_pbf(
             connection,
             pbf_path,

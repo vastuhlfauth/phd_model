@@ -20,7 +20,7 @@ from landgrid.nature import polygons as polygon_logic
 from landgrid.nature.config import NatureConfig, load_nature_config
 from landgrid.nature.polygons import build_polygons, report_aggregates
 from landgrid.origins.job import logged_job
-from landgrid.osm import extract
+from landgrid.osm import extract, national
 from landgrid.services.code_list import load_config as load_services_config
 from landgrid.services.shared import _build_pilot_halo
 
@@ -227,6 +227,74 @@ def _extract_features(
     candidate_path.unlink(missing_ok=True)
 
 
+def _clip_national_features(
+    connection: duckdb.DuckDBPyConnection,
+    national_dir: Path,
+    year: int,
+    output_path: Path,
+) -> None:
+    """Select the national nature features that meet the services halo."""
+    area_wkb = connection.execute("SELECT ST_AsWKB(geom) FROM pilot_halo").fetchone()[0]
+    files = national.area_partition_glob(
+        connection, national_dir, f"nature_features_{year}", bytes(area_wkb)
+    )
+    listing = ", ".join(f"'{path}'" for path in files)
+    query = f"""
+        SELECT n.osm_kind, n.osm_id, n.tags, ST_SetCRS(n.geom, 'EPSG:3035') AS geom
+        FROM read_parquet([{listing}]) n CROSS JOIN pilot_halo h
+        WHERE ST_Intersects(n.geom, h.geom)
+    """
+    extract._write_parquet_stage(connection, query, output_path)
+
+
+def run_national(
+    root: Path, year: int, pbf_override: Path | None, output_dir: Path | None
+) -> int:
+    """Scan the France PBF of one state's snapshot once; partition by d?partement."""
+    root = root.resolve()
+    config = load_nature_config(root / "config" / "nature.yaml")
+    sources = load_manifest(root / "config" / "sources.yaml")
+    pbf_path = pbf_override or _source_path(
+        root, _find_source(sources, config.snapshots[year])
+    )
+    contours_path = _source_path(root, _find_source(sources, config.contours_source))
+    pilot = load_pilot_config(root / "config" / "pilot.yaml")
+    national_dir = output_dir or root / pilot.paths["interim"] / "landgrid" / "national"
+    national_dir.mkdir(parents=True, exist_ok=True)
+    raw = national_dir / f"nature_features_{year}_all.parquet"
+    connection = open_connection()
+    try:
+        connection.execute("LOAD spatial")
+        connection.execute(
+            "SET temp_directory = ?", [str(national_dir / "_duckdb_temp")]
+        )
+        national.write_departments(connection, contours_path, national_dir)
+        area_wkb = national.national_area_wkb(connection, national_dir, pilot.halo_km)
+        connection.execute(
+            "CREATE OR REPLACE TEMP TABLE _osm_jobs_area AS "
+            "SELECT ST_GeomFromWKB(?) AS geom",
+            [area_wkb],
+        )
+        _extract_features(
+            connection,
+            pbf_path=pbf_path,
+            checkpoint_directory=national_dir / f"nature_{year}_checkpoint",
+            output_path=raw,
+            signature=hashlib.sha256(
+                f"{pbf_path.stat().st_size}:{area_wkb.hex()}".encode()
+            ).hexdigest(),
+            class_tags=config.class_tags,
+            force=False,
+        )
+        national.write_departments(connection, contours_path, national_dir)
+        national.partition_by_department(
+            connection, raw, national_dir, f"nature_features_{year}", "geom"
+        )
+    finally:
+        connection.close()
+    return 0
+
+
 def _build_outputs(
     connection: duckdb.DuckDBPyConnection,
     *,
@@ -326,8 +394,14 @@ def _cells_outputs(
     })
 
 
-def run_polygons(root: Path, year: int, *, force: bool = False) -> None:
-    """Run the checkpointed extraction, polygon and cell stages for one state."""
+def run_polygons(
+    root: Path, year: int, *, force: bool = False, national_dir: Path | None = None
+) -> None:
+    """Run the checkpointed extraction, polygon and cell stages for one state.
+
+    With ``national_dir``, features are clipped from the national partitioned
+    pass (``python -m landgrid.osm.national nature``) instead of scanning the PBF.
+    """
     root = root.resolve()
     config_path = root / "config" / "nature.yaml"
     config = load_nature_config(config_path)
@@ -345,7 +419,11 @@ def run_polygons(root: Path, year: int, *, force: bool = False) -> None:
         )
     pbf_path = _source_path(root, pbf_source)
     contours_path = _source_path(root, contours_source)
-    for label, path in (("OSM PBF", pbf_path), ("commune contours", contours_path)):
+    for label, path in (
+        ("OSM PBF", pbf_path), ("commune contours", contours_path)
+    ):
+        if national_dir is not None and path is pbf_path:
+            continue
         if not path.is_file():
             raise FileNotFoundError(f"Missing nature {label}: {path}")
 
@@ -435,7 +513,11 @@ def run_polygons(root: Path, year: int, *, force: bool = False) -> None:
                     "halo_km": pilot.halo_km,
                 },
                 {
-                    "pbf": _file_signature(pbf_path),
+                    "pbf": (
+                        {"national": str(national_dir)}
+                        if national_dir is not None
+                        else _file_signature(pbf_path)
+                    ),
                     "contours": _file_signature(contours_path),
                     "area_wkb_sha256": hashlib.sha256(area_wkb).hexdigest(),
                 },
@@ -444,14 +526,20 @@ def run_polygons(root: Path, year: int, *, force: bool = False) -> None:
                 [features_path],
                 feature_marker,
                 extract_signature,
-                lambda: _extract_features(
-                    connection,
-                    pbf_path=pbf_path,
-                    checkpoint_directory=checkpoint_directory / "extract",
-                    output_path=features_path,
-                    signature=extract_signature,
-                    class_tags=config.class_tags,
-                    force=force,
+                (
+                    lambda: _clip_national_features(
+                        connection, national_dir, year, features_path
+                    )
+                    if national_dir is not None
+                    else _extract_features(
+                        connection,
+                        pbf_path=pbf_path,
+                        checkpoint_directory=checkpoint_directory / "extract",
+                        output_path=features_path,
+                        signature=extract_signature,
+                        class_tags=config.class_tags,
+                        force=force,
+                    )
                 ),
                 force=force,
             )
