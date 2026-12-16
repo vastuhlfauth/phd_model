@@ -1,4 +1,4 @@
-"""Compare saved and rebuilt 2021 pilot car costs (sections 8.1 and 12)."""
+"""Compare saved and rebuilt 2021 pilot costs and downstream products."""
 
 from __future__ import annotations
 
@@ -16,7 +16,8 @@ import pyarrow.parquet as pq
 from common.config import load_pilot_config
 
 from mobgrid.energy.rates import load_energy_config
-from mobgrid.osm.config import load_network_config
+from mobgrid.od.config import OdConfig, load_od_config
+from mobgrid.osm.config import NetworkConfig, load_network_config
 
 _PERIODS = (
     ("AM peak", "am"),
@@ -49,6 +50,16 @@ class CostComparison:
         return self.changed_edges > 0
 
 
+@dataclass(frozen=True)
+class ProductComparison:
+    label: str
+    status: str
+    file_count: int
+    changed_rows: int
+    row_count: int
+    details: list[dict[str, object]]
+
+
 def _sql_path(path: Path) -> str:
     return str(path.resolve()).replace("\\", "/").replace("'", "''")
 
@@ -67,6 +78,10 @@ def _time_epsilon(paths: tuple[Path, Path]) -> float:
         else:
             raise TypeError(f"{path} time_s must be float32 or float64, got {kind}")
     return epsilon
+
+
+def _quoted_identifier(name: str) -> str:
+    return '"' + name.replace('"', '""') + '"'
 
 
 def _assert_unique_edges(
@@ -142,6 +157,422 @@ def _read_metric_rows(
 ) -> list[dict[str, object]]:
     names = [item[0] for item in connection.description]
     return [dict(zip(names, row, strict=True)) for row in connection.fetchall()]
+
+
+def _unique_key(
+    connection: duckdb.DuckDBPyConnection,
+    path: Path,
+    columns: list[str],
+) -> tuple[str, ...] | None:
+    schema = pq.read_schema(path)
+    names = set(schema.names)
+    candidates = (
+        ("origin_cell", "destination_cell", "level"),
+        ("origin_cell", "destination_cell"),
+        ("from_cell", "to_cell", "ring"),
+        ("from_cell", "to_cell"),
+        ("from_node_id", "to_node_id"),
+        ("edge_key",),
+        ("cell_id",),
+        ("node_id",),
+    )
+    for candidate in candidates:
+        if not set(candidate).issubset(names) or not set(candidate).issubset(columns):
+            continue
+        fields = ", ".join(_quoted_identifier(name) for name in candidate)
+        duplicates = connection.execute(
+            f"""
+            SELECT count(*) FROM (
+                SELECT {fields} FROM read_parquet('{_sql_path(path)}')
+                GROUP BY {fields} HAVING count(*) > 1
+            )
+            """
+        ).fetchone()[0]
+        if not duplicates:
+            return candidate
+    return None
+
+
+def _parquet_product_pair(
+    connection: duckdb.DuckDBPyConnection,
+    before: Path,
+    after: Path,
+    *,
+    summarize: bool,
+    distance_bands_km: tuple[float, ...],
+) -> tuple[int, int, list[dict[str, object]]]:
+    before_schema = pq.read_schema(before)
+    after_schema = pq.read_schema(after)
+    if before_schema != after_schema:
+        return 1, 1, [
+            {
+                "metric": "schema",
+                "changed_rows": 1,
+                "row_count": 1,
+                "mean_delta": None,
+                "median_delta": None,
+                "bands": [],
+            }
+        ]
+
+    before_sql, after_sql = _sql_path(before), _sql_path(after)
+    before_count, after_count = connection.execute(
+        f"""
+        SELECT (SELECT count(*) FROM read_parquet('{before_sql}')),
+               (SELECT count(*) FROM read_parquet('{after_sql}'))
+        """
+    ).fetchone()
+    before_only, after_only = connection.execute(
+        f"""
+        SELECT
+            (SELECT count(*) FROM (
+                SELECT * FROM read_parquet('{before_sql}')
+                EXCEPT ALL
+                SELECT * FROM read_parquet('{after_sql}')
+            )),
+            (SELECT count(*) FROM (
+                SELECT * FROM read_parquet('{after_sql}')
+                EXCEPT ALL
+                SELECT * FROM read_parquet('{before_sql}')
+            ))
+        """
+    ).fetchone()
+    changed_rows = max(int(before_only), int(after_only))
+    row_count = max(int(before_count), int(after_count))
+    if not summarize or row_count == 0:
+        details = []
+        if changed_rows:
+            details.append(
+                {
+                    "metric": "row content",
+                    "changed_rows": changed_rows,
+                    "row_count": row_count,
+                    "mean_delta": None,
+                    "median_delta": None,
+                    "bands": [],
+                }
+            )
+        return changed_rows, row_count, details
+
+    common = set(before_schema.names) & set(after_schema.names)
+    key = _unique_key(connection, before, sorted(common))
+    if key is not None and _unique_key(connection, after, list(key)) != key:
+        key = None
+    if key is None:
+        return changed_rows, row_count, [
+            {
+                "metric": "row content",
+                "changed_rows": changed_rows,
+                "row_count": row_count,
+                "mean_delta": None,
+                "median_delta": None,
+                "bands": [],
+            }
+        ]
+
+    numeric = [
+        field.name
+        for field in before_schema
+        if field.name not in key
+        and field.name in common
+        and (pa.types.is_integer(field.type) or pa.types.is_floating(field.type))
+        and ("time" in field.name or "distance" in field.name)
+    ]
+    if not numeric:
+        return changed_rows, row_count, []
+
+    join = " AND ".join(
+        f"b.{_quoted_identifier(name)} = a.{_quoted_identifier(name)}"
+        for name in key
+    )
+    details: list[dict[str, object]] = []
+    distance_name = next(
+        (name for name in numeric if name in {"distance_m", "distance_10m"}),
+        None,
+    )
+    for name in numeric:
+        before_name = f"b.{_quoted_identifier(name)}"
+        after_name = f"a.{_quoted_identifier(name)}"
+        unit_scale = 10.0 if name.endswith(("_10s", "_10m")) else 1.0
+        delta = f"({after_name} - {before_name}) * {unit_scale!r}::DOUBLE"
+        row = connection.execute(
+            f"""
+            SELECT count(*) FILTER (
+                       WHERE {before_name} IS DISTINCT FROM {after_name}
+                   ),
+                   count(*),
+                   avg({delta}) FILTER (
+                       WHERE {before_name} IS DISTINCT FROM {after_name}
+                   ),
+                   median({delta}) FILTER (
+                       WHERE {before_name} IS DISTINCT FROM {after_name}
+                   )
+            FROM read_parquet('{before_sql}') b
+            JOIN read_parquet('{after_sql}') a ON {join}
+            """
+        ).fetchone()
+        bands: list[dict[str, object]] = []
+        if distance_name is not None and name != distance_name:
+            distance_expr = f"b.{_quoted_identifier(distance_name)}"
+            scale = 10.0 if distance_name == "distance_10m" else 1.0
+            lower = 0.0
+            for upper in (*distance_bands_km, math.inf):
+                if math.isinf(upper):
+                    where = f"{distance_expr} * {scale} >= {lower * 1000.0}"
+                    label = f">={lower:g} km"
+                else:
+                    where = (
+                        f"{distance_expr} * {scale} >= {lower * 1000.0} "
+                        f"AND {distance_expr} * {scale} < {upper * 1000.0}"
+                    )
+                    label = f"{lower:g}-{upper:g} km"
+                band = connection.execute(
+                    f"""
+                    SELECT count(*) FILTER (
+                               WHERE {before_name} IS DISTINCT FROM {after_name}
+                           ),
+                           count(*),
+                           avg({delta}) FILTER (
+                               WHERE {before_name} IS DISTINCT FROM {after_name}
+                           ),
+                           median({delta}) FILTER (
+                               WHERE {before_name} IS DISTINCT FROM {after_name}
+                           )
+                    FROM read_parquet('{before_sql}') b
+                    JOIN read_parquet('{after_sql}') a ON {join}
+                    WHERE {where}
+                    """
+                ).fetchone()
+                if int(band[1]):
+                    bands.append(
+                        {
+                            "band": label,
+                            "changed_rows": int(band[0]),
+                            "row_count": int(band[1]),
+                            "mean_delta": band[2],
+                            "median_delta": band[3],
+                        }
+                    )
+                lower = upper
+        details.append(
+            {
+                "metric": (
+                    name.replace("_10s", "_s").replace("_10m", "_m")
+                ),
+                "changed_rows": int(row[0]),
+                "row_count": int(row[1]),
+                "mean_delta": row[2],
+                "median_delta": row[3],
+                "bands": bands,
+            }
+        )
+    return changed_rows, row_count, details
+
+
+def _npz_product_pair(
+    before: Path, after: Path, *, summarize: bool
+) -> tuple[int, int, list[dict[str, object]]]:
+    with np.load(before, allow_pickle=False) as before_archive:
+        before_arrays = {name: before_archive[name] for name in before_archive.files}
+    with np.load(after, allow_pickle=False) as after_archive:
+        after_arrays = {name: after_archive[name] for name in after_archive.files}
+    if summarize and "indices" in before_arrays and "indices" in after_arrays:
+        before_indices = before_arrays["indices"]
+        after_indices = after_arrays["indices"]
+        edge_count = max(before_indices.size, after_indices.size)
+        edge_changed = np.zeros(edge_count, dtype=bool)
+        structural_change = False
+        details: list[dict[str, object]] = []
+        before_weight_names = [
+            str(value) for value in before_arrays.get("weight_names", [])
+        ]
+        weight_labels = {
+            f"weight_{index}": name
+            for index, name in enumerate(before_weight_names)
+        }
+        all_names = set(before_arrays) | set(after_arrays)
+        for name in all_names:
+            left, right = before_arrays.get(name), after_arrays.get(name)
+            if (
+                left is None
+                or right is None
+                or left.shape != right.shape
+                or left.dtype != right.dtype
+            ):
+                structural_change = True
+                continue
+            equal = np.equal(left, right)
+            if np.issubdtype(left.dtype, np.floating):
+                equal |= np.isnan(left) & np.isnan(right)
+            diff = ~equal
+            if not np.any(diff):
+                continue
+            if name in {"indices", "reverse_indices", "reverse_edge_indices"}:
+                if left.size == edge_count:
+                    edge_changed |= diff.reshape(-1)
+                else:
+                    structural_change = True
+            elif name.startswith("weight_") and left.size == edge_count:
+                edge_changed |= diff.reshape(-1)
+                label = weight_labels.get(name, name)
+                if (
+                    ("time" in label or "distance" in label)
+                    and np.issubdtype(left.dtype, np.number)
+                ):
+                    delta = right.astype(np.float64) - left.astype(np.float64)
+                    changed_values = delta[diff]
+                    details.append(
+                        {
+                            "metric": label,
+                            "changed_rows": int(np.count_nonzero(diff)),
+                            "row_count": int(edge_count),
+                            "mean_delta": float(np.mean(changed_values)),
+                            "median_delta": float(np.median(changed_values)),
+                            "bands": [],
+                        }
+                    )
+            elif name in {"indptr", "node_ids"}:
+                structural_change = True
+            else:
+                structural_change = True
+        changed_count = int(np.count_nonzero(edge_changed))
+        if structural_change and changed_count == 0:
+            changed_count = max(1, edge_count)
+            details.append(
+                {
+                    "metric": "graph structure",
+                    "changed_rows": changed_count,
+                    "row_count": max(1, edge_count),
+                    "mean_delta": None,
+                    "median_delta": None,
+                    "bands": [],
+                }
+            )
+        return changed_count, max(1, edge_count), details
+
+    names = set(before_arrays) | set(after_arrays)
+    changed = 0
+    total = 0
+    details: list[dict[str, object]] = []
+    for name in sorted(names):
+        left, right = before_arrays.get(name), after_arrays.get(name)
+        if (
+            left is None
+            or right is None
+            or left.shape != right.shape
+            or left.dtype != right.dtype
+        ):
+            mismatch_count = max(
+                1,
+                0 if left is None else left.size,
+                0 if right is None else right.size,
+            )
+            changed += mismatch_count
+            total += mismatch_count
+            details.append(
+                {
+                    "metric": name,
+                    "changed_rows": mismatch_count,
+                    "row_count": mismatch_count,
+                    "mean_delta": None,
+                    "median_delta": None,
+                    "bands": [],
+                }
+            )
+            continue
+        total += left.size
+        equal = np.equal(left, right)
+        if np.issubdtype(left.dtype, np.floating):
+            equal |= np.isnan(left) & np.isnan(right)
+        changed_count = int(left.size - np.count_nonzero(equal))
+        changed += changed_count
+        if changed_count and summarize and np.issubdtype(left.dtype, np.number):
+            delta = right.astype(np.float64) - left.astype(np.float64)
+            changed_values = delta[~equal]
+            details.append(
+                {
+                    "metric": name,
+                    "changed_rows": changed_count,
+                    "row_count": int(left.size),
+                    "mean_delta": float(np.mean(changed_values)),
+                    "median_delta": float(np.median(changed_values)),
+                    "bands": [],
+                }
+            )
+    return changed, total, details
+
+
+def _compare_product(
+    connection: duckdb.DuckDBPyConnection,
+    *,
+    label: str,
+    before_files: dict[str, Path],
+    after_files: dict[str, Path],
+    exact: bool,
+    distance_bands_km: tuple[float, ...],
+) -> ProductComparison:
+    if not before_files and not after_files:
+        return ProductComparison(label, "not compared", 0, 0, 0, [])
+    if not before_files:
+        return ProductComparison(label, "not compared", 0, 0, 0, [])
+    changed_rows = 0
+    row_count = 0
+    details: list[dict[str, object]] = []
+    all_names = sorted(set(before_files) | set(after_files))
+    for name in all_names:
+        before, after = before_files.get(name), after_files.get(name)
+        if (
+            before is None
+            or after is None
+            or not before.is_file()
+            or not after.is_file()
+        ):
+            changed_rows += 1
+            row_count += 1
+            details.append(
+                {
+                    "file": name,
+                    "metric": "file presence",
+                    "changed_rows": 1,
+                    "row_count": 1,
+                    "mean_delta": None,
+                    "median_delta": None,
+                    "bands": [],
+                }
+            )
+            continue
+        if before.suffix == ".npz" and after.suffix == ".npz":
+            changed, total, metrics = _npz_product_pair(
+                before, after, summarize=not exact
+            )
+        elif before.suffix == ".parquet" and after.suffix == ".parquet":
+            changed, total, metrics = _parquet_product_pair(
+                connection,
+                before,
+                after,
+                summarize=not exact,
+                distance_bands_km=distance_bands_km,
+            )
+        else:
+            raise ValueError(f"unsupported rerun product pair: {before}, {after}")
+        if changed and not metrics:
+            metrics = [
+                {
+                    "metric": "row content",
+                    "changed_rows": changed,
+                    "row_count": total,
+                    "mean_delta": None,
+                    "median_delta": None,
+                    "bands": [],
+                }
+            ]
+        changed_rows += changed
+        row_count += total
+        details.extend({"file": name, **metric} for metric in metrics)
+    status = "identical" if changed_rows == 0 else "changed"
+    return ProductComparison(
+        label, status, len(all_names), changed_rows, row_count, details
+    )
 
 
 def _compare_costs(
@@ -518,6 +949,150 @@ def _route_comparisons(
     return output
 
 
+def _relative_file_map(root: Path, paths: list[Path]) -> dict[str, Path]:
+    return {
+        str(path.relative_to(root)): path
+        for path in paths
+        if path.is_relative_to(root)
+    }
+
+
+def _before_file_map(
+    before_root: Path, relative_names: set[str], *, prefer_current: bool = True
+) -> dict[str, Path]:
+    result: dict[str, Path] = {}
+    for relative in relative_names:
+        candidates = []
+        if prefer_current:
+            candidates.append(before_root / "current_before_rebuild" / relative)
+        candidates.append(before_root / relative)
+        if not prefer_current:
+            candidates.append(before_root / "current_before_rebuild" / relative)
+        for candidate in candidates:
+            if candidate.is_file():
+                result[relative] = candidate
+                break
+    return result
+
+
+def _product_comparisons(
+    *,
+    connection: duckdb.DuckDBPyConnection,
+    root: Path,
+    before_root: Path,
+    base_relative: Path,
+    network: NetworkConfig,
+    od_config: OdConfig,
+    state: int,
+    area: str,
+    distance_bands_km: tuple[float, ...],
+) -> list[ProductComparison]:
+    settings = network.gridgraph
+    base = root / base_relative
+    groups: list[tuple[str, list[Path], bool, bool]] = [
+        ("Active costs", [base / "active_costs.parquet"], True, True),
+        ("Foot graph", [base / "graph" / "foot.npz"], True, True),
+        ("Bike graph", [base / "graph" / "bike.npz"], True, True),
+        (
+            "Representative points",
+            [
+                base / pattern
+                for pattern in (
+                    settings.points_200m_pattern,
+                    settings.points_1000m_pattern,
+                    settings.points_200m_dropped_pattern,
+                    settings.points_1000m_dropped_pattern,
+                )
+            ],
+            True,
+            True,
+        ),
+        (
+            "Bike grid",
+            [
+                base / settings.bike_grid_edges_pattern,
+                base / settings.bike_grid_unreached_pattern,
+            ],
+            True,
+            True,
+        ),
+        (
+            "Car grid",
+            [
+                base / settings.car_grid_edges_pattern,
+                base / settings.car_grid_splits_pattern,
+                base / settings.car_grid_unreached_pattern,
+            ],
+            False,
+            True,
+        ),
+        (
+            "Trunk",
+            [
+                base / settings.trunk_links_pattern,
+                base / settings.trunk_nodes_pattern,
+                base / settings.trunk_bridges_pattern,
+                base / settings.trunk_connectors_block5_transit_pattern,
+                base / settings.trunk_connector_unreached_block5_transit_pattern,
+            ],
+            False,
+            True,
+        ),
+        (
+            "Combined graph",
+            [
+                base / "graph" / settings.combined_car_graph_block5_transit_pattern,
+                base / settings.combined_car_nodes_block5_transit_pattern,
+                base / settings.combined_car_outside_block5_transit_pattern,
+                base
+                / settings.combined_car_before_bridges_outside_block5_transit_pattern,
+            ],
+            False,
+            True,
+        ),
+    ]
+    for mode in ("bike", "car"):
+        mode_root = (
+            root
+            / od_config.results_directory
+            / f"state={state}"
+            / f"area={area}"
+            / f"scenario={od_config.od_scenario}"
+            / f"mode={mode}"
+        )
+        periods = ("free_flow",) if mode == "bike" else tuple(od_config.od_car_periods)
+        for period in periods:
+            paths = list((mode_root / f"period={period}").rglob("od.parquet"))
+            groups.append(
+                (
+                    f"{mode.title()} O-D {period}",
+                    paths,
+                    mode == "bike",
+                    True,
+                )
+            )
+
+    reports = []
+    for label, paths, exact, prefer_current in groups:
+        after_files = _relative_file_map(root, paths)
+        before_files = _before_file_map(
+            before_root,
+            set(after_files),
+            prefer_current=prefer_current,
+        )
+        reports.append(
+            _compare_product(
+                connection,
+                label=label,
+                before_files=before_files,
+                after_files=after_files,
+                exact=exact,
+                distance_bands_km=distance_bands_km,
+            )
+        )
+    return reports
+
+
 def _count(value: object) -> str:
     count = int(value)
     return f"{count:,}" if count >= _MIN_VISIBLE_COUNT else "suppressed"
@@ -656,6 +1231,89 @@ def _route_table(rows: list[dict[str, object]]) -> list[str]:
     return lines
 
 
+def _product_table(products: list[ProductComparison]) -> list[str]:
+    lines = [
+        "| Product | Status | Files | Changed rows | Rows | Changed (%) |",
+        "|---|---|---:|---:|---:|---:|",
+    ]
+    for product in products:
+        if product.status == "not compared":
+            lines.append(
+                f"| {product.label} | not compared (missing backup or output) "
+                "| suppressed | suppressed | suppressed | suppressed |"
+            )
+            continue
+        if product.row_count < _MIN_VISIBLE_COUNT:
+            changed, total, share = "suppressed", "suppressed", "suppressed"
+        elif product.changed_rows < _MIN_VISIBLE_COUNT:
+            changed, total, share = (
+                "suppressed",
+                f"{product.row_count:,}",
+                "suppressed",
+            )
+        else:
+            changed, total = f"{product.changed_rows:,}", f"{product.row_count:,}"
+            share = f"{100 * product.changed_rows / product.row_count:.3f}"
+        files = (
+            f"{product.file_count:,}"
+            if product.file_count >= _MIN_VISIBLE_COUNT
+            else "suppressed"
+        )
+        lines.append(
+            f"| {product.label} | {product.status} | {files} | {changed} | "
+            f"{total} | {share} |"
+        )
+
+    detail_rows = [
+        (product, detail)
+        for product in products
+        for detail in product.details
+        if detail["changed_rows"]
+    ]
+    if detail_rows:
+        lines.extend(
+            [
+                "",
+                "Changed-product details use after-minus-before; counts below 50 "
+                "and their deltas are suppressed.",
+                "",
+                "| Product / file | Metric | Changed / paired | Mean Δ | Median Δ |",
+                "|---|---|---:|---:|---:|",
+            ]
+        )
+        for product, detail in detail_rows:
+            changed_count = int(detail["changed_rows"])
+            paired_count = int(detail["row_count"])
+            if changed_count < _MIN_VISIBLE_COUNT or paired_count < _MIN_VISIBLE_COUNT:
+                counts, mean, median = "suppressed", "suppressed", "suppressed"
+            else:
+                counts = f"{changed_count:,} / {paired_count:,}"
+                mean = _number(detail["mean_delta"])
+                median = _number(detail["median_delta"])
+            name = str(detail.get("file", product.label))
+            lines.append(
+                f"| {name} | {detail['metric']} | {counts} | {mean} | {median} |"
+            )
+            for band in detail["bands"]:
+                band_changed = int(band["changed_rows"])
+                band_count = int(band["row_count"])
+                if band_count < _MIN_VISIBLE_COUNT or band_changed < _MIN_VISIBLE_COUNT:
+                    band_counts, band_mean, band_median = (
+                        "suppressed",
+                        "suppressed",
+                        "suppressed",
+                    )
+                else:
+                    band_counts = f"{band_changed:,} / {band_count:,}"
+                    band_mean = _number(band["mean_delta"])
+                    band_median = _number(band["median_delta"])
+                lines.append(
+                    f"| ↳ {band['band']} | {detail['metric']} | {band_counts} | "
+                    f"{band_mean} | {band_median} |"
+                )
+    return lines
+
+
 def _render_report(
     *,
     state: int,
@@ -663,6 +1321,7 @@ def _render_report(
     before: Path,
     comparisons: list[CostComparison],
     routes: list[dict[str, object]],
+    products: list[ProductComparison] | None = None,
 ) -> str:
     changed = any(comparison.changed for comparison in comparisons)
     maximum_epsilon = max(comparison.rounding_epsilon for comparison in comparisons)
@@ -691,6 +1350,15 @@ def _render_report(
         "saved pre-rerun free-flow route distance so each pair stays in one band.",
         "",
         *_route_table(routes),
+        "",
+        "## Downstream products",
+        "",
+        "Exact products are compared by array values or unordered Parquet rows. "
+        "Changed products are paired by their directed-edge, cell-pair or node "
+        "keys when unique; O-D time deltas are also grouped by saved distance "
+        "band. Current pre-rebuild snapshots are preferred when present.",
+        "",
+        *_product_table(products or []),
         "",
         f"Verdict: {'changed' if changed else 'identical'}",
         "",
@@ -732,6 +1400,7 @@ def main(argv: list[str] | None = None) -> int:
         else root / args.energy_config
     )
     pilot = load_pilot_config(args.pilot_config)
+    od_config = load_od_config(root / "config" / "od.yaml")
     if (
         args.state != network.radar_speeds.state
         or args.state not in pilot.years
@@ -818,6 +1487,17 @@ def main(argv: list[str] | None = None) -> int:
             bike_mass_kg=energy.bike.bike_mass_kg,
             bounds_km=avatar.peak_factors.route_distance_bands_km,
         )
+        products = _product_comparisons(
+            connection=con,
+            root=root,
+            before_root=before_root,
+            base_relative=base_relative,
+            network=network,
+            od_config=od_config,
+            state=args.state,
+            area=args.area,
+            distance_bands_km=avatar.peak_factors.route_distance_bands_km,
+        )
     finally:
         con.close()
 
@@ -832,6 +1512,7 @@ def main(argv: list[str] | None = None) -> int:
                 before=before_root,
                 comparisons=comparisons,
                 routes=routes,
+                products=products,
             ),
             encoding="utf-8",
         )

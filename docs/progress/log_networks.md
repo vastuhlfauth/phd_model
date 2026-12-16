@@ -3,6 +3,19 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Steps 6, 9, 10 and 12: pilot rerun comparator (2026-12-16)
+
+- Extended `mobgrid.osm.rerun_check` to compare saved car costs/routes and
+  downstream active costs, graphs, points, grids, trunk products and O-D files.
+- Exact checks use unordered Parquet rows and graph-array values. Changed
+  products report paired time deltas; O-D time deltas are split by saved
+  distance band. Missing backups are reported as not compared.
+- The report is written to `docs/data/step06_12_rerun_check.md`. Nine focused
+  synthetic tests pass; Ruff and Pylance diagnostics are clean.
+- No backups, comparison, or real-data rebuild was run. The user's script
+  command and comparison command remain to be run; the 2-minute parking
+  sensitivity predates the rebuild and remains untouched.
+
 ### Steps 6, 9 and 10: ordered pilot rebuild script (2026-12-16)
 
 - Added `scripts/rebuild_pilot_2021.ps1` with an exit-code gate and elapsed

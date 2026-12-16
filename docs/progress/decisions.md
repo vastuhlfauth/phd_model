@@ -1,5 +1,11 @@
 ## Decisions taken while coding
 
+- 2026-12-16, 2021 pilot rerun: compare car costs/routes against the original
+  `pre_rerun_1215` snapshot, but prefer `current_before_rebuild` snapshots for
+  downstream products; absent snapshots are not comparable, never identical.
+  Compare Parquet rows independent of storage order and CSR graph arrays by
+  value. Rebuild own-cell connectors to regenerate bridges before the separate
+  block-5 transit connectors used by the combined graph.
 - 2026-12-15, S10d superseding decision: mode and destination selection affect
   the EMP comparison, so the 2-minute conditional fit is not a calibration.
   Restore the provisional 5-minute dense parking default and retain 2 minutes

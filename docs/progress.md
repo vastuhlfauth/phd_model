@@ -7,6 +7,7 @@ Read this file at the start of every task and update it at the end.
 This file holds the current state only. Search the history for your step; don't read it whole.
 
 - `docs/progress/log_networks.md`: steps 6, 8, 9 and 10. Latest entries:
+  - Steps 6, 9, 10 and 12: pilot rerun comparator (2026-12-16)
   - Steps 6, 9 and 10: ordered pilot rebuild script (2026-12-16)
   - Step 6: current-edge unfitted routing baseline (2026-12-16)
   - Steps 6 and 12: report-independent checkpoints; rebuild pending (2026-12-15)
@@ -135,14 +136,14 @@ decisions in `decisions.md`, and the step row, assumptions and open points below
 | 3 | `landgrid/origins` | merged | `step/landgrid-origins` | Proportional wins within tolerance of the best regression; otherwise the lower-error regression wins. Configured section 6.6 1 km aliases, FF stocks and derived ratios are implemented; run the 2021/2023 commands. Eurostat mapping is an approved exception pending a spec update. |
 | 4 | `landgrid/jobs` | merged | `step/landgrid-jobs` | Gironde jobs 2021 and 2023 at 200 m and 1 km; keys chosen per group (section 7.2) |
 | 5 | `landgrid/services`, `nature`, `social`, `destinations` | merged | `step/landgrid-services` | Merged on 2026-12-10. Services (17 BPE groups), nature (forest from 0.5 ha, parks, sea beaches, rivers; cells crossed by edges), social and destination flags for 2021 and 2023 at 200 m and 1 km, all real runs done; reports `step05_services_pilot`, `step05_nature_pilot`, `step05_destinations_pilot`. J4fix (jobs polygon parts) rerun and checked. |
-| 6 | `mobgrid/osm` | merged | `step/mobgrid-speed-fit` | A safe current-edge unfitted baseline bootstrap and fail-fast pilot rebuild script are implemented. User must run the script; downstream outputs and comparison remain pending. |
+| 6 | `mobgrid/osm` | merged | `step/mobgrid-speed-fit` | Current-edge unfitted baseline bootstrap, fail-fast pilot rebuild script and before/after comparator are implemented. User-run rebuild and output comparison remain pending. |
 | 7 | `mobgrid/energy` | review | `step/mobgrid-energy` | Notes moved to `docs/progress/log_networks.md` (Step 7: notes from the steps table) |
 | 8 | `mobgrid/graph` | merged | `step/mobgrid-osm` | Compact CSR, bounded heap/Dial searches and three products tested synthetically; pilot benchmark favours Dial for all modes |
-| 9 | `mobgrid/layers/gridgraph.py` | merged | `step/mobgrid-gridgraph` | Merged as `a850d40`; 24 neighbours, all edges kept, no correction factor; 2700 s car edge cutoff. |
+| 9 | `mobgrid/layers/gridgraph.py` | merged | `step/mobgrid-gridgraph` | Merged as `a850d40`; 24 neighbours, all edges kept, no correction factor; 2700 s car edge cutoff. Pilot outputs await the scripted rebuild and comparison. |
 | 9a | `mobgrid/layers/trunk.py` | merged | `step/mobgrid-trunk` | Trunk layer merged as `034812e` and brought forward before step 10 (decision 2026-12-13). T4 selected `block5` (+3.2% bias, 2.3% median error) over `own_cell` (+5.7%, 4.7%); G9e combined graph includes routing-only transit nodes. |
-| 10 | `mobgrid/od` | merged | `step/mobgrid-od` | Pilot closed on 2026-12-15: car in four periods and bike, validated, with the provisional 5-minute dense parking. The 2-minute car outputs are kept outside the baseline as a sensitivity (`data/results/od_sensitivity/parking_dense_2min/`); the survey comparison and terminal-leg calibration wait for the section 10.4 mobility model. Car search 87-137 ms per origin, about 13-21 h per period nationally on one core. |
+| 10 | `mobgrid/od` | merged | `step/mobgrid-od` | Pilot closed on 2026-12-15: car in four periods and bike, validated, with the provisional 5-minute dense parking. The 2-minute car outputs are kept outside the baseline as a sensitivity (`data/results/od_sensitivity/parking_dense_2min/`); the survey comparison and terminal-leg calibration wait for the section 10.4 mobility model. Pilot O-D outputs await the scripted rebuild and comparison. Car search 87-137 ms per origin, about 13-21 h per period nationally on one core. |
 | 11 | `mobgrid/budget` | review | `step/mobgrid-budget-entd2008` | Notes moved to `docs/progress/log_time_budget.md` (Step 11: notes from the tables); budget test repairs preserve deliberate labels, scope, roster-key and fixture changes; real EMP 2019 remains pilot. |
-| 12 | `mobgrid/congestion` P4 | merged | `step/mobgrid-peak-factors` | Model rerun interrupted; refit and reapply remain pending after step 6 recovery. Route runtime exceeds the two-minute target. |
+| 12 | `mobgrid/congestion` P4 | merged | `step/mobgrid-peak-factors` | Model rerun interrupted; refit and reapply remain pending after step 6 recovery and are included in the pilot rebuild script. Route runtime exceeds the two-minute target. |
 
 Status values: not started, in progress, review, merged.
 

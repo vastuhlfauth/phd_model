@@ -2,12 +2,15 @@ import math
 from pathlib import Path
 
 import duckdb
+import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 from mobgrid.osm.rerun_check import (
     CostComparison,
     _compare_costs,
+    _compare_product,
+    _npz_product_pair,
     _render_report,
     _route_band_summaries,
 )
@@ -246,3 +249,149 @@ def test_identical_verdict_when_no_cost_row_exceeds_rounding():
     )
 
     assert "Verdict: identical" in text
+
+
+def test_product_comparison_uses_semantic_parquet_rows_and_distance_bands(
+    tmp_path,
+):
+    rows = [
+        {
+            "origin_cell": index,
+            "destination_cell": index + 100,
+            "level": 1,
+            "time_10s": 10,
+            "distance_10m": 50,
+        }
+        for index in range(55)
+    ]
+    before = _write_cost_fixture(tmp_path, "before_od.parquet", rows)
+    after_rows = [dict(row) for row in reversed(rows)]
+    for row in after_rows[:3]:
+        row["time_10s"] += 1
+    after = _write_cost_fixture(tmp_path, "after_od.parquet", after_rows)
+    connection = duckdb.connect()
+    try:
+        result = _compare_product(
+            connection,
+            label="Car O-D AM",
+            before_files={"od.parquet": before},
+            after_files={"od.parquet": after},
+            exact=False,
+            distance_bands_km=(1.0, 5.0),
+        )
+    finally:
+        connection.close()
+
+    assert result.status == "changed"
+    assert result.changed_rows == 3
+    assert result.row_count == 55
+    time_metric = next(row for row in result.details if row["metric"] == "time_s")
+    assert time_metric["mean_delta"] == pytest.approx(10.0)
+    assert time_metric["median_delta"] == pytest.approx(10.0)
+    assert time_metric["bands"][0]["band"] == "0-1 km"
+    assert time_metric["bands"][0]["changed_rows"] == 3
+
+
+def test_exact_product_comparison_ignores_parquet_row_order(tmp_path):
+    before = _write_cost_fixture(
+        tmp_path,
+        "before.parquet",
+        [{"cell_id": 1, "value": "a"}, {"cell_id": 2, "value": "b"}],
+    )
+    after = _write_cost_fixture(
+        tmp_path,
+        "after.parquet",
+        [{"cell_id": 2, "value": "b"}, {"cell_id": 1, "value": "a"}],
+    )
+    connection = duckdb.connect()
+    try:
+        result = _compare_product(
+            connection,
+            label="Points",
+            before_files={"points.parquet": before},
+            after_files={"points.parquet": after},
+            exact=True,
+            distance_bands_km=(1.0, 5.0),
+        )
+    finally:
+        connection.close()
+
+    assert result.status == "identical"
+    assert result.changed_rows == 0
+
+
+def test_exact_product_comparison_lists_missing_and_changed_files(tmp_path):
+    before = _write_cost_fixture(
+        tmp_path, "before.parquet", [{"cell_id": 1, "value": 10}]
+    )
+    after = _write_cost_fixture(
+        tmp_path, "after.parquet", [{"cell_id": 1, "value": 20}]
+    )
+    connection = duckdb.connect()
+    try:
+        result = _compare_product(
+            connection,
+            label="Active costs",
+            before_files={"active_costs.parquet": before},
+            after_files={"active_costs.parquet": after, "new.parquet": after},
+            exact=True,
+            distance_bands_km=(1.0, 5.0),
+        )
+    finally:
+        connection.close()
+
+    assert result.status == "changed"
+    assert result.file_count == 2
+    assert {row["file"] for row in result.details} == {
+        "active_costs.parquet",
+        "new.parquet",
+    }
+
+
+def test_product_comparison_does_not_infer_changes_without_a_backup(tmp_path):
+    after = _write_cost_fixture(
+        tmp_path, "after.parquet", [{"cell_id": 1, "value": 20}]
+    )
+    connection = duckdb.connect()
+    try:
+        result = _compare_product(
+            connection,
+            label="Active costs",
+            before_files={},
+            after_files={"active_costs.parquet": after},
+            exact=True,
+            distance_bands_km=(1.0, 5.0),
+        )
+    finally:
+        connection.close()
+
+    assert result.status == "not compared"
+
+
+def test_graph_archive_comparison_handles_string_arrays_and_weight_deltas(tmp_path):
+    before = tmp_path / "before.npz"
+    after = tmp_path / "after.npz"
+    np.savez(
+        before,
+        mode=np.asarray("combined_car"),
+        indices=np.asarray([0, 1, 0], dtype=np.int32),
+        weight_names=np.asarray(["time_s"]),
+        weight_0=np.asarray([10.0, 20.0, 30.0], dtype=np.float32),
+    )
+    np.savez(
+        after,
+        mode=np.asarray("combined_car"),
+        indices=np.asarray([0, 1, 0], dtype=np.int32),
+        weight_names=np.asarray(["time_s"]),
+        weight_0=np.asarray([11.0, 20.0, 30.0], dtype=np.float32),
+    )
+
+    changed, total, details = _npz_product_pair(
+        before, after, summarize=True
+    )
+
+    assert changed == 1
+    assert total == 3
+    assert next(row for row in details if row["metric"] == "time_s")[
+        "mean_delta"
+    ] == pytest.approx(1.0)
