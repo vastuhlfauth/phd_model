@@ -14,7 +14,7 @@ import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 
-Mode = Literal["car", "bike"]
+Mode = Literal["car", "bike", "walk"]
 _UINT16_MAX = np.iinfo(np.uint16).max
 _INT16_MIN = np.iinfo(np.int16).min
 _INT16_MAX = np.iinfo(np.int16).max

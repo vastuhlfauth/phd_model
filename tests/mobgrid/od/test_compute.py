@@ -32,6 +32,7 @@ from mobgrid.od.compute import (
     _set_intra_bike_components,
     _terminal_values,
     _tile_names,
+    _write_run_summary,
     build_product_inputs,
     resolve_run_paths,
 )
@@ -666,6 +667,30 @@ def test_bike_od_rows_keep_separate_body_and_fixed_energy():
     ]
     assert not curve_rows
     assert not nearest_rows
+
+
+def test_run_summary_lists_the_full_table_before_the_period_sections(tmp_path):
+    stats = {
+        period: {
+            "origins": 3,
+            "searches": 3,
+            "cutoff_hits": 1,
+            "elapsed_s": 0.3,
+            "energy_unit_kj": 0.1,
+            "overflow_rows_at_100j": 0,
+            "maximum_bins": (1, 2, 3),
+            "outputs": {"od.parquet": {"rows": 1, "bytes": 10}},
+        }
+        for period in ("free_flow", "am")
+    }
+    path = tmp_path / "summary.md"
+
+    _write_run_summary(path, 2021, "pilot", "car", stats)
+
+    lines = path.read_text(encoding="utf-8").splitlines()
+    rows = [i for i, line in enumerate(lines) if line.startswith(("| free", "| am"))]
+    sections = [i for i, line in enumerate(lines) if line.startswith("## ")]
+    assert max(rows) < min(sections)
 
 
 def test_origin_tiles_match_common_grid_tile_bounds():
