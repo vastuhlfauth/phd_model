@@ -24,11 +24,11 @@ The CSV preparation helper streams filtered rows to Parquet with a stable
 source-and-row identifier, reusing the pilot's speed and peak filters. It
 requires a supplied WGS84 bounding box before transformation to EPSG:3035.
 
+Cross-owner assembly verifies predictors before choosing one representation
+per edge, joins targets pooled over all observations, and preserves Gironde
+membership for scoring. A separately supplied Gironde feature table retains
+its own observations for its comparison fit.
+
 This is not an end-to-end national pipeline. Exact-core preparation, area
-orchestration, cross-owner edge feature assembly
-and executable report remain pending. A pooled edge may have observations from
-more than one owner: preserve all its observations and verify its features
-before choosing one representation. The old per-area feature output alone
-cannot safely provide that pooled target, a Gironde-only refit or Gironde-only
-scoring. No national fit, numeric report or runnable national-fit command is
-available yet.
+orchestration and an executable report remain pending. No national fit, numeric
+report or runnable national-fit command is available yet.

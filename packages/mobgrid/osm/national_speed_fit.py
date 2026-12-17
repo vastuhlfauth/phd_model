@@ -240,6 +240,106 @@ def aggregate_national_targets(
     """, [[str(path) for path in paths]]).to_arrow_table()
 
 
+def assemble_cross_owner_features(
+    connection: duckdb.DuckDBPyConnection,
+    areas: dict[str, pa.Table],
+    targets: pa.Table,
+    fit: RadarFitConfig,
+    *,
+    comparison_department: str,
+    tolerance: float,
+) -> dict[str, pa.Table]:
+    """Pool targets once per edge after checking shared halo predictors (8.1)."""
+    if not areas or not math.isfinite(tolerance) or tolerance < 0:
+        raise ValueError("invalid feature areas or comparison tolerance")
+    tables = []
+    for department, table in sorted(areas.items()):
+        if "edge_key" not in table.column_names or "_owner" in table.column_names:
+            raise ValueError("area features require edge keys and no _owner column")
+        tables.append(table.append_column(
+            "_owner", pa.array([department] * len(table), type=pa.string())
+        ))
+    combined = pa.concat_tables(tables)
+    if combined["edge_key"].null_count or targets["edge_key"].null_count:
+        raise ValueError("null national edge key")
+    if pc.count_distinct(targets["edge_key"]).as_py() != len(targets):
+        raise ValueError("duplicate national edge target")
+    connection.register("_national_area_features", combined)
+    connection.register("_national_targets", targets)
+    duplicates = connection.execute("""
+        SELECT count(*) - count(DISTINCT (_owner, edge_key))
+        FROM _national_area_features
+    """).fetchone()[0]
+    if duplicates:
+        raise ValueError("duplicate area feature edge")
+    connection.execute("""
+        CREATE OR REPLACE TEMP TABLE _national_feature_representatives AS
+        SELECT *, bool_or(_owner = ?) OVER (PARTITION BY edge_key) comparison_member
+        FROM _national_area_features
+        QUALIFY row_number() OVER (PARTITION BY edge_key ORDER BY _owner) = 1
+    """, [comparison_department])
+    target_columns = {
+        "segment", "edge_key", "_owner", "speed_limit_class", "measurement_count",
+        "observed_kmh", "recorded_limit_kmh", "recorded_limit_share",
+    }
+    checks = []
+    for field in combined.schema:
+        name = field.name
+        if name in target_columns:
+            continue
+        if not name.isidentifier():
+            raise ValueError(f"invalid feature column: {name}")
+        if pa.types.is_floating(field.type):
+            checks.append(
+                f"((a.{name} IS NULL) != (b.{name} IS NULL) OR "
+                f"(a.{name} IS NOT NULL AND b.{name} IS NOT NULL AND "
+                f"(NOT isfinite(a.{name}) OR NOT isfinite(b.{name}) OR "
+                f"abs(a.{name} - b.{name}) > {tolerance!r} * "
+                f"greatest(1.0, abs(b.{name})))))"
+            )
+        else:
+            checks.append(f"a.{name} IS DISTINCT FROM b.{name}")
+    if checks:
+        mismatch = connection.execute(f"""
+            SELECT count(*) FROM _national_area_features a
+            JOIN _national_feature_representatives b USING (edge_key)
+            WHERE {" OR ".join(checks)}
+        """).fetchone()[0]
+        if mismatch:
+            raise ValueError(f"{mismatch} cross-owner feature rows disagree")
+    missing = connection.execute("""
+        SELECT count(*) FROM _national_feature_representatives f
+        FULL OUTER JOIN _national_targets t USING (edge_key)
+        WHERE f.edge_key IS NULL OR t.edge_key IS NULL
+    """).fetchone()[0]
+    if missing:
+        raise ValueError(f"{missing} national edges lack features or targets")
+    classes = " ".join(
+        "WHEN "
+        + (
+            f"t.recorded_limit_kmh <= {upper!r}"
+            if lower is None
+            else f"t.recorded_limit_kmh BETWEEN {lower!r} AND {upper!r}"
+        )
+        + f" THEN {_sql_text(label)}"
+        for label, (lower, upper) in fit.speed_limit_classes_kmh.items()
+    )
+    result = connection.execute(f"""
+        SELECT f.* EXCLUDE (speed_limit_class, measurement_count, observed_kmh,
+                            recorded_limit_kmh, recorded_limit_share),
+               CASE {classes} ELSE 'other' END AS speed_limit_class,
+               t.measurement_count, t.observed_kmh, t.recorded_limit_kmh,
+               t.recorded_limit_share
+        FROM _national_feature_representatives f
+        JOIN _national_targets t USING (edge_key)
+    """).to_arrow_table()
+    owners = result["_owner"]
+    return {
+        department: result.filter(pc.equal(owners, department)).drop(["_owner"])
+        for department in sorted(areas)
+    }
+
+
 def write_activity_subset(
     connection: duckdb.DuckDBPyConnection,
     origins: Path,
@@ -318,18 +418,22 @@ def _gironde_oof(
             np.asarray(table["group_name"].to_pylist()) == base_group
         ))
         data = speed_fit._fit_data(group_table, base_group)
-        department = np.asarray(group_table["department"].to_pylist())
+        comparison = (
+            np.asarray(group_table["comparison_member"].to_numpy(), dtype=bool)
+            if "comparison_member" in group_table.column_names
+            else np.asarray(group_table["department"].to_pylist()) == department_code
+        )
         tiles = np.unique(data["tile_id"])
         folds_by_tile = {int(tile): i % fit.cv_folds for i, tile in enumerate(tiles)}
         folds = np.asarray([folds_by_tile[int(tile)] for tile in data["tile_id"]])
-        selected = np.ones(len(department), dtype=bool)
+        selected = np.ones(len(comparison), dtype=bool)
         if group == "B50":
             selected = data["recorded_limit_kmh"] < fit.group_b_regime_boundary_kmh
         elif group == "B70+":
             selected = data["recorded_limit_kmh"] >= fit.group_b_regime_boundary_kmh
         group_data = {key: value[selected] for key, value in data.items()}
         group_folds = folds[selected]
-        gironde = department[selected] == department_code
+        gironde = comparison[selected]
         count = int(gironde.sum())
         entry: dict[str, Any] = {
             "segments": count,
@@ -375,7 +479,11 @@ def _gironde_oof(
         np.asarray(table["group_name"].to_pylist()) == "B"
     ))
     b = speed_fit._fit_data(b_table, "B")
-    departments = np.asarray(b_table["department"].to_pylist())
+    comparison = (
+        np.asarray(b_table["comparison_member"].to_numpy(), dtype=bool)
+        if "comparison_member" in b_table.column_names
+        else np.asarray(b_table["department"].to_pylist()) == department_code
+    )
     tiles = np.unique(b["tile_id"])
     fold_by_tile = {int(tile): i % fit.cv_folds for i, tile in enumerate(tiles)}
     folds = np.asarray([fold_by_tile[int(tile)] for tile in b["tile_id"]])
@@ -388,7 +496,7 @@ def _gironde_oof(
         else:
             training = b["recorded_limit_kmh"] >= boundary
             test = b["model_limit_kmh"] >= boundary
-        target = test & (departments == department_code)
+        target = test & comparison
         count = int(target.sum())
         result[group]["model_segments"] = count
         result[group]["model_error_percent"] = None
@@ -426,7 +534,11 @@ def _gironde_oof(
 
 
 def fit_national_features(
-    areas: dict[str, pa.Table], fit: RadarFitConfig, *, comparison_department: str
+    areas: dict[str, pa.Table],
+    fit: RadarFitConfig,
+    *,
+    comparison_department: str,
+    comparison_features: pa.Table | None = None,
 ) -> dict[str, Any]:
     """Pool per-area feature rows and fit the unchanged model (section 8.1)."""
     if not areas:
@@ -489,7 +601,9 @@ def fit_national_features(
     return {
         "model": model,
         "gironde_model": speed_fit._fit_all_groups(
-            areas[comparison_department], fit
+            areas[comparison_department]
+            if comparison_features is None else comparison_features,
+            fit,
         ),
         "training_by_group_context": counts,
         "gironde_oof": _gironde_oof(pooled, fit, model, comparison_department),

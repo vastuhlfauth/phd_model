@@ -10,6 +10,7 @@ import shapely
 from mobgrid.osm.config import load_network_config
 from mobgrid.osm.national_speed_fit import (
     aggregate_national_targets,
+    assemble_cross_owner_features,
     assign_measurement_owners,
     fit_national_features,
     match_owned_measurements,
@@ -153,6 +154,72 @@ def test_targets_pool_observations_on_same_edge_across_owners(tmp_path: Path) ->
         {"edge_key": "edge-b", "measurement_count": 1, "observed_kmh": 30.0,
          "recorded_limit_kmh": 50.0, "recorded_limit_share": 1.0},
     ]
+
+
+def test_cross_owner_features_pool_targets_once_and_keep_gironde() -> None:
+    fit = load_network_config(ROOT / "config" / "network.yaml").radar_speeds.fit
+    a = _features(0, 1, "same")
+    b = _features(0, 1, "same").set_column(
+        0, "segment", pa.array([42])
+    )
+    targets = pa.table({
+        "edge_key": ["same:0"], "measurement_count": [2],
+        "observed_kmh": [70.0], "recorded_limit_kmh": [50.0],
+        "recorded_limit_share": [1.0],
+    })
+    with duckdb.connect() as con:
+        result = assemble_cross_owner_features(
+            con, {"25": a, "33": b}, targets, fit,
+            comparison_department="33", tolerance=1e-9,
+        )
+    combined = pa.concat_tables(list(result.values()))
+    assert len(combined) == 1
+    assert combined["observed_kmh"].to_pylist() == [70.0]
+    assert combined["speed_limit_class"].to_pylist() == ["50"]
+    assert combined["comparison_member"].to_pylist() == [True]
+
+
+def test_cross_owner_features_reject_inconsistent_predictors() -> None:
+    fit = load_network_config(ROOT / "config" / "network.yaml").radar_speeds.fit
+    a = _features(0, 1, "same")
+    index = a.column_names.index("intersection_density_400m")
+    b = a.set_column(index, "intersection_density_400m", pa.array([1.0]))
+    targets = pa.table({
+        "edge_key": ["same:0"], "measurement_count": [2],
+        "observed_kmh": [70.0], "recorded_limit_kmh": [80.0],
+        "recorded_limit_share": [1.0],
+    })
+    with duckdb.connect() as con:
+        with pytest.raises(ValueError, match="cross-owner"):
+            assemble_cross_owner_features(
+                con, {"25": a, "33": b}, targets, fit,
+                comparison_department="33", tolerance=1e-9,
+            )
+
+
+def test_shared_edges_score_gironde_and_refit_its_own_targets() -> None:
+    network = load_network_config(ROOT / "config" / "network.yaml")
+    fit = network.radar_speeds.fit.model_copy(update={"min_training_segments": 5})
+    a = _features(0, 10, "same")
+    b = a.set_column(a.column_names.index("observed_kmh"), "observed_kmh",
+                     pa.array(np.full(10, 64.0)))
+    targets = pa.table({
+        "edge_key": a["edge_key"], "measurement_count": np.full(10, 2),
+        "observed_kmh": np.full(10, 68.0), "recorded_limit_kmh": np.full(10, 80.0),
+        "recorded_limit_share": np.ones(10),
+    })
+    with duckdb.connect() as con:
+        areas = assemble_cross_owner_features(
+            con, {"25": a, "33": b}, targets, fit,
+            comparison_department="33", tolerance=1e-9,
+        )
+    result = fit_national_features(
+        areas, fit, comparison_department="33", comparison_features=b,
+    )
+    assert result["gironde_oof"]["B70+"]["segments"] == 10
+    assert result["gironde_model"]["groups"]["B70+"]["intercept"] == pytest.approx(
+        np.log(64 / 80)
+    )
 
 
 def test_activity_subset_uses_n1_cells_across_department_boundary(

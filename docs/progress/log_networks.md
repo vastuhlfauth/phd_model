@@ -3,6 +3,13 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### N2a cross-owner radar features (2026-12-17)
+
+- Added cross-owner predictor consistency checks, one pooled target per edge,
+  shared-edge Gironde scoring, and a separate Gironde-only comparison fit.
+- Synthetic national speed-fit tests: 15 passed; no real data were processed.
+  Exact-core preparation and executable orchestration remain pending.
+
 ### N2a radar CSV preparation (2026-12-17)
 
 - Added streaming pilot-filtered CSV preparation with source and input-row
