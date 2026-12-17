@@ -3,6 +3,20 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### N2a item 1: national road pass (2026-12-17)
+
+- Added snapshot road-way/node scans and grid-indexed département batches with
+  the jobs spill cap. Area halos read complete ways from every intersecting
+  batch, merge configured neighbour extracts and build edges only after clipping.
+- Synthetic test covers cross-batch ways, shared junctions, overlap deduplication,
+  conflicting sources, checkpoint reuse and pilot edge-key/length equality.
+  Real d33 comparison and national passes remain unrun; runtime is unmeasured.
+- Commands and caveats: `docs/data/step06_osm_national.md`. N1 runner integration
+  remains frozen. Synthetic road module: 1 passed; Ruff clean.
+- User clarified item 2: clip held-out predictors to training-fold ranges during
+  selection; recompute Gironde CV under the same rule for comparison. The pilot's
+  previously reported CV errors were unclipped. Item 2 remains pending.
+
 ### N2a item 2: national radar fit groundwork, incomplete (2026-12-17)
 
 - Added synthetic-tested pooling and the existing tile-CV fitter, national

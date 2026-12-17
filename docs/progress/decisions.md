@@ -1,5 +1,9 @@
 ## Decisions taken while coding
 
+- 2026-12-17, N2a radar: clip held-out numeric predictors to training-fold
+  ranges in national CV and selection; recompute Gironde CV with the same rule.
+  Previously reported pilot CV errors used unclipped held-out predictors.
+
 - 2026-12-17, origins.temporal: on user approval, natural allocation uses
   census growth of the same measure across metropolitan France as the last
   fallback after département growth. Count affected units and cells.

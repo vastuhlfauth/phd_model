@@ -14,7 +14,7 @@ cells from N1's national origins and jobs tables, pool area feature tables and
 score a national fit on Gironde. It is not an end-to-end national pipeline:
 area-core matching, feature construction and report execution remain pending.
 
-Open point: the pilot's held-out prediction code standardizes numeric values
-without clipping them to each fold's training range, while section 8.1 says
-predictions are clipped. The groundwork reuses that pilot cross-validation
-unchanged; whether to change cross-validation needs a decision before fitting.
+The user confirmed that held-out numeric predictors must be clipped to the
+training fold's range during selection and scoring. Recompute Gironde's
+cross-validated fit using the same rule for a fair comparison. Previously
+reported pilot CV errors were unclipped. This change is not implemented yet.
