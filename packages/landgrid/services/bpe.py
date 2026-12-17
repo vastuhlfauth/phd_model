@@ -299,7 +299,17 @@ def _load_selected(
         root / "packages" / "landgrid" / "services" / "shared.py",
     ]
     signature = _file_signatures(inputs, root)
-    digest = hashlib.sha256(json.dumps(signature, sort_keys=True).encode()).hexdigest()
+    selected_codes = [
+        row[0]
+        for row in connection.execute(
+            "SELECT DISTINCT code FROM service_codes WHERE vintage = ? ORDER BY code",
+            [vintage],
+        ).fetchall()
+    ]
+    if not selected_codes:
+        raise ValueError(f"no selected BPE codes for vintage {vintage}")
+    identity = {"inputs": signature, "vintage": vintage, "codes": selected_codes}
+    digest = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
     directory = root / SHARED_DIRECTORY
     name = Path(config.input_checkpoint_pattern.format(year=year)).stem
     data = directory / f"{name}_{digest}.parquet"

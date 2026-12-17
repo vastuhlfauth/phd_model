@@ -51,8 +51,10 @@
 ## 2026-12-17 - N1 shared BPE selection
 
 - Services previously selected national BPE separately in each area. Selected
-  inputs now use a shared, fingerprinted Parquet with an operating-system file
-  lock so concurrent areas build it once; placement remains area-specific.
+  inputs use a shared Parquet with an operating-system file lock so concurrent
+  areas build it once. Its key now includes the actual vintage-specific TYPEQU
+  set: the synthetic regression reproduced cross-area cache reuse when files
+  matched but selections differed, and now confirms separate selections.
 - Synthetic cProfile on the small placement fixtures shows 3.27 s in placement
   and 3.71 s in aggregation under profiler overhead; this does not explain or
   predict the 852.67 s real d48 run. BPE tests: 8 passed; Ruff clean.

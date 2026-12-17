@@ -40,27 +40,32 @@ def test_selected_bpe_is_shared_and_invalidated(
     def fake_load(connection, files, vintages):
         calls.append(1)
         connection.execute(
-            "CREATE TEMP TABLE bpe2021 AS SELECT 'C101' TYPEQU, 42 amount"
+            """
+            CREATE TEMP TABLE bpe2021 AS
+            SELECT * FROM (VALUES ('C101', 42), ('C102', 84)) t(TYPEQU, amount)
+            """
         )
 
     monkeypatch.setattr(bpe, "load_data", fake_load)
-    for _ in range(2):
+    for code, expected in (("C101", 42), ("C102", 84), ("C101", 42)):
         with duckdb.connect() as con:
             con.execute(
-                "CREATE TEMP TABLE service_codes AS "
-                "SELECT 'C101' code, '2021' vintage"
+                "CREATE TEMP TABLE service_codes AS SELECT ? code, '2021' vintage",
+                [code],
             )
             _load_selected(con, root, config, {"2021": {"data": source}}, 2021, "2021")
-            assert con.execute("SELECT amount FROM bpe2021").fetchone()[0] == 42
-    assert calls == [1]
-    assert list((root / "data" / "interim" / "landgrid" / "shared").glob("*.parquet"))
+            assert con.execute("SELECT amount FROM bpe2021").fetchone()[0] == expected
+    assert calls == [1, 1]
+    assert len(list(
+        (root / "data" / "interim" / "landgrid" / "shared").glob("*.parquet")
+    )) == 2
     source.write_text("changed source", encoding="utf-8")
     with duckdb.connect() as con:
         con.execute(
             "CREATE TEMP TABLE service_codes AS SELECT 'C101' code, '2021' vintage"
         )
         _load_selected(con, root, config, {"2021": {"data": source}}, 2021, "2021")
-    assert calls == [1, 1]
+    assert calls == [1, 1, 1]
 
 
 def test_two_areas_serialize_shared_bpe_build(
