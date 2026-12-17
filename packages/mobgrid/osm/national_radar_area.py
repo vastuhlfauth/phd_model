@@ -16,7 +16,8 @@ import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
 import shapely
-from common.areas import metropolitan_departments
+from common.areas import AreaSpec, area_root, metropolitan_departments, resolve_area
+from common.config import load_pilot_config
 from common.duckdb_io import open_connection
 
 from mobgrid.osm import (
@@ -29,6 +30,32 @@ from mobgrid.osm.config import NetworkConfig, load_network_config
 from mobgrid.osm.costs import _file_signature, _prepare_unfitted_costs
 
 logger = logging.getLogger(__name__)
+
+
+def discover_area_inputs(
+    repo_root: Path,
+    spec: AreaSpec,
+    *,
+    state: int,
+    base_path: Path,
+    radar_output: Path,
+) -> dict[str, Path]:
+    """Resolve N1 core-cell tables and one area's halo network (section 8.1)."""
+    if spec.is_pilot:
+        raise ValueError("national radar discovery requires a department area")
+    network_dir = (
+        area_root(spec, repo_root) / base_path / "network" / str(state) / "national"
+    )
+    national = repo_root / base_path / "national" / str(state)
+    radar = repo_root / radar_output / "national"
+    return {
+        "owners": radar / "inputs" / "owners.parquet",
+        "edges": network_dir / "edges.parquet",
+        "nodes": network_dir / "nodes.parquet",
+        "origins": national / "origins_200m.parquet",
+        "jobs": national / "jobs_200m.parquet",
+        "output": radar / str(state) / spec.name,
+    }
 
 
 def _write_table(table: pa.Table, output: Path) -> None:
@@ -161,20 +188,46 @@ def prepare_area(
 def main(argv: list[str] | None = None) -> int:
     """Prepare one area's radar inputs from explicit network and N1 tables."""
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--department", required=True)
+    parser.add_argument("--department")
     parser.add_argument("--state", type=int, required=True)
+    parser.add_argument("--area")
+    parser.add_argument("--repo-root", type=Path)
     for name in ("owners", "edges", "nodes", "origins", "jobs"):
-        parser.add_argument(f"--{name}", type=Path, required=True)
+        parser.add_argument(f"--{name}", type=Path)
     parser.add_argument(
         "--costs", type=Path,
         help="verified unfitted costs; omit to build them in the output directory",
     )
-    parser.add_argument("--output-directory", type=Path, required=True)
+    parser.add_argument("--output-directory", type=Path)
     parser.add_argument(
         "--network-config", type=Path, default=Path("config/network.yaml")
     )
     args = parser.parse_args(argv)
     network = load_network_config(args.network_config)
+    if args.area:
+        if args.repo_root is None or any(
+            getattr(args, key) is not None
+            for key in ("department", "owners", "edges", "nodes", "origins",
+                        "jobs", "output_directory")
+        ):
+            parser.error("--area requires --repo-root and no explicit area inputs")
+        repo_root = args.repo_root.resolve()
+        spec = resolve_area(args.area, repo_root)
+        pilot = load_pilot_config(repo_root / "config" / "pilot.yaml")
+        paths = discover_area_inputs(
+            repo_root, spec, state=args.state, base_path=Path(pilot.paths["base"]),
+            radar_output=Path(network.radar_speeds.output_directory),
+        )
+        args.department = spec.department
+        for key in ("owners", "edges", "nodes", "origins", "jobs"):
+            setattr(args, key, paths[key])
+        args.output_directory = paths["output"]
+    elif args.repo_root is not None or any(
+        getattr(args, key) is None
+        for key in ("department", "owners", "edges", "nodes", "origins", "jobs",
+                    "output_directory")
+    ):
+        parser.error("supply --area and --repo-root, or all explicit area inputs")
     root = args.network_config.resolve().parent.parent
     logs = root / network.radar_speeds.log_directory
     logs.mkdir(parents=True, exist_ok=True)

@@ -34,7 +34,7 @@ from common.areas import (
 from common.resources import load_resources, resource_environment
 
 LANDGRID_STAGES = ("origins", "services", "nature", "social", "jobs", "destinations")
-STAGES = (*LANDGRID_STAGES, "road_clip", "road_edges", "elevation")
+STAGES = (*LANDGRID_STAGES, "road_clip", "road_edges", "elevation", "radar")
 _DEPENDS = {
     "origins": (),
     "services": ("origins",),
@@ -45,6 +45,7 @@ _DEPENDS = {
     "road_clip": (),
     "road_edges": ("road_clip",),
     "elevation": ("road_edges",),
+    "radar": ("elevation",),
 }
 _JOBS_GROUPS = ("BE,FZ,GZ,HZ,IZ,JZ-NZ,RZ-UZ", "OZ,PZ,QA,QB", "AZ")
 # State -> OSM snapshot year and Fichiers fonciers vintage (config/jobs.yaml).
@@ -186,6 +187,11 @@ def build_steps(
                     "--ways-area", "national_roads",
                 ),
             )))
+        if "radar" in wanted:
+            steps.append(Step("radar", state, (_module(
+                "mobgrid.osm.national_radar_area", "--state", state,
+                "--area", "{area}", "--repo-root", "{repo_root}",
+            ),)))
     return steps
 
 

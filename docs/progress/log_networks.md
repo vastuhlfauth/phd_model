@@ -3,6 +3,14 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### N2a radar ownership through the runner (2026-12-17)
+
+- Added area-runner radar input discovery: owned points, elevated halo network,
+  unfitted costs and N1 national origins/jobs tables. Explicit input mode is
+  retained. Synthetic matching and runner tests pass.
+- National jobs and assembled activity tables are prerequisites; no national
+  match, fit, completeness check or real timing has been run.
+
 ### N2a area edges and elevation (2026-12-17)
 
 - Added runner stages for directed-edge construction and area-specific BD ALTI

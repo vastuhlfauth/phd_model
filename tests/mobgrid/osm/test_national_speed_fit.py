@@ -26,6 +26,27 @@ from mobgrid.osm.national_speed_fit import (
 ROOT = Path(__file__).parents[3]
 
 
+def test_discover_area_radar_inputs_uses_national_assembly(tmp_path: Path) -> None:
+    from common.areas import resolve_area
+
+    network = load_network_config(ROOT / "config" / "network.yaml")
+    spec = resolve_area("d25", tmp_path, halo_km=50)
+    paths = national_radar_area.discover_area_inputs(
+        tmp_path, spec, state=2023, base_path=Path("data") / "base",
+        radar_output=Path(network.radar_speeds.output_directory),
+    )
+    assert paths["edges"] == (
+        tmp_path / "data" / "areas" / "d25" / "data" / "base" / "network"
+        / "2023" / "national" / "edges.parquet"
+    )
+    assert paths["origins"] == (
+        tmp_path / "data" / "base" / "national" / "2023" / "origins_200m.parquet"
+    )
+    assert paths["jobs"].name == "jobs_200m.parquet"
+    assert paths["owners"].name == "owners.parquet"
+    assert paths["output"].name == "d25"
+
+
 def test_area_inputs_match_owned_points_and_build_features(tmp_path: Path) -> None:
     x, y = 4100100, 3000100
     owners = tmp_path / "owners.parquet"

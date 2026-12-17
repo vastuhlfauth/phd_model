@@ -57,7 +57,8 @@ without eligible segments have no feature table; their matches file still
 participates in reconciliation. National targets with zero median are excluded
 from fitting; Gironde membership comes from matches, including shared edges.
 
-The commands are checkpointed per source and per area, but national runner
-integration and automatic discovery of area network/cost prerequisites remain
-pending. No national fit or numeric report has been produced; runtime and
-resource requirements are unmeasured.
+The runner's `radar` stage discovers each area's national network, constructs
+unfitted costs if needed and reads the N1 `origins_200m.parquet` and
+`jobs_200m.parquet` national assembly tables. Run it only after ownership
+preparation, area elevation and complete national landgrid assembly. No national
+fit or numeric report has been produced; runtimes are unmeasured.

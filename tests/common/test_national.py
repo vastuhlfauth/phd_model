@@ -132,6 +132,18 @@ def test_network_and_elevation_stages_follow_clipping():
     assert steps[2].commands[1][-2:] == ("--ways-area", "national_roads")
 
 
+def test_radar_stage_uses_area_discovery(repo):
+    steps = national.build_steps([2021], ["radar"], None)
+    calls = []
+    national.run_area(
+        resolve_area("d48", repo), repo, steps,
+        runner=lambda command, cwd, log: calls.append(command) or 0,
+    )
+    assert calls[0][2] == "mobgrid.osm.national_radar_area"
+    assert calls[0][calls[0].index("--area") + 1] == "d48"
+    assert Path(calls[0][calls[0].index("--repo-root") + 1]) == repo
+
+
 def test_run_all_continues_after_area_exception(repo):
     steps_args = dict(repo_root=repo, workers=2, national_dir=None)
 
