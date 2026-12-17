@@ -1,5 +1,18 @@
 # Landgrid origins
 
+## 2026-12-17 - Services placement vectorization
+
+- On a 20,000-row d33 BPE sample, the origin-to-commune join was still
+  running after 75 s; it used Python grid-coordinate UDFs inside the join.
+- Materialize core communes and vectorized cell centres before the DuckDB
+  spatial join; calculate cell IDs in SQL. BPE source-coordinate bounds
+  retain core/halo-commune and other-CRS exceptions for relocation.
+- Halo/core point membership uses a single spatial join against tiled
+  polygons. On the full 520,184 selected 2021 rows, d33 placement took
+  9.32 s (2 threads, 2 GB; input/geometry setup excluded). Point and 200 m/
+  1 km outputs matched the completed 2021 outputs exactly, ignoring order.
+- Synthetic services tests: 12 passed; no production output was rewritten.
+
 ## 2026-12-17 - Temporal growth fallbacks (d13, d14, d16-d18)
 
 - Growth units lacking census factors take the département growth

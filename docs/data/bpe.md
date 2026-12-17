@@ -6,7 +6,15 @@ Services share a selected-input Parquet between areas under
 lock serializes its creation. Each area still performs its own placement and
 aggregation. The selected Parquet is read lazily; each area materializes only
 its core BPE records and records with source coordinates or commune locations
-in its halo before placement.
+in its halo before placement. Coordinate bounds use plain comparisons;
+core and halo-commune records and non-2154 coordinates are retained as
+exceptions for relocation and reconciliation. Point membership uses one
+DuckDB spatial join over tiled halo and core polygons.
+
+On the completed d33 2021 inputs, placement took 9.32 s with two DuckDB
+threads and a 2 GB memory limit (setup excluded). Its point and both
+aggregated-cell tables matched the completed outputs exactly, ignoring row
+order. This is one measurement, not a national runtime estimate.
 
 - **Source:** INSEE, [BPE 2025](https://www.insee.fr/fr/statistiques/8217525) and its
   [variable dictionary](https://www.insee.fr/fr/metadonnees/source/fichier/BPE25_anonymisee_varmod.csv);

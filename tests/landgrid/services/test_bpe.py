@@ -12,7 +12,9 @@ from common.grid import cell_id
 from landgrid.services.bpe import (
     _build_tiles,
     _covers,
+    _create_populated_communes,
     _load_selected,
+    _service_membership,
     aggregate_services,
     place_services,
     reconcile_counts,
@@ -144,6 +146,71 @@ def _connection() -> duckdb.DuckDBPyConnection:
     con = duckdb.connect()
     con.execute("LOAD spatial")
     return con
+
+
+def test_populated_communes_uses_boundary_and_tie_breaks() -> None:
+    con = _connection()
+    con.execute("""
+        CREATE TABLE communes AS
+        SELECT '33001' AS code, '33' AS departement,
+               ST_MakeEnvelope(4000000, 3000000, 4000500, 3000500) AS geom
+        UNION ALL
+        SELECT '33002', '33',
+               ST_MakeEnvelope(4000500, 3000000, 4001000, 3000500)
+        UNION ALL
+        SELECT '24001', '24',
+               ST_MakeEnvelope(4001000, 3000000, 4001500, 3000500);
+        CREATE TABLE origins(cell_id BIGINT, ind DOUBLE)
+    """)
+    boundary = cell_id(3000100, 4000500, 200)
+    smaller = cell_id(3000100, 4000100, 200)
+    for cell in (boundary, smaller, cell_id(3000100, 4001100, 200)):
+        con.execute("INSERT INTO origins VALUES (?, 100)", [cell])
+
+    _create_populated_communes(con, "33", 200)
+
+    assert con.execute(
+        "SELECT code, cell_id FROM populated_communes ORDER BY code"
+    ).fetchall() == [("33001", smaller), ("33002", boundary)]
+
+
+def test_populated_communes_rejects_invalid_origins() -> None:
+    con = _connection()
+    con.execute("""
+        CREATE TABLE communes AS
+        SELECT '33001' code, '33' departement,
+               ST_MakeEnvelope(0, 0, 1000, 1000) geom;
+        CREATE TABLE origins(cell_id BIGINT, ind DOUBLE);
+        INSERT INTO origins VALUES (-1, 10)
+    """)
+    with pytest.raises(ValueError, match="invalid origin"):
+        _create_populated_communes(con, "33", 200)
+
+
+def test_service_membership_handles_boundaries_and_missing_points() -> None:
+    con = _connection()
+    con.execute("""
+        CREATE TABLE pilot_halo AS
+        SELECT ST_MakeEnvelope(0, 0, 20000, 20000) AS geom;
+        CREATE TABLE pilot_department AS
+        SELECT ST_MakeEnvelope(0, 0, 10000, 10000) AS geom;
+        CREATE TABLE service_placed AS
+        SELECT 1 AS source_id, ST_Point(30000, 0) AS original_point,
+               ST_Point(10000, 10000) AS final_point
+        UNION ALL SELECT 2, ST_Point(20000, 20000), NULL
+        UNION ALL SELECT 3, NULL, ST_Point(15000, 15000)
+    """)
+    _build_tiles(con, "service_halo", "pilot_halo")
+    _build_tiles(con, "service_department", "pilot_department")
+    _service_membership(con)
+    assert con.execute("""
+        SELECT source_id, original_halo, final_halo, final_core
+        FROM service_membership ORDER BY source_id
+    """).fetchall() == [
+        (1, False, True, True),
+        (2, True, False, False),
+        (3, False, True, False),
+    ]
 
 
 @pytest.mark.parametrize("vintage,year", [("2021", 2021), ("2025", 2023)])

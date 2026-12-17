@@ -14,8 +14,7 @@ from pathlib import Path
 
 import duckdb
 from common.duckdb_io import has_resource_environment, open_connection
-from common.grid import cell_id, cell_origin_m
-from duckdb.sqltypes import BIGINT, DOUBLE
+from common.grid import _CELL_ID_BASE
 
 from landgrid.contours import SHARED_DIRECTORY, contours_table
 from landgrid.jobs.controls import _file_signatures
@@ -90,6 +89,71 @@ def _covers(name: str, x: str, y: str) -> str:
     )
 
 
+def _create_populated_communes(
+    connection: duckdb.DuckDBPyConnection, department: str, resolution_m: int
+) -> None:
+    """Find each core commune's most populated cell centre (section 7.3)."""
+    bad_origins = connection.execute("""
+        SELECT count(*) FROM origins WHERE cell_id IS NULL OR cell_id < 0
+          OR ind IS NULL OR ind < 0 OR NOT isfinite(ind)
+    """).fetchone()[0]
+    if bad_origins:
+        raise ValueError(f"invalid origin cells: {bad_origins}")
+    connection.execute(
+        "CREATE TEMP TABLE service_core_communes AS "
+        "SELECT code, geom FROM communes WHERE departement = ?",
+        [department],
+    )
+    connection.execute(f"""
+        CREATE TEMP TABLE service_origin_points AS
+        SELECT cell_id, ind,
+               ST_Point((cell_id % {_CELL_ID_BASE}) * ? + ? / 2.0,
+                        (cell_id // {_CELL_ID_BASE}) * ? + ? / 2.0) AS point
+        FROM origins
+    """, [resolution_m] * 4)
+    connection.execute("""
+        CREATE TEMP TABLE populated_communes AS
+        SELECT code, cell_id, ind, point
+        FROM service_origin_points JOIN service_core_communes
+          ON ST_Covers(geom, point)
+        QUALIFY row_number() OVER (PARTITION BY code ORDER BY ind DESC, cell_id) = 1
+    """)
+
+
+def _service_membership(connection: duckdb.DuckDBPyConnection) -> None:
+    """Test original and placed points against halo and core (section 7.3)."""
+    connection.execute("""
+        CREATE TEMP TABLE service_membership_points AS
+        SELECT source_id, 'original' AS kind, original_point AS geom
+        FROM service_placed WHERE original_point IS NOT NULL
+        UNION ALL
+        SELECT source_id, 'final', final_point
+        FROM service_placed WHERE final_point IS NOT NULL
+    """)
+    connection.execute("""
+        CREATE TEMP TABLE service_membership_areas AS
+        SELECT 'halo' AS area, geom FROM service_halo_tiles
+        UNION ALL
+        SELECT 'core', geom FROM service_department_tiles
+    """)
+    connection.execute("""
+        CREATE TEMP TABLE service_membership AS
+        WITH matched AS (
+            SELECT p.source_id,
+                   bool_or(p.kind = 'original' AND a.area = 'halo') AS original_halo,
+                   bool_or(p.kind = 'final' AND a.area = 'halo') AS final_halo,
+                   bool_or(p.kind = 'final' AND a.area = 'core') AS final_core
+            FROM service_membership_points p
+            JOIN service_membership_areas a ON ST_Covers(a.geom, p.geom)
+            GROUP BY p.source_id
+        )
+        SELECT p.source_id, coalesce(m.original_halo, false) AS original_halo,
+               coalesce(m.final_halo, false) AS final_halo,
+               coalesce(m.final_core, false) AS final_core
+        FROM service_placed p LEFT JOIN matched m USING (source_id)
+    """)
+
+
 def place_services(
     connection: duckdb.DuckDBPyConnection,
     vintage: str,
@@ -112,30 +176,6 @@ def place_services(
         or parent_resolution_m % resolution_m
     ):
         raise ValueError("invalid grid resolutions")
-    connection.create_function(
-        "service_cell_id",
-        lambda north, east: cell_id(north, east, resolution_m),
-        [DOUBLE, DOUBLE],
-        BIGINT,
-    )
-    connection.create_function(
-        "service_parent_id",
-        lambda child: cell_id(*cell_origin_m(child, resolution_m), parent_resolution_m),
-        [BIGINT],
-        BIGINT,
-    )
-    connection.create_function(
-        "origin_easting",
-        lambda child: float(cell_origin_m(child, resolution_m)[1] + resolution_m / 2),
-        [BIGINT],
-        DOUBLE,
-    )
-    connection.create_function(
-        "origin_northing",
-        lambda child: float(cell_origin_m(child, resolution_m)[0] + resolution_m / 2),
-        [BIGINT],
-        DOUBLE,
-    )
     bounds = connection.execute("""
         SELECT ST_XMin(ST_Envelope(projected)), ST_YMin(ST_Envelope(projected)),
                ST_XMax(ST_Envelope(projected)), ST_YMax(ST_Envelope(projected))
@@ -193,24 +233,10 @@ def place_services(
         raise ValueError(
             f"{invalid_coordinates} equipment have invalid coordinates/CRS"
         )
-    connection.execute("""
-        CREATE TEMP TABLE populated_communes AS
-        SELECT code, cell_id, ind,
-               ST_Point(origin_easting(cell_id), origin_northing(cell_id)) AS point
-        FROM origins JOIN communes
-          ON departement = ? AND ST_Covers(geom,
-                       ST_Point(origin_easting(cell_id), origin_northing(cell_id)))
-        QUALIFY row_number() OVER (PARTITION BY code ORDER BY ind DESC, cell_id) = 1
-    """, [department])
-    bad_origins = connection.execute("""
-        SELECT count(*) FROM origins WHERE cell_id IS NULL OR ind IS NULL
-          OR ind < 0 OR NOT isfinite(ind)
-    """).fetchone()[0]
-    if bad_origins:
-        raise ValueError(f"invalid origin cells: {bad_origins}")
+    _create_populated_communes(connection, department, resolution_m)
     connection.execute(
-        f"""
-        CREATE TEMP TABLE service_candidates AS
+        """
+        CREATE TEMP TABLE service_placed AS
         WITH selected AS (
             SELECT row_number() OVER () AS source_id, b.*,
                    CASE WHEN b.x IS NOT NULL AND b.y IS NOT NULL THEN
@@ -241,17 +267,16 @@ def place_services(
             FROM selected s LEFT JOIN commune_flags f ON f.code = s.DEPCOM
             LEFT JOIN populated_communes p ON p.code = s.DEPCOM
         )
-        SELECT p.*,
-               {_covers("service_halo", "ST_X(original_point)",
-                        "ST_Y(original_point)")} AS original_halo,
-               {_covers("service_halo", "ST_X(final_point)",
-                        "ST_Y(final_point)")} AS final_halo,
-               {_covers("service_department", "ST_X(final_point)",
-                        "ST_Y(final_point)")} AS final_core
-        FROM placed p
+        SELECT * FROM placed
     """,
         [vintage, vintage],
     )
+    _service_membership(connection)
+    connection.execute("""
+        CREATE TEMP TABLE service_candidates AS
+        SELECT p.*, m.original_halo, m.final_halo, m.final_core
+        FROM service_placed p JOIN service_membership m USING (source_id)
+    """)
     connection.execute(
         """
         CREATE TEMP TABLE service_dropped AS
@@ -261,16 +286,31 @@ def place_services(
     """,
         [department],
     )
+    invalid_points = connection.execute(f"""
+        SELECT count(*) FROM service_candidates
+        WHERE final_halo AND (
+            NOT isfinite(ST_X(final_point)) OR NOT isfinite(ST_Y(final_point))
+            OR ST_X(final_point) < 0 OR ST_Y(final_point) < 0
+            OR floor(ST_X(final_point) / {resolution_m}) >= {_CELL_ID_BASE}
+        )
+    """).fetchone()[0]
+    if invalid_points:
+        raise ValueError(f"{invalid_points} services have invalid grid coordinates")
     connection.execute(
-        """
+        f"""
         CREATE TEMP TABLE service_points AS
+        WITH located AS (
+            SELECT *, ST_X(final_point) AS final_x, ST_Y(final_point) AS final_y
+            FROM service_candidates WHERE final_halo
+        )
         SELECT ?::INTEGER AS year, year AS vintage, TYPEQU, group_name, DEPCOM,
-               quality_xy, quality_geoloc, precision,
-               ST_X(final_point) AS x, ST_Y(final_point) AS y,
-               service_cell_id(ST_Y(final_point), ST_X(final_point)) AS cell_id_200m,
-               service_parent_id(cell_id_200m) AS cell_id_1km,
+               quality_xy, quality_geoloc, precision, final_x AS x, final_y AS y,
+               (floor(final_y / {resolution_m})::BIGINT * {_CELL_ID_BASE}
+                 + floor(final_x / {resolution_m})::BIGINT) AS cell_id_200m,
+               (floor(final_y / {parent_resolution_m})::BIGINT * {_CELL_ID_BASE}
+                 + floor(final_x / {parent_resolution_m})::BIGINT) AS cell_id_1km,
                placement_method, final_core AS inside_core, source_id
-        FROM service_candidates WHERE final_halo
+        FROM located
     """,
         [year],
     )
