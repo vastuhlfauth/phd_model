@@ -1,3 +1,4 @@
 spill_limit_gb: 60
 grid_cells_per_degree: 20
 hash_buckets: 32
+spill_sample_interval_s: 0.5

@@ -14,6 +14,7 @@ from typing import Sequence
 
 import duckdb
 from acquire.manifest import SourceFile, load_manifest
+from common.areas import metropolitan_departments
 from common.config import load_pilot_config
 from common.duckdb_io import has_resource_environment, open_connection
 
@@ -362,6 +363,7 @@ def clip_national_jobs(
 def run_national(
     root: Path, year: int, pbf_override: Path | None, output_dir: Path | None,
     *, resume_candidates: bool = False,
+    benchmark_departments: tuple[str, str] | None = None,
 ) -> int:
     """Scan the France PBF of one snapshot once and partition it by département."""
     sources = load_manifest(root / "config" / "sources.yaml")
@@ -369,16 +371,32 @@ def run_national(
     pbf = pbf_override or _source_path(sources, _source_for_year(sources, year).id)
     contours_path = _source_path(sources, _latest_contours_source(sources).id)
     national_dir = output_dir or root / pilot.paths["interim"] / "landgrid" / "national"
+    production_dir = (root / pilot.paths["interim"] / "landgrid" / "national").resolve()
+    if benchmark_departments and (
+        len(set(benchmark_departments)) != 2
+        or not set(benchmark_departments) <= set(metropolitan_departments())
+    ):
+        raise ValueError("benchmark requires two distinct metropolitan departments")
+    if benchmark_departments and national_dir.resolve().is_relative_to(production_dir):
+        raise ValueError("benchmark output directory must be outside national outputs")
     task = f"national_osm_jobs_{year}"
+    if benchmark_departments:
+        task += f"_benchmark_d{benchmark_departments[0]}_d{benchmark_departments[1]}"
     _configure_logging(root / "logs" / f"{date.today().isoformat()}_{task}.log")
     connection = open_connection()
     try:
         settings = national.configure_spill_limit(connection, root)
         started = time.perf_counter()
         national.write_departments(connection, contours_path, national_dir)
-        area = AreaGeometry(
-            national.national_area_wkb(connection, national_dir, pilot.halo_km), 0
+        area_wkb = (
+            national.benchmark_area_wkb(
+                connection, national_dir / national.DEPARTMENTS_FILE,
+                benchmark_departments,
+            )
+            if benchmark_departments
+            else national.national_area_wkb(connection, national_dir, pilot.halo_km)
         )
+        area = AreaGeometry(area_wkb, 0)
         checkpoint = national_dir / f"osm_jobs_{year}_checkpoint"
         checkpoint.mkdir(parents=True, exist_ok=True)
         candidate = checkpoint / "candidates.parquet"
@@ -433,6 +451,15 @@ def run_national(
         with summary_path.open("a", encoding="utf-8") as stream:
             peak = national._peak_memory_bytes() / 1e9
             stream.write(f"- Peak memory: {peak:.2f} GB\n")
+            if benchmark_departments:
+                node_count, way_count, relation_count = national.candidate_counts(
+                    connection, candidate
+                )
+                stream.write(
+                    f"- Bounding-box departments: {', '.join(benchmark_departments)}\n"
+                    f"- Candidate nodes / ways / relations: "
+                    f"{node_count} / {way_count} / {relation_count}\n"
+                )
         logger.info("national jobs pass %s: %d features in %.0f s",
                     year, summary.feature_count, elapsed)
     finally:

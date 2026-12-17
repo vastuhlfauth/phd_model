@@ -23,7 +23,12 @@ import logging
 import os
 import shutil
 import tempfile
+import threading
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
+from datetime import date
 from pathlib import Path
 
 import duckdb
@@ -49,6 +54,7 @@ class NationalOSMSettings(BaseModel):
     spill_limit_gb: int = Field(gt=0)
     grid_cells_per_degree: int = Field(gt=0)
     hash_buckets: int = Field(gt=0)
+    spill_sample_interval_s: float = Field(gt=0, allow_inf_nan=False)
 
 
 def configure_spill_limit(
@@ -70,6 +76,69 @@ def _file_identity(path: Path) -> dict[str, int | str]:
     return {
         "path": str(path.resolve()), "size": stat.st_size, "mtime": stat.st_mtime_ns,
     }
+
+
+def candidate_counts(
+    connection: duckdb.DuckDBPyConnection, path: Path
+) -> tuple[int, int, int]:
+    """Count candidate nodes, ways and relations without loading the table."""
+    row = connection.execute(
+        "SELECT count(*) FILTER (WHERE kind = 'node'), "
+        "count(*) FILTER (WHERE kind = 'way'), "
+        "count(*) FILTER (WHERE kind = 'relation') "
+        "FROM read_parquet(?)", [str(path)]
+    ).fetchone()
+    if row is None:
+        raise ValueError(f"could not count candidates in {path}")
+    return int(row[0]), int(row[1]), int(row[2])
+
+
+@dataclass
+class SpillObservation:
+    """Observed maximum DuckDB temporary-file size in bytes."""
+
+    peak_bytes: int = 0
+    error: OSError | None = None
+
+
+@contextmanager
+def observe_spill(directory: Path, interval_s: float) -> Iterator[SpillObservation]:
+    """Sample a private DuckDB spill directory until the pass finishes."""
+    observation = SpillObservation()
+    stop = threading.Event()
+
+    def sample() -> None:
+        try:
+            def raise_error(error: OSError) -> None:
+                raise error
+
+            total = 0
+            for root, _, files in os.walk(directory, onerror=raise_error):
+                for name in files:
+                    try:
+                        total += (Path(root) / name).stat().st_size
+                    except FileNotFoundError:
+                        continue
+            observation.peak_bytes = max(observation.peak_bytes, total)
+        except OSError as error:
+            observation.error = error
+            stop.set()
+
+    def worker() -> None:
+        while not stop.wait(interval_s):
+            sample()
+
+    sample()
+    thread = threading.Thread(target=worker, name="national-spill-observer")
+    thread.start()
+    try:
+        yield observation
+    finally:
+        stop.set()
+        thread.join()
+        sample()
+        if observation.error is not None:
+            raise observation.error
 
 
 def _peak_memory_bytes() -> int:
@@ -381,9 +450,14 @@ def assemble_partitioned(
         or index_state.get("output") != _file_identity(index)
     ):
         logger.warning("indexing candidate feature anchors for %s", name)
+        index_started = time.monotonic()
         _batch_index(connection, candidates, national_dir / DEPARTMENTS_FILE,
                      index, way_filter, node_filter,
                      cells_per_degree=cells_per_degree, hash_buckets=hash_buckets)
+        logger.warning(
+            "indexed candidate feature anchors for %s in %.1f s",
+            name, time.monotonic() - index_started,
+        )
         extract._write_json(index_marker, {
             "signature": identity, "output": _file_identity(index),
         })
@@ -515,6 +589,29 @@ def national_area_wkb(
         [halo_km * 1000],
     ).fetchone()
     return bytes(row[0])
+
+
+def benchmark_area_wkb(
+    connection: duckdb.DuckDBPyConnection,
+    departments: Path,
+    codes: tuple[str, str],
+) -> bytes:
+    """Return the WGS84 envelope of two départements, projected to EPSG:3035."""
+    if len(set(codes)) != 2:
+        raise ValueError("benchmark requires two distinct departments")
+    connection.execute("LOAD spatial")
+    row = connection.execute(f"""
+        SELECT count(DISTINCT departement),
+               ST_AsWKB(ST_Transform(ST_Envelope(ST_Union_Agg(
+                   ST_Transform(ST_GeomFromWKB(geom_wkb),
+                                'EPSG:3035', 'EPSG:4326', true))),
+                   'EPSG:4326', 'EPSG:3035', true))
+        FROM read_parquet('{extract._sql_path(departments)}')
+        WHERE departement IN (?, ?)
+    """, list(codes)).fetchone()
+    if row is None or row[0] != 2 or row[1] is None:
+        raise ValueError("benchmark departments are missing from the boundary table")
+    return bytes(row[1])
 
 
 def write_departments(
@@ -724,6 +821,8 @@ def _parser() -> argparse.ArgumentParser:
         description="Scan a France PBF once per snapshot and partition by département.",
     )
     sub = parser.add_subparsers(dest="family", required=True)
+    counts = sub.add_parser("counts", help="count OSM candidate kinds")
+    counts.add_argument("--candidates", type=Path, required=True)
     for family in ("jobs", "nature"):
         item = sub.add_parser(family)
         item.add_argument("--root", type=Path, default=Path("."))
@@ -737,28 +836,67 @@ def _parser() -> argparse.ArgumentParser:
             "--resume-candidates", action="store_true",
             help="reuse existing candidate checkpoints even if run signatures differ",
         )
+        if family == "jobs":
+            item.add_argument(
+                "--benchmark", nargs=2, metavar=("DEPT1", "DEPT2"),
+                help="restrict candidate extraction to two departments' bounding box",
+            )
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     """Run one national pass; implemented in the family modules."""
-    args = _parser().parse_args(argv)
+    parser = _parser()
+    args = parser.parse_args(argv)
+    if args.family == "counts":
+        with duckdb.connect() as connection:
+            nodes, ways, relations = candidate_counts(connection, args.candidates)
+        print(f"nodes={nodes} ways={ways} relations={relations}")
+        return 0
     root = args.root.resolve()
+    if args.family == "jobs" and args.benchmark and args.output_dir is None:
+        parser.error("--benchmark requires a separate --output-dir")
+    if args.family == "jobs" and args.benchmark and args.resume_candidates:
+        parser.error("--benchmark cannot use --resume-candidates")
     resources = load_resources(root / "config" / "resources.yaml")
     with national_resources(resources, root):
-        if args.family == "jobs":
-            from landgrid.jobs import osm_public
-
-            return osm_public.run_national(
-                root, args.year, args.pbf, args.output_dir,
-                resume_candidates=args.resume_candidates,
+        settings = NationalOSMSettings.model_validate(
+            yaml.safe_load(
+                (root / "config" / "national_osm.yaml").read_text(encoding="utf-8")
             )
-        from landgrid.nature import pipeline
-
-        return pipeline.run_national(
-            root, args.year, args.pbf, args.output_dir,
-            resume_candidates=args.resume_candidates,
         )
+        with observe_spill(
+            Path(os.environ["PHD_DUCKDB_TEMP_DIRECTORY"]),
+            settings.spill_sample_interval_s,
+        ) as observation:
+            if args.family == "jobs":
+                from landgrid.jobs import osm_public
+
+                result = osm_public.run_national(
+                    root, args.year, args.pbf, args.output_dir,
+                    resume_candidates=args.resume_candidates,
+                    benchmark_departments=(
+                        (args.benchmark[0], args.benchmark[1])
+                        if args.benchmark else None
+                    ),
+                )
+            else:
+                from landgrid.nature import pipeline
+
+                result = pipeline.run_national(
+                    root, args.year, args.pbf, args.output_dir,
+                    resume_candidates=args.resume_candidates,
+                )
+        task = f"national_osm_{args.family}_{args.year}"
+        if args.family == "jobs" and args.benchmark:
+            task += f"_benchmark_d{args.benchmark[0]}_d{args.benchmark[1]}"
+        summary = root / "logs" / f"{date.today().isoformat()}_{task}_summary.md"
+        with summary.open("a", encoding="utf-8") as stream:
+            stream.write(
+                f"- Peak DuckDB spill (sampled lower bound): "
+                f"{observation.peak_bytes / 1e9:.2f} GB\n"
+            )
+        return result
 
 
 if __name__ == "__main__":

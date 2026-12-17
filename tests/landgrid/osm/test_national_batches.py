@@ -13,7 +13,8 @@ def test_national_spill_limit_is_configured(tmp_path: Path) -> None:
     config = tmp_path / "config"
     config.mkdir()
     (config / "national_osm.yaml").write_text(
-        "spill_limit_gb: 3\ngrid_cells_per_degree: 20\nhash_buckets: 4\n", "utf-8"
+        "spill_limit_gb: 3\ngrid_cells_per_degree: 20\nhash_buckets: 4\n"
+        "spill_sample_interval_s: 0.5\n", "utf-8"
     )
     con = duckdb.connect()
     try:
@@ -33,7 +34,8 @@ def test_national_spill_limit_rejects_invalid_values(
     config = tmp_path / "config"
     config.mkdir()
     (config / "national_osm.yaml").write_text(
-        f"spill_limit_gb: {value}\ngrid_cells_per_degree: 20\nhash_buckets: 4\n",
+        f"spill_limit_gb: {value}\ngrid_cells_per_degree: 20\nhash_buckets: 4\n"
+        "spill_sample_interval_s: 0.5\n",
         "utf-8",
     )
     con = duckdb.connect()
@@ -118,7 +120,9 @@ def test_node_grid_requires_department_geometries(tmp_path: Path) -> None:
     con.close()
 
 
-def test_batch_index_uses_node_and_way_partitions(tmp_path: Path) -> None:
+def test_batch_index_uses_node_and_way_partitions(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     con = duckdb.connect()
     con.execute("LOAD spatial")
     candidates = tmp_path / "candidates.parquet"
@@ -145,6 +149,23 @@ def test_batch_index_uses_node_and_way_partitions(tmp_path: Path) -> None:
                 'EPSG:4326','EPSG:3035',true))
         ) TO ? (FORMAT PARQUET)
     """, [str(departments)])
+    write_stage = extract._write_parquet_stage
+
+    def interrupt(connection, query, path):
+        if path.parent.name == "way_anchors":
+            raise OSError("synthetic write failure")
+        write_stage(connection, query, path)
+
+    monkeypatch.setattr(extract, "_write_parquet_stage", interrupt)
+    with pytest.raises(OSError, match="synthetic write failure"):
+        national._batch_index(
+            con, candidates, departments, output,
+            "w.tags['building'] IS NOT NULL", "n.tags['amenity'] IS NOT NULL",
+            cells_per_degree=20, hash_buckets=4,
+        )
+    assert not list(tmp_path.glob("anchor_*"))
+    assert not output.exists()
+    monkeypatch.setattr(extract, "_write_parquet_stage", write_stage)
     national._batch_index(
         con, candidates, departments, output,
         "w.tags['building'] IS NOT NULL", "n.tags['amenity'] IS NOT NULL",
@@ -159,6 +180,150 @@ def test_batch_index_uses_node_and_way_partitions(tmp_path: Path) -> None:
         ("way", 10, "A"),
     ]
     con.close()
+
+
+def test_batch_index_handles_no_ways_or_relations(tmp_path: Path) -> None:
+    con = duckdb.connect()
+    con.execute("LOAD spatial")
+    candidates = tmp_path / "candidates.parquet"
+    departments = tmp_path / "departments.parquet"
+    output = tmp_path / "index.parquet"
+    con.execute("""
+        COPY (SELECT 'node' kind, 1::BIGINT id, map {'amenity':'school'} tags,
+              NULL::BIGINT[] refs, 44.0 lat, 0.0 lon,
+              NULL::VARCHAR[] ref_types) TO ? (FORMAT PARQUET)
+    """, [str(candidates)])
+    con.execute("""
+        COPY (SELECT '25' departement, ST_AsWKB(ST_Transform(
+              ST_MakeEnvelope(-1,43,1,45), 'EPSG:4326','EPSG:3035',true))
+              geom_wkb) TO ? (FORMAT PARQUET)
+    """, [str(departments)])
+    national._batch_index(
+        con, candidates, departments, output,
+        "w.tags['building'] IS NOT NULL", "n.tags['amenity'] IS NOT NULL",
+        cells_per_degree=20, hash_buckets=4,
+    )
+    assert con.execute(
+        "SELECT kind, id, batch FROM read_parquet(?)", [str(output)]
+    ).fetchall() == [("node", 1, "25")]
+    con.close()
+
+
+def test_candidate_count_command(tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
+    con = duckdb.connect()
+    candidates = tmp_path / "candidates.parquet"
+    con.execute("""
+        COPY (SELECT * FROM (VALUES ('node'), ('node'), ('way'), ('relation')) t(kind))
+        TO ? (FORMAT PARQUET)
+    """, [str(candidates)])
+    con.close()
+    assert national.main(["counts", "--candidates", str(candidates)]) == 0
+    assert "nodes=2 ways=1 relations=1" in capsys.readouterr().out
+
+
+def test_benchmark_area_uses_only_two_requested_departments(tmp_path: Path) -> None:
+    con = duckdb.connect()
+    con.execute("LOAD spatial")
+    departments = tmp_path / "departments.parquet"
+    con.execute("""
+        COPY (
+            SELECT code AS departement, ST_AsWKB(ST_Transform(
+                ST_MakeEnvelope(x, 44, x + 0.2, 44.2),
+                'EPSG:4326', 'EPSG:3035', true)) AS geom_wkb
+            FROM (VALUES ('25', 0.0), ('90', 0.3), ('33', 4.0)) t(code, x)
+        ) TO ? (FORMAT PARQUET)
+    """, [str(departments)])
+    wkb = national.benchmark_area_wkb(con, departments, ("25", "90"))
+    minimum, maximum = con.execute("""
+        SELECT ST_XMin(g), ST_XMax(g) FROM (
+            SELECT ST_Envelope(ST_Transform(ST_GeomFromWKB(?),
+                   'EPSG:3035','EPSG:4326',true)) g
+        )
+    """, [wkb]).fetchone()
+    assert minimum == pytest.approx(0.0, abs=0.01)
+    assert maximum == pytest.approx(0.5, abs=0.01)
+    with pytest.raises(ValueError, match="department"):
+        national.benchmark_area_wkb(con, departments, ("25", "99"))
+    con.close()
+
+
+def test_benchmark_requires_separate_output_directory() -> None:
+    with pytest.raises(SystemExit):
+        national.main(["jobs", "--year", "2022", "--benchmark", "25", "90"])
+
+
+def test_spill_observer_records_temporary_bytes(tmp_path: Path) -> None:
+    (tmp_path / "spill.tmp").write_bytes(b"synthetic spill")
+    with national.observe_spill(tmp_path, 0.1) as observation:
+        assert observation.peak_bytes == len(b"synthetic spill")
+
+
+def test_jobs_benchmark_uses_box_and_separate_outputs(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from landgrid.jobs import osm_public
+
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    (config_dir / "national_osm.yaml").write_text(
+        "spill_limit_gb: 3\ngrid_cells_per_degree: 20\nhash_buckets: 4\n"
+        "spill_sample_interval_s: 0.5\n", "utf-8"
+    )
+    pbf = tmp_path / "source.pbf"
+    pbf.write_bytes(b"synthetic")
+    output = tmp_path / "benchmark"
+    output.mkdir()
+    con = duckdb.connect()
+    con.execute("LOAD spatial")
+    con.execute("""
+        COPY (SELECT code AS departement, ST_AsWKB(ST_Transform(
+            ST_MakeEnvelope(x, 44, x + 0.2, 44.2),
+            'EPSG:4326', 'EPSG:3035', true)) AS geom_wkb
+            FROM (VALUES ('25', 0.0), ('90', 0.3)) t(code, x))
+        TO ? (FORMAT PARQUET)
+    """, [str(output / "departments.parquet")])
+    con.close()
+    pilot = SimpleNamespace(halo_km=50, paths={"interim": "interim"})
+    monkeypatch.setattr(osm_public, "load_manifest", lambda *args: [])
+    monkeypatch.setattr(osm_public, "load_pilot_config", lambda *args: pilot)
+    monkeypatch.setattr(osm_public, "_source_path", lambda *args: pbf)
+    monkeypatch.setattr(
+        osm_public, "_latest_contours_source", lambda *args: SimpleNamespace(id="c")
+    )
+    monkeypatch.setattr(national, "write_departments", lambda *args: None)
+    monkeypatch.setattr(osm_public, "_candidate_stage_is_valid", lambda *args: False)
+    monkeypatch.setattr(osm_public, "_feature_counts", lambda *args: (1, 0, 0, 0, 0, 0))
+    monkeypatch.setattr(
+        national, "assemble_partitioned",
+        lambda *args, **kwargs: {
+            "features": 1, "unlocated_relations": 0, "unlocated_other": 0,
+        },
+    )
+    areas = []
+
+    def write_candidates(connection, _pbf, _checkpoint, candidate, _signature):
+        bounds = connection.execute("""
+            SELECT ST_XMax(ST_Envelope(ST_Transform(
+                geom, 'EPSG:3035', 'EPSG:4326', true))) FROM _osm_jobs_area
+        """).fetchone()[0]
+        areas.append(bounds)
+        connection.execute(
+            "COPY (SELECT 'node' AS kind) TO ? (FORMAT PARQUET)", [str(candidate)]
+        )
+
+    monkeypatch.setattr(osm_public, "_write_candidate_stage", write_candidates)
+    assert osm_public.run_national(
+        tmp_path, 2022, pbf, output, benchmark_departments=("25", "90")
+    ) == 0
+    assert areas == [pytest.approx(0.5, abs=0.01)]
+    summary = next((tmp_path / "logs").glob("*_benchmark_d25_d90_summary.md"))
+    assert "Candidate nodes / ways / relations: 1 / 0 / 0" in summary.read_text(
+        encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match="outside national"):
+        osm_public.run_national(
+            tmp_path, 2022, pbf, None, benchmark_departments=("25", "90")
+        )
 
 
 def test_partitioned_nature_keeps_cross_boundary_relation_and_resumes(
@@ -306,7 +471,8 @@ def test_national_pass_reuses_verified_existing_candidates(
     config_dir = tmp_path / "config"
     config_dir.mkdir()
     (config_dir / "national_osm.yaml").write_text(
-        "spill_limit_gb: 3\ngrid_cells_per_degree: 20\nhash_buckets: 4\n", "utf-8"
+        "spill_limit_gb: 3\ngrid_cells_per_degree: 20\nhash_buckets: 4\n"
+        "spill_sample_interval_s: 0.5\n", "utf-8"
     )
     pbf = tmp_path / "source.pbf"
     pbf.write_bytes(b"synthetic")

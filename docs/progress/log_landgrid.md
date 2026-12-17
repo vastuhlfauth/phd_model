@@ -12,8 +12,18 @@
   runner limits are unchanged. National jobs and nature configure DuckDB's
   60 GB spill limit from `config/national_osm.yaml` without changing the
   runner's config schema. DuckDB spill is cleaned on ordinary failures.
-- Synthetic tests only; the two-department benchmark remains pending.
-  Do not restart the national jobs or nature 2023 pass; no run was started.
+- Synthetic tests only; the two-department benchmark remains pending. Run:
+  `python -m landgrid.osm.national jobs --year 2022 --benchmark 25 90 --output-dir data\interim\national_osm_benchmark_25_90`
+- Its dated `national_osm_jobs_2022_benchmark_d25_d90_summary.md` reports
+  time, peak RSS, candidate counts and sampled DuckDB spill (a lower bound).
+  Index partitions and outputs are not spill; resumed timings omit reused work.
+- Log times separate the full-PBF scan stages from indexing and batch assembly.
+  Use `python -m landgrid.osm.national counts --candidates data\interim\landgrid\national\osm_jobs_2022_checkpoint\candidates.parquet`
+  for national counts. Rough estimate: retain measured full-PBF scan time and
+  scale sample indexing/assembly by the national/sample candidate-way ratio;
+  sparsity, Paris and large relations make this uncertain, not a guarantee.
+- Do not restart the national jobs or nature 2023 pass until the benchmark has
+  been reviewed; no real pass was started.
 
 ## 2026-12-17 - N1 resumable national OSM assembly
 
