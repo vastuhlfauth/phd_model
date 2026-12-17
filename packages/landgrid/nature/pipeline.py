@@ -13,7 +13,7 @@ from pathlib import Path
 import duckdb
 from acquire.manifest import SourceFile, load_manifest
 from common.config import load_pilot_config
-from common.duckdb_io import open_connection
+from common.duckdb_io import has_resource_environment, open_connection
 
 from landgrid.contours import contours_table
 from landgrid.nature import access_points as cells_logic
@@ -295,9 +295,10 @@ def run_national(
     connection = open_connection()
     try:
         connection.execute("LOAD spatial")
-        connection.execute(
-            "SET temp_directory = ?", [str(national_dir / "_duckdb_temp")]
-        )
+        if not has_resource_environment():
+            connection.execute(
+                "SET temp_directory = ?", [str(national_dir / "_duckdb_temp")]
+            )
         national.write_departments(connection, contours_path, national_dir)
         area_wkb = national.national_area_wkb(connection, national_dir, pilot.halo_km)
         connection.execute(
@@ -508,7 +509,8 @@ def run_polygons(
             connection.execute("LOAD spatial")
             temp_directory = root / pilot.paths["interim"] / "_nature_duckdb_temp"
             temp_directory.mkdir(parents=True, exist_ok=True)
-            connection.execute("SET temp_directory = ?", [str(temp_directory)])
+            if not has_resource_environment():
+                connection.execute("SET temp_directory = ?", [str(temp_directory)])
             _create_services_geometry(
                 connection,
                 contours_path,

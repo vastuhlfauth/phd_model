@@ -274,7 +274,7 @@ def calculate_report_summary(
         raise ValueError("report quantiles must be between zero and one")
     if top_count < 0:
         raise ValueError("top second-home gap count cannot be negative")
-    connection = duckdb.connect()
+    connection = open_connection()
     try:
         connection.register("_census_input", census)
         connection.register("_ff_communes_input", ff_communes)
@@ -479,7 +479,7 @@ def calculate_broader_metrics(
         raise ValueError("report quantiles must be between zero and one")
     if top_count < 0:
         raise ValueError("top second-home gap count cannot be negative")
-    connection = duckdb.connect()
+    connection = open_connection()
     try:
         connection.register("_broad_census", census)
         connection.register("_broad_ff", ff_communes)

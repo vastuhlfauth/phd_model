@@ -15,7 +15,7 @@ from typing import Sequence
 import duckdb
 from acquire.manifest import SourceFile, load_manifest
 from common.config import load_pilot_config
-from common.duckdb_io import open_connection
+from common.duckdb_io import has_resource_environment, open_connection
 
 from landgrid.osm import extract, national
 
@@ -492,9 +492,10 @@ def extract_osm_pbf(
     connection.execute("LOAD spatial")
     temporary_directory = checkpoint / "_duckdb_temp"
     temporary_directory.mkdir(parents=True, exist_ok=True)
-    connection.execute(
-        f"SET temp_directory = '{_sql_path(temporary_directory)}'"
-    )
+    if not has_resource_environment():
+        connection.execute(
+            f"SET temp_directory = '{_sql_path(temporary_directory)}'"
+        )
     connection.execute("SET preserve_insertion_order = false")
     connection.execute(
         "CREATE OR REPLACE TEMP TABLE _osm_jobs_area AS "

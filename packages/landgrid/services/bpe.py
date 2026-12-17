@@ -12,6 +12,7 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import duckdb
+from common.duckdb_io import has_resource_environment, open_connection
 from common.grid import cell_id, cell_origin_m
 from duckdb.sqltypes import BIGINT, DOUBLE
 
@@ -576,11 +577,12 @@ def run(root: Path, year: int) -> None:
                 summary.outputs.extend(str(p) for p in [*outputs, root / config.report])
                 summary.warnings.append("Reused completed checkpoint.")
                 return
-        connection = duckdb.connect()
+        connection = open_connection()
         try:
             connection.execute("LOAD spatial")
             department, halo_km, temp_directory = _pilot_parameters(root)
-            connection.execute("SET temp_directory = ?", [str(temp_directory)])
+            if not has_resource_environment():
+                connection.execute("SET temp_directory = ?", [str(temp_directory)])
             labels = {
                 "2021": _read_code_labels(connection, files["2021"]["varmod"], "2021"),
                 "2025": _read_code_labels(connection, files["2025"]["typequ"], "2025"),

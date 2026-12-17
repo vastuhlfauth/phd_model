@@ -9,6 +9,9 @@ from common.areas import resolve_area
 @pytest.fixture
 def repo(tmp_path: Path) -> Path:
     (tmp_path / "config").mkdir()
+    (tmp_path / "config" / "resources.yaml").write_text(
+        Path("config/resources.yaml").read_text(encoding="utf-8"), encoding="utf-8"
+    )
     (tmp_path / "config" / "pilot.yaml").write_text(
         yaml.safe_dump(
             {

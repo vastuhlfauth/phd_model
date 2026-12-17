@@ -16,6 +16,7 @@ import duckdb
 import yaml
 from acquire.manifest import SourceFile, load_manifest
 from common.config import load_pilot_config
+from common.duckdb_io import open_connection
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from landgrid.origins.job import logged_job, open_restricted_connection
@@ -605,7 +606,7 @@ def _read_workbook(
             if len(members) != 1:
                 raise ValueError("COG archive must contain exactly one workbook")
             workbook = Path(archive.extract(members[0], directory))
-        with duckdb.connect() as connection:
+        with open_connection() as connection:
             connection.execute("LOAD excel")
             relation = connection.sql(
                 "SELECT * FROM read_xlsx(?, sheet=?, range=?, "

@@ -10,7 +10,7 @@ from datetime import datetime
 from pathlib import Path
 
 import duckdb
-from common.duckdb_io import open_connection
+from common.duckdb_io import has_resource_environment, open_connection
 
 
 def open_restricted_connection(
@@ -20,7 +20,8 @@ def open_restricted_connection(
     temporary = tempfile.TemporaryDirectory(prefix="duckdb_origins_", dir=directory)
     connection = open_connection()
     try:
-        connection.execute("SET temp_directory = ?", [temporary.name])
+        if not has_resource_environment():
+            connection.execute("SET temp_directory = ?", [temporary.name])
     except BaseException:
         connection.close()
         temporary.cleanup()

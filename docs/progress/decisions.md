@@ -1,5 +1,9 @@
 ## Decisions taken while coding
 
+- 2026-12-17, N1 resources: DuckDB memory and threads are per process; worker
+  count is bounded by the configured machine budget, with separate spill
+  folders per process and at most one national OSM pass at a time.
+
 - 2026-12-17, N1 services: reuse a shared BPE selection Parquet across areas;
   serialize concurrent creators with an OS lock and retain area placement.
 

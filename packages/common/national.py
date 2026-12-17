@@ -14,8 +14,10 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
+import tempfile
 import time
 from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -29,6 +31,7 @@ from common.areas import (
     prepare_area,
     resolve_area,
 )
+from common.resources import load_resources, resource_environment
 
 STAGES = ("origins", "services", "nature", "social", "jobs", "destinations")
 _DEPENDS = {
@@ -165,11 +168,17 @@ def build_steps(
 
 
 def _run_command(command: Sequence[str], cwd: Path, log: Path) -> int:
-    with log.open("a", encoding="utf-8") as stream:
+    resources = load_resources(cwd / "config" / "resources.yaml")
+    spill = resources.spill_root(cwd)
+    spill.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="worker_", dir=spill) as directory, \
+            log.open("a", encoding="utf-8") as stream:
         stream.write(f"\n$ {' '.join(command)}\n")
         stream.flush()
+        env = os.environ.copy()
+        env.update(resource_environment(resources.runner, Path(directory)))
         return subprocess.run(
-            list(command), cwd=cwd, stdout=stream, stderr=subprocess.STDOUT
+            list(command), cwd=cwd, stdout=stream, stderr=subprocess.STDOUT, env=env
         ).returncode
 
 
@@ -280,7 +289,7 @@ def _parser() -> argparse.ArgumentParser:
     run = sub.add_parser("run", help="run landgrid stages for many areas")
     run.add_argument("--states", type=int, nargs="+", default=[2021, 2023])
     run.add_argument("--stages", default=",".join(STAGES))
-    run.add_argument("--workers", type=int, default=1)
+    run.add_argument("--workers", type=int)
     run.add_argument(
         "--areas", nargs="+", help="dXX codes (default: all 96 départements)"
     )
@@ -297,6 +306,14 @@ def main(argv: list[str] | None = None) -> int:
     """Entry point of ``python -m common.national run``."""
     args = _parser().parse_args(argv)
     repo_root = args.repo_root.resolve()
+    resources = load_resources(repo_root / "config" / "resources.yaml")
+    if args.workers is None:
+        args.workers = resources.runner.workers
+    try:
+        resources.validate_workers(args.workers)
+    except ValueError as error:
+        print(str(error), file=sys.stderr)
+        return 2
     names = args.areas or [f"d{code}" for code in metropolitan_departments()]
     national_dir = None if args.local_osm else repo_root / NATIONAL_SUBDIR
     stages = args.stages.split(",")

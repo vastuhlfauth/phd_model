@@ -1,5 +1,15 @@
 # Landgrid origins
 
+## 2026-12-17 - N1 DuckDB resource limits
+
+- `config/resources.yaml` controls the 32 GB memory budget, national 16 GB /
+  six threads, runner default three workers at 6 GB / three threads, and spill
+  root under data. The runner rejects worker counts above the configured budget.
+- Runner stages inherit limits through the environment and use private spill
+  directories removed when their process exits; the national CLI similarly
+  isolates spill and excludes concurrent national passes with an OS lock.
+- Synthetic resource and runner tests only; national OSM assembly repair pending.
+
 ## 2026-12-17 - N1 shared BPE selection
 
 - Services previously selected national BPE separately in each area. Selected

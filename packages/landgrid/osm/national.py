@@ -20,6 +20,7 @@ import logging
 from pathlib import Path
 
 import duckdb
+from common.resources import load_resources, national_resources
 
 from landgrid.contours import contours_table
 from landgrid.osm import extract
@@ -267,17 +268,18 @@ def _parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     """Run one national pass; implemented in the family modules."""
     args = _parser().parse_args(argv)
-    if args.family == "jobs":
-        from landgrid.jobs import osm_public
+    root = args.root.resolve()
+    resources = load_resources(root / "config" / "resources.yaml")
+    with national_resources(resources, root):
+        if args.family == "jobs":
+            from landgrid.jobs import osm_public
 
-        return osm_public.run_national(
-            args.root.resolve(), args.year, args.pbf, args.output_dir
-        )
-    from landgrid.nature import pipeline
+            return osm_public.run_national(
+                root, args.year, args.pbf, args.output_dir
+            )
+        from landgrid.nature import pipeline
 
-    return pipeline.run_national(
-        args.root.resolve(), args.year, args.pbf, args.output_dir
-    )
+        return pipeline.run_national(root, args.year, args.pbf, args.output_dir)
 
 
 if __name__ == "__main__":

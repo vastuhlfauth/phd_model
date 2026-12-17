@@ -10,6 +10,7 @@ from pathlib import Path
 
 import duckdb
 from common.config import load_pilot_config
+from common.duckdb_io import open_connection
 
 from landgrid.jobs.agriculture import _allocation_config, _check_farm_source
 from landgrid.jobs.controls import _file_signatures, load_jobs_config
@@ -136,7 +137,7 @@ def main(argv: list[str] | None = None) -> int:
         "covers the full selected EPCI area and equals half the sum of absolute "
         "cell changes divided by baseline AZ jobs.", "",
     ]
-    with duckdb.connect() as connection:
+    with open_connection() as connection:
         for year, land, jobs in products:
             areas, shares = compare_year(
                 connection, baseline / land.name, land, baseline / jobs.name, jobs,

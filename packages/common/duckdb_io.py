@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 
@@ -13,7 +14,23 @@ def open_connection(
     database: str | Path = ":memory:", *, read_only: bool = False
 ) -> duckdb.DuckDBPyConnection:
     """Open a DuckDB connection for table work (section 14.2)."""
+    keys = ("PHD_DUCKDB_MEMORY_GB", "PHD_DUCKDB_THREADS", "PHD_DUCKDB_TEMP_DIRECTORY")
+    values = [os.environ.get(key) for key in keys]
+    if any(value is not None for value in values):
+        if not all(values):
+            raise ValueError("incomplete DuckDB resource environment")
+        settings = {
+            "memory_limit": f"{values[0]}GB",
+            "threads": values[1],
+            "temp_directory": values[2],
+        }
+        return duckdb.connect(str(database), read_only=read_only, config=settings)
     return duckdb.connect(str(database), read_only=read_only)
+
+
+def has_resource_environment() -> bool:
+    """Whether the runner or national pass controls DuckDB spill paths."""
+    return "PHD_DUCKDB_TEMP_DIRECTORY" in os.environ
 
 
 def register_arrow(

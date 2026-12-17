@@ -1,0 +1,9 @@
+memory_budget_gb: 32
+temp_directory: [data, interim, _duckdb_temp]
+national:
+  memory_gb: 16
+  threads: 6
+runner:
+  workers: 3
+  memory_gb: 6
+  threads: 3
