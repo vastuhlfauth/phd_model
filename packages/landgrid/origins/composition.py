@@ -15,6 +15,7 @@ import numpy as np
 import numpy.typing as npt
 import pyarrow as pa
 from common.duckdb_io import write_parquet
+from common.fileio import replace_with_retry
 
 from landgrid.origins.downscale import (
     _extract_archive_member,
@@ -1144,7 +1145,7 @@ def apply_direct_weights(
 def _write_json(path: Path, value: object) -> None:
     temporary = path.with_suffix(".tmp.json")
     temporary.write_text(json.dumps(value, indent=2, sort_keys=True), encoding="utf-8")
-    temporary.replace(path)
+    replace_with_retry(temporary, path)
 
 
 def load_method_choices(path: Path, config: DownscaleConfig) -> dict[str, str]:
@@ -1422,7 +1423,7 @@ def build_composition(
             )
             temporary = stage_path.with_suffix(".tmp.parquet")
             write_parquet(connection, "SELECT * FROM _composition_origins", temporary)
-            temporary.replace(stage_path)
+            replace_with_retry(temporary, stage_path)
             _write_json(state_path, {
                 "signature": signature, "reports": current, "fallbacks": fallbacks
             })
@@ -1472,7 +1473,7 @@ def build_composition(
         try:
             temporary = failure_path.with_suffix(".tmp.parquet")
             write_parquet(connection, "SELECT * FROM _composition_failures", temporary)
-            temporary.replace(failure_path)
+            replace_with_retry(temporary, failure_path)
         finally:
             connection.unregister("_composition_failures")
         report_path.write_text(_render_composition_report(
@@ -1487,7 +1488,7 @@ def build_composition(
         ).fetchone()[0])
         temporary = result_path.with_suffix(".tmp.parquet")
         write_parquet(connection, "SELECT * FROM _composition_origins", temporary)
-        temporary.replace(result_path)
+        replace_with_retry(temporary, result_path)
         _write_json(metadata_path, {
             "signature": signature, "ff_signature": ff_info["signature"],
             "completed": True, "natural_cells": natural_cell_count,

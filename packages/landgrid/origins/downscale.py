@@ -12,6 +12,7 @@ from typing import Any
 import duckdb
 import pyarrow as pa
 from common.duckdb_io import write_parquet
+from common.fileio import replace_with_retry
 
 from landgrid.origins.fichiers_fonciers import (
     DownscaleConfig,
@@ -488,7 +489,7 @@ def build_origins_2021_200m(
             write_parquet(
                 connection, "SELECT * FROM _downscaled_origins", temporary
             )
-            temporary.replace(output_path)
+            replace_with_retry(temporary, output_path)
         metadata_path.with_suffix(".tmp.json").write_text(
             json.dumps(
                 {
@@ -506,7 +507,7 @@ def build_origins_2021_200m(
             ),
             encoding="utf-8",
         )
-        metadata_path.with_suffix(".tmp.json").replace(metadata_path)
+        replace_with_retry(metadata_path.with_suffix(".tmp.json"), metadata_path)
         return {
             "output": str(output_path),
             "metadata": str(metadata_path),

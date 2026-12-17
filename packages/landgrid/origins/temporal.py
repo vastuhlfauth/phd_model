@@ -18,6 +18,7 @@ from pathlib import Path
 import duckdb
 import pyarrow as pa
 from common.duckdb_io import write_parquet
+from common.fileio import replace_with_retry
 
 from landgrid.origins.fichiers_fonciers import (
     OriginsConfig,
@@ -1650,7 +1651,7 @@ def write_temporal_product(
     write_parquet(
         connection, "SELECT * FROM _composition_origins", temporary_output
     )
-    temporary_output.replace(output_path)
+    replace_with_retry(temporary_output, output_path)
     summary: dict[str, object] = {
         "variant": variant,
         "allocation": allocation,
@@ -1706,7 +1707,7 @@ def write_temporal_product(
     temporary_summary.write_text(
         json.dumps(summary, indent=2, sort_keys=True), encoding="utf-8"
     )
-    temporary_summary.replace(summary_path)
+    replace_with_retry(temporary_summary, summary_path)
     return summary
 
 
@@ -3798,7 +3799,7 @@ def build_temporal_test_report(
 
         temporary = report_path.with_suffix(".tmp.md")
         temporary.write_text("\n".join(lines), encoding="utf-8")
-        temporary.replace(report_path)
+        replace_with_retry(temporary, report_path)
         return report_path
     finally:
         connection.close()

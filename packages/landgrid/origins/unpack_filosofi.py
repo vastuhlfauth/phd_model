@@ -10,6 +10,7 @@ from pathlib import Path, PurePosixPath
 from typing import Sequence
 
 import yaml
+from common.fileio import replace_with_retry
 
 from landgrid.origins.job import logged_job
 
@@ -100,7 +101,7 @@ def unpack_archive(
             ),
             encoding="utf-8",
         )
-        unpacked.replace(target)
+        replace_with_retry(unpacked, target)
     return result
 
 

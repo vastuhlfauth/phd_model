@@ -17,6 +17,7 @@ import numpy as np
 import numpy.typing as npt
 import pyarrow as pa
 from common.duckdb_io import write_parquet
+from common.fileio import replace_with_retry
 
 from landgrid.origins.composition import (
     AGE_VARIABLES,
@@ -132,7 +133,7 @@ def _sql_string(value: str) -> str:
 def _write_json(path: Path, value: object) -> None:
     temporary = path.with_suffix(path.suffix + ".tmp")
     temporary.write_text(json.dumps(value, indent=2, sort_keys=True), encoding="utf-8")
-    temporary.replace(path)
+    replace_with_retry(temporary, path)
 
 
 def _required_columns(
@@ -1099,7 +1100,7 @@ def build_cross_validation(
                     "SELECT * FROM _cv_fold_observations",
                     temporary,
                 )
-                temporary.replace(fold_path)
+                replace_with_retry(temporary, fold_path)
                 _write_json(
                     metadata_path,
                     {
@@ -1148,7 +1149,7 @@ def build_cross_validation(
             _write_json(choice_path, payload)
             temporary_report = report_path.with_suffix(".tmp.md")
             temporary_report.write_text(report_text, encoding="utf-8")
-            temporary_report.replace(report_path)
+            replace_with_retry(temporary_report, report_path)
             natural_cell_count = len(natural_ids_table["natural_cell_id"])
             return {
                 "choice_file": str(choice_path),

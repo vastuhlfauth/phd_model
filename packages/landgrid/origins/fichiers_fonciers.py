@@ -22,6 +22,7 @@ import duckdb
 import pyarrow as pa
 import yaml
 from common.duckdb_io import read_parquet, write_parquet
+from common.fileio import replace_with_retry
 from common.grid import cell_id
 
 from landgrid.origins.filosofi import (
@@ -869,12 +870,12 @@ def prepare_filosofi_parquet(
             f"SELECT * FROM read_csv_auto({csv_literal}, header=true{types})",
             temporary,
         )
-        temporary.replace(target)
+        replace_with_retry(temporary, target)
     temporary_metadata = metadata_path.with_suffix(".tmp.json")
     temporary_metadata.write_text(
         json.dumps(signature, sort_keys=True), encoding="utf-8"
     )
-    temporary_metadata.replace(metadata_path)
+    replace_with_retry(temporary_metadata, metadata_path)
 
 
 def _register_filosofi_parquet(
@@ -1255,7 +1256,7 @@ def _pilot_selection(
     }
     temporary = cache.with_suffix(".tmp.json")
     temporary.write_text(json.dumps(result, sort_keys=True), encoding="utf-8")
-    temporary.replace(cache)
+    replace_with_retry(temporary, cache)
     return set(ids), set(departments)
 
 
@@ -2202,7 +2203,7 @@ def build_ff_cells(
                 temporary_metadata.write_text(
                     json.dumps(metadata, indent=2, sort_keys=True), encoding="utf-8"
                 )
-                temporary_metadata.replace(metadata_path)
+                replace_with_retry(temporary_metadata, metadata_path)
                 return {
                     "output": str(output_path),
                     "natural_output": str(natural_output_path),
@@ -2291,7 +2292,7 @@ def build_ff_cells(
                     f"SELECT * FROM {_quoted_identifier(table_name)}",
                     temporary_stage,
                 )
-                temporary_stage.replace(stage_path)
+                replace_with_retry(temporary_stage, stage_path)
                 temporary_metadata = stage_metadata_path.with_suffix(
                     f".{os.getpid()}.tmp.json"
                 )
@@ -2302,7 +2303,7 @@ def build_ff_cells(
                     }, sort_keys=True),
                     encoding="utf-8",
                 )
-                temporary_metadata.replace(stage_metadata_path)
+                replace_with_retry(temporary_metadata, stage_metadata_path)
                 LOGGER.info("FF department %s checkpoint: %.2f seconds",
                             department, time.perf_counter() - stage_started)
             staging_tables.append(table_name)
@@ -2376,11 +2377,13 @@ def build_ff_cells(
                 "SELECT * FROM _ff_extra_codes",
                 extra_codes_temporary,
             )
-            temporary.replace(output_path)
-            natural_temporary.replace(natural_output_path)
-            commune_temporary.replace(commune_output_path)
-            cell_communes_temporary.replace(cell_communes_output_path)
-            extra_codes_temporary.replace(extra_codes_output_path)
+            replace_with_retry(temporary, output_path)
+            replace_with_retry(natural_temporary, natural_output_path)
+            replace_with_retry(commune_temporary, commune_output_path)
+            replace_with_retry(
+                cell_communes_temporary, cell_communes_output_path
+            )
+            replace_with_retry(extra_codes_temporary, extra_codes_output_path)
         finally:
             connection.unregister("_ff_cells")
             connection.unregister("_ff_natural")
@@ -2416,7 +2419,7 @@ def build_ff_cells(
             ),
             encoding="utf-8",
         )
-        metadata_path.with_suffix(".tmp.json").replace(metadata_path)
+        replace_with_retry(metadata_path.with_suffix(".tmp.json"), metadata_path)
         return {
             "output": str(output_path),
             "natural_output": str(natural_output_path),

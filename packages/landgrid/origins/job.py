@@ -11,6 +11,7 @@ from pathlib import Path
 
 import duckdb
 from common.duckdb_io import has_resource_environment, open_connection
+from common.fileio import replace_with_retry
 
 
 def open_restricted_connection(
@@ -94,4 +95,4 @@ def logged_job(
         ]
         temporary = summary_path.with_suffix(".tmp.md")
         temporary.write_text("\n".join(lines), encoding="utf-8")
-        temporary.replace(summary_path)
+        replace_with_retry(temporary, summary_path)

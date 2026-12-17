@@ -18,6 +18,7 @@ import duckdb
 import numpy as np
 import numpy.typing as npt
 import pyarrow as pa
+from common.fileio import replace_with_retry
 
 from landgrid.origins.fichiers_fonciers import (
     _file_signature,
@@ -1109,7 +1110,7 @@ def build_validation_report(
             "signature": signature, "metrics_200m": metrics_200m,
             "metrics_1km": metrics_1km, "eurostat_reasons": eurostat_reasons,
         }, indent=2, sort_keys=True), encoding="utf-8")
-        temporary_checkpoint.replace(checkpoint_path)
+        replace_with_retry(temporary_checkpoint, checkpoint_path)
 
     content = render_validation_report(
         downscale.output_year,
@@ -1131,7 +1132,7 @@ def build_validation_report(
     )
     temporary = report_path.with_suffix(".tmp.md")
     temporary.write_text(content, encoding="utf-8")
-    temporary.replace(report_path)
+    replace_with_retry(temporary, report_path)
     LOGGER.info("Wrote aggregate-only report to %s", report_path)
     return report_path
 

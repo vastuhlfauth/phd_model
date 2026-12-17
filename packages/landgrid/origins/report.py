@@ -16,6 +16,7 @@ from typing import Any, Sequence
 import duckdb
 import pyarrow as pa
 from common.duckdb_io import open_connection
+from common.fileio import replace_with_retry
 
 from landgrid.origins.fichiers_fonciers import (
     CensusVintageConfig,
@@ -1025,7 +1026,7 @@ def build_comparison_report(
         render_comparison_report(summaries, cells, branch_counts, department, config),
         encoding="utf-8",
     )
-    temporary.replace(report_path)
+    replace_with_retry(temporary, report_path)
     return report_path
 
 
@@ -1552,7 +1553,7 @@ def build_commune_report(
     )
     temporary = report_path.with_suffix(".tmp.md")
     temporary.write_text(content, encoding="utf-8")
-    temporary.replace(report_path)
+    replace_with_retry(temporary, report_path)
     LOGGER.info("Wrote aggregate-only report to %s", report_path)
     return report_path
 

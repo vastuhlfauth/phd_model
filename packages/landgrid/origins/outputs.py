@@ -11,6 +11,7 @@ from typing import Any
 
 import duckdb
 from common.duckdb_io import write_parquet
+from common.fileio import replace_with_retry
 
 from landgrid.origins.downscale import _NUMERIC_TYPES, _sql_string
 from landgrid.origins.fichiers_fonciers import (
@@ -362,7 +363,7 @@ def build_origins_1km(
 
         temporary = output_path.with_suffix(".tmp.parquet")
         write_parquet(connection, f"SELECT * FROM {output_relation}", temporary)
-        temporary.replace(output_path)
+        replace_with_retry(temporary, output_path)
         cell_count = int(connection.execute(
             f"SELECT count(*) FROM {output_relation}"
         ).fetchone()[0])
