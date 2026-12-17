@@ -74,6 +74,13 @@
 - Synthetic services tests pass; no real data was run. The d33 rerun is needed
   to measure actual stage times and validate runtime improvement.
 
+## 2026-12-17 - N1 tolerant area comparison
+
+- `common.area_compare` matches rows on exact non-floating columns and compares
+  floating values at relative tolerance 1e-9, reporting the maximum absolute
+  float difference. It accepts both `_1km` and `_1000m` social filenames.
+- Synthetic comparator tests: 7 passed; Ruff clean.
+
 ## 2026-12-17 - N1 arrondissement COG repair
 
 - Map configured Paris, Lyon and Marseille arrondissement codes to parent

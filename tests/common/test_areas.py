@@ -3,7 +3,7 @@ from pathlib import Path
 import duckdb
 import pytest
 import yaml
-from common.area_compare import compare_files
+from common.area_compare import compare_files, compare_roots
 from common.areas import (
     metropolitan_departments,
     prepare_area,
@@ -71,6 +71,7 @@ def test_prepare_area_generates_config_and_links_raw(tmp_path):
 
 
 def _write(path: Path, sql: str) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
     duckdb.connect().execute(f"COPY ({sql}) TO '{path.as_posix()}' (FORMAT parquet)")
 
 
@@ -78,5 +79,48 @@ def test_compare_files_maps_renamed_column_and_detects_difference(tmp_path):
     _write(tmp_path / "a.parquet", "SELECT 1 AS id, true AS inside_gironde")
     _write(tmp_path / "b.parquet", "SELECT 1 AS id, true AS inside_core")
     _write(tmp_path / "c.parquet", "SELECT 1 AS id, false AS inside_core")
-    assert compare_files(tmp_path / "a.parquet", tmp_path / "b.parquet") == (1, 0, 0)
-    assert compare_files(tmp_path / "a.parquet", tmp_path / "c.parquet") == (1, 1, 1)
+    assert compare_files(tmp_path / "a.parquet", tmp_path / "b.parquet") == (
+        1, 0, 0, 0.0
+    )
+    assert compare_files(tmp_path / "a.parquet", tmp_path / "c.parquet") == (
+        1, 1, 1, 0.0
+    )
+
+
+def test_compare_files_uses_relative_tolerance_and_reports_max_difference(
+    tmp_path: Path,
+) -> None:
+    _write(tmp_path / "a.parquet", "SELECT 7 AS cell_id, 100.0::DOUBLE AS total")
+    _write(
+        tmp_path / "b.parquet",
+        "SELECT 7 AS cell_id, 100.000000000004::DOUBLE AS total",
+    )
+    _write(
+        tmp_path / "c.parquet",
+        "SELECT 7 AS cell_id, 100.001::DOUBLE AS total",
+    )
+
+    within_tolerance = compare_files(tmp_path / "a.parquet", tmp_path / "b.parquet")
+    assert within_tolerance[:3] == (1, 0, 0)
+    assert within_tolerance[3] == pytest.approx(4e-12, abs=1e-14)
+    outside_tolerance = compare_files(tmp_path / "a.parquet", tmp_path / "c.parquet")
+    assert outside_tolerance[:3] == (1, 1, 1)
+    assert outside_tolerance[3] == pytest.approx(1e-3)
+
+
+def test_compare_roots_accepts_social_1000m_alias(tmp_path: Path) -> None:
+    reference = tmp_path / "reference"
+    candidate = tmp_path / "candidate"
+    subdir = Path("interim") / "landgrid"
+    _write(
+        reference / subdir / "social_2021_1km.parquet",
+        "SELECT 1 AS cell_id, 2.0::DOUBLE AS value",
+    )
+    _write(
+        candidate / subdir / "social_2021_1000m.parquet",
+        "SELECT 1 AS cell_id, 2.0::DOUBLE AS value",
+    )
+
+    results = compare_roots(reference, candidate, (2021,), subdir.as_posix())
+    social = next(status for name, status in results if name == "social_2021_1km")
+    assert social == "identical (1 rows; max float abs diff 0)"
