@@ -5,14 +5,126 @@ import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
+import shapely
 from mobgrid.osm.config import load_network_config
 from mobgrid.osm.national_speed_fit import (
+    aggregate_national_targets,
+    assign_measurement_owners,
     fit_national_features,
+    match_owned_measurements,
     render_report,
+    summarize_owned_matches,
     write_activity_subset,
 )
 
 ROOT = Path(__file__).parents[3]
+
+
+def test_point_ownership_and_halo_matching(tmp_path: Path) -> None:
+    points = tmp_path / "points.parquet"
+    cores = tmp_path / "cores.parquet"
+    owned = tmp_path / "owned.parquet"
+    pq.write_table(pa.table({
+        "source_id": ["a", "a", "a", "a"], "point_id": [1, 2, 3, 4],
+        "x": [9.5, 10.5, 10.0, 30.0], "y": [5.0] * 4,
+        "year": [2021] * 4, "mesure": [70] * 4, "limite": [80] * 4,
+    }), points)
+    pq.write_table(pa.table({
+        "department": ["25", "39"],
+        "geometry_wkb": [
+            shapely.to_wkb(shapely.box(0, 0, 10, 10)),
+            shapely.to_wkb(shapely.box(10, 0, 20, 10)),
+        ],
+    }), cores)
+    with duckdb.connect() as con:
+        con.execute("LOAD spatial")
+        counts = assign_measurement_owners(con, points, cores, owned)
+    assert counts == {"owned": 3, "outside": 1}
+    assigned = pq.read_table(owned).sort_by("point_id")
+    assert assigned["department"].to_pylist() == ["25", "39", "25", None]
+
+    segments = pa.table({
+        "segment": [42], "edge_keys": [["way:0:forward"]],
+        "highway": ["primary"],
+    })
+    geometries = shapely.from_wkt(["LINESTRING (10.4 4, 10.4 6)"])
+    owned_25 = assigned.filter(pa.array([True, False, True, False]))
+    matched = match_owned_measurements(
+        owned_25, segments, geometries, department="25", distance_m=1.0,
+        prefer_if_nearest=("residential",), preferred_classes=("primary",),
+    )
+    assert matched["segment"].to_pylist() == [42, 42]
+    assert matched["edge_key"].to_pylist() == ["way:0:forward"] * 2
+    assert matched["point_id"].to_pylist() == [1, 3]
+
+
+def test_unmatched_owned_point_is_retained_for_reconciliation() -> None:
+    points = pa.table({
+        "source_id": ["a"], "point_id": [1], "department": ["25"],
+        "x": [0.0], "y": [0.0], "year": [2021], "mesure": [70], "limite": [80],
+    })
+    segments = pa.table({
+        "segment": [8], "edge_keys": [["way:0:forward"]], "highway": ["primary"],
+    })
+    result = match_owned_measurements(
+        points, segments, shapely.from_wkt(["LINESTRING (5 5, 6 6)"]),
+        department="25", distance_m=1.0,
+        prefer_if_nearest=(), preferred_classes=(),
+    )
+    assert result["point_id"].to_pylist() == [1]
+    assert result["segment"].to_pylist() == [None]
+    assert result["edge_key"].to_pylist() == [None]
+    with pytest.raises(ValueError, match="without edge keys"):
+        match_owned_measurements(
+            points, segments.set_column(1, "edge_keys", pa.array([[]])),
+            shapely.from_wkt(["LINESTRING (5 5, 6 6)"]),
+            department="25", distance_m=1.0,
+            prefer_if_nearest=(), preferred_classes=(),
+        )
+
+
+def test_match_reconciliation_detects_duplicate_owners(tmp_path: Path) -> None:
+    path = tmp_path / "matches.parquet"
+    owners = tmp_path / "owners.parquet"
+    pq.write_table(pa.table({
+        "source_id": ["a", "a"], "point_id": [1, 2],
+        "department": ["25", "25"], "segment": [42, None],
+        "edge_key": ["way:0:forward", None],
+    }), path)
+    pq.write_table(pa.table({
+        "source_id": ["a", "a"], "point_id": [1, 2], "department": ["25", "25"],
+    }), owners)
+    with duckdb.connect() as con:
+        rows = summarize_owned_matches(con, [path], owners)
+        assert rows == [{"department": "25", "owned": 2, "matched": 1}]
+        pq.write_table(pa.table({
+            "source_id": ["a"], "point_id": [1], "department": ["39"],
+            "segment": [1], "edge_key": ["way:0:forward"],
+        }), tmp_path / "duplicate.parquet")
+        with pytest.raises(ValueError, match="duplicate"):
+            summarize_owned_matches(con, [path, tmp_path / "duplicate.parquet"], owners)
+        pq.write_table(pa.table({
+            "source_id": ["a", "a", "a"], "point_id": [1, 2, 3],
+            "department": ["25", "25", "39"],
+        }), owners)
+        with pytest.raises(ValueError, match="missing"):
+            summarize_owned_matches(con, [path], owners)
+
+
+def test_targets_pool_observations_on_same_edge_across_owners(tmp_path: Path) -> None:
+    path = tmp_path / "matches.parquet"
+    pq.write_table(pa.table({
+        "edge_key": ["edge-a", "edge-a", "edge-b", None],
+        "mesure": [60, 80, 30, 50], "limite": [80, 80, 50, 50],
+    }), path)
+    with duckdb.connect() as con:
+        targets = aggregate_national_targets(con, [path])
+    assert targets.to_pylist() == [
+        {"edge_key": "edge-a", "measurement_count": 2, "observed_kmh": 70.0,
+         "recorded_limit_kmh": 80.0, "recorded_limit_share": 1.0},
+        {"edge_key": "edge-b", "measurement_count": 1, "observed_kmh": 30.0,
+         "recorded_limit_kmh": 50.0, "recorded_limit_share": 1.0},
+    ]
 
 
 def test_activity_subset_uses_n1_cells_across_department_boundary(
@@ -56,6 +168,7 @@ def _features(first: int, count: int, department: str) -> pa.Table:
     limit = np.full(count, 80.0)
     return pa.table({
         "segment": np.arange(first, first + count),
+        "edge_key": [f"{department}:{i}" for i in range(first, first + count)],
         "group_name": ["B"] * count,
         "observed_kmh": np.full(count, 72.0),
         "model_limit_kmh": limit,
@@ -90,6 +203,7 @@ def test_national_fit_pools_local_segment_ids_and_scores_gironde_oof() -> None:
     }, fit, comparison_department=network.radar_speeds.department)
 
     assert result["model"]["groups"]["B70+"]["segments"] == 20
+    assert result["gironde_model"]["groups"]["B70+"]["segments"] == 10
     score = result["gironde_oof"]["B70+"]
     assert score["segments"] == 10
     assert score["recorded_error_percent"] == pytest.approx(0.0, abs=1e-10)
@@ -103,12 +217,21 @@ def test_national_fit_rejects_duplicate_area_segments() -> None:
         fit_national_features({"33": table}, fit, comparison_department="33")
 
 
+def test_national_fit_rejects_same_edge_from_two_areas() -> None:
+    fit = load_network_config(ROOT / "config" / "network.yaml").radar_speeds.fit
+    with pytest.raises(ValueError, match="duplicate national edge"):
+        fit_national_features(
+            {"33": _features(0, 1, "33"), "25": _features(0, 1, "33")},
+            fit, comparison_department="33",
+        )
+
+
 def test_gironde_model_error_uses_applied_not_recorded_regime() -> None:
     network = load_network_config(ROOT / "config" / "network.yaml")
     fit = network.radar_speeds.fit.model_copy(update={"min_training_segments": 5})
     low = _features(0, 10, "33").set_column(
-        4, "recorded_limit_kmh", pa.array(np.full(10, 50.0))
-    ).set_column(2, "observed_kmh", pa.array(np.full(10, 45.0)))
+        5, "recorded_limit_kmh", pa.array(np.full(10, 50.0))
+    ).set_column(3, "observed_kmh", pa.array(np.full(10, 45.0)))
     high = _features(10, 5, "33")
     result = fit_national_features(
         {"33": pa.concat_tables([low, high])}, fit, comparison_department="33"
@@ -119,13 +242,15 @@ def test_gironde_model_error_uses_applied_not_recorded_regime() -> None:
     assert result["gironde_oof"]["B70+"]["model_error_percent"] == pytest.approx(60.0)
 
 
-def test_report_suppresses_small_counts_and_labels_pending_comparisons() -> None:
+def test_report_suppresses_small_counts_and_includes_refitted_gironde() -> None:
     network = load_network_config(ROOT / "config" / "network.yaml")
     result = fit_national_features(
         {"33": _features(0, 10, "33")}, network.radar_speeds.fit,
         comparison_department=network.radar_speeds.department,
     )
+    result["match_counts"] = [{"department": "33", "owned": 10, "matched": 9}]
     report = render_report(result, None, threshold=50)
     assert "<50" in report
-    assert "Gironde fit unavailable" in report
+    assert "Gironde: factor_one" in report
     assert "factor_one" in report
+    assert "| 33 | <50 | <50 | <50 |" in report

@@ -9,12 +9,22 @@ The national report must give group/context training counts, coefficients and
 tile-cross-validated errors against Gironde, plus national out-of-fold errors
 on Gironde. Counts below the configured disclosure threshold are suppressed.
 
-The current synthetic-tested groundwork can extract the relevant 200 m activity
-cells from N1's national origins and jobs tables, pool area feature tables and
-score a national fit on Gironde. It is not an end-to-end national pipeline:
-area-core matching, feature construction and report execution remain pending.
+Synthetic-tested helpers assign observations to exact department cores, match
+each owner's points against its full halo network, retain unmatched observations
+for reconciliation, pool observations by national edge key, extract N1 activity
+cells and score a national fit on Gironde. A point on a shared core boundary
+is assigned to the first department code. The helpers reject duplicate
+source/point identifiers and duplicate national training edge keys.
 
-The user confirmed that held-out numeric predictors must be clipped to the
-training fold's range during selection and scoring. Recompute Gironde's
-cross-validated fit using the same rule for a fair comparison. Previously
-reported pilot CV errors were unclipped. This change is not implemented yet.
+Held-out numeric predictors are clipped to their training fold's range during
+selection and scoring. The fit helper refits its supplied Gironde feature rows
+with the same rule. Previously reported pilot CV errors were unclipped.
+
+This is not an end-to-end national pipeline. The CSV-to-identified-point and
+exact-core preparation, area orchestration, cross-owner edge feature assembly
+and executable report remain pending. A pooled edge may have observations from
+more than one owner: preserve all its observations and verify its features
+before choosing one representation. The old per-area feature output alone
+cannot safely provide that pooled target, a Gironde-only refit or Gironde-only
+scoring. No national fit, numeric report or runnable national-fit command is
+available yet.

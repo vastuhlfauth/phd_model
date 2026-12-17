@@ -61,7 +61,7 @@ def _numeric_columns(
     predict: np.ndarray,
     weights: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray, list[dict[str, Any]]]:
-    """Standardize continuous predictors from training rows only (section 8.1)."""
+    """Impute, clip and standardize predictors using training rows (section 8.1)."""
     names = [name]
     if name == "lanes":
         names = ["lanes_value", "lanes_missing"]
@@ -75,6 +75,9 @@ def _numeric_columns(
         fill = float(np.median(train_raw[finite])) if finite.any() else 0.0
         train_values = np.where(finite, train_raw, fill)
         predict_values = np.where(np.isfinite(predict_raw), predict_raw, fill)
+        predict_values = np.clip(
+            predict_values, np.min(train_values), np.max(train_values)
+        )
         if column == "lanes_missing":
             mean, scale = 0.0, 1.0
         else:

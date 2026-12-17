@@ -1,5 +1,9 @@
 ## Decisions taken while coding
 
+- 2026-12-17, national radar: assign each observation to one core by its
+  coordinates, then match it against the owner's full core-plus-halo network.
+  Keep all observations on a shared edge; check ownership and match counts.
+
 - 2026-12-17, national roads: retain the landgrid global lock and configure
   road locks per snapshot year. Check free physical memory at road startup
   against its limit plus 2 GB; do not enforce a global pass-count cap.

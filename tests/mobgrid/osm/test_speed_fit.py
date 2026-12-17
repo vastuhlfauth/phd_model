@@ -3,11 +3,34 @@ from pathlib import Path
 import duckdb
 import numpy as np
 import pyarrow as pa
+import pytest
 from mobgrid.osm import speed_fit
 from mobgrid.osm.config import load_network_config
 from mobgrid.osm.speed_fit import _fit_all_groups, _forward_select
 
 ROOT = Path(__file__).parents[3]
+
+
+def test_cv_clips_heldout_values_to_each_training_fold() -> None:
+    data = {"curvature": np.array([0.0, 1.0, 100.0])}
+    response = np.array([0.0, 1.0, 100.0])
+    weights = np.ones(3)
+    _, predicted = speed_fit._predict_cv(
+        ("curvature",), data, response, np.ones(3), np.ones(3), weights,
+        np.array([0, 1, 2]),
+    )
+    assert predicted[0] == pytest.approx(np.exp(1.0))
+    assert predicted[2] == pytest.approx(np.exp(1.0))
+
+
+def test_numeric_cv_imputes_before_clipping_to_training_range() -> None:
+    data = {"curvature": np.array([1.0, 3.0, np.nan, -10.0, 20.0])}
+    train, predict, _ = speed_fit._numeric_columns(
+        "curvature", data, np.array([0, 1]), np.array([2, 3, 4]),
+        np.ones(5),
+    )
+    np.testing.assert_allclose(train[:, 0], [-1, 1])
+    np.testing.assert_allclose(predict[:, 0], [0, -1, 1])
 
 
 def test_fitted_numeric_terms_store_training_ranges():

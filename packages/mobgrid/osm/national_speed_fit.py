@@ -10,9 +10,189 @@ import duckdb
 import numpy as np
 import pyarrow as pa
 import pyarrow.compute as pc
+import shapely
 
-from mobgrid.osm import speed_fit
+from mobgrid.osm import radar_speeds, speed_fit
 from mobgrid.osm.config import RadarFitConfig
+from mobgrid.osm.speeds import _sql_text
+
+
+def assign_measurement_owners(
+    connection: duckdb.DuckDBPyConnection,
+    points: Path,
+    cores: Path,
+    output: Path,
+) -> dict[str, int]:
+    """Assign EPSG:3035 measurement points to exact département cores (8.1).
+
+    Source and point IDs identify observations. Points outside all cores remain
+    in the output with a null department; shared boundaries use the first code.
+    """
+    for path in (points, cores):
+        if not path.is_file():
+            raise FileNotFoundError(path)
+    if output.exists():
+        raise FileExistsError(output)
+    invalid, duplicates = connection.execute("""
+        SELECT count(*) FILTER (
+                   WHERE source_id IS NULL OR point_id IS NULL OR x IS NULL OR y IS NULL
+                      OR NOT isfinite(x) OR NOT isfinite(y)),
+               count(*) - count(DISTINCT (source_id, point_id))
+        FROM read_parquet(?)
+    """, [str(points)]).fetchone()
+    if invalid or duplicates:
+        raise ValueError(
+            "invalid or duplicate radar measurement identifiers or coordinates"
+        )
+    invalid_cores = connection.execute("""
+        SELECT count(*) - count(DISTINCT department)
+             + count(*) FILTER (WHERE department IS NULL OR geometry_wkb IS NULL)
+        FROM read_parquet(?)
+    """, [str(cores)]).fetchone()[0]
+    if invalid_cores:
+        raise ValueError("invalid or duplicate department cores")
+    connection.execute("""
+        CREATE OR REPLACE TEMP TABLE _radar_owner_cores AS
+        SELECT department, ST_GeomFromWKB(geometry_wkb) AS geom
+        FROM read_parquet(?)
+    """, [str(cores)])
+    if not connection.execute("SELECT count(*) FROM _radar_owner_cores").fetchone()[0]:
+        raise ValueError("no department cores")
+    connection.execute("""
+        CREATE OR REPLACE TEMP TABLE _radar_owners AS
+        SELECT p.*, c.department
+        FROM read_parquet(?) p
+        LEFT JOIN _radar_owner_cores c
+            ON ST_Covers(c.geom, ST_Point(p.x, p.y))
+        QUALIFY row_number() OVER (
+            PARTITION BY p.source_id, p.point_id ORDER BY c.department
+        ) = 1
+    """, [str(points)])
+    counts = connection.execute("""
+        SELECT count(*) FILTER (WHERE department IS NOT NULL),
+               count(*) FILTER (WHERE department IS NULL)
+        FROM _radar_owners
+    """).fetchone()
+    output.parent.mkdir(parents=True, exist_ok=True)
+    temporary = output.with_suffix(".tmp.parquet")
+    if temporary.exists():
+        raise FileExistsError(temporary)
+    try:
+        connection.execute(
+            "COPY _radar_owners TO ? (FORMAT PARQUET, COMPRESSION ZSTD)",
+            [str(temporary)],
+        )
+        temporary.replace(output)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return {"owned": int(counts[0]), "outside": int(counts[1])}
+
+
+def match_owned_measurements(
+    points: pa.Table,
+    segments: pa.Table,
+    geometries: np.ndarray,
+    *,
+    department: str,
+    distance_m: float,
+    prefer_if_nearest: tuple[str, ...],
+    preferred_classes: tuple[str, ...],
+) -> pa.Table:
+    """Match one core's points to its complete halo network in metres (8.1)."""
+    if any(value != department for value in points["department"].to_pylist()):
+        raise ValueError("radar points include another department")
+    if len(segments) != len(geometries):
+        raise ValueError("segment and geometry counts differ")
+    if distance_m <= 0 or not math.isfinite(distance_m):
+        raise ValueError("match distance must be finite and positive")
+    if len(segments):
+        lengths = pc.list_value_length(segments["edge_keys"])
+        if pc.any(pc.fill_null(pc.equal(lengths, 0), True)).as_py():
+            raise ValueError("physical segment without edge keys")
+    positions = shapely.points(points["x"].to_numpy(), points["y"].to_numpy())
+    matched = radar_speeds.match_points(
+        geometries, positions, distance_m,
+        highways=np.asarray(segments["highway"].to_pylist(), dtype=object),
+        prefer_if_nearest=prefer_if_nearest, preferred_classes=preferred_classes,
+    )
+    found = pa.array(matched >= 0)
+    if len(segments):
+        indices = pa.array(np.maximum(matched, 0))
+        ids = pc.take(segments["segment"], indices)
+        keys = pc.list_element(pc.take(segments["edge_keys"], indices), 0)
+        ids = pc.if_else(found, ids, pa.scalar(None, type=ids.type))
+        keys = pc.if_else(found, keys, pa.scalar(None, type=keys.type))
+    else:
+        ids = pa.nulls(len(points), type=pa.int64())
+        keys = pa.nulls(len(points), type=pa.string())
+    return points.append_column("segment", ids).append_column("edge_key", keys)
+
+
+def summarize_owned_matches(
+    connection: duckdb.DuckDBPyConnection, paths: list[Path], owners: Path
+) -> list[dict[str, Any]]:
+    """Reconcile owned and matched observations and reject duplicates (8.1)."""
+    if not paths:
+        raise ValueError("no radar match files")
+    paths_sql = ", ".join(_sql_text(str(path.resolve())) for path in paths)
+    connection.execute(f"""
+        CREATE OR REPLACE TEMP VIEW _national_radar_matches AS
+        SELECT * FROM read_parquet([{paths_sql}])
+    """)
+    invalid, duplicates = connection.execute("""
+        SELECT count(*) FILTER (
+                   WHERE source_id IS NULL OR point_id IS NULL OR department IS NULL
+                      OR (segment IS NULL) != (edge_key IS NULL)),
+               count(*) - count(DISTINCT (source_id, point_id))
+        FROM _national_radar_matches
+    """).fetchone()
+    if invalid or duplicates:
+        raise ValueError(
+            f"radar matches contain {invalid} invalid and {duplicates} duplicate points"
+        )
+    discrepancy = connection.execute("""
+        WITH owners AS (
+            SELECT source_id, point_id, department FROM read_parquet(?)
+            WHERE department IS NOT NULL
+        )
+        SELECT count(*) FROM owners o
+        FULL OUTER JOIN _national_radar_matches m USING (source_id, point_id)
+        WHERE o.department IS DISTINCT FROM m.department
+    """, [str(owners)]).fetchone()[0]
+    if discrepancy:
+        raise ValueError(
+            f"{discrepancy} missing, extra or incorrectly owned radar matches"
+        )
+    return [
+        {"department": department, "owned": int(owned), "matched": int(matched)}
+        for department, owned, matched in connection.execute("""
+            SELECT department, count(*), count(edge_key)
+            FROM _national_radar_matches GROUP BY department ORDER BY department
+        """).fetchall()
+    ]
+
+
+def aggregate_national_targets(
+    connection: duckdb.DuckDBPyConnection, paths: list[Path]
+) -> pa.Table:
+    """Pool observations by directed edge key before computing 8.1 targets."""
+    if not paths:
+        raise ValueError("no radar match files")
+    return connection.execute("""
+        WITH matched AS (
+            SELECT edge_key, mesure, limite FROM read_parquet(?)
+            WHERE edge_key IS NOT NULL
+        ), grouped AS (
+            SELECT edge_key, count(*)::BIGINT AS measurement_count,
+                   median(mesure)::DOUBLE AS observed_kmh,
+                   mode(limite ORDER BY limite)::DOUBLE AS recorded_limit_kmh
+            FROM matched GROUP BY edge_key
+        )
+        SELECT g.*, avg((m.limite = g.recorded_limit_kmh)::INTEGER)::DOUBLE
+                    AS recorded_limit_share
+        FROM grouped g JOIN matched m USING (edge_key)
+        GROUP BY ALL ORDER BY edge_key
+    """, [[str(path) for path in paths]]).to_arrow_table()
 
 
 def write_activity_subset(
@@ -221,6 +401,11 @@ def fit_national_features(
     pooled = pa.concat_tables(tables)
     if not len(pooled):
         raise ValueError("no national radar feature rows")
+    if "edge_key" not in pooled.column_names:
+        raise ValueError("national radar features require edge keys")
+    keys = pooled["edge_key"]
+    if keys.null_count or pc.count_distinct(keys).as_py() != len(keys):
+        raise ValueError("null or duplicate national edge key")
     model = speed_fit._fit_all_groups(pooled, fit)
     model["class_groups"] = fit.class_groups
     model["candidate_features"] = list(speed_fit._CANDIDATES)
@@ -258,6 +443,9 @@ def fit_national_features(
         })
     return {
         "model": model,
+        "gironde_model": speed_fit._fit_all_groups(
+            areas[comparison_department], fit
+        ),
         "training_by_group_context": counts,
         "gironde_oof": _gironde_oof(pooled, fit, model, comparison_department),
     }
@@ -286,7 +474,21 @@ def render_report(
     for key, value in sorted(result["training_by_group_context"].items()):
         group, context = key.split(":", 1)
         lines.append(f"| {group} | {context} | {count(value)} |")
+    if "match_counts" in result:
+        lines += [
+            "", "## Owned and matched observations", "",
+            "| Department | Owned | Matched | Unmatched |",
+            "|---|---:|---:|---:|",
+        ]
+        for row in result["match_counts"]:
+            lines.append(
+                f"| {row['department']} | {count(row['owned'])} | "
+                f"{count(row['matched'])} | {count(row['owned'] - row['matched'])} |"
+            )
+        lines += ["", "Duplicate source/point identifiers are rejected before fitting."]
     lines += ["", "## National and Gironde fits", ""]
+    if gironde is None:
+        gironde = result.get("gironde_model")
     if gironde is None:
         lines += ["Gironde fit unavailable.", ""]
     for group in ("A", "B50", "B70+", "C"):

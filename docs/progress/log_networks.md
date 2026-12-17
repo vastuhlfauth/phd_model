@@ -3,6 +3,18 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### N2a radar ownership and fold clipping, incomplete (2026-12-17)
+
+- Added synthetic-tested point ownership, full-halo matching, match-count
+  reconciliation, and pooled targets by edge key; duplicate observations and
+  duplicate national training edge keys fail. Shared core boundaries choose
+  the first department code; outside points remain explicitly unowned.
+- Selection and scoring now clip held-out numerical values to each training
+  fold's range. The supplied Gironde feature rows are refitted with that rule.
+- CSV preparation, cross-owner feature assembly, correct Gironde scoring on
+  shared edges, orchestration and executable report remain unimplemented.
+  No national fit was run. Synthetic speed-fit tests: 16 passed; Ruff clean.
+
 ### N2a road resource isolation (2026-12-17)
 
 - Road commands use an independent snapshot-year lock and their own 8 GB,
