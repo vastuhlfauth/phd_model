@@ -3,6 +3,20 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### N2a item 2: national radar fit groundwork, incomplete (2026-12-17)
+
+- Added synthetic-tested pooling and the existing tile-CV fitter, national
+  out-of-fold Gironde scoring, comparison report rendering, and bounded activity
+  subsets from N1 national origins/jobs tables, including adjacent departments.
+- Section 8.1 requires separate fits for 2021 and 2023. No real data were run.
+- Area-core radar matching and national feature assembly are not implemented;
+  item 1's national road pass and area networks remain unavailable. Therefore no
+  national fit, numerical comparison, run command or runtime estimate exists yet.
+- Open: pilot held-out numeric predictions are not clipped to fold training
+  ranges, unlike the section 8.1 prediction rule. Groundwork reuses pilot CV;
+  resolve this discrepancy before producing the fit or its comparison.
+- Synthetic tests: 6 passed; Ruff clean. See `docs/data/step06_speed_fit_national.md`.
+
 ### N2a: national edge comparison groundwork, incomplete (2026-12-17)
 
 - Added an exact, order-independent directed edge-key and length comparator.
