@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import math
 import posixpath
 import shutil
@@ -28,6 +29,8 @@ from landgrid.origins.fichiers_fonciers import (
     load_origins_config,
 )
 from landgrid.origins.job import open_restricted_connection
+
+logger = logging.getLogger(__name__)
 
 
 def projected_growth_factor(
@@ -752,38 +755,43 @@ def build_unit_growth_factors(
     metropolitan = ", ".join(
         "'" + code.replace("'", "''") + "'" for code in metropolitan_departments()
     )
+    for relation, alias, prefix in (
+        (quoted_source, "s", "source_"),
+        (quoted_target, "t", "target_"),
+    ):
+        present = " OR ".join(
+            f"try_cast({alias}.{_quoted_identifier(name)} AS DOUBLE) IS NOT NULL"
+            for name in sorted(measures)
+        )
+        fields = ", ".join(
+            aggregate_measure(alias, name, prefix) for name in sorted(measures)
+        )
+        connection.execute(f"""
+            CREATE OR REPLACE TEMP TABLE _temporal_national_{prefix}units AS
+            SELECT coalesce(m.unit_id, {alias}.commune_code) AS unit_id, {fields}
+            FROM {relation} {alias}
+            LEFT JOIN {quoted_mapping} m USING (commune_code)
+            WHERE {present}
+            GROUP BY 1
+        """)
     connection.execute(f"""
         CREATE OR REPLACE TEMP TABLE _temporal_national_inputs AS
-        SELECT s.*, t.* FROM
-            (SELECT {", ".join(
-                f"CASE WHEN count(*) FILTER (WHERE "
-                f"{_quoted_identifier('source_' + name)} "
-                f"IS NULL) = 0 THEN sum({_quoted_identifier('source_' + name)}) END "
+        SELECT {", ".join(
+                f"sum(s.{_quoted_identifier('source_' + name)}) FILTER "
+                f"(WHERE s.{_quoted_identifier('source_' + name)} IS NOT NULL "
+                f"AND t.{_quoted_identifier('target_' + name)} IS NOT NULL) "
                 f"AS {_quoted_identifier('department_source_' + name)}"
                 for name in sorted(measures)
-            )} FROM _temporal_source_departments
-             WHERE department IN ({metropolitan})) s,
-            (SELECT {", ".join(
-                f"CASE WHEN count(*) FILTER (WHERE "
-                f"{_quoted_identifier('target_' + name)} "
-                f"IS NULL) = 0 THEN sum({_quoted_identifier('target_' + name)}) END "
+            )}, {", ".join(
+                f"sum(t.{_quoted_identifier('target_' + name)}) FILTER "
+                f"(WHERE s.{_quoted_identifier('source_' + name)} IS NOT NULL "
+                f"AND t.{_quoted_identifier('target_' + name)} IS NOT NULL) "
                 f"AS {_quoted_identifier('department_target_' + name)}"
                 for name in sorted(measures)
-            )} FROM _temporal_target_departments
-             WHERE department IN ({metropolitan})) t
-        WHERE NOT EXISTS (
-            SELECT department FROM _temporal_source_departments
-            WHERE department IN ({metropolitan})
-            EXCEPT
-            SELECT department FROM _temporal_target_departments
-            WHERE department IN ({metropolitan})
-        ) AND NOT EXISTS (
-            SELECT department FROM _temporal_target_departments
-            WHERE department IN ({metropolitan})
-            EXCEPT
-            SELECT department FROM _temporal_source_departments
-            WHERE department IN ({metropolitan})
-        )
+            )}
+        FROM _temporal_national_source_units s
+        JOIN _temporal_national_target_units t USING (unit_id)
+        WHERE left(s.unit_id, 2) IN ({metropolitan})
     """)
     connection.execute(f"""
         CREATE OR REPLACE TEMP TABLE _temporal_national_growth_factors AS
@@ -1404,22 +1412,40 @@ def allocate_natural_controls(
             "count(*) FILTER (WHERE used_national) "
             "FROM _temporal_unit_growth_fallback"
         ).fetchone()
+        growth_columns = ", ".join(
+            _quoted_identifier(name) for name in ("commune_code", *variables)
+        )
         connection.execute(
             f"CREATE OR REPLACE TEMP TABLE _temporal_natural_unit_growth AS "
-            f"SELECT * FROM {growth} UNION ALL BY NAME "
-            "SELECT * EXCLUDE (used_national) FROM _temporal_unit_growth_fallback"
+            f"SELECT {growth_columns} FROM {growth} UNION ALL "
+            f"SELECT {growth_columns} FROM _temporal_unit_growth_fallback"
         )
         growth = "_temporal_natural_unit_growth"
-    growth_checks = " OR ".join(
-        f"try_cast({_quoted_identifier(name)} AS DOUBLE) IS NULL "
-        f"OR NOT isfinite(try_cast({_quoted_identifier(name)} AS DOUBLE)) "
-        f"OR try_cast({_quoted_identifier(name)} AS DOUBLE) < 0"
-        for name in variables
-    )
-    if connection.execute(
-        f"SELECT count(*) FROM {growth} WHERE {growth_checks}"
-    ).fetchone()[0]:
-        raise ValueError("invalid natural-cell growth factors")
+    checks = []
+    for name in variables:
+        value = f"try_cast({_quoted_identifier(name)} AS DOUBLE)"
+        checks.extend((
+            f"count(*) FILTER (WHERE {value} IS NULL)",
+            f"count(*) FILTER (WHERE NOT isfinite({value}))",
+            f"count(*) FILTER (WHERE {value} < 0)",
+        ))
+    counts = connection.execute(
+        f"SELECT {', '.join(checks)} FROM {growth}"
+    ).fetchone()
+    errors = [
+        f"{name}: {kind}={count}"
+        for index, name in enumerate(variables)
+        for kind, count in zip(
+            ("null", "nonfinite", "negative"),
+            counts[index * 3:index * 3 + 3],
+            strict=True,
+        )
+        if count
+    ]
+    if errors:
+        message = "invalid natural-cell growth factors: " + "; ".join(errors)
+        logger.error(message)
+        raise ValueError(message)
     factors = ",\n".join(
         f"CASE WHEN sum(w.main_residences) > 0 "
         f"THEN sum(w.main_residences * try_cast("

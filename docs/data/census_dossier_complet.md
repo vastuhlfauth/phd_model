@@ -77,8 +77,12 @@ each département fallback; missing population and residence shares are disclose
 For natural-cell allocation, département factors use the national census inputs,
 including neighbouring départements outside the area's growth-unit mapping.
 When those factors are unavailable, use national metropolitan census growth
-for the same measure; invalid national growth raises an error. The summary
-counts national-fallback units and natural cells separately.
+for the same measure. For each measure, sum only comparable stable units
+with non-missing values in both years; all-null census records are excluded
+before aggregating units. This avoids nullifying national growth because the
+2021 source includes 16 metropolitan commune rows with all measures missing.
+Invalid growth raises and logs the variable, failure category and count.
+The summary counts national-fallback units and natural cells separately.
 
 The corresponding 2023 census selectors are:
 

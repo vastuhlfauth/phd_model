@@ -620,6 +620,167 @@ def test_missing_unit_uses_national_growth_per_measure_and_rejects_invalid() -> 
             allocate_natural_controls(connection, **kwargs)
 
 
+def test_natural_growth_mixed_fallbacks_for_all_variables() -> None:
+    from landgrid.origins.composition import (
+        AGE_VARIABLES,
+        DIRECT_WEIGHTS,
+        REGRESSION_VARIABLES,
+    )
+    from landgrid.origins.temporal import allocate_natural_controls
+
+    variables = tuple(dict.fromkeys((
+        "ind", *AGE_VARIABLES, "men", *DIRECT_WEIGHTS, *REGRESSION_VARIABLES,
+    )))
+    with duckdb.connect() as connection:
+        connection.register("base", pa.Table.from_pylist([
+            {"cell_id": i, "natural_cell_id": f"CRS3035RES200mN0E{i * 200}",
+             **{name: 10.0 for name in variables}}
+            for i in range(3)
+        ]))
+        connection.register("base_communes", pa.Table.from_pylist([
+            {"cell_id": i, "idcom": code, "growth_unit": code,
+             "main_residences": 1.0}
+            for i, code in enumerate(("25001", "39001", "99001"))
+        ]))
+        connection.register("growth", pa.Table.from_pylist([
+            {"commune_code": "25001", **{name: 1.1 for name in variables}},
+        ]))
+        connection.register("department_growth", pa.Table.from_pylist([
+            {"department": "39", **{name: 1.2 for name in variables}},
+        ]))
+        connection.register("national_growth", pa.Table.from_pylist([
+            {name: 1.3 for name in variables},
+        ]))
+        report = allocate_natural_controls(
+            connection, base_relation="base",
+            base_cell_communes_relation="base_communes",
+            growth_relation="growth", variables=variables,
+            department_growth_relation="department_growth",
+            national_growth_relation="national_growth",
+        )
+        result = connection.execute(
+            "SELECT * FROM _temporal_natural_controls ORDER BY natural_cell_id"
+        ).fetch_arrow_table().to_pylist()
+    assert report["department_growth_units"] == report["national_growth_units"] == 1
+    for row, expected in zip(result, (11.0, 12.0, 13.0), strict=True):
+        for name in variables:
+            assert row[name] == pytest.approx(expected)
+
+
+def test_national_growth_uses_paired_complete_census_units() -> None:
+    from landgrid.origins.temporal import (
+        allocate_natural_controls,
+        build_unit_growth_factors,
+    )
+
+    with duckdb.connect() as connection:
+        connection.execute("""
+            CREATE TABLE source AS SELECT * FROM (VALUES
+                ('25001',100.0,50.0), ('38001',100.0,50.0),
+                ('39001',NULL,NULL), ('39002',100.0,50.0)
+            ) t(commune_code, individuals, households);
+            CREATE TABLE target AS SELECT * FROM (VALUES
+                ('25001',110.0,60.0), ('38001',120.0,55.0),
+                ('39001',100.0,50.0), ('39002',200.0,90.0)
+            ) t(commune_code, individuals, households);
+            CREATE TABLE mapping AS
+            SELECT commune_code, commune_code unit_id FROM target;
+            CREATE TABLE base AS SELECT * FROM (VALUES
+                (1, 'CRS3035RES200mN0E0', 10.0, 10.0),
+                (2, 'CRS3035RES200mN0E200', 10.0, 10.0),
+                (3, 'CRS3035RES200mN0E400', 10.0, 10.0),
+                (4, 'CRS3035RES200mN0E600', 10.0, 10.0)
+            ) t(cell_id, natural_cell_id, ind, men);
+            CREATE TABLE base_communes AS SELECT * FROM (VALUES
+                (1, '25001', '25001', 1.0), (2, '38003', '38003', 1.0),
+                (3, '39003', '39003', 1.0), (4, '99001', '99001', 1.0)
+            ) t(cell_id, idcom, growth_unit, main_residences);
+        """)
+        build_unit_growth_factors(
+            connection, source_relation="source", target_relation="target",
+            code_units_relation="mapping", variables=("ind", "men"),
+            measure_by_variable={"ind": "individuals", "men": "households"},
+            denominator_by_variable={"ind": "individuals", "men": "households"},
+            observed_years=2, projected_years=2, min_growth_count=50,
+            fallback_missing_to_individual=True,
+        )
+        connection.execute("""
+            CREATE TABLE growth AS
+            SELECT unit_id commune_code, ind, men FROM _temporal_growth_factors
+        """)
+        report = allocate_natural_controls(
+            connection, base_relation="base",
+            base_cell_communes_relation="base_communes",
+            growth_relation="growth", variables=("ind", "men"),
+            department_growth_relation="_temporal_department_growth_factors",
+            national_growth_relation="_temporal_national_growth_factors",
+        )
+        rows = connection.execute(
+            "SELECT ind, men FROM _temporal_natural_controls ORDER BY natural_cell_id"
+        ).fetchall()
+    assert rows[0] == pytest.approx((11, 12))
+    assert rows[1] == pytest.approx((12, 11))
+    assert rows[2] == pytest.approx((10 * 430 / 300, 10 * 205 / 150))
+    assert rows[3] == pytest.approx(rows[2])
+    assert report["department_growth_units"] == 1
+    assert report["national_growth_units"] == 2
+
+
+def test_national_growth_pairs_stable_units_and_ignores_empty_census_rows() -> None:
+    from landgrid.origins.temporal import build_unit_growth_factors
+
+    with duckdb.connect() as connection:
+        connection.execute("""
+            CREATE TABLE source AS SELECT * FROM (VALUES
+                ('30001',100.0), ('30002',NULL), ('25001',100.0)
+            ) t(commune_code, individuals);
+            CREATE TABLE target AS SELECT * FROM (VALUES
+                ('30002',120.0), ('25001',110.0)
+            ) t(commune_code, individuals);
+            CREATE TABLE mapping AS SELECT * FROM (VALUES
+                ('30001','30002'), ('30002','30002')
+            ) t(commune_code, unit_id);
+        """)
+        build_unit_growth_factors(
+            connection, source_relation="source", target_relation="target",
+            code_units_relation="mapping", variables=("ind",),
+            measure_by_variable={"ind": "individuals"},
+            denominator_by_variable={"ind": "individuals"},
+            observed_years=2, projected_years=2, min_growth_count=50,
+        )
+        national = connection.execute(
+            "SELECT ind FROM _temporal_national_growth_factors"
+        ).fetchone()[0]
+    assert national == pytest.approx(230 / 200)
+
+
+def test_invalid_growth_reports_variable_and_category(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    from landgrid.origins.temporal import allocate_natural_controls
+
+    with duckdb.connect() as connection:
+        connection.execute("""
+            CREATE TABLE base AS SELECT 1 cell_id,
+                'CRS3035RES200mN0E0' natural_cell_id, 10.0 ind, 10.0 men;
+            CREATE TABLE base_communes AS SELECT 1 cell_id, '39001' idcom,
+                '39001' growth_unit, 1.0 main_residences;
+            CREATE TABLE growth AS SELECT '25001' commune_code, 1.0 ind, 1.0 men;
+            CREATE TABLE department_growth AS SELECT '39' department,
+                2.0 ind, NULL::DOUBLE men;
+            CREATE TABLE national_growth AS SELECT 1.5 ind, NULL::DOUBLE men;
+        """)
+        with pytest.raises(ValueError, match=r"men.*null.*1"):
+            allocate_natural_controls(
+                connection, base_relation="base",
+                base_cell_communes_relation="base_communes", growth_relation="growth",
+                variables=("ind", "men"),
+                department_growth_relation="department_growth",
+                national_growth_relation="national_growth",
+            )
+    assert "men: null=1" in caplog.text
+
+
 def test_natural_controls_reject_duplicate_cell_commune_rows() -> None:
     from landgrid.origins.temporal import allocate_natural_controls
 
