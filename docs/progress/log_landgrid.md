@@ -4,7 +4,9 @@
 
 - National fallback now pairs comparable census units per measure, excluding
   all-null records before unit aggregation; both union inputs select every
-  requested variable explicitly. Invalid factors log variable and counts.
+  requested variable explicitly. Missing département measures fall back to
+  their national measure, not departmental population. Invalid factors log
+  variable and counts.
 - The 2021 national census has 16 all-null metropolitan commune records.
   Synthetic tests pass; the bounded d32 allocation check reached its
   110-second limit before factor construction completed. Full reruns pending.

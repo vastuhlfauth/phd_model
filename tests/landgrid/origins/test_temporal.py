@@ -677,7 +677,7 @@ def test_national_growth_uses_paired_complete_census_units() -> None:
         connection.execute("""
             CREATE TABLE source AS SELECT * FROM (VALUES
                 ('25001',100.0,50.0), ('38001',100.0,50.0),
-                ('39001',NULL,NULL), ('39002',100.0,50.0)
+                ('39001',100.0,NULL), ('39002',100.0,50.0)
             ) t(commune_code, individuals, households);
             CREATE TABLE target AS SELECT * FROM (VALUES
                 ('25001',110.0,60.0), ('38001',120.0,55.0),
@@ -720,8 +720,8 @@ def test_national_growth_uses_paired_complete_census_units() -> None:
         ).fetchall()
     assert rows[0] == pytest.approx((11, 12))
     assert rows[1] == pytest.approx((12, 11))
-    assert rows[2] == pytest.approx((10 * 430 / 300, 10 * 205 / 150))
-    assert rows[3] == pytest.approx(rows[2])
+    assert rows[2] == pytest.approx((15, 10 * 205 / 150))
+    assert rows[3] == pytest.approx((10 * 530 / 400, 10 * 205 / 150))
     assert report["department_growth_units"] == 1
     assert report["national_growth_units"] == 2
 

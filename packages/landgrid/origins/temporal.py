@@ -698,13 +698,8 @@ def build_unit_growth_factors(
         measure = measure_by_variable[variable]
         if measure is None:
             measure = denominator_by_variable[variable]
-        own = raw_factor(measure, department_level=True)
-        individuals = raw_factor("individuals", department_level=True)
-        if measure != "individuals" and (
-            measure in age_measures or fallback_missing_to_individual
-        ):
-            own = f"coalesce({own}, {individuals})"
-        return f"{own} AS {_quoted_identifier(variable)}"
+        factor = raw_factor(measure, department_level=True)
+        return f"{factor} AS {_quoted_identifier(variable)}"
 
     factor_fields = ",\n".join(
         factor_for_variable(variable) for variable in variables
