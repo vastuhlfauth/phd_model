@@ -53,6 +53,10 @@ cog:
   passage_path: "data/raw/cog/passage/table_passage_annuelle_2026.zip"
   target_year: 2026
   missing_code_threshold: 10
+  municipal_arrondissements:
+    - {first: "75101", last: "75120", commune: "75056"}
+    - {first: "69381", last: "69389", commune: "69123"}
+    - {first: "13201", last: "13216", commune: "13055"}
 vintages:
   2021:
     parquet_pattern: "data/raw/fichiers_fonciers/ff2021/pb0010_local/ccodep={department}/part-01.parquet"

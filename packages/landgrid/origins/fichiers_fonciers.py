@@ -191,6 +191,7 @@ class OriginsConfig:
     cog_passage_path: str
     cog_target_year: int
     cog_missing_code_threshold: int
+    cog_arrondissements: dict[str, str]
 
     def filosofi_sources(self, year: int) -> tuple[Path, Path]:
         """Return the configured 200 m and natural inputs for a grid year."""
@@ -210,6 +211,20 @@ def load_origins_config(path: str | Path = "config/origins.yaml") -> OriginsConf
         raw = yaml.safe_load(stream)
     if int(raw["cog"]["missing_code_threshold"]) < 0:
         raise ValueError("COG missing-code threshold must be non-negative")
+    arrondissements: dict[str, str] = {}
+    for group in raw["cog"]["municipal_arrondissements"]:
+        first, last, commune = (str(group[key]) for key in ("first", "last", "commune"))
+        if not all(
+            len(code) == 5 and code.isdigit() for code in (first, last, commune)
+        ):
+            raise ValueError("municipal arrondissement codes must have five digits")
+        if first > last:
+            raise ValueError("municipal arrondissement range is reversed")
+        for value in range(int(first), int(last) + 1):
+            code = f"{value:05d}"
+            if code in arrondissements:
+                raise ValueError(f"duplicate municipal arrondissement {code}")
+            arrondissements[code] = commune
     vintages = {
         int(vintage): VintageConfig(
             parquet_pattern=value["parquet_pattern"],
@@ -500,6 +515,7 @@ def load_origins_config(path: str | Path = "config/origins.yaml") -> OriginsConf
         cog_passage_path=raw["cog"]["passage_path"],
         cog_target_year=int(raw["cog"]["target_year"]),
         cog_missing_code_threshold=int(raw["cog"]["missing_code_threshold"]),
+        cog_arrondissements=arrondissements,
     )
 
 
@@ -754,6 +770,8 @@ def build_ff_cells_signature(
     config: OriginsConfig,
     input_files: Sequence[Path],
     code_version: int = 6,
+    *,
+    include_cog_arrondissements: bool = True,
 ) -> str:
     """Build the cache signature for one Fichiers fonciers vintage."""
     payload = {
@@ -785,6 +803,8 @@ def build_ff_cells_signature(
         },
         "inputs": [_file_signature(path) for path in input_files],
     }
+    if include_cog_arrondissements:
+        payload["config"]["cog_arrondissements"] = config.cog_arrondissements
     return hashlib.sha256(
         json.dumps(payload, sort_keys=True).encode("utf-8")
     ).hexdigest()
@@ -811,7 +831,9 @@ def build_ff_department_signature(
     ]
     if config.vintages[vintage].second_home_source == "hybrid_2024":
         files.append(_partition_for_department(config, 2024, department))
-    signature = build_ff_cells_signature(vintage, config, files)
+    signature = build_ff_cells_signature(
+        vintage, config, files, include_cog_arrondissements=False
+    )
     return hashlib.sha256(
         f"{signature}:{department}:{grid_year}".encode("utf-8")
     ).hexdigest()
@@ -1751,7 +1773,8 @@ def _cell_communes_with_growth_units(
         f"SELECT * FROM {_quoted_identifier(table)}" for table in staging_tables
     )
     codes = {
-        row[0] for row in connection.execute(
+        config.cog_arrondissements.get(row[0], row[0])
+        for row in connection.execute(
             "SELECT DISTINCT trim(CAST(idcom AS VARCHAR)) FROM read_parquet(?) "
             "WHERE idcom IS NOT NULL AND trim(CAST(idcom AS VARCHAR)) <> ''",
             [[str(path) for path in coverage_files]],
@@ -1807,6 +1830,10 @@ def _cell_communes_with_growth_units(
         connection, staging_tables, config
     )
     connection.register("_ff_cell_communes_input", cell_communes)
+    connection.register("_ff_cog_arrondissements", pa.table({
+        "idcom": list(config.cog_arrondissements),
+        "commune": list(config.cog_arrondissements.values()),
+    }))
     connection.register("_ff_cog_units", pa.table({
         "idcom": list(mapping),
         "growth_unit": list(mapping.values()),
@@ -1814,7 +1841,9 @@ def _cell_communes_with_growth_units(
     try:
         unmapped = connection.execute(
             "SELECT count(DISTINCT commune_code) FROM _ff_cell_communes_input c "
-            "LEFT JOIN _ff_cog_units u ON c.commune_code = u.idcom "
+            "LEFT JOIN _ff_cog_arrondissements a ON c.commune_code = a.idcom "
+            "LEFT JOIN _ff_cog_units u "
+            "ON coalesce(a.commune, c.commune_code) = u.idcom "
             "WHERE u.idcom IS NULL"
         ).fetchone()[0]
         if unmapped:
@@ -1822,13 +1851,16 @@ def _cell_communes_with_growth_units(
                 f"{unmapped} located dwelling commune codes lack COG units"
             )
         result = connection.execute(
-            "SELECT c.cell_id, c.commune_code AS idcom, u.growth_unit, "
-            "c.main_residences FROM _ff_cell_communes_input c "
-            "JOIN _ff_cog_units u ON c.commune_code = u.idcom "
-            "ORDER BY c.cell_id, c.commune_code"
+            "SELECT c.cell_id, coalesce(a.commune, c.commune_code) AS idcom, "
+            "u.growth_unit, sum(c.main_residences) AS main_residences "
+            "FROM _ff_cell_communes_input c "
+            "LEFT JOIN _ff_cog_arrondissements a ON c.commune_code = a.idcom "
+            "JOIN _ff_cog_units u ON coalesce(a.commune, c.commune_code) = u.idcom "
+            "GROUP BY ALL ORDER BY c.cell_id, idcom"
         ).to_arrow_table()
     finally:
         connection.unregister("_ff_cell_communes_input")
+        connection.unregister("_ff_cog_arrondissements")
         connection.unregister("_ff_cog_units")
     return result, cog
 

@@ -294,6 +294,40 @@ def test_aggregates_cell_weights_by_main_residence_commune() -> None:
     ]
 
 
+def test_arrondissements_resolve_to_communes_before_cog_lookup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import landgrid.origins.fichiers_fonciers as ff
+    import landgrid.origins.temporal as temporal
+
+    codes = ["75101", "75120", "69381", "69389", "13201", "13216", "75056"]
+    expected = ["75056", "75056", "69123", "69123", "13055", "13055", "75056"]
+    coverage = tmp_path / "coverage.parquet"
+    pq.write_table(pa.table({"idcom": codes}), coverage)
+    monkeypatch.setattr(
+        temporal, "load_cog_passage_edges",
+        lambda *args, **kwargs: [("75056", "75056"), ("69123", "69123"),
+                                 ("13055", "13055")],
+    )
+    monkeypatch.setattr(
+        ff, "aggregate_staged_ff_cell_communes",
+        lambda *args: pa.table({
+            "cell_id": list(range(len(codes))), "commune_code": codes,
+            "main_residences": [1] * len(codes),
+        }),
+    )
+    with duckdb.connect() as con:
+        con.execute(
+            "CREATE TEMP TABLE staged AS SELECT TRUE valid_location, 1 dwelling, "
+            "'75101' idcom"
+        )
+        table, _ = ff._cell_communes_with_growth_units(
+            con, ["staged"], [coverage], 2022, ff.load_origins_config()
+        )
+    assert table.column("idcom").to_pylist() == expected
+    assert table.column("growth_unit").to_pylist() == expected
+
+
 def test_build_writes_cell_communes_with_stable_growth_units(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

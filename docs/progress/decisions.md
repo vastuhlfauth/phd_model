@@ -1,5 +1,8 @@
 ## Decisions taken while coding
 
+- 2026-12-17, N1: normalize municipal arrondissement codes to their parent
+  commune before FF COG lookup and grouping; retain department checkpoints.
+
 - 2026-12-16, N1 repair: social has its own origins-only runner step.
   Node relation member lines for nature before building areas; leave jobs
   assembly unchanged. Reuse nature candidates only with a matching signature.

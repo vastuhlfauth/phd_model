@@ -1,5 +1,11 @@
 # Landgrid origins
 
+## 2026-12-17 - N1 arrondissement COG repair
+
+- Map configured Paris, Lyon and Marseille arrondissement codes to parent
+  communes for COG selection and cell-commune output; preserve shared FF
+  classification checkpoints. Synthetic FF tests: 36 passed.
+
 ## 2026-12-16 - N1 runner and nature assembly repair
 
 - The runner checks national département polygons only when nature or jobs are

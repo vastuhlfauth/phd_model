@@ -21,9 +21,11 @@
 ## Cell-commune output
 
 Each FF build writes `ff_cell_communes_{vintage}.parquet` in the configured
-output directory: `cell_id` (200 m), original `idcom`, stable `growth_unit`,
+output directory: `cell_id` (200 m), `idcom`, stable `growth_unit`,
 and `main_residences`. Located dwelling groups with no main residences have a
-zero count. Codes missing from the stable mapping cause an error.
+zero count. Municipal arrondissement codes are mapped to their parent commune
+before the COG lookup and grouped there; other `idcom` values are unchanged.
+Codes missing from the stable mapping cause an error.
 Stable units connect passage edges for every configured FF vintage, its
 previous year, and each grid year to the common 2026 geography; a split can have a combined
 identifier such as `01001|01003`. They are not individual 2026 commune codes.
