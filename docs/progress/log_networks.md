@@ -3,6 +3,15 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### N2a: national edge comparison groundwork, incomplete (2026-12-17)
+
+- Added an exact, order-independent directed edge-key and length comparator.
+  Synthetic tests: 5 passed; Ruff clean. No d33 comparison was run.
+- The national road scan, département batches, foreign-halo merge, and elevation
+  decision are not implemented. Build whole area ways before splitting edges:
+  graph nodes depend on all intersecting ways. Runner integration remains frozen.
+- No road-pass command or defensible runtime estimate is available yet.
+
 ### N2a: national extraction scope, incomplete (2026-12-17)
 
 - The user confirmed that the national road extraction must include Corsica,
