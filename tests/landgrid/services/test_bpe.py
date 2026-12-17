@@ -10,6 +10,8 @@ import yaml
 from common.areas import _link_directory
 from common.grid import cell_id
 from landgrid.services.bpe import (
+    _build_tiles,
+    _covers,
     _load_selected,
     aggregate_services,
     place_services,
@@ -18,6 +20,32 @@ from landgrid.services.bpe import (
 )
 from landgrid.services.code_list import ServiceGroups, load_config
 from landgrid.services.shared import load_data
+
+
+def test_tiled_membership_equals_polygon_covers() -> None:
+    con = duckdb.connect()
+    con.execute("LOAD spatial")
+    # Concave polygon with a hole, spanning several 10 km tiles.
+    con.execute("""
+        CREATE TABLE area AS SELECT ST_GeomFromText(
+            'POLYGON((0 0, 35000 0, 35000 12000, 15000 12000, 15000 31000,
+                      0 31000, 0 0),
+                     (3000 3000, 9000 3000, 9000 9000, 3000 9000, 3000 3000))') AS geom
+    """)
+    _build_tiles(con, "t", "area")
+    con.execute("""
+        CREATE TABLE pts AS
+        SELECT i, (hash(i) % 40000) - 2000.0 AS x,
+               (hash(i * 7919) % 36000) - 2000.0 AS y FROM range(5000) r(i)
+        UNION ALL SELECT 1000000 + k, k * 5000.0, 10000.0 FROM range(8) r(k)
+    """)
+    differences = con.execute(f"""
+        SELECT count(*) FROM pts, area
+        WHERE {_covers("t", "x", "y")} <> ST_Covers(geom, ST_Point(x, y))
+    """).fetchone()[0]
+    inside = con.execute(f"SELECT count(*) FROM pts WHERE {_covers('t', 'x', 'y')}")
+    assert differences == 0
+    assert 0 < inside.fetchone()[0] < 5008
 
 
 def test_selected_bpe_is_shared_and_invalidated(
@@ -336,7 +364,7 @@ def test_end_to_end_and_checkpoint_with_synthetic_inputs(tmp_path: Path) -> None
     (data / "typequ.csv").write_text("TYPEQU,LIB\nC201,school\n", encoding="utf-8")
     (data / "counts.csv").write_text(
         "vintage,area,level,group,equipment_count\n"
-        "2021,core,group,school,2\n2021,halo_50km,group,school,1\n"
+        "2021,Gironde,group,school,2\n2021,halo,group,school,1\n"
         "2025,core,group,school,2\n2025,halo_50km,group,school,1\n",
         encoding="utf-8",
     )

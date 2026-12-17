@@ -46,6 +46,50 @@ def _timed_stage(stage: str) -> Generator[None, None, None]:
         )
 
 
+TILE_M = 10_000
+
+
+def _build_tiles(
+    connection: duckdb.DuckDBPyConnection, name: str, source: str
+) -> None:
+    """Clip the single area polygon `source` to a grid of TILE_M tiles.
+
+    Creates {name}_tiles(tx, ty, geom) in EPSG:3035 metres so that point
+    membership can be tested against one small piece found by arithmetic on the
+    coordinates, with the same result as testing the whole polygon.
+    """
+    connection.execute(f"""
+        CREATE TEMP TABLE {name}_tiles AS
+        WITH b AS (
+            SELECT geom,
+                   floor(ST_XMin(geom) / {TILE_M})::BIGINT AS x0,
+                   floor(ST_XMax(geom) / {TILE_M})::BIGINT AS x1,
+                   floor(ST_YMin(geom) / {TILE_M})::BIGINT AS y0,
+                   floor(ST_YMax(geom) / {TILE_M})::BIGINT AS y1
+            FROM {source}
+        ), t AS (
+            SELECT geom, tx, ty,
+                   ST_MakeEnvelope(tx * {TILE_M}, ty * {TILE_M},
+                                   (tx + 1) * {TILE_M}, (ty + 1) * {TILE_M}) AS box
+            FROM b,
+                 LATERAL (SELECT unnest(range(b.x0, b.x1 + 1)) AS tx),
+                 LATERAL (SELECT unnest(range(b.y0, b.y1 + 1)) AS ty)
+        )
+        SELECT tx, ty, ST_Intersection(geom, box) AS geom FROM t
+        WHERE ST_Intersects(geom, box)
+    """)
+
+
+def _covers(name: str, x: str, y: str) -> str:
+    """SQL predicate: point (x, y) lies in the polygon tiled as {name}_tiles."""
+    return (
+        f"coalesce(EXISTS (SELECT 1 FROM {name}_tiles t "
+        f"WHERE t.tx = floor(({x}) / {TILE_M})::BIGINT "
+        f"AND t.ty = floor(({y}) / {TILE_M})::BIGINT "
+        f"AND ST_Covers(t.geom, ST_Point({x}, {y}))), false)"
+    )
+
+
 def place_services(
     connection: duckdb.DuckDBPyConnection,
     vintage: str,
@@ -109,11 +153,21 @@ def place_services(
         "?::DOUBLE max_x, ?::DOUBLE max_y",
         list(bounds),
     )
+    _build_tiles(connection, "service_halo", "pilot_halo")
+    _build_tiles(connection, "service_department", "pilot_department")
+    connection.execute(f"""
+        CREATE TEMP TABLE commune_flags AS
+        SELECT code, px, py,
+               {_covers("service_halo", "px", "py")} AS in_halo,
+               {_covers("service_department", "px", "py")} AS in_department
+        FROM (
+            SELECT code, ST_X(pt) AS px, ST_Y(pt) AS py
+            FROM (SELECT code, ST_PointOnSurface(geom) AS pt FROM communes)
+        )
+    """)
     connection.execute("""
         CREATE TEMP TABLE service_area_communes AS
-        SELECT c.code
-        FROM communes c CROSS JOIN pilot_halo h
-        WHERE ST_Covers(h.geom, ST_PointOnSurface(c.geom))
+        SELECT code FROM commune_flags WHERE in_halo
     """)
     connection.execute(f"""
         CREATE TEMP TABLE service_bpe_scope AS
@@ -155,7 +209,7 @@ def place_services(
     if bad_origins:
         raise ValueError(f"invalid origin cells: {bad_origins}")
     connection.execute(
-        """
+        f"""
         CREATE TEMP TABLE service_candidates AS
         WITH selected AS (
             SELECT row_number() OVER () AS source_id, b.*,
@@ -168,12 +222,11 @@ def place_services(
                         ELSE b.precision = '>= 500' END AS imprecise
             FROM service_bpe_scope b
         ), placed AS (
-            SELECT s.*, c.geom AS commune_geometry,
+            SELECT s.*, f.in_halo AS commune_halo,
                    CASE WHEN NOT missing_coordinates AND NOT coalesce(imprecise, false)
                         THEN original_point
-                        WHEN p.point IS NOT NULL
-                         AND ST_Covers(d.geom, ST_PointOnSurface(c.geom)) THEN p.point
-                        WHEN c.geom IS NOT NULL THEN ST_PointOnSurface(c.geom)
+                        WHEN p.point IS NOT NULL AND f.in_department THEN p.point
+                        WHEN f.code IS NOT NULL THEN ST_Point(f.px, f.py)
                    END AS final_point,
                    CASE WHEN NOT missing_coordinates AND NOT coalesce(imprecise, false)
                              AND ? = '2025'
@@ -181,22 +234,21 @@ def place_services(
                         THEN 'source coordinates, precision not given'
                         WHEN NOT missing_coordinates AND NOT coalesce(imprecise, false)
                         THEN 'coordinates'
-                        WHEN p.point IS NOT NULL
-                         AND ST_Covers(d.geom, ST_PointOnSurface(c.geom))
+                        WHEN p.point IS NOT NULL AND f.in_department
                         THEN 'population'
-                        WHEN c.geom IS NOT NULL THEN 'commune'
+                        WHEN f.code IS NOT NULL THEN 'commune'
                         ELSE 'unplaceable' END AS placement_method
-            FROM selected s LEFT JOIN communes c ON c.code = s.DEPCOM
+            FROM selected s LEFT JOIN commune_flags f ON f.code = s.DEPCOM
             LEFT JOIN populated_communes p ON p.code = s.DEPCOM
-            CROSS JOIN pilot_department d
         )
         SELECT p.*,
-               coalesce(ST_Covers(h.geom, original_point), false) AS original_halo,
-               coalesce(ST_Covers(h.geom, final_point), false) AS final_halo,
-               coalesce(ST_Covers(d.geom, final_point), false) AS final_core,
-               coalesce(ST_Covers(h.geom, ST_PointOnSurface(commune_geometry)),
-                        false) AS commune_halo
-        FROM placed p CROSS JOIN pilot_halo h CROSS JOIN pilot_department d
+               {_covers("service_halo", "ST_X(original_point)",
+                        "ST_Y(original_point)")} AS original_halo,
+               {_covers("service_halo", "ST_X(final_point)",
+                        "ST_Y(final_point)")} AS final_halo,
+               {_covers("service_department", "ST_X(final_point)",
+                        "ST_Y(final_point)")} AS final_core
+        FROM placed p
     """,
         [vintage, vintage],
     )
@@ -426,7 +478,10 @@ def _create_reconciliation(
             CROSS JOIN (VALUES ('core'), ('halo_50km')) a(area)
             WHERE vintage = ?
         ), reference AS (
-            SELECT "group" AS group_name, area, equipment_count
+            SELECT "group" AS group_name,
+                   CASE area WHEN 'Gironde' THEN 'core' WHEN 'halo' THEN 'halo_50km'
+                        ELSE area END AS area,
+                   equipment_count
             FROM read_csv_auto(?, all_varchar = true)
             WHERE vintage = ? AND level = 'group'
         )

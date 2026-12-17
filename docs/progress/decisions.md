@@ -1,5 +1,13 @@
 ## Decisions taken while coding
 
+- 2026-12-17, services: published-count reconciliation maps the reference
+  labels "Gironde"/"halo" to the code's "core"/"halo_50km" (published counts
+  untouched). Point-in-area tests use the area polygons clipped to 10 km tiles
+  and found by arithmetic on coordinates (`_build_tiles`, `_covers`), and
+  per-commune flags are computed once; results equal `ST_Covers` on the whole
+  polygon (tested). Chosen over a cell set because the services area is a
+  polygon and unpopulated cells would otherwise be lost.
+
 - 2026-12-17, origins.temporal: growth never fails. A growth unit without a
   census factor takes its département's growth for the same measure (6.3 rule).
   A natural cell's département comes from commune codes (arrondissements share
