@@ -1,5 +1,14 @@
 # Landgrid origins
 
+## 2026-12-17 - N1 shared BPE selection
+
+- Services previously selected national BPE separately in each area. Selected
+  inputs now use a shared, fingerprinted Parquet with an operating-system file
+  lock so concurrent areas build it once; placement remains area-specific.
+- Synthetic cProfile on the small placement fixtures shows 3.27 s in placement
+  and 3.71 s in aggregation under profiler overhead; this does not explain or
+  predict the 852.67 s real d48 run. BPE tests: 8 passed; Ruff clean.
+
 ## 2026-12-17 - N1 arrondissement COG repair
 
 - Map configured Paris, Lyon and Marseille arrondissement codes to parent

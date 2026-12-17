@@ -2,14 +2,20 @@
 
 from __future__ import annotations
 
+import errno
+import hashlib
 import json
+import os
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 
 import duckdb
 from common.grid import cell_id, cell_origin_m
 from duckdb.sqltypes import BIGINT, DOUBLE
 
-from landgrid.contours import contours_table
+from landgrid.contours import SHARED_DIRECTORY, contours_table
 from landgrid.jobs.controls import _file_signatures
 from landgrid.origins.job import logged_job
 from landgrid.services.code_list import ServicesConfig, load_config
@@ -245,6 +251,38 @@ def _write_json(path: Path, value: object) -> None:
     temporary.replace(path)
 
 
+@contextmanager
+def _selection_lock(path: Path) -> Iterator[None]:
+    """Serialize shared BPE cache creation across area processes."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("a+b") as lock:
+        if os.name == "nt":
+            import msvcrt
+
+            while True:
+                lock.seek(0)
+                try:
+                    msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+                    break
+                except OSError as error:
+                    if error.errno not in (errno.EACCES, errno.EDEADLK):
+                        raise
+                    time.sleep(0.1)
+            try:
+                yield
+            finally:
+                lock.seek(0)
+                msvcrt.locking(lock.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
+
+
 def _load_selected(
     connection: duckdb.DuckDBPyConnection,
     root: Path,
@@ -253,38 +291,34 @@ def _load_selected(
     year: int,
     vintage: str,
 ) -> None:
-    """Reuse a source-selection checkpoint when its inputs are unchanged."""
-    data = root / config.input_checkpoint_pattern.format(year=year)
-    metadata = root / config.input_checkpoint_metadata_pattern.format(year=year)
+    """Share the selected national BPE input across areas (section 7.3)."""
     inputs = [
         files[vintage]["data"],
         root / "config" / "services.yaml",
         root / "packages" / "landgrid" / "services" / "shared.py",
     ]
     signature = _file_signatures(inputs, root)
-    if data.is_file() and metadata.is_file():
-        state = json.loads(metadata.read_text(encoding="utf-8"))
-        if state == {"inputs": signature, "output": _file_signatures([data], root)}:
+    digest = hashlib.sha256(json.dumps(signature, sort_keys=True).encode()).hexdigest()
+    directory = root / SHARED_DIRECTORY
+    data = directory / f"bpe_selected_{vintage}_{digest}.parquet"
+    with _selection_lock(directory / f"bpe_selected_{vintage}_{digest}.lock"):
+        if not data.is_file():
+            load_data(connection, files, (vintage,))
             connection.execute(
-                f"CREATE TEMP TABLE bpe{vintage} AS SELECT * FROM read_parquet(?)",
-                [str(data)],
+                f"""
+                CREATE TEMP TABLE selected_checkpoint AS
+                SELECT b.* FROM bpe{vintage} b
+                SEMI JOIN service_codes s ON b.TYPEQU = s.code AND s.vintage = ?
+                """,
+                [vintage],
             )
-            return
-    load_data(connection, files, (vintage,))
+            _write_parquet(connection, "selected_checkpoint", data)
+            connection.execute(f"DROP TABLE bpe{vintage}")
+            connection.execute("DROP TABLE selected_checkpoint")
     connection.execute(
-        f"""
-        CREATE TEMP TABLE selected_checkpoint AS
-        SELECT b.* FROM bpe{vintage} b
-        SEMI JOIN service_codes s ON b.TYPEQU = s.code AND s.vintage = ?
-    """,
-        [vintage],
+        f"CREATE TEMP TABLE bpe{vintage} AS SELECT * FROM read_parquet(?)",
+        [str(data)],
     )
-    _write_parquet(connection, "selected_checkpoint", data)
-    _write_json(
-        metadata, {"inputs": signature, "output": _file_signatures([data], root)}
-    )
-    connection.execute(f"DROP TABLE bpe{vintage}")
-    connection.execute(f"ALTER TABLE selected_checkpoint RENAME TO bpe{vintage}")
 
 
 def _create_reconciliation(

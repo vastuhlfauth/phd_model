@@ -1,11 +1,16 @@
 import json
+import shutil
+import time
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import duckdb
 import pytest
 import yaml
+from common.areas import _link_directory
 from common.grid import cell_id
 from landgrid.services.bpe import (
+    _load_selected,
     aggregate_services,
     place_services,
     reconcile_counts,
@@ -13,6 +18,93 @@ from landgrid.services.bpe import (
 )
 from landgrid.services.code_list import ServiceGroups, load_config
 from landgrid.services.shared import load_data
+
+
+def test_selected_bpe_is_shared_and_invalidated(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import landgrid.services.bpe as bpe
+
+    root = tmp_path
+    (root / "config").mkdir()
+    (root / "packages" / "landgrid" / "services").mkdir(parents=True)
+    (root / "config" / "services.yaml").write_text("config", encoding="utf-8")
+    (root / "packages" / "landgrid" / "services" / "shared.py").write_text(
+        "code", encoding="utf-8"
+    )
+    source = root / "bpe.csv"
+    source.write_text("source", encoding="utf-8")
+    config = load_config(Path("config") / "services.yaml")
+    calls = []
+
+    def fake_load(connection, files, vintages):
+        calls.append(1)
+        connection.execute(
+            "CREATE TEMP TABLE bpe2021 AS SELECT 'C101' TYPEQU, 42 amount"
+        )
+
+    monkeypatch.setattr(bpe, "load_data", fake_load)
+    for _ in range(2):
+        with duckdb.connect() as con:
+            con.execute(
+                "CREATE TEMP TABLE service_codes AS "
+                "SELECT 'C101' code, '2021' vintage"
+            )
+            _load_selected(con, root, config, {"2021": {"data": source}}, 2021, "2021")
+            assert con.execute("SELECT amount FROM bpe2021").fetchone()[0] == 42
+    assert calls == [1]
+    assert list((root / "data" / "interim" / "landgrid" / "shared").glob("*.parquet"))
+    source.write_text("changed source", encoding="utf-8")
+    with duckdb.connect() as con:
+        con.execute(
+            "CREATE TEMP TABLE service_codes AS SELECT 'C101' code, '2021' vintage"
+        )
+        _load_selected(con, root, config, {"2021": {"data": source}}, 2021, "2021")
+    assert calls == [1, 1]
+
+
+def test_two_areas_serialize_shared_bpe_build(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import landgrid.services.bpe as bpe
+
+    roots = [tmp_path / "area1", tmp_path / "area2"]
+    relative_files = (
+        Path("config") / "services.yaml",
+        Path("packages") / "landgrid" / "services" / "shared.py",
+        Path("bpe.csv"),
+    )
+    for relative in relative_files:
+        target = roots[0] / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text("fixture", encoding="utf-8")
+        (roots[1] / relative).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(target, roots[1] / relative)
+    shared = roots[0] / "data" / "interim" / "landgrid" / "shared"
+    shared.mkdir(parents=True)
+    _link_directory(roots[1] / "data" / "interim" / "landgrid" / "shared", shared)
+    calls = []
+
+    def fake_load(connection, files, vintages):
+        calls.append(1)
+        time.sleep(0.2)
+        connection.execute("CREATE TEMP TABLE bpe2021 AS SELECT 'C101' TYPEQU")
+
+    monkeypatch.setattr(bpe, "load_data", fake_load)
+    config = load_config(Path("config") / "services.yaml")
+
+    def worker(root):
+        with duckdb.connect() as con:
+            con.execute(
+                "CREATE TEMP TABLE service_codes AS SELECT 'C101' code, '2021' vintage"
+            )
+            _load_selected(con, root, config, {"2021": {"data": root / "bpe.csv"}},
+                           2021, "2021")
+            return con.execute("SELECT count(*) FROM bpe2021").fetchone()[0]
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert list(pool.map(worker, roots)) == [1, 1]
+    assert calls == [1]
 
 
 def _connection() -> duckdb.DuckDBPyConnection:

@@ -1,5 +1,9 @@
 # Base permanente des équipements (BPE)
 
+Services share a fingerprinted selected-input Parquet between areas under
+`data/interim/landgrid/shared`; an interprocess lock serializes its creation.
+Each area still performs its own placement and aggregation.
+
 - **Source:** INSEE, [BPE 2025](https://www.insee.fr/fr/statistiques/8217525) and its
   [variable dictionary](https://www.insee.fr/fr/metadonnees/source/fichier/BPE25_anonymisee_varmod.csv);
   open data, subject to INSEE's terms.

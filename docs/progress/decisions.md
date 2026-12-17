@@ -1,5 +1,8 @@
 ## Decisions taken while coding
 
+- 2026-12-17, N1 services: reuse a shared BPE selection Parquet across areas;
+  serialize concurrent creators with an OS lock and retain area placement.
+
 - 2026-12-17, N1: normalize municipal arrondissement codes to their parent
   commune before FF COG lookup and grouping; retain department checkpoints.
 
