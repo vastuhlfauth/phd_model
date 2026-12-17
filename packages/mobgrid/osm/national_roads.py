@@ -9,6 +9,7 @@ import json
 import logging
 import os
 import time
+from contextlib import nullcontext
 from datetime import date
 from pathlib import Path
 
@@ -345,6 +346,10 @@ def main(argv: list[str] | None = None) -> int:
         if action == "clip":
             command.add_argument("--area", required=True)
             command.add_argument("--compare-pilot", action="store_true")
+            command.add_argument(
+                "--worker", action="store_true",
+                help="use the area runner's resource limits and spill directory",
+            )
     args = parser.parse_args(argv)
     root = args.root.resolve()
     network = load_network_config(root / "config" / "network.yaml")
@@ -409,11 +414,20 @@ def main(argv: list[str] | None = None) -> int:
                 (root / "config" / "national_osm.yaml").read_text(encoding="utf-8")
             )
         )
-        with (
-            national_resources(
+        worker = args.action == "clip" and args.worker
+        if worker and not all(os.environ.get(key) for key in (
+            "PHD_DUCKDB_MEMORY_GB", "PHD_DUCKDB_THREADS",
+            "PHD_DUCKDB_TEMP_DIRECTORY",
+        )):
+            raise RuntimeError("road clip worker requires area runner resource limits")
+        reservation = (
+            nullcontext() if worker else national_resources(
                 resources, root, lock_name=lock_name,
                 headroom_gb=road_resources.headroom_gb,
-            ),
+            )
+        )
+        with (
+            reservation,
             national.observe_spill(
                 Path(os.environ["PHD_DUCKDB_TEMP_DIRECTORY"]),
                 spill_settings.spill_sample_interval_s,

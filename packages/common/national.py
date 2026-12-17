@@ -33,7 +33,8 @@ from common.areas import (
 )
 from common.resources import load_resources, resource_environment
 
-STAGES = ("origins", "services", "nature", "social", "jobs", "destinations")
+LANDGRID_STAGES = ("origins", "services", "nature", "social", "jobs", "destinations")
+STAGES = (*LANDGRID_STAGES, "road_clip")
 _DEPENDS = {
     "origins": (),
     "services": ("origins",),
@@ -41,6 +42,7 @@ _DEPENDS = {
     "social": ("origins",),
     "jobs": ("origins",),
     "destinations": ("origins", "services", "nature", "social", "jobs"),
+    "road_clip": (),
 }
 _JOBS_GROUPS = ("BE,FZ,GZ,HZ,IZ,JZ-NZ,RZ-UZ", "OZ,PZ,QA,QB", "AZ")
 # State -> OSM snapshot year and Fichiers fonciers vintage (config/jobs.yaml).
@@ -164,6 +166,11 @@ def build_steps(
                 Step("destinations", state,
                      (_module("landgrid.destinations", "--year", state),))
             )
+        if "road_clip" in wanted:
+            steps.append(Step("road_clip", state, (_module(
+                "mobgrid.osm.national_roads", "clip", "--state", state,
+                "--area", "{area}", "--root", "{repo_root}", "--worker",
+            ),)))
     return steps
 
 
@@ -216,7 +223,12 @@ def run_area(
         status = "done"
         detail = ""
         for command in step.commands:
-            code = runner(command, root, log)
+            resolved = tuple(
+                spec.name if value == "{area}" else
+                str(repo_root.resolve()) if value == "{repo_root}" else value
+                for value in command
+            )
+            code = runner(resolved, root, log)
             if code != 0:
                 status, detail = "failed", f"exit {code}: {' '.join(command[2:5])}"
                 break
@@ -288,7 +300,7 @@ def _parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command", required=True)
     run = sub.add_parser("run", help="run landgrid stages for many areas")
     run.add_argument("--states", type=int, nargs="+", default=[2021, 2023])
-    run.add_argument("--stages", default=",".join(STAGES))
+    run.add_argument("--stages", default=",".join(LANDGRID_STAGES))
     run.add_argument("--workers", type=int)
     run.add_argument(
         "--areas", nargs="+", help="dXX codes (default: all 96 départements)"

@@ -102,6 +102,22 @@ def test_failed_social_skips_destinations(repo):
     assert [s.status for s in result.steps.values()] == ["failed", "skipped"]
 
 
+def test_road_clip_runner_passes_repo_and_area(repo):
+    steps = national.build_steps([2021, 2023], ["road_clip"], None)
+    calls = []
+
+    def runner(command, cwd, log):
+        calls.append(command)
+        return 0
+
+    result = national.run_area(resolve_area("d48", repo), repo, steps, runner=runner)
+    assert [step.status for step in result.steps.values()] == ["done", "done"]
+    assert all(command[2] == "mobgrid.osm.national_roads" for command in calls)
+    assert all(command[command.index("--area") + 1] == "d48" for command in calls)
+    assert all(Path(command[command.index("--root") + 1]) == repo for command in calls)
+    assert all("--worker" in command for command in calls)
+
+
 def test_run_all_continues_after_area_exception(repo):
     steps_args = dict(repo_root=repo, workers=2, national_dir=None)
 

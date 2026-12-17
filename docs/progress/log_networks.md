@@ -3,6 +3,15 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### N2a road clips through the runner (2026-12-17)
+
+- Added a separate `road_clip` runner stage, retaining the existing default
+  landgrid stages. Workers use their own configured limits and spill folders.
+- User reports national road scans complete for both states, and d33 has
+  4,461,184 identical directed edges with no missing, extra or length changes.
+- Synthetic runner and road tests pass. Per-area clip times remain unmeasured;
+  wait for running national passes before launching area workers.
+
 ### N2a radar unfitted-cost prerequisite (2026-12-17)
 
 - Per-area radar preparation can now build its checkpointed unfitted car costs
