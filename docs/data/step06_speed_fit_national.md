@@ -45,6 +45,17 @@ Coordinates outside the metropolitan bounding box are excluded before
 projection; the summary counts unowned observations inside that box. Do not
 use the simplified partition polygons for ownership.
 
-This is not yet an end-to-end national pipeline: area matching and feature
-orchestration remain pending. No national fit or numeric report has been
-produced; runtime and resource requirements are unmeasured.
+For each area and state, `python -m mobgrid.osm.national_radar_area --help`
+describes the explicit inputs. It requires the area's full halo network, a
+validated unfitted car-cost checkpoint and N1's national origins and jobs.
+It matches only owned points, retains unmatched points and writes a feature
+table if any matched segment has a positive median speed, as in the pilot.
+Cross-boundary activity cells are selected from the national tables. Areas
+without eligible segments have no feature table; their matches file still
+participates in reconciliation. National targets with zero median are excluded
+from fitting; Gironde membership comes from matches, including shared edges.
+
+The commands are checkpointed per source and per area, but national runner
+integration and automatic discovery of area network/cost prerequisites remain
+pending. No national fit or numeric report has been produced; runtime and
+resource requirements are unmeasured.

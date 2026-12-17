@@ -3,6 +3,14 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### N2a per-area radar inputs (2026-12-17)
+
+- Added checkpointed area matching against full halo networks and fit-feature
+  construction from N1 activity subsets, requiring verified unfitted costs.
+- Synthetic tests cover ownership, unmatched and empty areas, feature keys and
+  checkpoint reuse. Area network discovery and runner integration remain
+  pending; no national fit, real timing or d33 comparison was run.
+
 ### N2a national radar owner preparation (2026-12-17)
 
 - Added checkpointed preparation of exact unsimplified 2026 département cores,

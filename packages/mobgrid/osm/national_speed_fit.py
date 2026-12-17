@@ -258,6 +258,7 @@ def assemble_cross_owner_features(
     *,
     comparison_department: str,
     tolerance: float,
+    comparison_keys: pa.Array | pa.ChunkedArray | None = None,
 ) -> dict[str, pa.Table]:
     """Pool targets once per edge after checking shared halo predictors (8.1)."""
     if not areas or not math.isfinite(tolerance) or tolerance < 0:
@@ -282,9 +283,20 @@ def assemble_cross_owner_features(
     """).fetchone()[0]
     if duplicates:
         raise ValueError("duplicate area feature edge")
-    connection.execute("""
+    comparison_sql = "false"
+    if comparison_keys is not None:
+        if comparison_keys.null_count:
+            raise ValueError("null comparison edge key")
+        connection.register(
+            "_national_comparison_keys", pa.table({"edge_key": comparison_keys})
+        )
+        comparison_sql = (
+            "edge_key IN (SELECT edge_key FROM _national_comparison_keys)"
+        )
+    connection.execute(f"""
         CREATE OR REPLACE TEMP TABLE _national_feature_representatives AS
-        SELECT *, bool_or(_owner = ?) OVER (PARTITION BY edge_key) comparison_member
+        SELECT *, (bool_or(_owner = ?) OVER (PARTITION BY edge_key)
+                   OR {comparison_sql}) AS comparison_member
         FROM _national_area_features
         QUALIFY row_number() OVER (PARTITION BY edge_key ORDER BY _owner) = 1
     """, [comparison_department])
@@ -320,7 +332,7 @@ def assemble_cross_owner_features(
     missing = connection.execute("""
         SELECT count(*) FROM _national_feature_representatives f
         FULL OUTER JOIN _national_targets t USING (edge_key)
-        WHERE f.edge_key IS NULL OR t.edge_key IS NULL
+        WHERE (f.edge_key IS NULL AND t.observed_kmh > 0) OR t.edge_key IS NULL
     """).fetchone()[0]
     if missing:
         raise ValueError(f"{missing} national edges lack features or targets")
@@ -342,6 +354,7 @@ def assemble_cross_owner_features(
                t.recorded_limit_share
         FROM _national_feature_representatives f
         JOIN _national_targets t USING (edge_key)
+        WHERE t.observed_kmh > 0
     """).to_arrow_table()
     owners = result["_owner"]
     return {
@@ -759,10 +772,15 @@ def main(argv: list[str] | None = None) -> int:
                 }
                 counts = summarize_owned_matches(connection, args.matches, args.owners)
                 targets = aggregate_national_targets(connection, args.matches)
+                comparison_keys = connection.execute("""
+                    SELECT DISTINCT edge_key FROM _national_radar_matches
+                    WHERE department = ? AND edge_key IS NOT NULL
+                """, [comparison]).to_arrow_table()["edge_key"]
                 pooled = assemble_cross_owner_features(
                     connection, areas, targets, network.radar_speeds.fit,
                     comparison_department=comparison,
                     tolerance=network.speed_features.comparison_tolerance,
+                    comparison_keys=comparison_keys,
                 )
                 result = fit_national_features(
                     pooled, network.radar_speeds.fit,

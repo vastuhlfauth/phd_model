@@ -8,8 +8,9 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 import shapely
-from mobgrid.osm import national_radar_prepare, national_speed_fit
+from mobgrid.osm import national_radar_area, national_radar_prepare, national_speed_fit
 from mobgrid.osm.config import load_network_config
+from mobgrid.osm.costs import _save_checkpoint, _unfitted_cost_signature
 from mobgrid.osm.national_speed_fit import (
     aggregate_national_targets,
     assemble_cross_owner_features,
@@ -23,6 +24,76 @@ from mobgrid.osm.national_speed_fit import (
 )
 
 ROOT = Path(__file__).parents[3]
+
+
+def test_area_inputs_match_owned_points_and_build_features(tmp_path: Path) -> None:
+    x, y = 4100100, 3000100
+    owners = tmp_path / "owners.parquet"
+    pq.write_table(pa.table({
+        "source_id": ["a", "a", "a"], "point_id": [1, 2, 3],
+        "department": ["25", "25", "33"], "x": [x + 50, x + 500, x + 60],
+        "y": [y, y, y], "year": [2021] * 3, "mesure": [70, 70, 0],
+        "limite": [80] * 3,
+    }), owners)
+    edges = tmp_path / "edges.parquet"
+    line = shapely.LineString([(x, y), (x + 100, y)])
+    pq.write_table(pa.table({
+        "edge_key": ["1:0:car:f", "1:0:car:r"], "way_id": [1, 1],
+        "highway": ["unclassified"] * 2, "length_m": [100.0] * 2,
+        "geometry_wkb": [shapely.to_wkb(line), shapely.to_wkb(shapely.reverse(line))],
+        "is_forward": [True, False], "from_node_id": [1, 2], "to_node_id": [2, 1],
+        "to_degree": [3, 3], "lanes": [None, None], "oneway": ["no", "no"],
+        "motorroad": [False, False], "mean_grade": [0.01, -0.01],
+        "maxspeed_kmh": [80.0, 80.0], "speed_context": ["rural", "rural"],
+        "mode": ["car", "car"],
+    }), edges)
+    nodes = tmp_path / "nodes.parquet"
+    pq.write_table(pa.table({"node_id": [1, 2], "x": [x, x + 100], "y": [y, y]}), nodes)
+    origins = tmp_path / "origins.parquet"
+    jobs = tmp_path / "jobs.parquet"
+    cell = (y // 200) * 100000 + (x // 200)
+    pq.write_table(pa.table({"cell_id": [cell], "ind": [100]}), origins)
+    pq.write_table(pa.table({"cell_id": [cell], "jobs": [20]}), jobs)
+    costs = tmp_path / "car_costs.parquet"
+    pq.write_table(pa.table({
+        "edge_key": ["1:0:car:f", "1:0:car:r"], "is_urban": [False, False],
+    }), costs)
+    network = load_network_config(ROOT / "config" / "network.yaml")
+    _save_checkpoint(
+        tmp_path / "car.json", _unfitted_cost_signature(edges, network), costs
+    )
+    with duckdb.connect() as con:
+        con.execute("LOAD spatial")
+        matches, features = national_radar_area.prepare_area(
+            con, department="25", state=2021, owners=owners, edges=edges, nodes=nodes,
+            costs=costs, origins=origins, jobs=jobs, output=tmp_path / "area",
+            network=network,
+        )
+        assert features is not None
+        stamp = features.stat().st_mtime_ns
+        national_radar_area.prepare_area(
+            con, department="25", state=2021, owners=owners, edges=edges, nodes=nodes,
+            costs=costs, origins=origins, jobs=jobs, output=tmp_path / "area",
+            network=network,
+        )
+        assert features.stat().st_mtime_ns == stamp
+        empty_matches, empty_features = national_radar_area.prepare_area(
+            con, department="39", state=2021, owners=owners, edges=edges, nodes=nodes,
+            costs=costs, origins=origins, jobs=jobs, output=tmp_path / "empty",
+            network=network,
+        )
+        assert empty_features is None
+        assert pq.read_table(empty_matches).num_rows == 0
+        zero_matches, zero_features = national_radar_area.prepare_area(
+            con, department="33", state=2021, owners=owners, edges=edges, nodes=nodes,
+            costs=costs, origins=origins, jobs=jobs, output=tmp_path / "zero",
+            network=network,
+        )
+        assert zero_features is None
+        assert pq.read_table(zero_matches)["edge_key"].to_pylist() == ["1:0:car:f"]
+    assert pq.read_table(matches)["point_id"].to_pylist() == [1, 2]
+    assert pq.read_table(matches)["edge_key"].to_pylist() == ["1:0:car:f", None]
+    assert pq.read_table(features)["edge_key"].to_pylist() == ["1:0:car:f"]
 
 
 def test_prepare_national_inputs_resumes_and_preserves_owners(tmp_path: Path) -> None:
@@ -214,6 +285,37 @@ def test_targets_pool_observations_on_same_edge_across_owners(tmp_path: Path) ->
         {"edge_key": "edge-b", "measurement_count": 1, "observed_kmh": 30.0,
          "recorded_limit_kmh": 50.0, "recorded_limit_share": 1.0},
     ]
+
+
+def test_cross_owner_features_exclude_zero_national_target() -> None:
+    fit = load_network_config(ROOT / "config" / "network.yaml").radar_speeds.fit
+    table = _features(0, 2, "33")
+    targets = pa.table({
+        "edge_key": ["33:0", "33:1", "other"], "measurement_count": [1, 1, 1],
+        "observed_kmh": [0.0, 72.0, 0.0], "recorded_limit_kmh": [80.0] * 3,
+        "recorded_limit_share": [1.0] * 3,
+    })
+    with duckdb.connect() as con:
+        result = assemble_cross_owner_features(
+            con, {"33": table}, targets, fit,
+            comparison_department="33", tolerance=1e-9,
+        )
+    assert result["33"]["edge_key"].to_pylist() == ["33:1"]
+
+
+def test_gironde_membership_uses_matches_without_local_features() -> None:
+    fit = load_network_config(ROOT / "config" / "network.yaml").radar_speeds.fit
+    targets = pa.table({
+        "edge_key": ["25:0"], "measurement_count": [3], "observed_kmh": [60.0],
+        "recorded_limit_kmh": [80.0], "recorded_limit_share": [1.0],
+    })
+    with duckdb.connect() as con:
+        result = assemble_cross_owner_features(
+            con, {"25": _features(0, 1, "25")}, targets, fit,
+            comparison_department="33", tolerance=1e-9,
+            comparison_keys=pa.array(["25:0"]),
+        )
+    assert result["25"]["comparison_member"].to_pylist() == [True]
 
 
 def test_cross_owner_features_pool_targets_once_and_keep_gironde() -> None:
