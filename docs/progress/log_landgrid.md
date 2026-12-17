@@ -4,13 +4,15 @@
 
 - The user reports the resumed 2022 jobs pass spent over 30 minutes in
   `_batch_index` and spilled 133 GB; terminals were killed and spill deleted.
-- The candidate-anchor query joins the national candidate table repeatedly;
-  neither the jobs pass nor nature 2023 should use it until redesigned.
+- Anchor indexing now assigns nodes via a small lon/lat grid and joins
+  hash-partitioned node, way and relation anchors, not the full candidates
+  table to itself. Grid assignment controls assembly batches only; final jobs
+  partitions still use exact feature centroids. Nature uses the same index.
 - Reduced the configured national DuckDB defaults to 12 GB and four threads;
   runner limits are unchanged. National jobs and nature configure DuckDB's
   60 GB spill limit from `config/national_osm.yaml` without changing the
   runner's config schema. DuckDB spill is cleaned on ordinary failures.
-- Bounded-memory assembly and the two-department benchmark remain pending.
+- Synthetic tests only; the two-department benchmark remains pending.
   Do not restart the national jobs or nature 2023 pass; no run was started.
 
 ## 2026-12-17 - N1 resumable national OSM assembly

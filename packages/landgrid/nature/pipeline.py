@@ -315,7 +315,7 @@ def run_national(
     started = time.monotonic()
     connection = open_connection()
     try:
-        national.configure_spill_limit(connection, root)
+        settings = national.configure_spill_limit(connection, root)
         connection.execute("LOAD spatial")
         if not has_resource_environment():
             connection.execute(
@@ -373,6 +373,8 @@ def run_national(
             _tag_filter("w.tags", config.class_tags, include_coastline=True),
             _tag_filter("n.tags", config.class_tags, include_coastline=True),
             feature_filter,
+            cells_per_degree=settings.grid_cells_per_degree,
+            hash_buckets=settings.hash_buckets,
         )
         report = {
             "year": year,

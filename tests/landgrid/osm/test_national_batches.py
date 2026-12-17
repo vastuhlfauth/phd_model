@@ -12,7 +12,9 @@ from landgrid.osm import extract, national
 def test_national_spill_limit_is_configured(tmp_path: Path) -> None:
     config = tmp_path / "config"
     config.mkdir()
-    (config / "national_osm.yaml").write_text("spill_limit_gb: 3\n", "utf-8")
+    (config / "national_osm.yaml").write_text(
+        "spill_limit_gb: 3\ngrid_cells_per_degree: 20\nhash_buckets: 4\n", "utf-8"
+    )
     con = duckdb.connect()
     try:
         national.configure_spill_limit(con, tmp_path)
@@ -30,7 +32,10 @@ def test_national_spill_limit_rejects_invalid_values(
 ) -> None:
     config = tmp_path / "config"
     config.mkdir()
-    (config / "national_osm.yaml").write_text(f"spill_limit_gb: {value}\n", "utf-8")
+    (config / "national_osm.yaml").write_text(
+        f"spill_limit_gb: {value}\ngrid_cells_per_degree: 20\nhash_buckets: 4\n",
+        "utf-8",
+    )
     con = duckdb.connect()
     try:
         with pytest.raises(ValueError, match="spill_limit_gb"):
@@ -113,6 +118,49 @@ def test_node_grid_requires_department_geometries(tmp_path: Path) -> None:
     con.close()
 
 
+def test_batch_index_uses_node_and_way_partitions(tmp_path: Path) -> None:
+    con = duckdb.connect()
+    con.execute("LOAD spatial")
+    candidates = tmp_path / "candidates.parquet"
+    departments = tmp_path / "departments.parquet"
+    output = tmp_path / "index.parquet"
+    con.execute("""
+        COPY (SELECT * FROM (VALUES
+            ('node',1,map(),NULL::BIGINT[],44.0,-0.6,NULL::VARCHAR[]),
+            ('node',2,map {'amenity':'school'},NULL,44.0,-0.4,NULL),
+            ('way',10,map {'building':'school'},[1,2],NULL,NULL,NULL),
+            ('way',11,map(),[2,1],NULL,NULL,NULL),
+            ('relation',20,map {'building':'school'},[11],NULL,NULL,['way']),
+            ('relation',21,map {'building':'school'},[999],NULL,NULL,['way'])
+        ) t(kind,id,tags,refs,lat,lon,ref_types)) TO ? (FORMAT PARQUET)
+    """, [str(candidates)])
+    con.execute("""
+        COPY (
+            SELECT 'A' departement, ST_AsWKB(ST_Transform(
+                ST_MakeEnvelope(-0.7,43.9,-0.5,44.2),
+                'EPSG:4326','EPSG:3035',true)) geom_wkb
+            UNION ALL
+            SELECT 'B', ST_AsWKB(ST_Transform(
+                ST_MakeEnvelope(-0.5,43.9,-0.3,44.2),
+                'EPSG:4326','EPSG:3035',true))
+        ) TO ? (FORMAT PARQUET)
+    """, [str(departments)])
+    national._batch_index(
+        con, candidates, departments, output,
+        "w.tags['building'] IS NOT NULL", "n.tags['amenity'] IS NOT NULL",
+        cells_per_degree=20, hash_buckets=4,
+    )
+    rows = con.execute(
+        "SELECT kind, id, batch FROM read_parquet(?) ORDER BY kind, id",
+        [str(output)],
+    ).fetchall()
+    assert rows == [
+        ("node", 2, "B"), ("relation", 20, "B"), ("relation", 21, "XX"),
+        ("way", 10, "A"),
+    ]
+    con.close()
+
+
 def test_partitioned_nature_keeps_cross_boundary_relation_and_resumes(
     tmp_path: Path,
 ) -> None:
@@ -152,6 +200,7 @@ def test_partitioned_nature_keeps_cross_boundary_relation_and_resumes(
         "nature_features_2023", "nature", 2023,
         "w.tags['natural'] = 'wood'", "n.tags['natural'] = 'wood'",
         "tags['natural'] = 'wood'",
+        cells_per_degree=20, hash_buckets=4,
     )
     assert counts["unlocated_relations"] == 1
     rows = con.execute(
@@ -168,6 +217,7 @@ def test_partitioned_nature_keeps_cross_boundary_relation_and_resumes(
         "nature_features_2023", "nature", 2023,
         "w.tags['natural'] = 'wood'", "n.tags['natural'] = 'wood'",
         "tags['natural'] = 'wood'",
+        cells_per_degree=20, hash_buckets=4,
     )
     assert [p.stat().st_mtime_ns for p in markers] == before
 
@@ -219,11 +269,11 @@ def test_jobs_resume_batches_and_do_not_clip_to_national_boundary(
     )
     monkeypatch.setattr(extract, "_write_parquet_stage", interrupt)
     with pytest.raises(RuntimeError, match="interrupted"):
-        national.assemble_partitioned(*args)
+        national.assemble_partitioned(*args, cells_per_degree=20, hash_buckets=4)
     marker = tmp_path / "checkpoint" / "assembly" / "batch_A.json"
     stamp = marker.stat().st_mtime_ns
     monkeypatch.setattr(extract, "_write_parquet_stage", original)
-    national.assemble_partitioned(*args)
+    national.assemble_partitioned(*args, cells_per_degree=20, hash_buckets=4)
     assert marker.stat().st_mtime_ns == stamp
     rows = con.execute(
         "SELECT osm_kind, osm_id, geometry_wkb FROM read_parquet(?, "
@@ -255,7 +305,9 @@ def test_national_pass_reuses_verified_existing_candidates(
 
     config_dir = tmp_path / "config"
     config_dir.mkdir()
-    (config_dir / "national_osm.yaml").write_text("spill_limit_gb: 3\n", "utf-8")
+    (config_dir / "national_osm.yaml").write_text(
+        "spill_limit_gb: 3\ngrid_cells_per_degree: 20\nhash_buckets: 4\n", "utf-8"
+    )
     pbf = tmp_path / "source.pbf"
     pbf.write_bytes(b"synthetic")
     directory = tmp_path / "national"
@@ -287,7 +339,7 @@ def test_national_pass_reuses_verified_existing_candidates(
     seen = []
     monkeypatch.setattr(
         national, "assemble_partitioned",
-        lambda connection, path, *args: seen.append(path) or {
+        lambda connection, path, *args, **kwargs: seen.append(path) or {
             "features": 1, "unlocated_relations": 0, "unlocated_other": 0,
         },
     )

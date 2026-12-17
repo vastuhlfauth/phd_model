@@ -22,12 +22,14 @@ import json
 import logging
 import os
 import shutil
+import tempfile
 import time
 from pathlib import Path
 
 import duckdb
 import yaml
 from common.resources import load_resources, national_resources
+from pydantic import BaseModel, ConfigDict, Field
 
 from landgrid.contours import contours_table
 from landgrid.osm import extract
@@ -40,16 +42,27 @@ DEPARTMENTS_FILE = "departments.parquet"
 _SIMPLIFY_M = 500.0
 
 
-def configure_spill_limit(connection: duckdb.DuckDBPyConnection, root: Path) -> None:
+class NationalOSMSettings(BaseModel):
+    """Limits and partition sizes for the national OSM assembly."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    spill_limit_gb: int = Field(gt=0)
+    grid_cells_per_degree: int = Field(gt=0)
+    hash_buckets: int = Field(gt=0)
+
+
+def configure_spill_limit(
+    connection: duckdb.DuckDBPyConnection, root: Path
+) -> NationalOSMSettings:
     """Limit DuckDB-managed temporary spill for a national OSM pass."""
     path = root / "config" / "national_osm.yaml"
-    settings = yaml.safe_load(path.read_text(encoding="utf-8"))
-    if not isinstance(settings, dict) or set(settings) != {"spill_limit_gb"}:
-        raise ValueError(f"{path}: expected spill_limit_gb")
-    limit = settings["spill_limit_gb"]
-    if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0:
-        raise ValueError(f"{path}: spill_limit_gb must be a positive integer")
-    connection.execute("SET max_temp_directory_size = ?", [f"{limit}GB"])
+    settings = NationalOSMSettings.model_validate(
+        yaml.safe_load(path.read_text(encoding="utf-8"))
+    )
+    connection.execute(
+        "SET max_temp_directory_size = ?", [f"{settings.spill_limit_gb}GB"]
+    )
+    return settings
 
 
 def _file_identity(path: Path) -> dict[str, int | str]:
@@ -106,6 +119,7 @@ def build_node_grid_index(
     output: Path,
     *,
     cells_per_degree: int,
+    node_filter: str = "true",
 ) -> None:
     """Assign nodes to assembly batches using a small WGS84 grid (section 7)."""
     if (
@@ -154,7 +168,8 @@ def build_node_grid_index(
         GROUP BY gx, gy
     """)
     extract._write_parquet_stage(connection, f"""
-        SELECT n.id, coalesce(g.batch, 'XX') AS batch
+        SELECT n.id, coalesce(g.batch, 'XX') AS batch,
+               coalesce(({node_filter}), false) AS is_target
         FROM read_parquet('{candidate}') n
         LEFT JOIN _node_grid_lookup g
           ON floor(n.lon * {cells_per_degree}) = g.gx
@@ -172,67 +187,110 @@ def _batch_index(
     output: Path,
     way_filter: str,
     node_filter: str,
+    *,
+    cells_per_degree: int,
+    hash_buckets: int,
 ) -> None:
-    """Assign each feature to the département of its first available anchor."""
+    """Assign features to batches with hash-partitioned anchor lookups."""
+    if isinstance(hash_buckets, bool) or not isinstance(hash_buckets, int):
+        raise ValueError("hash_buckets must be a positive integer")
+    if hash_buckets <= 0:
+        raise ValueError("hash_buckets must be a positive integer")
     candidate = extract._sql_path(candidates)
-    boundary = extract._sql_path(departments)
-    connection.execute(f"""
-        CREATE OR REPLACE TEMP TABLE _batch_anchors AS
-        WITH ways AS MATERIALIZED (
-            SELECT id, list_extract(refs, 1) AS node_id
-            FROM read_parquet('{candidate}') WHERE kind = 'way'
-        ), anchors AS (
-            SELECT 'node' AS kind, n.id, n.lon, n.lat
-            FROM read_parquet('{candidate}') n
-            WHERE n.kind = 'node' AND ({node_filter})
-            UNION ALL
-            SELECT 'way', w.id, n.lon, n.lat
-            FROM read_parquet('{candidate}') w
-            LEFT JOIN read_parquet('{candidate}') n
-              ON n.kind = 'node' AND n.id = list_extract(w.refs, 1)
-            WHERE w.kind = 'way' AND ({way_filter})
-            UNION ALL
-            SELECT 'relation', r.id, n.lon, n.lat
-            FROM read_parquet('{candidate}') r
-            LEFT JOIN ways w
-              ON w.id = list_extract(r.refs, list_position(r.ref_types, 'way'))
-            LEFT JOIN read_parquet('{candidate}') n
-              ON n.kind = 'node' AND n.id = w.node_id
-            WHERE r.kind = 'relation'
+    output.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="anchor_", dir=output.parent) as temp:
+        work = Path(temp)
+        node_index = work / "nodes.parquet"
+        build_node_grid_index(
+            connection, candidates, departments, node_index,
+            cells_per_degree=cells_per_degree, node_filter=node_filter,
         )
-        SELECT kind, id,
-               CASE WHEN lon IS NULL OR lat IS NULL THEN NULL
-                    ELSE ST_Transform(ST_Point(lon, lat),
-                         'EPSG:4326', 'EPSG:3035', true) END AS geom
-        FROM anchors
-    """)
-    connection.execute(f"""
-        CREATE OR REPLACE TEMP TABLE _batch_departments AS
-        SELECT departement, ST_GeomFromWKB(geom_wkb) AS geom
-        FROM read_parquet('{boundary}')
-    """)
-    query = """
-        WITH inside AS (
-            SELECT a.kind, a.id, min(d.departement) AS batch
-            FROM _batch_anchors a JOIN _batch_departments d ON ST_Covers(d.geom, a.geom)
-            GROUP BY a.kind, a.id
-        ), outside AS (
-            SELECT a.kind, a.id,
-                   arg_min(d.departement, ST_Distance(d.geom, a.geom)) AS batch
-            FROM _batch_anchors a CROSS JOIN _batch_departments d
-            WHERE a.geom IS NOT NULL AND NOT EXISTS (
-                SELECT 1 FROM inside i WHERE i.kind = a.kind AND i.id = a.id
+
+        def partition(query: str, target: Path) -> None:
+            connection.execute(
+                f"COPY ({query}) TO '{extract._sql_path(target)}' "
+                "(FORMAT PARQUET, COMPRESSION ZSTD, PARTITION_BY (bucket))"
             )
-            GROUP BY a.kind, a.id
+
+        def bucket_source(directory: Path, bucket: int, empty: str) -> str:
+            part = directory / f"bucket={bucket}"
+            if not part.is_dir():
+                return f"({empty})"
+            return f"read_parquet('{extract._sql_path(part / '*.parquet')}')"
+
+        nodes = work / "node_buckets"
+        ways = work / "way_buckets"
+        relations = work / "relation_buckets"
+        partition(
+            f"SELECT id, batch, hash(id) % {hash_buckets} AS bucket "
+            f"FROM read_parquet('{extract._sql_path(node_index)}')", nodes,
         )
-        SELECT a.kind, a.id, coalesce(i.batch, o.batch, 'XX') AS batch
-        FROM _batch_anchors a
-        LEFT JOIN inside i USING (kind, id)
-        LEFT JOIN outside o USING (kind, id)
-    """
-    extract._write_parquet_stage(connection, query, output)
-    connection.execute("DROP TABLE _batch_anchors")
-    connection.execute("DROP TABLE _batch_departments")
+        partition(f"""
+            SELECT w.id, list_extract(w.refs, 1) AS node_id,
+                   coalesce(({way_filter}), false) AS is_target,
+                   hash(list_extract(w.refs, 1)) % {hash_buckets} AS bucket
+            FROM read_parquet('{candidate}') w WHERE w.kind = 'way'
+        """, ways)
+        partition(f"""
+            SELECT r.id,
+                   list_extract(r.refs, list_position(r.ref_types, 'way')) AS way_id,
+                   hash(list_extract(r.refs, list_position(r.ref_types, 'way')))
+                       % {hash_buckets} AS bucket
+            FROM read_parquet('{candidate}') r WHERE r.kind = 'relation'
+        """, relations)
+        anchors = work / "way_anchors"
+        anchors.mkdir()
+        for bucket in range(hash_buckets):
+            way_part = ways / f"bucket={bucket}"
+            if not way_part.is_dir():
+                continue
+            node_source = bucket_source(
+                nodes, bucket, "SELECT NULL::BIGINT id, NULL::VARCHAR batch WHERE false"
+            )
+            extract._write_parquet_stage(connection, f"""
+                SELECT w.id, coalesce(n.batch, 'XX') AS batch, w.is_target
+                FROM read_parquet('{extract._sql_path(way_part / '*.parquet')}') w
+                LEFT JOIN {node_source} n ON n.id = w.node_id
+            """, anchors / f"{bucket}.parquet")
+        way_files = sorted(anchors.glob("*.parquet"))
+        way_index = work / "way_index"
+        if way_files:
+            partition(
+                f"SELECT *, hash(id) % {hash_buckets} AS bucket FROM "
+                f"read_parquet('{extract._sql_path(anchors / '*.parquet')}')",
+                way_index,
+            )
+        rel_anchors = work / "relation_anchors"
+        rel_anchors.mkdir()
+        for bucket in range(hash_buckets):
+            rel_part = relations / f"bucket={bucket}"
+            if not rel_part.is_dir():
+                continue
+            way_source = bucket_source(
+                way_index, bucket,
+                "SELECT NULL::BIGINT id, NULL::VARCHAR batch WHERE false",
+            )
+            extract._write_parquet_stage(connection, f"""
+                SELECT r.id, coalesce(w.batch, 'XX') AS batch
+                FROM read_parquet('{extract._sql_path(rel_part / '*.parquet')}') r
+                LEFT JOIN {way_source} w ON w.id = r.way_id
+            """, rel_anchors / f"{bucket}.parquet")
+        pieces = [
+            f"SELECT 'node' AS kind, id, batch FROM "
+            f"read_parquet('{extract._sql_path(node_index)}') WHERE is_target"
+        ]
+        if way_files:
+            pieces.append(
+                f"SELECT 'way' AS kind, id, batch FROM "
+                f"read_parquet('{extract._sql_path(anchors / '*.parquet')}') "
+                "WHERE is_target"
+            )
+        if list(rel_anchors.glob("*.parquet")):
+            pieces.append(
+                f"SELECT 'relation' AS kind, id, batch FROM "
+                f"read_parquet('{extract._sql_path(rel_anchors / '*.parquet')}')"
+            )
+        extract._write_parquet_stage(connection, " UNION ALL ".join(pieces), output)
 
 
 def _batch_candidates(
@@ -287,6 +345,9 @@ def assemble_partitioned(
     way_filter: str,
     node_filter: str,
     feature_filter: str,
+    *,
+    cells_per_degree: int,
+    hash_buckets: int,
 ) -> dict[str, int]:
     """Assemble complete features one département at a time (sections 7.2–7.4)."""
     from landgrid.jobs import osm_public
@@ -303,8 +364,10 @@ def assemble_partitioned(
         "departments": _file_identity(national_dir / DEPARTMENTS_FILE),
         "way_filter": way_filter, "node_filter": node_filter,
         "feature_filter": feature_filter, "family": family, "year": year,
+        "cells_per_degree": cells_per_degree, "hash_buckets": hash_buckets,
         "code": hashlib.sha256("\n".join(inspect.getsource(function) for function in (
-            assemble_partitioned, _batch_index, _batch_candidates,
+            assemble_partitioned, _batch_index, build_node_grid_index,
+            _batch_candidates,
             extract.assemble_features,
             osm_public._write_features, partition_by_department, partition_by_extent,
         )).encode()).hexdigest(),
@@ -319,7 +382,8 @@ def assemble_partitioned(
     ):
         logger.warning("indexing candidate feature anchors for %s", name)
         _batch_index(connection, candidates, national_dir / DEPARTMENTS_FILE,
-                     index, way_filter, node_filter)
+                     index, way_filter, node_filter,
+                     cells_per_degree=cells_per_degree, hash_buckets=hash_buckets)
         extract._write_json(index_marker, {
             "signature": identity, "output": _file_identity(index),
         })

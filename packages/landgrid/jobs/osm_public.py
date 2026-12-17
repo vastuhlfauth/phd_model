@@ -373,7 +373,7 @@ def run_national(
     _configure_logging(root / "logs" / f"{date.today().isoformat()}_{task}.log")
     connection = open_connection()
     try:
-        national.configure_spill_limit(connection, root)
+        settings = national.configure_spill_limit(connection, root)
         started = time.perf_counter()
         national.write_departments(connection, contours_path, national_dir)
         area = AreaGeometry(
@@ -419,6 +419,8 @@ def run_national(
             connection, candidate, national_dir, checkpoint, output.name,
             "jobs", year, _feature_tag_filter("w.tags"),
             _node_tag_filter("n.tags"), "true",
+            cells_per_degree=settings.grid_cells_per_degree,
+            hash_buckets=settings.hash_buckets,
         )
         counts = _feature_counts(connection, output / "*" / "*.parquet")
         elapsed = time.perf_counter() - started
