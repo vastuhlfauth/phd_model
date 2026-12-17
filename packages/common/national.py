@@ -34,7 +34,7 @@ from common.areas import (
 from common.resources import load_resources, resource_environment
 
 LANDGRID_STAGES = ("origins", "services", "nature", "social", "jobs", "destinations")
-STAGES = (*LANDGRID_STAGES, "road_clip")
+STAGES = (*LANDGRID_STAGES, "road_clip", "road_edges", "elevation")
 _DEPENDS = {
     "origins": (),
     "services": ("origins",),
@@ -43,6 +43,8 @@ _DEPENDS = {
     "jobs": ("origins",),
     "destinations": ("origins", "services", "nature", "social", "jobs"),
     "road_clip": (),
+    "road_edges": ("road_clip",),
+    "elevation": ("road_edges",),
 }
 _JOBS_GROUPS = ("BE,FZ,GZ,HZ,IZ,JZ-NZ,RZ-UZ", "OZ,PZ,QA,QB", "AZ")
 # State -> OSM snapshot year and Fichiers fonciers vintage (config/jobs.yaml).
@@ -171,6 +173,19 @@ def build_steps(
                 "mobgrid.osm.national_roads", "clip", "--state", state,
                 "--area", "{area}", "--root", "{repo_root}", "--worker",
             ),)))
+        if "road_edges" in wanted:
+            steps.append(Step("road_edges", state, (_module(
+                "mobgrid.osm.edges", "--state", state, "--area", "national",
+                "--input-area", "national_roads",
+            ),)))
+        if "elevation" in wanted:
+            steps.append(Step("elevation", state, (
+                _module("mobgrid.osm.unpack_bdalti"),
+                _module(
+                    "mobgrid.osm.elevation", "--state", state, "--area", "national",
+                    "--ways-area", "national_roads",
+                ),
+            )))
     return steps
 
 

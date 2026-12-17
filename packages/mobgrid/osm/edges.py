@@ -15,7 +15,12 @@ import duckdb
 import numpy as np
 import pyarrow as pa
 from common.config import load_pilot_config
-from common.duckdb_io import read_parquet, write_parquet
+from common.duckdb_io import (
+    has_resource_environment,
+    open_connection,
+    read_parquet,
+    write_parquet,
+)
 from common.grid import cell_id
 from numba import njit
 
@@ -1160,7 +1165,8 @@ def _configure_logging(path: Path) -> None:
 def _configure_edge_connection(
     connection: duckdb.DuckDBPyConnection, interim_path: str
 ) -> None:
-    configure_extraction_connection(connection, interim_path)
+    if not has_resource_environment():
+        configure_extraction_connection(connection, interim_path)
     connection.execute("SET preserve_insertion_order = false")
 
 
@@ -1195,6 +1201,10 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="mobgrid.osm.edges")
     parser.add_argument("--state", type=int, required=True)
     parser.add_argument("--area", choices=("pilot", "national"), default="pilot")
+    parser.add_argument(
+        "--input-area", choices=("pilot", "national", "national_roads"),
+        help="use extracted ways and nodes from a different area directory",
+    )
     parser.add_argument("--config", type=Path, default=Path("config/network.yaml"))
     parser.add_argument("--pilot-config", type=Path, default=Path("config/pilot.yaml"))
     parser.add_argument("--report", type=Path)
@@ -1216,7 +1226,8 @@ def main(argv: list[str] | None = None) -> int:
     task = f"osm_edges_{args.state}_{args.area}"
     _configure_logging(args.log or _artifact_path(task, ".log"))
     input_directory = (
-        Path(pilot.paths["interim"]) / "osm" / str(args.state) / args.area
+        Path(pilot.paths["interim"]) / "osm" / str(args.state)
+        / (args.input_area or args.area)
     )
     output_directory = (
         Path(pilot.paths["base"]) / "network" / str(args.state) / args.area
@@ -1229,7 +1240,7 @@ def main(argv: list[str] | None = None) -> int:
     ways_path = input_directory / "ways.parquet"
     nodes_path = input_directory / "nodes.parquet"
     started = time.perf_counter()
-    connection = duckdb.connect()
+    connection = open_connection()
     connection_started = time.perf_counter()
     _configure_edge_connection(connection, pilot.paths["interim"])
     _log_stage_elapsed("configure-connection", connection_started)

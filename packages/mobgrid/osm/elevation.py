@@ -1354,6 +1354,10 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--state", type=int, required=True)
     parser.add_argument("--area", choices=("pilot", "national"), default="pilot")
     parser.add_argument(
+        "--ways-area", choices=("pilot", "national", "national_roads"),
+        help="read the extracted ways from a different area directory",
+    )
+    parser.add_argument(
         "--network-config", type=Path, default=Path("config/network.yaml")
     )
     parser.add_argument(
@@ -1427,7 +1431,8 @@ def main(argv: list[str] | None = None) -> int:
     edges_path = nodes_path.with_name("edges.parquet")
     tile_directory = root / pilot.paths["interim"] / "bdalti"
     ways_path = (
-        root / pilot.paths["interim"] / "osm" / str(args.state) / args.area
+        root / pilot.paths["interim"] / "osm" / str(args.state)
+        / (args.ways_area or args.area)
         / "ways.parquet"
     )
     elevation_paths = sorted(tile_directory.rglob("*.asc"))

@@ -3,6 +3,15 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### N2a area edges and elevation (2026-12-17)
+
+- Added runner stages for directed-edge construction and area-specific BD ALTI
+  unpacking and elevation. The pilot paths and defaults remain unchanged.
+- Edge DuckDB connections now honor runner resource limits instead of replacing
+  them with a machine-wide limit. Synthetic runner and edge tests pass.
+- Real area runtimes, border/halo raster coverage and disk use remain untested.
+  Separate area unpacks duplicate archives' tiles across overlapping halos.
+
 ### N2a road clips through the runner (2026-12-17)
 
 - Added a separate `road_clip` runner stage, retaining the existing default

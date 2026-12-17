@@ -269,6 +269,25 @@ def test_edge_connection_disables_insertion_order(tmp_path) -> None:
     connection.close()
 
 
+def test_edge_connection_preserves_runner_resource_limits(
+    tmp_path, monkeypatch,
+) -> None:
+    from common.duckdb_io import open_connection
+
+    monkeypatch.setenv("PHD_DUCKDB_MEMORY_GB", "2")
+    monkeypatch.setenv("PHD_DUCKDB_THREADS", "1")
+    monkeypatch.setenv("PHD_DUCKDB_TEMP_DIRECTORY", str(tmp_path))
+    with open_connection() as connection:
+        _configure_edge_connection(connection, str(tmp_path / "other"))
+        memory, threads, spill = connection.execute(
+            "SELECT current_setting('memory_limit'), current_setting('threads'), "
+            "current_setting('temp_directory')"
+        ).fetchone()
+        assert memory == "1.8 GiB"
+        assert threads == 1
+        assert Path(spill) == tmp_path
+
+
 def test_intermediate_tables_do_not_carry_tag_maps(tmp_path) -> None:
     connection, _ = _build(tmp_path)
     for table in ("_osm_way_points", "_osm_way_segments", "_way_attributes"):

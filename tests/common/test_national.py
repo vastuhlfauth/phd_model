@@ -118,6 +118,20 @@ def test_road_clip_runner_passes_repo_and_area(repo):
     assert all("--worker" in command for command in calls)
 
 
+def test_network_and_elevation_stages_follow_clipping():
+    steps = national.build_steps(
+        [2021], ["road_clip", "road_edges", "elevation"], None
+    )
+    assert _names(steps) == ["road_clip_2021", "road_edges_2021", "elevation_2021"]
+    edge_command = steps[1].commands[0]
+    assert edge_command[2] == "mobgrid.osm.edges"
+    assert edge_command[edge_command.index("--input-area") + 1] == "national_roads"
+    assert [command[2] for command in steps[2].commands] == [
+        "mobgrid.osm.unpack_bdalti", "mobgrid.osm.elevation",
+    ]
+    assert steps[2].commands[1][-2:] == ("--ways-area", "national_roads")
+
+
 def test_run_all_continues_after_area_exception(repo):
     steps_args = dict(repo_root=repo, workers=2, national_dir=None)
 
