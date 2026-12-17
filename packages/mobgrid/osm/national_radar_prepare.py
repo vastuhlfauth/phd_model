@@ -30,6 +30,7 @@ def _stage(output: Path, signature: dict, build: Callable[[], None]) -> None:
     checkpoint = output.with_suffix(".checkpoint.json")
     pending = output.with_suffix(".pending.json")
     if _checkpoint_matches(checkpoint, signature, output):
+        logger.info("reusing %s", output)
         return
     if checkpoint.exists():
         raise ValueError(f"stale checkpoint: {checkpoint}")
@@ -41,7 +42,15 @@ def _stage(output: Path, signature: dict, build: Callable[[], None]) -> None:
     elif output.exists():
         raise FileExistsError(f"unverified stage output: {output}")
     else:
-        pending.write_text(json.dumps(signature, sort_keys=True), encoding="utf-8")
+        temporary = pending.with_suffix(".tmp.json")
+        try:
+            temporary.write_text(
+                json.dumps(signature, sort_keys=True), encoding="utf-8"
+            )
+            temporary.replace(pending)
+        finally:
+            temporary.unlink(missing_ok=True)
+    logger.info("building %s", output)
     build()
     _save_checkpoint(checkpoint, signature, output)
     pending.unlink()
@@ -193,7 +202,10 @@ def main(argv: list[str] | None = None) -> int:
     log = log_dir / f"{date.today()}_{task}.log"
     summary = log_dir / f"{date.today()}_{task}_summary.md"
     handler = logging.FileHandler(log, encoding="utf-8")
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
     logger.addHandler(handler)
+    radar_speeds.logger.addHandler(handler)
+    logger.setLevel(logging.INFO)
     started = clock.monotonic()
     try:
         with open_connection() as connection:
@@ -225,6 +237,7 @@ def main(argv: list[str] | None = None) -> int:
         raise
     finally:
         logger.removeHandler(handler)
+        radar_speeds.logger.removeHandler(handler)
         handler.close()
 
 

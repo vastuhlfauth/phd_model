@@ -170,7 +170,13 @@ def main(argv: list[str] | None = None) -> int:
     log = logs / f"{date.today()}_{task}.log"
     summary = logs / f"{date.today()}_{task}_summary.md"
     handler = logging.FileHandler(log, encoding="utf-8")
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
     logger.addHandler(handler)
+    national_radar_prepare.logger.addHandler(handler)
+    radar_speeds.logger.addHandler(handler)
+    speed_fit.logger.addHandler(handler)
+    national_radar_prepare.logger.setLevel(logging.INFO)
+    logger.setLevel(logging.INFO)
     started = clock.monotonic()
     try:
         with open_connection() as connection:
@@ -201,6 +207,9 @@ def main(argv: list[str] | None = None) -> int:
         raise
     finally:
         logger.removeHandler(handler)
+        national_radar_prepare.logger.removeHandler(handler)
+        radar_speeds.logger.removeHandler(handler)
+        speed_fit.logger.removeHandler(handler)
         handler.close()
 
 

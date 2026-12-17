@@ -3,6 +3,11 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### N2a radar preparation logging (2026-12-17)
+
+- Pending stage signatures are written atomically; preparation logs record
+  stage builds and reuse alongside radar validation warnings.
+
 ### N2a per-area radar inputs (2026-12-17)
 
 - Added checkpointed area matching against full halo networks and fit-feature
