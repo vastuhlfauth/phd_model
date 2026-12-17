@@ -99,6 +99,72 @@ def _peak_memory_bytes() -> int:
     return int(peak if sys.platform == "darwin" else peak * 1024)
 
 
+def build_node_grid_index(
+    connection: duckdb.DuckDBPyConnection,
+    candidates: Path,
+    departments: Path,
+    output: Path,
+    *,
+    cells_per_degree: int,
+) -> None:
+    """Assign nodes to assembly batches using a small WGS84 grid (section 7)."""
+    if (
+        isinstance(cells_per_degree, bool)
+        or not isinstance(cells_per_degree, int)
+        or cells_per_degree <= 0
+    ):
+        raise ValueError("cells_per_degree must be positive")
+    candidate = extract._sql_path(candidates)
+    boundary = extract._sql_path(departments)
+    connection.execute("LOAD spatial")
+    valid_boundaries = connection.execute(f"""
+        SELECT count(*) > 0 AND count(*) = count(departement)
+               AND count(*) = count(geom_wkb)
+        FROM read_parquet('{boundary}')
+    """).fetchone()
+    if valid_boundaries is None or not valid_boundaries[0]:
+        raise ValueError("department geometries are empty or incomplete")
+    connection.execute(f"""
+        CREATE OR REPLACE TEMP TABLE _node_grid_cells AS
+        SELECT DISTINCT floor(lon * {cells_per_degree})::BIGINT AS gx,
+               floor(lat * {cells_per_degree})::BIGINT AS gy
+        FROM read_parquet('{candidate}')
+        WHERE kind = 'node' AND isfinite(lon) AND isfinite(lat)
+          AND lon BETWEEN -180 AND 180 AND lat BETWEEN -90 AND 90
+    """)
+    connection.execute(f"""
+        CREATE OR REPLACE TEMP TABLE _node_grid_lookup AS
+        WITH grid AS (
+            SELECT gx, gy, ST_Transform(
+                ST_Point(least(180, (gx + 0.5) / {cells_per_degree}),
+                         least(90, (gy + 0.5) / {cells_per_degree})),
+                'EPSG:4326', 'EPSG:3035', true
+            ) AS geom
+            FROM _node_grid_cells
+        ), boundaries AS (
+            SELECT departement, ST_GeomFromWKB(geom_wkb) AS geom
+            FROM read_parquet('{boundary}')
+        )
+        SELECT gx, gy, arg_min(
+            departement,
+            struct_pack(distance := ST_Distance(g.geom, b.geom),
+                        department := departement)
+        ) AS batch
+        FROM grid g CROSS JOIN boundaries b
+        GROUP BY gx, gy
+    """)
+    extract._write_parquet_stage(connection, f"""
+        SELECT n.id, coalesce(g.batch, 'XX') AS batch
+        FROM read_parquet('{candidate}') n
+        LEFT JOIN _node_grid_lookup g
+          ON floor(n.lon * {cells_per_degree}) = g.gx
+         AND floor(n.lat * {cells_per_degree}) = g.gy
+        WHERE n.kind = 'node'
+    """, output)
+    connection.execute("DROP TABLE _node_grid_lookup")
+    connection.execute("DROP TABLE _node_grid_cells")
+
+
 def _batch_index(
     connection: duckdb.DuckDBPyConnection,
     candidates: Path,

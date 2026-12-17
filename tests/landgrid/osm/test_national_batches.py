@@ -51,6 +51,68 @@ def test_national_spill_is_cleaned_after_failure(tmp_path: Path) -> None:
     assert not list(resources.spill_root(tmp_path).glob("national_*"))
 
 
+def test_node_grid_indexes_all_nodes_without_losing_outside_points(
+    tmp_path: Path,
+) -> None:
+    con = duckdb.connect()
+    con.execute("LOAD spatial")
+    candidates = tmp_path / "candidates.parquet"
+    departments = tmp_path / "departments.parquet"
+    output = tmp_path / "node_index.parquet"
+    con.execute("""
+        COPY (
+            SELECT * FROM (VALUES
+                ('node', 1, -0.65, 44.05),
+                ('node', 2, -0.35, 44.05),
+                ('node', 3,  0.20, 44.05),
+                ('node', 4, NULL, NULL),
+                ('way', 10, NULL, NULL)
+            ) t(kind, id, lon, lat)
+        ) TO ? (FORMAT PARQUET)
+    """, [str(candidates)])
+    con.execute("""
+        COPY (
+            SELECT 'A' departement, ST_AsWKB(ST_Transform(
+                ST_MakeEnvelope(-0.7,43.9,-0.5,44.2),
+                'EPSG:4326','EPSG:3035',true)) geom_wkb
+            UNION ALL
+            SELECT 'B', ST_AsWKB(ST_Transform(
+                ST_MakeEnvelope(-0.5,43.9,-0.3,44.2),
+                'EPSG:4326','EPSG:3035',true))
+        ) TO ? (FORMAT PARQUET)
+    """, [str(departments)])
+    national.build_node_grid_index(
+        con, candidates, departments, output, cells_per_degree=20
+    )
+    rows = con.execute(
+        "SELECT id, batch FROM read_parquet(?) ORDER BY id", [str(output)]
+    ).fetchall()
+    assert rows == [(1, "A"), (2, "B"), (3, "B"), (4, "XX")]
+    con.close()
+
+
+def test_node_grid_requires_department_geometries(tmp_path: Path) -> None:
+    con = duckdb.connect()
+    con.execute("LOAD spatial")
+    candidates = tmp_path / "candidates.parquet"
+    departments = tmp_path / "departments.parquet"
+    con.execute(
+        "COPY (SELECT 'node' kind, 1 id, 0.0 lon, 44.0 lat) TO ?",
+        [str(candidates)],
+    )
+    con.execute(
+        "COPY (SELECT NULL::VARCHAR departement, NULL::BLOB geom_wkb WHERE false) "
+        "TO ?",
+        [str(departments)],
+    )
+    with pytest.raises(ValueError, match="department"):
+        national.build_node_grid_index(
+            con, candidates, departments, tmp_path / "nodes.parquet",
+            cells_per_degree=20,
+        )
+    con.close()
+
+
 def test_partitioned_nature_keeps_cross_boundary_relation_and_resumes(
     tmp_path: Path,
 ) -> None:
