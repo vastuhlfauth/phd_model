@@ -70,13 +70,13 @@ def build_area(
     """Dissolve commune contours, buffer in EPSG:3035, and return a WGS84 bbox.
 
     ``pilot`` selects the configured department; ``national`` selects
-    metropolitan France excluding Corsica, then includes the configured halo
+    metropolitan France including Corsica, then includes the configured halo
     abroad (sections 4.3 and 4.4).
     """
     if area == "pilot":
         where = f"departement = {_sql_text(department)}"
     elif area == "national":
-        where = "length(departement) <= 2 AND departement NOT IN ('2A', '2B')"
+        where = "length(departement) <= 2"
     else:
         raise ValueError(f"unsupported area {area!r}; expected 'pilot' or 'national'")
     if halo_km <= 0:
@@ -190,7 +190,7 @@ def _area_signature(
     halo_km: float,
 ) -> str:
     payload = {
-        "version": 1,
+        "version": 2 if area == "national" else 1,
         "contours": _file_signature(contours_path),
         "area": area,
         "department": department,

@@ -1,5 +1,8 @@
 ## Decisions taken while coding
 
+- 2026-12-17, N2a: user confirmed Corsica belongs in the national road
+  extraction, consistent with the metropolitan scope of section 4.3.
+
 - 2026-12-17, services: published-count reconciliation maps the reference
   labels "Gironde"/"halo" to the code's "core"/"halo_50km" (published counts
   untouched). Point-in-area tests use the area polygons clipped to 10 km tiles

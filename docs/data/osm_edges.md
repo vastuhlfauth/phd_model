@@ -4,8 +4,8 @@
   source paths are resolved through `config/sources.yaml`.
 - **Pilot area:** communes whose 2021 contour `departement` is `33`, dissolved
   and buffered by the configured `halo_km` in EPSG:3035.
-- **National area:** metropolitan communes, excluding Corsica and overseas
-  departments, dissolved and buffered with the same configured halo.
+- **National area:** metropolitan communes, including Corsica and excluding
+  overseas departments, dissolved and buffered with the same configured halo.
 - **Read passes:** read all tagged nodes in the buffered geometry's WGS84
   bounding box, then join unnested way references to nodes covered by the
   topology-preserving simplified area polygon, then read only the out-of-box

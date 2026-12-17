@@ -3,6 +3,19 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### N2a: national extraction scope, incomplete (2026-12-17)
+
+- The user confirmed that the national road extraction must include Corsica,
+  as required by section 4.3. Updated the existing national study polygon
+  and invalidated its old area cache without invalidating the pilot cache.
+- Synthetic extraction tests: 7 passed, one pilot deselected; Ruff clean.
+- This is not the requested national road pass: partitioned extraction,
+  foreign halos, elevation, radar fitting, AVATAR download/model, national
+  costs, area checks and runtime estimates remain unimplemented.
+- N1's runner accepts only landgrid stages; adding network stages to it
+  requires `packages/common/national.py`, which is frozen during the runs.
+- Section 8.1 requires a separate speed fit for each network vintage.
+
 ### Step 10 W1: walk layer in the O-D engine (2026-12-17)
 
 - Branch `step/mobgrid-walk`. `mobgrid.od --mode walk` reuses the step 10

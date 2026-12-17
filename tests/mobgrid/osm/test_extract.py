@@ -1,3 +1,4 @@
+import hashlib
 import json
 from pathlib import Path
 
@@ -11,6 +12,8 @@ from mobgrid.osm.extract import (
     _build_nodes_outside_bbox_query,
     _build_ways_candidates_query,
     _extraction_signature,
+    _file_signature,
+    _load_or_build_area,
     _prepare_area_polygon,
     build_area,
     extract_osm_pbf,
@@ -251,7 +254,7 @@ def test_pilot_area_dissolves_communes_buffers_and_caches_bbox(tmp_path) -> None
     assert read_area_cache(connection, cache) == area
 
 
-def test_national_area_excludes_corsica_and_overseas_departments(tmp_path) -> None:
+def test_national_area_includes_corsica_but_not_overseas(tmp_path) -> None:
     contours = tmp_path / "communes.geojson"
     contours.write_text(
         json.dumps(
@@ -260,6 +263,7 @@ def test_national_area_excludes_corsica_and_overseas_departments(tmp_path) -> No
                 "features": [
                     _polygon_feature("33", -0.5),
                     _polygon_feature("2A", 8.0),
+                    _polygon_feature("2B", 9.0),
                     _polygon_feature("971", -61.0),
                 ],
             }
@@ -275,7 +279,43 @@ def test_national_area_excludes_corsica_and_overseas_departments(tmp_path) -> No
     )
 
     assert area.west > -1
-    assert area.east < 1
+    assert area.east > 9
+
+
+def test_national_area_rebuilds_old_cache_without_corsica(tmp_path) -> None:
+    contours = tmp_path / "communes.geojson"
+    contours.write_text(
+        json.dumps({
+            "type": "FeatureCollection",
+            "features": [_polygon_feature("33", -0.5), _polygon_feature("2A", 8.0)],
+        }),
+        encoding="utf-8",
+    )
+    connection = duckdb.connect()
+    old_area = build_area(
+        connection, contours, area="pilot", department="33", halo_km=1
+    )
+    write_area_cache(connection, tmp_path / "area.parquet", old_area)
+    old_payload = {
+        "version": 1,
+        "contours": _file_signature(contours),
+        "area": "national",
+        "department": "33",
+        "halo_km": 1,
+    }
+    old_signature = hashlib.sha256(
+        json.dumps(old_payload, sort_keys=True).encode("utf-8")
+    ).hexdigest()
+    (tmp_path / "area.json").write_text(
+        json.dumps({"signature": old_signature}), encoding="utf-8"
+    )
+
+    area = _load_or_build_area(
+        connection, tmp_path, contours, area_name="national",
+        department="33", halo_km=1,
+    )
+
+    assert area.east > 8
 
 
 @pytest.mark.pilot
