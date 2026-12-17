@@ -259,7 +259,11 @@ def test_200m_natural_cell_control_uses_residence_weighted_growth() -> None:
     assert report == {
         "natural_cells": 1,
         "equal_growth_weight_cells": 0,
+        "department_growth_units": 0,
         "department_growth_cells": 0,
+        "department_by_commune_cells": 0,
+        "department_by_centre_cells": 0,
+        "department_by_nearest_cells": 0,
     }
 
 
@@ -329,6 +333,196 @@ def test_natural_cell_without_commune_takes_department_growth() -> None:
     assert controls["CRS3035RES1000mN0E0"] == pytest.approx(30.0 * 2.5)
     assert controls["CRS3035RES200mN0E0"] == pytest.approx(10.0 * 2.0)
     assert report["department_growth_cells"] == 1
+    assert report["department_by_commune_cells"] == 1
+
+
+def _natural_fixture(connection: duckdb.DuckDBPyConnection) -> None:
+    connection.register(
+        "base",
+        pa.Table.from_pylist([
+            {"cell_id": 1, "natural_cell_id": "CRS3035RES200mN2500000E3500000",
+             "ind": 10.0},
+            {"cell_id": 2, "natural_cell_id": "CRS3035RES200mN2600000E3500000",
+             "ind": 10.0},
+            {"cell_id": 3, "natural_cell_id": "CRS3035RES200mN2700000E3500000",
+             "ind": 10.0},
+            {"cell_id": 4, "natural_cell_id": "CRS3035RES200mN2800000E3500000",
+             "ind": 10.0},
+        ]),
+    )
+    connection.register(
+        "base_communes",
+        pa.Table.from_pylist([
+            {"cell_id": 1, "idcom": "13201", "growth_unit": "13055",
+             "main_residences": 1.0},
+            {"cell_id": 90, "idcom": "01001", "growth_unit": "01001",
+             "main_residences": 3.0},
+            {"cell_id": 91, "idcom": "02001", "growth_unit": "02001",
+             "main_residences": 1.0},
+        ]),
+    )
+    connection.register(
+        "department_cells", pa.Table.from_pylist([
+            {"cell_id": 2, "idcom": "13203"},
+        ]),
+    )
+    connection.register(
+        "growth",
+        pa.Table.from_pylist([
+            {"commune_code": "13055", "ind": 2.0},
+            {"commune_code": "01001", "ind": 3.0},
+            {"commune_code": "02001", "ind": 5.0},
+        ]),
+    )
+    connection.register(
+        "department_growth",
+        pa.Table.from_pylist([
+            {"department": "13", "ind": 7.0},
+            {"department": "69", "ind": 11.0},
+            {"department": "01", "ind": 3.0},
+        ]),
+    )
+
+
+    for name in ("base", "base_communes"):
+        connection.execute(f"CREATE TABLE {name}_t AS SELECT * FROM {name}")
+        connection.unregister(name)
+        connection.execute(f"ALTER TABLE {name}_t RENAME TO {name}")
+
+
+def _contours(connection: duckdb.DuckDBPyConnection, centres: dict) -> str:
+    connection.execute("LOAD spatial")
+    rows = []
+    for department, (north, east, radius) in centres.items():
+        rows.append(
+            "SELECT ? AS departement, ST_Buffer(ST_Transform(ST_Point(?, ?), "
+            f"'EPSG:3035', 'EPSG:4326', always_xy := true), {radius}) AS geom"
+        )
+    connection.execute(
+        "CREATE TEMP TABLE contours AS " + " UNION ALL ".join(rows),
+        [
+            value
+            for department, (north, east, _) in centres.items()
+            for value in (department, east, north)
+        ],
+    )
+    return "contours"
+
+
+def test_natural_growth_falls_back_through_the_department_chain() -> None:
+    from landgrid.origins.temporal import allocate_natural_controls
+
+    with duckdb.connect() as connection:
+        _natural_fixture(connection)
+        contours = _contours(connection, {
+            "03": (2700100.0, 3500100.0, 0.01),
+            "04": (2805100.0, 3500100.0, 0.01),
+        })
+        connection.register(
+            "growth",
+            pa.Table.from_pylist([
+                {"commune_code": "13055", "ind": 2.0},
+                {"commune_code": "01001", "ind": 3.0},
+                {"commune_code": "03001", "ind": 4.0},
+                {"commune_code": "04001", "ind": 6.0},
+            ]),
+        )
+        connection.execute(
+            "INSERT INTO base_communes VALUES "
+            "(80, '03001', '03001', 1), (81, '04001', '04001', 1)"
+        )
+        report = allocate_natural_controls(
+            connection,
+            base_relation="base",
+            base_cell_communes_relation="base_communes",
+            growth_relation="growth",
+            variables=("ind",),
+            department_cells_relation="department_cells",
+            contours_expression=contours,
+            max_nearest_share=1.0,
+        )
+        controls = {
+            row["natural_cell_id"][-16:]: row["ind"]
+            for row in connection.execute(
+                "SELECT * FROM _temporal_natural_controls"
+            ).to_arrow_table().to_pylist()
+        }
+
+    assert report["department_by_commune_cells"] == 1
+    assert report["department_by_centre_cells"] == 1
+    assert report["department_by_nearest_cells"] == 1
+    assert controls["N2600000E3500000"] == pytest.approx(10 * 2.0)
+    assert controls["N2700000E3500000"] == pytest.approx(10 * 4.0)
+    assert controls["N2800000E3500000"] == pytest.approx(10 * 6.0)
+
+
+def test_natural_growth_rejects_large_nearest_department_share() -> None:
+    from landgrid.origins.temporal import allocate_natural_controls
+
+    with duckdb.connect() as connection:
+        _natural_fixture(connection)
+        contours = _contours(connection, {"03": (2790000.0, 3600000.0, 0.01)})
+        connection.register(
+            "growth",
+            pa.Table.from_pylist([
+                {"commune_code": "13055", "ind": 2.0},
+                {"commune_code": "03001", "ind": 4.0},
+            ]),
+        )
+        connection.execute(
+            "INSERT INTO base_communes VALUES (80, '03001', '03001', 1)"
+        )
+        connection.execute(
+            "INSERT INTO base VALUES "
+            "(80, 'CRS3035RES200mN2000000E3000000', 10.0)"
+        )
+        with pytest.raises(ValueError, match="more than 1%"):
+            allocate_natural_controls(
+                connection,
+                base_relation="base",
+                base_cell_communes_relation="base_communes",
+                growth_relation="growth",
+                variables=("ind",),
+                department_cells_relation="department_cells",
+                contours_expression=contours,
+            )
+
+
+def test_growth_unit_without_census_factor_takes_department_growth() -> None:
+    from landgrid.origins.temporal import allocate_natural_controls
+
+    with duckdb.connect() as connection:
+        connection.register("base", pa.Table.from_pylist([
+            {"cell_id": 1, "natural_cell_id": "CRS3035RES200mN0E0",
+             "ind": 10.0},
+        ]))
+        connection.register("base_communes", pa.Table.from_pylist([
+            {"cell_id": 1, "idcom": "16001", "growth_unit": "16001",
+             "main_residences": 1.0},
+            {"cell_id": 1, "idcom": "16002", "growth_unit": "16002",
+             "main_residences": 1.0},
+        ]))
+        connection.register("growth", pa.Table.from_pylist([
+            {"commune_code": "16001", "ind": 2.0},
+        ]))
+        connection.register("department_growth", pa.Table.from_pylist([
+            {"department": "16", "ind": 4.0},
+        ]))
+        kwargs = dict(
+            base_relation="base", base_cell_communes_relation="base_communes",
+            growth_relation="growth", variables=("ind",),
+        )
+        with pytest.raises(ValueError, match="lack growth factors"):
+            allocate_natural_controls(connection, **kwargs)
+        report = allocate_natural_controls(
+            connection, department_growth_relation="department_growth", **kwargs
+        )
+        value = connection.execute(
+            "SELECT ind FROM _temporal_natural_controls"
+        ).fetchone()[0]
+
+    assert report["department_growth_units"] == 1
+    assert value == pytest.approx(10 * 3.0)
 
 
 def test_natural_controls_reject_duplicate_cell_commune_rows() -> None:
@@ -684,7 +878,11 @@ def test_small_growth_counts_use_department_before_individuals(
                 "SELECT unit_id, child FROM _temporal_growth_factors"
             ).fetchall()
         }
+        department_child = connection.execute(
+            "SELECT department, child FROM _temporal_department_growth_factors"
+        ).fetchall()
     exponent = projected_years / observed_years
+    assert department_child == [("33", pytest.approx(2.0**exponent))]
     assert factors["33001"] == pytest.approx(2.0**exponent)
     assert factors["33002"] == pytest.approx(1.5**exponent)
     assert report["department_fallback_by_variable"]["child"] == {

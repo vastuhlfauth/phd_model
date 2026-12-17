@@ -20,6 +20,7 @@ import pyarrow as pa
 from common.duckdb_io import write_parquet
 from common.fileio import replace_with_retry
 
+from landgrid.contours import contours_table
 from landgrid.origins.fichiers_fonciers import (
     OriginsConfig,
     _quoted_identifier,
@@ -689,6 +690,18 @@ def build_unit_growth_factors(
             f"AS {_quoted_identifier(variable)}"
         )
 
+    def department_factor_for_variable(variable: str) -> str:
+        measure = measure_by_variable[variable]
+        if measure is None:
+            measure = denominator_by_variable[variable]
+        own = raw_factor(measure, department_level=True)
+        individuals = raw_factor("individuals", department_level=True)
+        if measure != "individuals" and (
+            measure in age_measures or fallback_missing_to_individual
+        ):
+            own = f"coalesce({own}, {individuals})"
+        return f"{own} AS {_quoted_identifier(variable)}"
+
     factor_fields = ",\n".join(
         factor_for_variable(variable) for variable in variables
     )
@@ -710,6 +723,31 @@ def build_unit_growth_factors(
         CREATE OR REPLACE TEMP TABLE _temporal_growth_factors AS
         SELECT * FROM _temporal_growth_candidates
         WHERE NOT ({invalid_factors})
+        """
+    )
+    department_fields = ",\n".join(
+        f"{department_factor_for_variable(variable)}" for variable in variables
+    )
+    connection.execute(
+        "CREATE OR REPLACE TEMP TABLE _temporal_department_inputs AS SELECT "
+        "ds.department, "
+        + ", ".join(
+            f"ds.{_quoted_identifier('source_' + name)} AS "
+            f"{_quoted_identifier('department_source_' + name)}, "
+            f"dt.{_quoted_identifier('target_' + name)} AS "
+            f"{_quoted_identifier('department_target_' + name)}"
+            for name in sorted(measures)
+        )
+        + " FROM _temporal_source_departments ds "
+        "JOIN _temporal_target_departments dt USING (department)"
+    )
+    connection.execute(
+        f"""
+        CREATE OR REPLACE TEMP TABLE _temporal_department_growth_factors AS
+        SELECT * FROM (
+            SELECT department, {department_fields}
+            FROM _temporal_department_inputs
+        ) WHERE NOT ({invalid_factors})
         """
     )
 
@@ -1116,6 +1154,19 @@ def allocate_commune_controls(
     }
 
 
+def _department_sql(column: str) -> str:
+    """SQL département of a commune code: 2 digits, 3 for overseas (97, 98).
+
+    Municipal arrondissements (13201, 69381, 75101) share their commune's
+    département, so no arrondissement mapping is needed here.
+    """
+    code = f"trim(CAST({column} AS VARCHAR))"
+    return (
+        f"CASE WHEN left({code}, 2) IN ('97', '98') "
+        f"THEN left({code}, 3) ELSE left({code}, 2) END"
+    )
+
+
 def allocate_natural_controls(
     connection: duckdb.DuckDBPyConnection,
     *,
@@ -1124,11 +1175,16 @@ def allocate_natural_controls(
     growth_relation: str,
     variables: Sequence[str],
     department_cells_relation: str | None = None,
+    department_growth_relation: str | None = None,
+    contours_expression: str | None = None,
+    max_nearest_share: float = 0.01,
 ) -> dict[str, int]:
     """Apply residence-weighted commune growth to base natural-cell controls.
 
-    Cells without commune weights take the growth of the department holding
-    most of their 200 m cells (``department_cells_relation``: cell_id, idcom).
+    A growth unit without a census factor takes its département's growth for
+    the same measure (``department_growth_relation``: department, variables;
+    spec 6.3). Cells without commune weights follow the département chain of
+    ``_fill_missing_natural_growth``.
     """
     variables = tuple(variables)
     if not variables or len(variables) != len(set(variables)):
@@ -1224,17 +1280,52 @@ def allocate_natural_controls(
         GROUP BY b.natural_cell_id, c.growth_unit
         """
     )
-    missing_growth = int(connection.execute(
+    missing_units = connection.execute(
         f"""
-        SELECT count(*) FROM _temporal_natural_growth_weights w
+        SELECT DISTINCT w.commune_code FROM _temporal_natural_growth_weights w
         LEFT JOIN {growth} g USING (commune_code)
         WHERE g.commune_code IS NULL
         """
-    ).fetchone()[0])
-    if missing_growth:
-        raise ValueError(
-            f"{missing_growth} base natural-cell growth units lack growth factors"
+    ).fetchall()
+    department_growth_units = 0
+    if missing_units:
+        if department_growth_relation is None:
+            raise ValueError(
+                f"{len(missing_units)} base natural-cell growth units "
+                "lack growth factors"
+            )
+        department_growth = _quoted_identifier(department_growth_relation)
+        connection.execute(
+            f"""
+            CREATE OR REPLACE TEMP TABLE _temporal_natural_unit_growth AS
+            SELECT * FROM {growth}
+            UNION ALL BY NAME
+            SELECT m.commune_code,
+                {", ".join(
+                    f"d.{_quoted_identifier(name)}" for name in variables
+                )}
+            FROM (
+                SELECT DISTINCT w.commune_code,
+                    {_department_sql("w.commune_code")} AS department
+                FROM _temporal_natural_growth_weights w
+                LEFT JOIN {growth} g USING (commune_code)
+                WHERE g.commune_code IS NULL
+            ) m
+            JOIN {department_growth} d USING (department)
+            """
         )
+        growth = "_temporal_natural_unit_growth"
+        department_growth_units = int(connection.execute(
+            f"SELECT count(*) FROM {growth}"
+        ).fetchone()[0]) - int(connection.execute(
+            f"SELECT count(*) FROM {_quoted_identifier(growth_relation)}"
+        ).fetchone()[0])
+        if department_growth_units < len(missing_units):
+            raise ValueError(
+                f"{len(missing_units) - department_growth_units} base "
+                "natural-cell growth units lack growth factors and a "
+                "department growth"
+            )
     growth_checks = " OR ".join(
         f"try_cast({_quoted_identifier(name)} AS DOUBLE) IS NULL "
         f"OR NOT isfinite(try_cast({_quoted_identifier(name)} AS DOUBLE)) "
@@ -1270,6 +1361,8 @@ def allocate_natural_controls(
         growth=growth,
         variables=variables,
         department_cells_relation=department_cells_relation,
+        contours_expression=contours_expression,
+        max_nearest_share=max_nearest_share,
     )
     base_totals = ",\n".join(
         f"sum(try_cast({_quoted_identifier(name)} AS DOUBLE)) "
@@ -1327,7 +1420,8 @@ def allocate_natural_controls(
             "SELECT count(*) FROM _temporal_natural_controls"
         ).fetchone()[0]),
         "equal_growth_weight_cells": unweighted_cells,
-        "department_growth_cells": department_cells,
+        "department_growth_units": department_growth_units,
+        **department_cells,
     }
 
 
@@ -1339,14 +1433,26 @@ def _fill_missing_natural_growth(
     growth: str,
     variables: tuple[str, ...],
     department_cells_relation: str | None,
-) -> int:
-    """Give natural cells without commune weights their department's growth.
+    contours_expression: str | None = None,
+    individual_variable: str = "ind",
+    max_nearest_share: float = 0.01,
+) -> dict[str, int]:
+    """Give natural cells without commune weights a département's growth.
 
-    The department is the one holding most of the cell's 200 m cells, read
-    from the commune codes of ``department_cells_relation``; its growth is the
-    base-residence-weighted mean over its growth units. Returns the number of
-    cells filled (spec 6.3 fallback, see decisions.md).
+    The département comes from, in order: the commune codes of the cell's
+    200 m cells (``department_cells_relation``: cell_id, idcom; the majority
+    département), the commune containing the cell centre, then the nearest
+    commune (``contours_expression``: SQL table with ``departement`` and a
+    WGS84 ``geom``). Its growth is the base-residence-weighted mean over its
+    growth units. Returns the cells per level. Raises when nearest-level cells
+    hold more than ``max_nearest_share`` of a département's individuals.
     """
+    counts = {
+        "department_growth_cells": 0,
+        "department_by_commune_cells": 0,
+        "department_by_centre_cells": 0,
+        "department_by_nearest_cells": 0,
+    }
     missing = int(connection.execute(
         f"""
         SELECT count(*) FROM (SELECT DISTINCT natural_cell_id FROM {base}) b
@@ -1355,14 +1461,10 @@ def _fill_missing_natural_growth(
         """
     ).fetchone()[0])
     if not missing:
-        return 0
+        return counts
 
     def department(column: str) -> str:
-        code = f"trim(CAST({column} AS VARCHAR))"
-        return (
-            f"CASE WHEN left({code}, 2) IN ('97', '98') "
-            f"THEN left({code}, 3) ELSE left({code}, 2) END"
-        )
+        return _department_sql(column)
 
     if department_cells_relation is None:
         raise ValueError(
@@ -1386,13 +1488,98 @@ def _fill_missing_natural_growth(
             WHERE d.idcom IS NOT NULL AND trim(CAST(d.idcom AS VARCHAR)) <> ''
             GROUP BY b.natural_cell_id, department
         )
-        SELECT natural_cell_id, department FROM (
+        SELECT natural_cell_id, department, 'commune' AS level FROM (
             SELECT *, row_number() OVER (
                 PARTITION BY natural_cell_id ORDER BY cells DESC, department
             ) AS rank FROM votes
         ) WHERE rank = 1
         """
     )
+    if contours_expression is not None:
+        connection.execute(
+            f"""
+            CREATE OR REPLACE TEMP TABLE _temporal_natural_centres AS
+            SELECT DISTINCT b.natural_cell_id,
+                ST_Transform(ST_Point(
+                    try_cast(regexp_extract(b.natural_cell_id,
+                        'E([0-9]+)$', 1) AS DOUBLE) + res / 2.0,
+                    try_cast(regexp_extract(b.natural_cell_id,
+                        'N([0-9]+)E', 1) AS DOUBLE) + res / 2.0
+                ), 'EPSG:3035', 'EPSG:4326', always_xy := true) AS pt
+            FROM (
+                SELECT natural_cell_id,
+                    try_cast(regexp_extract(natural_cell_id,
+                        'RES([0-9]+)m', 1) AS DOUBLE) AS res
+                FROM {base}
+            ) b
+            WHERE b.natural_cell_id NOT IN (
+                SELECT natural_cell_id FROM _temporal_natural_growth_factors
+                UNION SELECT natural_cell_id
+                FROM _temporal_natural_missing_department
+            ) AND res IS NOT NULL
+            """
+        )
+        connection.execute(
+            f"""
+            INSERT INTO _temporal_natural_missing_department
+            SELECT p.natural_cell_id, min(c.departement), 'centre'
+            FROM _temporal_natural_centres p
+            JOIN {contours_expression} c ON ST_Contains(c.geom, p.pt)
+            GROUP BY p.natural_cell_id
+            """
+        )
+        connection.execute(
+            f"""
+            INSERT INTO _temporal_natural_missing_department
+            SELECT p.natural_cell_id,
+                arg_min(c.departement, ST_Distance(c.geom, p.pt)), 'nearest'
+            FROM _temporal_natural_centres p, {contours_expression} c
+            WHERE p.natural_cell_id NOT IN (
+                SELECT natural_cell_id FROM _temporal_natural_missing_department
+            )
+            GROUP BY p.natural_cell_id
+            """
+        )
+    level_counts = dict(connection.execute(
+        "SELECT level, count(*) FROM _temporal_natural_missing_department "
+        "GROUP BY level"
+    ).fetchall())
+    counts["department_by_commune_cells"] = int(level_counts.get("commune", 0))
+    counts["department_by_centre_cells"] = int(level_counts.get("centre", 0))
+    counts["department_by_nearest_cells"] = int(level_counts.get("nearest", 0))
+    if counts["department_by_nearest_cells"] and (
+        individual_variable in variables
+    ):
+        ind = _quoted_identifier(individual_variable)
+        excess = connection.execute(
+            f"""
+            WITH totals AS (
+                SELECT department, sum(ind) AS individuals FROM (
+                    SELECT b.cell_id, any_value(try_cast(b.{ind} AS DOUBLE))
+                        AS ind, min({department("c.growth_unit")}) AS department
+                    FROM {base} b JOIN {communes} c USING (cell_id)
+                    GROUP BY b.cell_id
+                ) GROUP BY department
+            ), nearest AS (
+                SELECT m.department,
+                    sum(try_cast(b.{ind} AS DOUBLE)) AS individuals
+                FROM _temporal_natural_missing_department m
+                JOIN {base} b USING (natural_cell_id)
+                WHERE m.level = 'nearest' GROUP BY m.department
+            )
+            SELECT n.department, n.individuals / (t.individuals + n.individuals)
+            FROM nearest n LEFT JOIN totals t USING (department)
+            WHERE n.individuals > ? * (coalesce(t.individuals, 0)
+                + n.individuals)
+            """,
+            [max_nearest_share],
+        ).fetchall()
+        if excess:
+            raise ValueError(
+                "nearest-department growth holds more than "
+                f"{max_nearest_share:.0%} of the individuals of "
+                + ", ".join(str(row[0]) for row in excess)
+            )
     averages = ",\n".join(
         f"CASE WHEN sum(u.weight) > 0 THEN sum(u.weight * try_cast("
         f"g.{_quoted_identifier(name)} AS DOUBLE)) / sum(u.weight) "
@@ -1437,7 +1624,8 @@ def _fill_missing_natural_growth(
             f"{unresolved} base natural cells lack commune growth weights "
             "and a department growth"
         )
-    return missing
+    counts["department_growth_cells"] = missing
+    return counts
 
 
 def _natural_age_adjustment_distribution(
@@ -2555,6 +2743,13 @@ def build_temporal_origins(
                     growth_relation="_temporal_growth_for_allocation",
                     variables=variables,
                     department_cells_relation="_temporal_department_cells",
+                    department_growth_relation=(
+                        "_temporal_department_growth_factors"
+                        if variant == "a" else None
+                    ),
+                    contours_expression=contours_table(
+                        connection, Path(config.report.contours_2021)
+                    ),
                 )
                 natural_controls = connection.execute(
                     "SELECT natural_cell_id AS idcar_nat, "
@@ -2645,6 +2840,18 @@ def build_temporal_origins(
                         ),
                         "department_growth_cells": (
                             natural_growth_report["department_growth_cells"]
+                        ),
+                        "department_growth_units": (
+                            natural_growth_report["department_growth_units"]
+                        ),
+                        "department_by_commune_cells": (
+                            natural_growth_report["department_by_commune_cells"]
+                        ),
+                        "department_by_centre_cells": (
+                            natural_growth_report["department_by_centre_cells"]
+                        ),
+                        "department_by_nearest_cells": (
+                            natural_growth_report["department_by_nearest_cells"]
                         ),
                         "natural_downscale_fallback_cells": (
                             _natural_downscale_fallback_cell_counts(

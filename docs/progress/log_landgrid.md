@@ -1,5 +1,14 @@
 # Landgrid origins
 
+## 2026-12-17 - Temporal growth fallbacks (d13, d14, d16-d18)
+
+- Growth units lacking census factors take the département growth
+  (`department_growth_units`); `_temporal_department_growth_factors` added.
+- Natural cells: département by commune, centre, nearest; counts
+  `department_by_commune_cells`, `department_by_centre_cells`,
+  `department_by_nearest_cells` in the summary fallbacks.
+- Synthetic tests in `tests/landgrid/origins/test_temporal.py` (42 passed).
+
 ## 2026-12-17 - N1 national jobs spill incident
 
 - The user reports the resumed 2022 jobs pass spent over 30 minutes in

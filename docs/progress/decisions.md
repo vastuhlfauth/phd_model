@@ -1,5 +1,13 @@
 ## Decisions taken while coding
 
+- 2026-12-17, origins.temporal: growth never fails. A growth unit without a
+  census factor takes its département's growth for the same measure (6.3 rule).
+  A natural cell's département comes from commune codes (arrondissements share
+  their commune's département prefix), else the département containing the cell
+  centre (shared communes Parquet), else the nearest. Each level is counted in
+  the summary; raise only if nearest-level individuals exceed 1% of a
+  département's (threshold in code, `max_nearest_share`; TODO move to config).
+
 - 2026-12-17, origins.temporal: a base natural cell with no commune weights
   (border or merged commune outside the census table) takes the residence-
   weighted growth of the département holding most of its 200 m cells (commune
