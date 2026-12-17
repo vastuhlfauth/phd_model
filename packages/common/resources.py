@@ -1,7 +1,9 @@
 """Validated resource limits for national jobs and area workers."""
 
+import ctypes
 import errno
 import os
+import re
 import tempfile
 from collections.abc import Generator
 from contextlib import contextmanager
@@ -71,14 +73,47 @@ def resource_environment(limits: DuckDBLimits, directory: Path) -> dict[str, str
     }
 
 
+def available_physical_memory_bytes() -> int:
+    """Return currently available physical memory in bytes on Windows."""
+    if os.name != "nt":
+        raise RuntimeError("free physical memory check requires Windows")
+
+    class MemoryStatus(ctypes.Structure):
+        _fields_ = [
+            ("length", ctypes.c_ulong),
+            ("memory_load", ctypes.c_ulong),
+            ("total_physical", ctypes.c_ulonglong),
+            ("available_physical", ctypes.c_ulonglong),
+            ("total_page_file", ctypes.c_ulonglong),
+            ("available_page_file", ctypes.c_ulonglong),
+            ("total_virtual", ctypes.c_ulonglong),
+            ("available_virtual", ctypes.c_ulonglong),
+            ("available_extended_virtual", ctypes.c_ulonglong),
+        ]
+
+    status = MemoryStatus()
+    status.length = ctypes.sizeof(status)
+    if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
+        raise ctypes.WinError()
+    return int(status.available_physical)
+
+
 @contextmanager
 def national_resources(
-    config: ResourceConfig, root: Path
+    config: ResourceConfig,
+    root: Path,
+    *,
+    lock_name: str = "national",
+    headroom_gb: int | None = None,
 ) -> Generator[None, None, None]:
     """Reserve one national pass and clean its private DuckDB spill directory."""
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", lock_name):
+        raise ValueError("invalid national lock name")
+    if headroom_gb is not None and headroom_gb < 0:
+        raise ValueError("headroom_gb must be non-negative")
     spill = config.spill_root(root)
     spill.mkdir(parents=True, exist_ok=True)
-    with (spill / "national.lock").open("a+b") as lock:
+    with (spill / f"{lock_name}.lock").open("a+b") as lock:
         if os.name == "nt":
             import msvcrt
 
@@ -97,6 +132,14 @@ def national_resources(
             except BlockingIOError as error:
                 raise RuntimeError("another national pass is running") from error
         try:
+            if headroom_gb is not None:
+                free = available_physical_memory_bytes()
+                required = (config.national.memory_gb + headroom_gb) * 1_000_000_000
+                if free < required:
+                    raise RuntimeError(
+                        f"insufficient free physical memory: {free} bytes available, "
+                        f"{required} bytes required"
+                    )
             with tempfile.TemporaryDirectory(
                 prefix="national_", dir=spill
             ) as directory:

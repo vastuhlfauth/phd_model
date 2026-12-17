@@ -18,9 +18,10 @@ from acquire.manifest import load_manifest
 from common.areas import area_root, resolve_area
 from common.config import load_pilot_config
 from common.duckdb_io import open_connection
-from common.resources import load_resources, national_resources
+from common.resources import DuckDBLimits, load_resources, national_resources
 from landgrid.osm import extract as osm_extract
 from landgrid.osm import national
+from pydantic import BaseModel, ConfigDict, Field
 
 from mobgrid.osm.config import NetworkConfig, load_network_config
 from mobgrid.osm.edges import _input_signature, build_directed_edges
@@ -35,6 +36,16 @@ from mobgrid.osm.extract import (
 from mobgrid.osm.national_edge_check import compare_edges
 
 logger = logging.getLogger(__name__)
+
+
+class RoadResourceSettings(BaseModel):
+    """National road scan limits and free-memory headroom in GB."""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+    memory_gb: int = Field(gt=0)
+    threads: int = Field(gt=0)
+    headroom_gb: int = Field(ge=0)
+    lock_name: str = Field(pattern=r"^[A-Za-z0-9_-]+\{year\}$")
 
 
 def scan_candidates(
@@ -370,13 +381,29 @@ def main(argv: list[str] | None = None) -> int:
     ]
     try:
         resources = load_resources(root / "config" / "resources.yaml")
+        road_resources = RoadResourceSettings.model_validate(
+            yaml.safe_load(
+                (root / "config" / "national_roads.yaml").read_text(encoding="utf-8")
+            )
+        )
+        resources = resources.model_copy(update={
+            "national": DuckDBLimits(
+                memory_gb=road_resources.memory_gb, threads=road_resources.threads
+            )
+        })
+        lock_name = road_resources.lock_name.format(
+            year=date.fromisoformat(france.vintage).year
+        )
         spill_settings = national.NationalOSMSettings.model_validate(
             yaml.safe_load(
                 (root / "config" / "national_osm.yaml").read_text(encoding="utf-8")
             )
         )
         with (
-            national_resources(resources, root),
+            national_resources(
+                resources, root, lock_name=lock_name,
+                headroom_gb=road_resources.headroom_gb,
+            ),
             national.observe_spill(
                 Path(os.environ["PHD_DUCKDB_TEMP_DIRECTORY"]),
                 spill_settings.spill_sample_interval_s,

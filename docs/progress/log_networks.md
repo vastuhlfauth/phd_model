@@ -3,6 +3,14 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### N2a road resource isolation (2026-12-17)
+
+- Road commands use an independent snapshot-year lock and their own 8 GB,
+  four-thread settings, leaving the active jobs lock and resource config intact.
+- A Windows free-physical-memory check requires the road limit plus 2 GB at
+  startup. No total pass cap or ongoing reservation is enforced.
+- Synthetic resources and road tests: 14 passed; Ruff clean. No pass was run.
+
 ### N2a item 1: national road pass (2026-12-17)
 
 - Added snapshot road-way/node scans and grid-indexed département batches with

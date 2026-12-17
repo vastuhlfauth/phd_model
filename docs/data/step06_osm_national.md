@@ -10,7 +10,13 @@ Directed edges are built after the area clip, so crossing ways determine the
 same graph-node splits as in the pilot. Duplicate OSM ids across extracts must
 agree; conflicting versions fail rather than being silently merged.
 
-The pass reuses the configured national DuckDB memory, thread and spill limits.
+Road commands use `config/national_roads.yaml` for their 8 GB, four-thread
+DuckDB limit and 2 GB free-physical-memory headroom; the spill cap remains
+shared with national OSM. A Windows free-memory check runs at startup, not
+continuously, and cannot reserve memory against simultaneous starts. The
+`roads_<snapshot year>` lock prevents duplicate road commands for that year;
+it is independent of the existing landgrid national lock. There is no global
+cap on concurrent passes.
 Completed scans, batches, area clips and comparison edges are checkpointed.
 Existing incompatible outputs are not overwritten. Each source and batch has
 persistent checkpoints; DuckDB spill is transient. All configured neighbouring
@@ -22,7 +28,7 @@ the halo, shared junctions and overlapping source extracts. Real runtime,
 disk requirements and peak memory are unmeasured; the older jobs pass took
 6,744 s, but its timings are not a road-pass estimate.
 
-After the currently running national jobs finish, run:
+For the road pass and comparison, run:
 
 ```powershell
 python -m mobgrid.osm.national_roads scan --state 2021

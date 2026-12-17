@@ -2,7 +2,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from common import national
+from common import national, resources
 from common.duckdb_io import open_connection
 from common.resources import load_resources, national_resources, resource_environment
 from landgrid.origins.job import open_restricted_connection
@@ -92,7 +92,9 @@ def test_runner_passes_limits_to_subprocess(tmp_path: Path) -> None:
     assert not list((tmp_path / "data" / "interim" / "_duckdb_temp").iterdir())
 
 
-def test_national_resources_are_exclusive_and_cleaned(tmp_path: Path) -> None:
+def test_national_resources_are_exclusive_and_cleaned(
+    tmp_path: Path, monkeypatch
+) -> None:
     config = load_resources(ROOT / "config" / "resources.yaml")
     with national_resources(config, tmp_path):
         with open_connection() as con:
@@ -102,3 +104,48 @@ def test_national_resources_are_exclusive_and_cleaned(tmp_path: Path) -> None:
             with national_resources(config, tmp_path):
                 pass
     assert not list(config.spill_root(tmp_path).glob("national_*"))
+
+
+def test_road_and_jobs_locks_are_independent(tmp_path: Path, monkeypatch) -> None:
+    config = load_resources(ROOT / "config" / "resources.yaml")
+    monkeypatch.setattr(
+        resources, "available_physical_memory_bytes", lambda: 30_000_000_000
+    )
+    with national_resources(config, tmp_path):
+        with national_resources(
+            config, tmp_path, lock_name="roads_2022", headroom_gb=2
+        ):
+            assert (config.spill_root(tmp_path) / "roads_2022.lock").exists()
+            with pytest.raises(RuntimeError, match="another national"):
+                with national_resources(config, tmp_path, lock_name="roads_2022"):
+                    pass
+            with national_resources(config, tmp_path, lock_name="roads_2024"):
+                assert (config.spill_root(tmp_path) / "roads_2024.lock").exists()
+
+
+def test_national_free_memory_threshold(tmp_path: Path, monkeypatch) -> None:
+    config = load_resources(ROOT / "config" / "resources.yaml")
+    threshold = (config.national.memory_gb + 2) * 1_000_000_000
+    monkeypatch.setattr(
+        resources, "available_physical_memory_bytes", lambda: threshold - 1
+    )
+    with pytest.raises(RuntimeError, match="free physical memory"):
+        with national_resources(
+            config, tmp_path, lock_name="roads_2022", headroom_gb=2
+        ):
+            pass
+    monkeypatch.setattr(
+        resources, "available_physical_memory_bytes", lambda: threshold
+    )
+    with national_resources(config, tmp_path, lock_name="roads_2022", headroom_gb=2):
+        pass
+
+
+@pytest.mark.parametrize("lock_name", ["../national", "roads/2022", ""])
+def test_invalid_national_lock_names_are_rejected(
+    tmp_path: Path, lock_name: str
+) -> None:
+    config = load_resources(ROOT / "config" / "resources.yaml")
+    with pytest.raises(ValueError, match="lock name"):
+        with national_resources(config, tmp_path, lock_name=lock_name):
+            pass

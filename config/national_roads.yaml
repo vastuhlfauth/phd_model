@@ -1,0 +1,4 @@
+memory_gb: 8
+threads: 4
+headroom_gb: 2
+lock_name: roads_{year}

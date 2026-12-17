@@ -3,6 +3,7 @@ from pathlib import Path
 import duckdb
 import pyarrow.parquet as pq
 import pytest
+import yaml
 from mobgrid.osm import national_roads
 from mobgrid.osm.config import load_network_config
 from mobgrid.osm.edges import build_directed_edges
@@ -10,6 +11,17 @@ from mobgrid.osm.extract import AreaGeometry, _build_ways_candidates_query
 from mobgrid.osm.national_edge_check import compare_edges
 
 ROOT = Path(__file__).parents[3]
+
+
+def test_road_resource_settings_use_snapshot_year() -> None:
+    settings = national_roads.RoadResourceSettings.model_validate(
+        yaml.safe_load(
+            (ROOT / "config" / "national_roads.yaml").read_text(encoding="utf-8")
+        )
+    )
+    assert (settings.memory_gb, settings.threads, settings.headroom_gb) == (8, 4, 2)
+    assert settings.lock_name.format(year=2022) == "roads_2022"
+    assert settings.lock_name.format(year=2024) == "roads_2024"
 
 
 def test_batches_clip_complete_ways_and_shared_nodes(tmp_path: Path) -> None:

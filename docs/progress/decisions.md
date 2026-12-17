@@ -1,5 +1,9 @@
 ## Decisions taken while coding
 
+- 2026-12-17, national roads: retain the landgrid global lock and configure
+  road locks per snapshot year. Check free physical memory at road startup
+  against its limit plus 2 GB; do not enforce a global pass-count cap.
+
 - 2026-12-17, N2a radar: clip held-out numeric predictors to training-fold
   ranges in national CV and selection; recompute Gironde CV with the same rule.
   Previously reported pilot CV errors used unclipped held-out predictors.
