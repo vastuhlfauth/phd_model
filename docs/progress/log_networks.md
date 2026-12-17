@@ -3,6 +3,15 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### N2a radar CSV preparation (2026-12-17)
+
+- Added streaming pilot-filtered CSV preparation with source and input-row
+  identifiers. Bounds exclude non-metropolitan coordinates before projection.
+- Existing pilot matching uses the same filters; the former matching
+  fingerprint is accepted for validated fit-only checkpoints.
+- Synthetic radar tests: 18 passed; no national data were processed. Exact core
+  preparation and orchestration are still pending.
+
 ### N2a radar ownership and fold clipping, incomplete (2026-12-17)
 
 - Added synthetic-tested point ownership, full-halo matching, match-count

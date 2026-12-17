@@ -20,8 +20,12 @@ Held-out numeric predictors are clipped to their training fold's range during
 selection and scoring. The fit helper refits its supplied Gironde feature rows
 with the same rule. Previously reported pilot CV errors were unclipped.
 
-This is not an end-to-end national pipeline. The CSV-to-identified-point and
-exact-core preparation, area orchestration, cross-owner edge feature assembly
+The CSV preparation helper streams filtered rows to Parquet with a stable
+source-and-row identifier, reusing the pilot's speed and peak filters. It
+requires a supplied WGS84 bounding box before transformation to EPSG:3035.
+
+This is not an end-to-end national pipeline. Exact-core preparation, area
+orchestration, cross-owner edge feature assembly
 and executable report remain pending. A pooled edge may have observations from
 more than one owner: preserve all its observations and verify its features
 before choosing one representation. The old per-area feature output alone

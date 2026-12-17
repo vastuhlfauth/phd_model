@@ -47,6 +47,9 @@ _PREVIOUS_MATCHING_SHA256 = (
 _CONTEXT_REFRESH_MATCHING_SHA256 = (
     "01e5e0b37dff2d26e3ee20abab179ade512afcb2f410d87a945257efd1469b3b"
 )
+_PRE_STREAMING_MATCHING_SHA256 = (
+    "f0c2f3e693c1d611f31c16e4d2ab994b3ac2ddfa4f109ad6a67b02d51928874a"
+)
 
 
 def match_points(
@@ -115,23 +118,24 @@ def match_points(
     return result
 
 
-def read_measurements(
+def _measurement_query(
     con: duckdb.DuckDBPyConnection,
     csv: Path,
     delimiter: str,
     periods: tuple[tuple[time, time], ...],
     bounds: tuple[float, float, float, float] | None = None,
-) -> pa.Table:
-    """Read off-peak radar observations in WGS84 and km/h (8.1)."""
+) -> tuple[str, list[float]]:
+    """Prepare the pilot's filtered observations without materializing them (8.1)."""
     con.execute(
         f"""CREATE OR REPLACE TEMP VIEW radar_csv AS
-        SELECT try_cast(replace(date, 'T', ' ') AS TIMESTAMP) AS stamp,
+        SELECT ordinality::BIGINT AS point_id,
+               try_cast(replace(date, 'T', ' ') AS TIMESTAMP) AS stamp,
                try_cast(split_part(position, ' ', 1) AS DOUBLE) AS lat,
                try_cast(split_part(position, ' ', 2) AS DOUBLE) AS lon,
                try_cast(mesure AS INTEGER) AS mesure,
                try_cast(limite AS INTEGER) AS limite
         FROM read_csv('{_sql_path(csv)}', delim = {_sql_text(delimiter)},
-                      all_varchar = true)""",
+                      all_varchar = true) WITH ORDINALITY""",
     )
     invalid, invalid_coordinates = con.execute(
         """SELECT count(*) FILTER (
@@ -157,13 +161,23 @@ def read_measurements(
         minx, miny, maxx, maxy = bounds
         bbox = "AND lon BETWEEN ? AND ? AND lat BETWEEN ? AND ?"
         params = [minx, maxx, miny, maxy]
-    return con.execute(
-        f"""SELECT year(stamp)::INTEGER AS year, lat, lon, mesure, limite
+    query = f"""SELECT point_id, year(stamp)::INTEGER AS year, lat, lon, mesure, limite
         FROM radar_csv
         WHERE NOT (dayofweek(stamp) BETWEEN 1 AND 5 AND ({peak_sql}))
-          AND isfinite(lat) AND isfinite(lon) {bbox}""",
-        params,
-    ).to_arrow_table()
+          AND isfinite(lat) AND isfinite(lon) {bbox}"""
+    return query, params
+
+
+def read_measurements(
+    con: duckdb.DuckDBPyConnection,
+    csv: Path,
+    delimiter: str,
+    periods: tuple[tuple[time, time], ...],
+    bounds: tuple[float, float, float, float] | None = None,
+) -> pa.Table:
+    """Read off-peak radar observations in WGS84 and km/h (8.1)."""
+    query, params = _measurement_query(con, csv, delimiter, periods, bounds)
+    return con.execute(query, params).to_arrow_table().drop(["point_id"])
 
 
 def aggregate_segments(
@@ -358,6 +372,7 @@ def _matching_logic_sha256() -> str:
         inspect.getsource(function)
         for function in (
             match_points,
+            _measurement_query,
             read_measurements,
             load_segments,
             match_file,
@@ -384,6 +399,7 @@ def _matching_checkpoint_matches_fit_only(
         signature.get("logic_sha256"),
         _PREVIOUS_MATCHING_SHA256,
         _CONTEXT_REFRESH_MATCHING_SHA256,
+        _PRE_STREAMING_MATCHING_SHA256,
     ):
         return False
     if any(

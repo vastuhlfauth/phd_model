@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from datetime import time
 from pathlib import Path
 from typing import Any
 
@@ -15,6 +16,50 @@ import shapely
 from mobgrid.osm import radar_speeds, speed_fit
 from mobgrid.osm.config import RadarFitConfig
 from mobgrid.osm.speeds import _sql_text
+
+
+def prepare_radar_csv(
+    connection: duckdb.DuckDBPyConnection,
+    csv: Path,
+    output: Path,
+    *,
+    source_id: str,
+    delimiter: str,
+    periods: tuple[tuple[time, time], ...],
+    bounds: tuple[float, float, float, float],
+) -> int:
+    """Stream pilot-filtered radar observations to EPSG:3035 Parquet (8.1)."""
+    if not csv.is_file():
+        raise FileNotFoundError(csv)
+    if output.exists():
+        raise FileExistsError(output)
+    query, params = radar_speeds._measurement_query(
+        connection, csv, delimiter, periods, bounds
+    )
+    output.parent.mkdir(parents=True, exist_ok=True)
+    temporary = output.with_suffix(".tmp.parquet")
+    if temporary.exists():
+        raise FileExistsError(temporary)
+    try:
+        connection.execute(f"""
+            COPY (
+                SELECT {_sql_text(source_id)} AS source_id,
+                       point_id, year, mesure, limite,
+                       ST_X(p) AS x, ST_Y(p) AS y
+                FROM (
+                    SELECT *, ST_Transform(ST_Point(lon, lat),
+                        'EPSG:4326', 'EPSG:3035', always_xy := true) AS p
+                    FROM ({query})
+                )
+            ) TO {_sql_text(str(temporary))} (FORMAT PARQUET, COMPRESSION ZSTD)
+        """, params)
+        count = connection.execute(
+            "SELECT count(*) FROM read_parquet(?)", [str(temporary)]
+        ).fetchone()[0]
+        temporary.replace(output)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return int(count)
 
 
 def assign_measurement_owners(

@@ -1,3 +1,4 @@
+from datetime import time
 from pathlib import Path
 
 import duckdb
@@ -12,12 +13,39 @@ from mobgrid.osm.national_speed_fit import (
     assign_measurement_owners,
     fit_national_features,
     match_owned_measurements,
+    prepare_radar_csv,
     render_report,
     summarize_owned_matches,
     write_activity_subset,
 )
 
 ROOT = Path(__file__).parents[3]
+
+
+def test_prepare_radar_csv_streams_pilot_filters_and_stable_ids(tmp_path: Path) -> None:
+    csv = tmp_path / "radar.csv"
+    csv.write_text(
+        "date;position;mesure;limite\n"
+        "2021-01-04 08:00;48.0 2.0;50;80\n"
+        "2021-01-04 10:00;48.0 2.0;60;80\n"
+        "2021-01-04 10:01;48.0 2.0;70;80\n"
+        "2021-01-04 10:02;null 2.0;70;80\n",
+        encoding="utf-8",
+    )
+    output = tmp_path / "points.parquet"
+    with duckdb.connect() as con:
+        con.execute("LOAD spatial")
+        prepare_radar_csv(
+            con, csv, output, source_id="fixture", delimiter=";",
+            periods=((time(7), time(9, 30)),),
+            bounds=(1.0, 47.0, 3.0, 49.0),
+        )
+    points = pq.read_table(output).sort_by("point_id")
+    assert points["point_id"].to_pylist() == [2, 3]
+    assert points["source_id"].to_pylist() == ["fixture", "fixture"]
+    assert points["mesure"].to_pylist() == [60, 70]
+    assert points["x"][0].as_py() > 0
+    assert points["y"][0].as_py() > 0
 
 
 def test_point_ownership_and_halo_matching(tmp_path: Path) -> None:
