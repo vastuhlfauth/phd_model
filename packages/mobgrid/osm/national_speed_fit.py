@@ -2,8 +2,13 @@
 
 from __future__ import annotations
 
+import argparse
+import hashlib
+import json
+import logging
 import math
-from datetime import time
+import time as clock
+from datetime import date, time
 from pathlib import Path
 from typing import Any
 
@@ -11,11 +16,16 @@ import duckdb
 import numpy as np
 import pyarrow as pa
 import pyarrow.compute as pc
+import pyarrow.parquet as pq
 import shapely
+from common.duckdb_io import open_connection
 
 from mobgrid.osm import radar_speeds, speed_fit
-from mobgrid.osm.config import RadarFitConfig
+from mobgrid.osm.config import RadarFitConfig, load_network_config
+from mobgrid.osm.costs import _checkpoint_matches, _file_signature, _save_checkpoint
 from mobgrid.osm.speeds import _sql_text
+
+logger = logging.getLogger(__name__)
 
 
 def prepare_radar_csv(
@@ -679,3 +689,130 @@ def render_report(
             )
         lines.append("")
     return "\n".join(lines)
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Fit one state from prepared area features, owned points and matches (8.1)."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--state", type=int, required=True)
+    parser.add_argument("--network-config", type=Path, required=True)
+    parser.add_argument("--features", nargs="+", required=True, metavar="DEPT=PATH")
+    parser.add_argument("--matches", nargs="+", type=Path, required=True)
+    parser.add_argument("--owners", type=Path, required=True)
+    parser.add_argument("--model", type=Path, required=True)
+    parser.add_argument("--report", type=Path, required=True)
+    parser.add_argument("--log-directory", type=Path, required=True)
+    args = parser.parse_args(argv)
+    network = load_network_config(args.network_config)
+    if args.state not in network.states:
+        raise ValueError(f"unsupported state {args.state}")
+    feature_paths: dict[str, Path] = {}
+    for item in args.features:
+        department, separator, path = item.partition("=")
+        if not separator or not department or not path or department in feature_paths:
+            raise ValueError(
+                f"invalid or duplicate department feature argument: {item}"
+            )
+        feature_paths[department] = Path(path)
+    comparison = network.radar_speeds.department
+    if comparison not in feature_paths:
+        raise ValueError("Gironde comparison features are missing")
+    inputs = [*feature_paths.values(), *args.matches, args.owners, args.network_config]
+    if any(not path.is_file() for path in inputs):
+        raise FileNotFoundError("missing national radar input: " + ", ".join(
+            str(path) for path in inputs if not path.is_file()
+        ))
+    if len({args.model.resolve(), args.report.resolve()}) != 2 or any(
+        target.resolve() == source.resolve()
+        for target in (args.model, args.report) for source in inputs
+    ):
+        raise ValueError("outputs must be distinct from each other and all inputs")
+    signature = {
+        "state": args.state,
+        "features": {key: _file_signature(path) for key, path in feature_paths.items()},
+        "matches": [_file_signature(path) for path in args.matches],
+        "owners": _file_signature(args.owners),
+        "network": _file_signature(args.network_config),
+        "logic": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
+        "fitter": hashlib.sha256(Path(speed_fit.__file__).read_bytes()).hexdigest(),
+    }
+    args.log_directory.mkdir(parents=True, exist_ok=True)
+    task = f"national_radar_fit_{args.state}"
+    log_path = args.log_directory / f"{date.today()}_{task}.log"
+    summary = args.log_directory / f"{date.today()}_{task}_summary.md"
+    handler = logging.FileHandler(log_path, encoding="utf-8")
+    logger.addHandler(handler)
+    logger.setLevel(logging.INFO)
+    start = clock.monotonic()
+    try:
+        model_checkpoint = args.model.with_suffix(".checkpoint.json")
+        report_checkpoint = args.report.with_suffix(".checkpoint.json")
+        if (
+            _checkpoint_matches(model_checkpoint, signature, args.model)
+            and _checkpoint_matches(report_checkpoint, signature, args.report)
+        ):
+            status = "reused"
+        else:
+            with open_connection() as connection:
+                areas = {
+                    key: pq.read_table(path) for key, path in feature_paths.items()
+                }
+                counts = summarize_owned_matches(connection, args.matches, args.owners)
+                targets = aggregate_national_targets(connection, args.matches)
+                pooled = assemble_cross_owner_features(
+                    connection, areas, targets, network.radar_speeds.fit,
+                    comparison_department=comparison,
+                    tolerance=network.speed_features.comparison_tolerance,
+                )
+                result = fit_national_features(
+                    pooled, network.radar_speeds.fit,
+                    comparison_department=comparison,
+                    comparison_features=areas[comparison],
+                )
+                result["match_counts"] = counts
+                result["model"]["match_summary"] = counts
+            text = render_report(
+                result, None, threshold=network.radar_speeds.report_suppression_count
+            )
+            text = text.replace(
+                "# National free-flow speed fit",
+                f"# National free-flow speed fit: {args.state}", 1,
+            )
+            for path, content in (
+                (args.model, json.dumps(result["model"], indent=2, allow_nan=False)),
+                (args.report, text),
+            ):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                temporary = path.with_name(path.name + ".tmp")
+                try:
+                    temporary.write_text(content, encoding="utf-8")
+                    temporary.replace(path)
+                finally:
+                    temporary.unlink(missing_ok=True)
+            _save_checkpoint(model_checkpoint, signature, args.model)
+            _save_checkpoint(report_checkpoint, signature, args.report)
+            status = "completed"
+        model = json.loads(args.model.read_text(encoding="utf-8"))
+        match_summary = model["match_summary"]
+        summary.write_text(
+            f"# National radar fit {args.state}\n\nStatus: {status}\n\n"
+            f"Inputs: {', '.join(str(path) for path in inputs)}\n\n"
+            f"Owned observations: {sum(row['owned'] for row in match_summary)}\n\n"
+            f"Matched observations: {sum(row['matched'] for row in match_summary)}\n\n"
+            f"Elapsed: {clock.monotonic() - start:.1f} s\n\n"
+            "Warnings: unmatched owned observations remain in the report.\n\n"
+            f"Outputs: {args.model}, {args.report}\n", encoding="utf-8"
+        )
+        return 0
+    except Exception:
+        logger.exception("national radar fit failed")
+        summary.write_text(f"# National radar fit\n\nFailed; see {log_path}.\n",
+                           encoding="utf-8")
+        raise
+    finally:
+        logger.removeHandler(handler)
+        handler.close()
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

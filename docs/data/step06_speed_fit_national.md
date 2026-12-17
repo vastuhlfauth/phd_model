@@ -29,6 +29,11 @@ per edge, joins targets pooled over all observations, and preserves Gironde
 membership for scoring. A separately supplied Gironde feature table retains
 its own observations for its comparison fit.
 
-This is not an end-to-end national pipeline. Exact-core preparation, area
-orchestration and an executable report remain pending. No national fit, numeric
-report or runnable national-fit command is available yet.
+The fit/report stage can consume prepared owner, match and per-area feature
+Parquets using `python -m mobgrid.osm.national_speed_fit --help`. It checks
+ownership, pools and compares features, writes a state-specific model and
+report, and checkpoints both outputs.
+
+This is not yet an end-to-end national pipeline: exact-core preparation and
+the orchestration that creates those input Parquets remain pending. No national
+fit or numeric report has been produced.

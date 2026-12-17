@@ -7,6 +7,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 import shapely
+from mobgrid.osm import national_speed_fit
 from mobgrid.osm.config import load_network_config
 from mobgrid.osm.national_speed_fit import (
     aggregate_national_targets,
@@ -349,3 +350,38 @@ def test_report_suppresses_small_counts_and_includes_refitted_gironde() -> None:
     assert "Gironde: factor_one" in report
     assert "factor_one" in report
     assert "| 33 | <50 | <50 | <50 |" in report
+
+
+def test_executable_fit_reconciles_points_and_writes_report(tmp_path: Path) -> None:
+    areas = {"25": _features(0, 10, "25"), "33": _features(0, 10, "33")}
+    matches = []
+    owners = []
+    feature_args = []
+    for department, table in areas.items():
+        features_path = tmp_path / f"features_{department}.parquet"
+        pq.write_table(table, features_path)
+        feature_args.append(f"{department}={features_path}")
+        match = pa.table({
+            "source_id": [department] * 10, "point_id": list(range(10)),
+            "department": [department] * 10, "edge_key": table["edge_key"],
+            "segment": table["segment"], "mesure": [72] * 10, "limite": [80] * 10,
+        })
+        path = tmp_path / f"matches_{department}.parquet"
+        pq.write_table(match, path)
+        matches.append(path)
+        owners.append(match.select(["source_id", "point_id", "department"]))
+    owner_path = tmp_path / "owners.parquet"
+    pq.write_table(pa.concat_tables(owners), owner_path)
+    model = tmp_path / "model.json"
+    report = tmp_path / "report.md"
+    assert national_speed_fit.main([
+        "--state", "2021", "--network-config", str(ROOT / "config" / "network.yaml"),
+        "--features", *feature_args, "--matches", *(str(path) for path in matches),
+        "--owners", str(owner_path), "--model", str(model), "--report", str(report),
+        "--log-directory", str(tmp_path / "logs"),
+    ]) == 0
+    assert model.is_file()
+    text = report.read_text(encoding="utf-8")
+    assert "2021" in text
+    assert "| 25 | <50 | <50 | 0 |" in text
+    assert "Gironde" in text

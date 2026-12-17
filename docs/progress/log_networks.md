@@ -3,6 +3,13 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### N2a national radar fit/report stage (2026-12-17)
+
+- Added a resumable state-specific fit/report CLI for prepared owned points,
+  matches and per-area features. It checks reconciliation and shared edges.
+- Synthetic national speed-fit tests: 16 passed; no national data were run.
+  Exact-core preparation and input orchestration remain pending.
+
 ### N2a cross-owner radar features (2026-12-17)
 
 - Added cross-owner predictor consistency checks, one pooled target per edge,
