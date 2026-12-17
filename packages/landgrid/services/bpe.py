@@ -7,7 +7,7 @@ import hashlib
 import json
 import os
 import time
-from collections.abc import Iterator
+from collections.abc import Generator
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -252,7 +252,7 @@ def _write_json(path: Path, value: object) -> None:
 
 
 @contextmanager
-def _selection_lock(path: Path) -> Iterator[None]:
+def _selection_lock(path: Path) -> Generator[None, None, None]:
     """Serialize shared BPE cache creation across area processes."""
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a+b") as lock:
@@ -300,8 +300,9 @@ def _load_selected(
     signature = _file_signatures(inputs, root)
     digest = hashlib.sha256(json.dumps(signature, sort_keys=True).encode()).hexdigest()
     directory = root / SHARED_DIRECTORY
-    data = directory / f"bpe_selected_{vintage}_{digest}.parquet"
-    with _selection_lock(directory / f"bpe_selected_{vintage}_{digest}.lock"):
+    name = Path(config.input_checkpoint_pattern.format(year=year)).stem
+    data = directory / f"{name}_{digest}.parquet"
+    with _selection_lock(directory / f"{name}_{digest}.lock"):
         if not data.is_file():
             load_data(connection, files, (vintage,))
             connection.execute(
