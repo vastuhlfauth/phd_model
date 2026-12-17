@@ -1,5 +1,13 @@
 # Landgrid origins
 
+## 2026-12-17 - Neighbouring-department temporal growth
+
+- Département census factors include neighbours outside the area's growth-unit
+  mapping. Natural allocation falls back by measure to metropolitan census
+  growth if département growth is unavailable; invalid growth still fails.
+- Summaries count national-fallback units and natural cells. Synthetic temporal
+  tests: 44 passed; Ruff clean. The d25 real rerun remains pending.
+
 ## 2026-12-17 - Services placement vectorization
 
 - On a 20,000-row d33 BPE sample, the origin-to-commune join was still

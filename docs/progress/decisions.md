@@ -1,5 +1,9 @@
 ## Decisions taken while coding
 
+- 2026-12-17, origins.temporal: on user approval, natural allocation uses
+  census growth of the same measure across metropolitan France as the last
+  fallback after département growth. Count affected units and cells.
+
 - 2026-12-17, N2a: user confirmed Corsica belongs in the national road
   extraction, consistent with the metropolitan scope of section 4.3.
 

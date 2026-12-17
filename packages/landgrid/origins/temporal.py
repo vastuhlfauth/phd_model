@@ -17,6 +17,7 @@ from pathlib import Path
 
 import duckdb
 import pyarrow as pa
+from common.areas import metropolitan_departments
 from common.duckdb_io import write_parquet
 from common.fileio import replace_with_retry
 
@@ -744,12 +745,55 @@ def build_unit_growth_factors(
     connection.execute(
         f"""
         CREATE OR REPLACE TEMP TABLE _temporal_department_growth_factors AS
-        SELECT * FROM (
-            SELECT department, {department_fields}
-            FROM _temporal_department_inputs
-        ) WHERE NOT ({invalid_factors})
+        SELECT department, {department_fields}
+        FROM _temporal_department_inputs
         """
     )
+    metropolitan = ", ".join(
+        "'" + code.replace("'", "''") + "'" for code in metropolitan_departments()
+    )
+    connection.execute(f"""
+        CREATE OR REPLACE TEMP TABLE _temporal_national_inputs AS
+        SELECT s.*, t.* FROM
+            (SELECT {", ".join(
+                f"CASE WHEN count(*) FILTER (WHERE "
+                f"{_quoted_identifier('source_' + name)} "
+                f"IS NULL) = 0 THEN sum({_quoted_identifier('source_' + name)}) END "
+                f"AS {_quoted_identifier('department_source_' + name)}"
+                for name in sorted(measures)
+            )} FROM _temporal_source_departments
+             WHERE department IN ({metropolitan})) s,
+            (SELECT {", ".join(
+                f"CASE WHEN count(*) FILTER (WHERE "
+                f"{_quoted_identifier('target_' + name)} "
+                f"IS NULL) = 0 THEN sum({_quoted_identifier('target_' + name)}) END "
+                f"AS {_quoted_identifier('department_target_' + name)}"
+                for name in sorted(measures)
+            )} FROM _temporal_target_departments
+             WHERE department IN ({metropolitan})) t
+        WHERE NOT EXISTS (
+            SELECT department FROM _temporal_source_departments
+            WHERE department IN ({metropolitan})
+            EXCEPT
+            SELECT department FROM _temporal_target_departments
+            WHERE department IN ({metropolitan})
+        ) AND NOT EXISTS (
+            SELECT department FROM _temporal_target_departments
+            WHERE department IN ({metropolitan})
+            EXCEPT
+            SELECT department FROM _temporal_source_departments
+            WHERE department IN ({metropolitan})
+        )
+    """)
+    connection.execute(f"""
+        CREATE OR REPLACE TEMP TABLE _temporal_national_growth_factors AS
+        SELECT {", ".join(
+            f"{raw_factor(measure_by_variable[name] or denominator_by_variable[name],
+                          department_level=True)} "
+            f"AS {_quoted_identifier(name)}"
+            for name in variables
+        )} FROM _temporal_national_inputs
+    """)
 
     def diagnostics(scope_join: str = "") -> dict[str, object]:
         scope_sql = f" {scope_join}" if scope_join else ""
@@ -1176,6 +1220,7 @@ def allocate_natural_controls(
     variables: Sequence[str],
     department_cells_relation: str | None = None,
     department_growth_relation: str | None = None,
+    national_growth_relation: str | None = None,
     contours_expression: str | None = None,
     max_nearest_share: float = 0.01,
 ) -> dict[str, int]:
@@ -1183,12 +1228,18 @@ def allocate_natural_controls(
 
     A growth unit without a census factor takes its département's growth for
     the same measure (``department_growth_relation``: department, variables;
-    spec 6.3). Cells without commune weights follow the département chain of
-    ``_fill_missing_natural_growth``.
+    spec 6.3); missing département factors use national census growth.
+    Cells without commune weights follow ``_fill_missing_natural_growth``.
     """
     variables = tuple(variables)
     if not variables or len(variables) != len(set(variables)):
         raise ValueError("invalid temporal natural-cell variables")
+    if national_growth_relation is not None:
+        national_growth = _quoted_identifier(national_growth_relation)
+        if connection.execute(
+            f"SELECT count(*) FROM {national_growth}"
+        ).fetchone()[0] != 1:
+            raise ValueError("national growth factors must contain one row")
     base = _quoted_identifier(base_relation)
     communes = _quoted_identifier(base_cell_communes_relation)
     growth = _quoted_identifier(growth_relation)
@@ -1288,22 +1339,55 @@ def allocate_natural_controls(
         """
     ).fetchall()
     department_growth_units = 0
+    national_growth_units = 0
     if missing_units:
-        if department_growth_relation is None:
+        if department_growth_relation is None and national_growth_relation is None:
             raise ValueError(
                 f"{len(missing_units)} base natural-cell growth units "
                 "lack growth factors"
             )
-        department_growth = _quoted_identifier(department_growth_relation)
+        department_join = ""
+        national_join = ""
+        if department_growth_relation is not None:
+            department_growth = _quoted_identifier(department_growth_relation)
+            if connection.execute(
+                f"SELECT count(*) FROM (SELECT department FROM {department_growth} "
+                "GROUP BY department HAVING count(*) > 1)"
+            ).fetchone()[0]:
+                raise ValueError("duplicate department growth factors")
+            department_join = f"LEFT JOIN {department_growth} d USING (department)"
+        if national_growth_relation is not None:
+            national_growth = _quoted_identifier(national_growth_relation)
+            national_join = f"CROSS JOIN {national_growth} n"
+
+        def valid_department(name: str) -> str:
+            if department_growth_relation is None:
+                return "false"
+            value = f"try_cast(d.{_quoted_identifier(name)} AS DOUBLE)"
+            return f"({value} IS NOT NULL AND isfinite({value}) AND {value} >= 0)"
+
+        national_used = " OR ".join(
+            f"NOT {valid_department(name)}" for name in variables
+        )
+        fallback_fields = ", ".join(
+            f"CASE WHEN {valid_department(name)} THEN "
+            + (
+                f"try_cast(d.{_quoted_identifier(name)} AS DOUBLE)"
+                if department_growth_relation is not None else "NULL::DOUBLE"
+            )
+            + " ELSE "
+            + (
+                f"try_cast(n.{_quoted_identifier(name)} AS DOUBLE)"
+                if national_growth_relation is not None else "NULL::DOUBLE"
+            )
+            + f" END AS {_quoted_identifier(name)}"
+            for name in variables
+        )
         connection.execute(
             f"""
-            CREATE OR REPLACE TEMP TABLE _temporal_natural_unit_growth AS
-            SELECT * FROM {growth}
-            UNION ALL BY NAME
-            SELECT m.commune_code,
-                {", ".join(
-                    f"d.{_quoted_identifier(name)}" for name in variables
-                )}
+            CREATE OR REPLACE TEMP TABLE _temporal_unit_growth_fallback AS
+            SELECT m.commune_code, {fallback_fields},
+                ({national_used}) AS used_national
             FROM (
                 SELECT DISTINCT w.commune_code,
                     {_department_sql("w.commune_code")} AS department
@@ -1311,21 +1395,21 @@ def allocate_natural_controls(
                 LEFT JOIN {growth} g USING (commune_code)
                 WHERE g.commune_code IS NULL
             ) m
-            JOIN {department_growth} d USING (department)
+            {department_join}
+            {national_join}
             """
         )
+        department_growth_units, national_growth_units = connection.execute(
+            "SELECT count(*) FILTER (WHERE NOT used_national), "
+            "count(*) FILTER (WHERE used_national) "
+            "FROM _temporal_unit_growth_fallback"
+        ).fetchone()
+        connection.execute(
+            f"CREATE OR REPLACE TEMP TABLE _temporal_natural_unit_growth AS "
+            f"SELECT * FROM {growth} UNION ALL BY NAME "
+            "SELECT * EXCLUDE (used_national) FROM _temporal_unit_growth_fallback"
+        )
         growth = "_temporal_natural_unit_growth"
-        department_growth_units = int(connection.execute(
-            f"SELECT count(*) FROM {growth}"
-        ).fetchone()[0]) - int(connection.execute(
-            f"SELECT count(*) FROM {_quoted_identifier(growth_relation)}"
-        ).fetchone()[0])
-        if department_growth_units < len(missing_units):
-            raise ValueError(
-                f"{len(missing_units) - department_growth_units} base "
-                "natural-cell growth units lack growth factors and a "
-                "department growth"
-            )
     growth_checks = " OR ".join(
         f"try_cast({_quoted_identifier(name)} AS DOUBLE) IS NULL "
         f"OR NOT isfinite(try_cast({_quoted_identifier(name)} AS DOUBLE)) "
@@ -1361,6 +1445,8 @@ def allocate_natural_controls(
         growth=growth,
         variables=variables,
         department_cells_relation=department_cells_relation,
+        department_growth_relation=department_growth_relation,
+        national_growth_relation=national_growth_relation,
         contours_expression=contours_expression,
         max_nearest_share=max_nearest_share,
     )
@@ -1421,6 +1507,7 @@ def allocate_natural_controls(
         ).fetchone()[0]),
         "equal_growth_weight_cells": unweighted_cells,
         "department_growth_units": department_growth_units,
+        "national_growth_units": national_growth_units,
         **department_cells,
     }
 
@@ -1433,6 +1520,8 @@ def _fill_missing_natural_growth(
     growth: str,
     variables: tuple[str, ...],
     department_cells_relation: str | None,
+    department_growth_relation: str | None,
+    national_growth_relation: str | None,
     contours_expression: str | None = None,
     individual_variable: str = "ind",
     max_nearest_share: float = 0.01,
@@ -1449,6 +1538,7 @@ def _fill_missing_natural_growth(
     """
     counts = {
         "department_growth_cells": 0,
+        "national_growth_cells": 0,
         "department_by_commune_cells": 0,
         "department_by_centre_cells": 0,
         "department_by_nearest_cells": 0,
@@ -1600,18 +1690,62 @@ def _fill_missing_natural_growth(
         GROUP BY department
         """
     )
-    connection.execute(
-        f"""
-        INSERT INTO _temporal_natural_growth_factors
-        SELECT m.natural_cell_id,
-            {", ".join(
-                f"d.{_quoted_identifier(name)}" for name in variables
-            )},
-            NULL
-        FROM _temporal_natural_missing_department m
-        JOIN _temporal_department_growth d USING (department)
-        """
+    department_join = (
+        f"LEFT JOIN {_quoted_identifier(department_growth_relation)} c "
+        "USING (department)"
+        if department_growth_relation is not None else ""
     )
+    national_join = (
+        f"CROSS JOIN {_quoted_identifier(national_growth_relation)} n"
+        if national_growth_relation is not None else ""
+    )
+
+    def valid(alias: str, name: str) -> str:
+        value = f"try_cast({alias}.{_quoted_identifier(name)} AS DOUBLE)"
+        return f"({value} IS NOT NULL AND isfinite({value}) AND {value} >= 0)"
+
+    fields = []
+    uses_national = []
+    for name in variables:
+        field = _quoted_identifier(name)
+        local = valid("d", name)
+        census = valid("c", name) if department_growth_relation else "false"
+        national = f"n.{field}" if national_growth_relation else "NULL::DOUBLE"
+        census_value = f"c.{field}" if department_growth_relation else "NULL::DOUBLE"
+        fields.append(
+            f"CASE WHEN {local} THEN d.{field} WHEN {census} THEN {census_value} "
+            f"ELSE {national} END AS {field}"
+        )
+        uses_national.append(f"(NOT {local} AND NOT {census})")
+    connection.execute(f"""
+        CREATE OR REPLACE TEMP TABLE _temporal_natural_missing_growth AS
+        SELECT b.natural_cell_id, {", ".join(fields)},
+               ({" OR ".join(uses_national)}) AS used_national
+        FROM (
+            SELECT DISTINCT b.natural_cell_id FROM {base} b
+            LEFT JOIN _temporal_natural_growth_factors f USING (natural_cell_id)
+            WHERE f.natural_cell_id IS NULL
+        ) b
+        LEFT JOIN _temporal_natural_missing_department m USING (natural_cell_id)
+        LEFT JOIN _temporal_department_growth d USING (department)
+        {department_join}
+        {national_join}
+    """)
+    invalid = " OR ".join(
+        f"NOT {valid('g', name)}" for name in variables
+    )
+    if connection.execute(
+        f"SELECT count(*) FROM _temporal_natural_missing_growth g WHERE {invalid}"
+    ).fetchone()[0]:
+        raise ValueError("missing or invalid national natural-cell growth factors")
+    counts["national_growth_cells"] = int(connection.execute(
+        "SELECT count(*) FROM _temporal_natural_missing_growth WHERE used_national"
+    ).fetchone()[0])
+    connection.execute("""
+        INSERT INTO _temporal_natural_growth_factors
+        SELECT * EXCLUDE (used_national), NULL
+        FROM _temporal_natural_missing_growth
+    """)
     unresolved = int(connection.execute(
         f"""
         SELECT count(*) FROM (SELECT DISTINCT natural_cell_id FROM {base}) b
@@ -1624,7 +1758,7 @@ def _fill_missing_natural_growth(
             f"{unresolved} base natural cells lack commune growth weights "
             "and a department growth"
         )
-    counts["department_growth_cells"] = missing
+    counts["department_growth_cells"] = missing - counts["national_growth_cells"]
     return counts
 
 
@@ -2747,6 +2881,10 @@ def build_temporal_origins(
                         "_temporal_department_growth_factors"
                         if variant == "a" else None
                     ),
+                    national_growth_relation=(
+                        "_temporal_national_growth_factors"
+                        if variant == "a" else None
+                    ),
                     contours_expression=contours_table(
                         connection, Path(config.report.contours_2021)
                     ),
@@ -2843,6 +2981,12 @@ def build_temporal_origins(
                         ),
                         "department_growth_units": (
                             natural_growth_report["department_growth_units"]
+                        ),
+                        "national_growth_cells": (
+                            natural_growth_report["national_growth_cells"]
+                        ),
+                        "national_growth_units": (
+                            natural_growth_report["national_growth_units"]
                         ),
                         "department_by_commune_cells": (
                             natural_growth_report["department_by_commune_cells"]

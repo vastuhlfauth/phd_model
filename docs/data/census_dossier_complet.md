@@ -74,6 +74,11 @@ commune records. The 2023 census/grid check weights each stable unit's census
 counts by its share of located 2022 FF main residences in the run's cells.
 Unit counts and their full 2021 main-residence population are reported for
 each département fallback; missing population and residence shares are disclosed.
+For natural-cell allocation, département factors use the national census inputs,
+including neighbouring départements outside the area's growth-unit mapping.
+When those factors are unavailable, use national metropolitan census growth
+for the same measure; invalid national growth raises an error. The summary
+counts national-fallback units and natural cells separately.
 
 The corresponding 2023 census selectors are:
 
