@@ -9,6 +9,8 @@ Newest entry first. Add yours at the top.
   checkpoint, input signatures, and both activity tables' department coverage.
 - Synthetic tests cover missing coverage and stale features. Real matching,
   numeric fits, per-state reports, runtime and memory remain pending.
+- D33 road clip plus edge comparison took 2,087.9 s and 6.21 GB peak RSS;
+  this does not isolate clipping or establish an average-area estimate.
 - Ordered commands and prerequisites: `docs/data/step06_speed_fit_national.md`.
 
 ### N2a radar ownership through the runner (2026-12-17)

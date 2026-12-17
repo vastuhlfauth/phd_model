@@ -79,7 +79,7 @@ After both national passes complete, finish landgrid area products and assemble
 their core cells. Do not fit on a partial assembly:
 
 ```powershell
-python -m common.national run --states 2021 2023 --stages nature,jobs,destinations
+python -m common.national run --states 2021 2023 --stages nature,jobs,destinations --workers 1
 python -m landgrid.national_assembly --state 2021
 python -m landgrid.national_assembly --state 2023
 ```
@@ -89,9 +89,9 @@ elevation extracts BD ALTI per halo, duplicating tiles across areas; raster
 coverage and disk use have not been measured.
 
 ```powershell
-python -m common.national run --states 2021 2023 --stages road_clip,road_edges,elevation
+python -m common.national run --states 2021 2023 --stages road_clip,road_edges,elevation --workers 1
 python -m mobgrid.osm.national_radar_prepare --contours data\raw\contours\2026\communes-5m.geojson.gz --output-directory data\interim\speeds\national\inputs
-python -m common.national run --states 2021 2023 --stages radar
+python -m common.national run --states 2021 2023 --stages radar --workers 1
 ```
 
 Each fit checks all 96 match checkpoints and the complete department coverage
@@ -102,5 +102,8 @@ python -m mobgrid.osm.national_speed_fit --state 2021 --network-config config\ne
 python -m mobgrid.osm.national_speed_fit --state 2023 --network-config config\network.yaml --area-directory data\interim\speeds\national\2023 --owners data\interim\speeds\national\inputs\owners.parquet --model data\interim\speeds\national\2023\speed_fit.json --report docs\data\step06_speed_fit_national_2023.md --log-directory logs
 ```
 
-All real runtimes and peak memory are unmeasured. Use the per-stage runner and
-dated summary logs to estimate them after the first completed areas.
+The d33 2021 clip **including directed-edge construction and comparison** took
+2,087.9 s (34.8 min), with 6.21 GB peak process memory. That is not a clip-only
+or an average-area time. Other area stages, fit times and peak memory remain
+unmeasured; use runner summaries to estimate national totals after sample areas.
+Start with `--workers 1` until per-worker process memory is measured.
