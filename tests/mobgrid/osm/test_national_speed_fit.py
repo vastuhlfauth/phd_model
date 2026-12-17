@@ -45,6 +45,8 @@ def test_area_inputs_match_owned_points_and_build_features(tmp_path: Path) -> No
         "to_degree": [3, 3], "lanes": [None, None], "oneway": ["no", "no"],
         "motorroad": [False, False], "mean_grade": [0.01, -0.01],
         "maxspeed_kmh": [80.0, 80.0], "speed_context": ["rural", "rural"],
+        "signal_count": [0, 0], "stop_count": [0, 0], "give_way_count": [0, 0],
+        "crossing_count": [0, 0], "mini_roundabout_count": [0, 0],
         "mode": ["car", "car"],
     }), edges)
     nodes = tmp_path / "nodes.parquet"
@@ -91,6 +93,21 @@ def test_area_inputs_match_owned_points_and_build_features(tmp_path: Path) -> No
         )
         assert zero_features is None
         assert pq.read_table(zero_matches)["edge_key"].to_pylist() == ["1:0:car:f"]
+        automatic_matches, automatic_features = national_radar_area.prepare_area(
+            con, department="25", state=2021, owners=owners, edges=edges, nodes=nodes,
+            costs=None, origins=origins, jobs=jobs, output=tmp_path / "automatic",
+            network=network,
+        )
+        assert (tmp_path / "automatic" / "unfitted" / "car.json").is_file()
+        assert automatic_matches.is_file()
+        assert automatic_features is not None
+        stamp = automatic_features.stat().st_mtime_ns
+        national_radar_area.prepare_area(
+            con, department="25", state=2021, owners=owners, edges=edges, nodes=nodes,
+            costs=None, origins=origins, jobs=jobs, output=tmp_path / "automatic",
+            network=network,
+        )
+        assert automatic_features.stat().st_mtime_ns == stamp
     assert pq.read_table(matches)["point_id"].to_pylist() == [1, 2]
     assert pq.read_table(matches)["edge_key"].to_pylist() == ["1:0:car:f", None]
     assert pq.read_table(features)["edge_key"].to_pylist() == ["1:0:car:f"]

@@ -26,7 +26,7 @@ from mobgrid.osm import (
     speed_fit,
 )
 from mobgrid.osm.config import NetworkConfig, load_network_config
-from mobgrid.osm.costs import _file_signature
+from mobgrid.osm.costs import _file_signature, _prepare_unfitted_costs
 
 logger = logging.getLogger(__name__)
 
@@ -48,7 +48,7 @@ def prepare_area(
     owners: Path,
     edges: Path,
     nodes: Path,
-    costs: Path,
+    costs: Path | None,
     origins: Path,
     jobs: Path,
     output: Path,
@@ -57,9 +57,17 @@ def prepare_area(
     """Match owned points to the area's halo and build N1 predictors (8.1)."""
     if department not in metropolitan_departments() or state not in network.states:
         raise ValueError("unsupported radar department or state")
+    for path in (owners, edges, nodes, origins, jobs):
+        if not path.is_file():
+            raise FileNotFoundError(path)
+    if costs is None:
+        logger.info("preparing unfitted car costs for %s", department)
+        costs = _prepare_unfitted_costs(
+            connection, edges=edges, config=network, cache=output / "unfitted",
+        )
     checkpoint = costs.parent / "car.json"
     inputs = (owners, edges, nodes, costs, checkpoint, origins, jobs)
-    for path in inputs:
+    for path in (costs, checkpoint):
         if not path.is_file():
             raise FileNotFoundError(path)
     radar_speeds._validate_unfitted_baseline_costs(edges, costs, checkpoint, network)
@@ -155,8 +163,12 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--department", required=True)
     parser.add_argument("--state", type=int, required=True)
-    for name in ("owners", "edges", "nodes", "costs", "origins", "jobs"):
+    for name in ("owners", "edges", "nodes", "origins", "jobs"):
         parser.add_argument(f"--{name}", type=Path, required=True)
+    parser.add_argument(
+        "--costs", type=Path,
+        help="verified unfitted costs; omit to build them in the output directory",
+    )
     parser.add_argument("--output-directory", type=Path, required=True)
     parser.add_argument(
         "--network-config", type=Path, default=Path("config/network.yaml")
@@ -190,9 +202,12 @@ def main(argv: list[str] | None = None) -> int:
             owned, matched = connection.execute(
                 "SELECT count(*), count(edge_key) FROM read_parquet(?)", [str(matches)]
             ).fetchone()
+        costs_path = (
+            args.costs or args.output_directory / "unfitted" / "car_costs.parquet"
+        )
         summary.write_text(
             f"# National radar area {args.department}, {args.state}\n\n"
-            f"Inputs: {args.owners}, {args.edges}, {args.nodes}, {args.costs}, "
+            f"Inputs: {args.owners}, {args.edges}, {args.nodes}, {costs_path}, "
             f"{args.origins}, {args.jobs}\n\n"
             f"Owned: {owned}; matched: {matched}; unmatched: {owned - matched}\n\n"
             f"Warnings: {'no eligible features' if features is None else 'none'}\n\n"

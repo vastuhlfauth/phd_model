@@ -48,6 +48,8 @@ use the simplified partition polygons for ownership.
 For each area and state, `python -m mobgrid.osm.national_radar_area --help`
 describes the explicit inputs. It requires the area's full halo network, a
 validated unfitted car-cost checkpoint and N1's national origins and jobs.
+If `--costs` is omitted, the area stage builds and checkpoints unfitted car
+costs under its output directory; otherwise it validates the supplied costs.
 It matches only owned points, retains unmatched points and writes a feature
 table if any matched segment has a positive median speed, as in the pilot.
 Cross-boundary activity cells are selected from the national tables. Areas

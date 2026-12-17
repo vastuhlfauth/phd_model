@@ -3,6 +3,13 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### N2a radar unfitted-cost prerequisite (2026-12-17)
+
+- Per-area radar preparation can now build its checkpointed unfitted car costs
+  from the area's edges when no costs are supplied. Explicit checkpointed costs
+  remain supported. Network discovery and national runner integration remain
+  pending; no national fit or real timing was run.
+
 ### N2a radar preparation logging (2026-12-17)
 
 - Pending stage signatures are written atomically; preparation logs record
