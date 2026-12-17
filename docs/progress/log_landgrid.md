@@ -59,6 +59,21 @@
   and 3.71 s in aggregation under profiler overhead; this does not explain or
   predict the 852.67 s real d48 run. BPE tests: 8 passed; Ruff clean.
 
+## 2026-12-17 - N1 d33 services scope and timings
+
+- The d33 2021 log records 1,550.48 s (09:17:32–09:43:23); the 2023 run
+  records 990.50 s. Both logs have only whole-job timings, so the exact historic
+  stage split is unavailable. Source inspection found each area materialized
+  the shared national selected BPE and placed all selected rows before the halo
+  filter. DuckDB's synthetic EXPLAIN reports `SPATIAL_JOIN` for `ST_Covers`;
+  this was not an unindexed spatial join.
+- BPE loading is now lazy and area candidates are materialized before coordinate
+  transformation/placement (core department, halo commune points, plus all
+  EPSG:2154 coordinates within halo bounds); the origins-to-commune join only
+  considers core communes. Stage timings are now logged for subsequent runs.
+- Synthetic services tests pass; no real data was run. The d33 rerun is needed
+  to measure actual stage times and validate runtime improvement.
+
 ## 2026-12-17 - N1 arrondissement COG repair
 
 - Map configured Paris, Lyon and Marseille arrondissement codes to parent

@@ -136,6 +136,8 @@ def test_synthetic_files_location_and_nesting(
                          'Mauvaise', '>= 500'
         UNION ALL SELECT '33', '33999', 'C201', NULL, NULL,
                          'Non géolocalisé', '_U'
+        UNION ALL SELECT '75', '75056', 'C201', 4200000, 3200000,
+                         'Bonne', '< 100'
     """)
     con.execute("""
         CREATE TABLE input2021 AS
@@ -151,7 +153,8 @@ def test_synthetic_files_location_and_nesting(
         SELECT '2025' AS AN, DEP, DEPCOM, TYPEQU,
                east AS LAMBERT_X, north AS LAMBERT_Y,
                quality AS QUALITE_XY, '11' AS QUALITE_GEOLOC,
-               precision AS TR_DIST_PRECISION, '3035' AS EPSG
+               precision AS TR_DIST_PRECISION,
+               CASE WHEN DEP = '75' THEN '2154' ELSE '3035' END AS EPSG
         FROM source
         UNION ALL SELECT '2025', '33', '33001', 'C201', 4000051, 3000051,
                          'M', '11', '< 100', '3035'
@@ -171,10 +174,11 @@ def test_synthetic_files_location_and_nesting(
             ('2021', 'C201', 'Lower secondary'),
             ('2025', 'C201', 'Lower secondary');
         CREATE TABLE communes AS
-        SELECT '33001' AS code,
+        SELECT '33001' AS code, '33' AS departement,
                ST_MakeEnvelope(4000000, 3000000, 4001000, 3001000) AS geom
         UNION ALL
-        SELECT '24001', ST_MakeEnvelope(4001000, 3000000, 4002000, 3001000);
+        SELECT '24001', '24',
+               ST_MakeEnvelope(4001000, 3000000, 4002000, 3001000);
         CREATE TABLE pilot_department AS SELECT geom FROM communes WHERE code = '33001';
         CREATE TABLE pilot_halo AS
         SELECT ST_MakeEnvelope(3999000, 2999000, 4003000, 3002000) AS geom;
@@ -193,6 +197,12 @@ def test_synthetic_files_location_and_nesting(
     assert ("33001", "coordinates", cell_id(3000050, 4000050, 200), True) in rows
     assert sum(r[1] == "population" and r[2] == populated for r in rows) == 2
     assert any(r[0] == "24001" and r[1] == "commune" and not r[3] for r in rows)
+    assert con.execute(
+        "SELECT count(*) FROM service_candidates WHERE DEPCOM = '75056'"
+    ).fetchone()[0] == 0
+    assert con.execute("SELECT code FROM populated_communes").fetchall() == [
+        ("33001",)
+    ]
     if vintage == "2025":
         assert sum(r[1] == "source coordinates, precision not given" for r in rows) == 2
         assert sum(r[1] == "coordinates" for r in rows) == 2
@@ -387,6 +397,10 @@ def test_end_to_end_and_checkpoint_with_synthetic_inputs(tmp_path: Path) -> None
             [str(interim / f"origins_{year}.parquet")],
         )
         run(tmp_path, year)
+        log_path = next((tmp_path / "logs").glob(f"*_services_{year}.log"))
+        assert "Services stage place-services elapsed" in log_path.read_text(
+            encoding="utf-8"
+        )
         points = con.execute(
             "SELECT count(*) FROM read_parquet(?)",
             [str(interim / f"points_{year}.parquet")],

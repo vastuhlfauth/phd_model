@@ -4,7 +4,9 @@ Services share a selected-input Parquet between areas under
 `data/interim/landgrid/shared`; its identity includes the actual vintage-specific
 `TYPEQU` set as well as source/configuration fingerprints, and an interprocess
 lock serializes its creation. Each area still performs its own placement and
-aggregation.
+aggregation. The selected Parquet is read lazily; each area materializes only
+its core BPE records and records with source coordinates or commune locations
+in its halo before placement.
 
 - **Source:** INSEE, [BPE 2025](https://www.insee.fr/fr/statistiques/8217525) and its
   [variable dictionary](https://www.insee.fr/fr/metadonnees/source/fichier/BPE25_anonymisee_varmod.csv);

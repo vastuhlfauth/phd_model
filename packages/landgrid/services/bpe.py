@@ -5,6 +5,7 @@ from __future__ import annotations
 import errno
 import hashlib
 import json
+import logging
 import os
 import time
 from collections.abc import Generator
@@ -29,6 +30,21 @@ from landgrid.services.shared import (
     load_data,
 )
 
+logger = logging.getLogger(__name__)
+
+
+@contextmanager
+def _timed_stage(stage: str) -> Generator[None, None, None]:
+    started = time.perf_counter()
+    try:
+        yield
+    finally:
+        logger.warning(
+            "Services stage %s elapsed %.2f seconds",
+            stage,
+            time.perf_counter() - started,
+        )
+
 
 def place_services(
     connection: duckdb.DuckDBPyConnection,
@@ -52,20 +68,6 @@ def place_services(
         or parent_resolution_m % resolution_m
     ):
         raise ValueError("invalid grid resolutions")
-    invalid_coordinates = connection.execute(
-        f"""
-        SELECT count(*) FROM bpe{vintage} b JOIN service_codes s
-          ON b.TYPEQU = s.code AND s.vintage = ?
-        WHERE b.x IS NOT NULL AND b.y IS NOT NULL
-          AND (NOT isfinite(b.x) OR NOT isfinite(b.y) OR b.epsg IS NULL)
-          AND b.DEP NOT LIKE '97%' AND b.DEP NOT LIKE '98%'
-        """,
-        [vintage],
-    ).fetchone()[0]
-    if invalid_coordinates:
-        raise ValueError(
-            f"{invalid_coordinates} equipment have invalid coordinates/CRS"
-        )
     connection.create_function(
         "service_cell_id",
         lambda north, east: cell_id(north, east, resolution_m),
@@ -90,15 +92,62 @@ def place_services(
         [BIGINT],
         DOUBLE,
     )
+    bounds = connection.execute("""
+        SELECT ST_XMin(ST_Envelope(projected)), ST_YMin(ST_Envelope(projected)),
+               ST_XMax(ST_Envelope(projected)), ST_YMax(ST_Envelope(projected))
+        FROM (
+            SELECT ST_Transform(geom, 'EPSG:3035', 'EPSG:2154',
+                                always_xy := true) AS projected
+            FROM pilot_halo
+        )
+    """).fetchone()
+    if bounds is None or any(value is None for value in bounds):
+        raise ValueError("services halo has no projected bounds")
+    connection.execute(
+        "CREATE TEMP TABLE service_halo_bounds AS "
+        "SELECT ?::DOUBLE min_x, ?::DOUBLE min_y, "
+        "?::DOUBLE max_x, ?::DOUBLE max_y",
+        list(bounds),
+    )
+    connection.execute("""
+        CREATE TEMP TABLE service_area_communes AS
+        SELECT c.code
+        FROM communes c CROSS JOIN pilot_halo h
+        WHERE ST_Covers(h.geom, ST_PointOnSurface(c.geom))
+    """)
+    connection.execute(f"""
+        CREATE TEMP TABLE service_bpe_scope AS
+        SELECT b.*, s.group_name
+        FROM bpe{vintage} b JOIN service_codes s
+          ON s.code = b.TYPEQU AND s.vintage = ?
+        CROSS JOIN service_halo_bounds bounds
+        WHERE b.DEP NOT LIKE '97%' AND b.DEP NOT LIKE '98%'
+          AND (
+              b.DEP = ?
+              OR b.DEPCOM IN (SELECT code FROM service_area_communes)
+              OR coalesce(b.epsg, '') <> '2154'
+              OR (b.x BETWEEN bounds.min_x AND bounds.max_x
+                  AND b.y BETWEEN bounds.min_y AND bounds.max_y)
+          )
+    """, [vintage, department])
+    invalid_coordinates = connection.execute("""
+        SELECT count(*) FROM service_bpe_scope
+        WHERE x IS NOT NULL AND y IS NOT NULL
+          AND (NOT isfinite(x) OR NOT isfinite(y) OR epsg IS NULL)
+    """).fetchone()[0]
+    if invalid_coordinates:
+        raise ValueError(
+            f"{invalid_coordinates} equipment have invalid coordinates/CRS"
+        )
     connection.execute("""
         CREATE TEMP TABLE populated_communes AS
         SELECT code, cell_id, ind,
                ST_Point(origin_easting(cell_id), origin_northing(cell_id)) AS point
         FROM origins JOIN communes
-          ON ST_Covers(geom,
+          ON departement = ? AND ST_Covers(geom,
                        ST_Point(origin_easting(cell_id), origin_northing(cell_id)))
         QUALIFY row_number() OVER (PARTITION BY code ORDER BY ind DESC, cell_id) = 1
-    """)
+    """, [department])
     bad_origins = connection.execute("""
         SELECT count(*) FROM origins WHERE cell_id IS NULL OR ind IS NULL
           OR ind < 0 OR NOT isfinite(ind)
@@ -106,10 +155,10 @@ def place_services(
     if bad_origins:
         raise ValueError(f"invalid origin cells: {bad_origins}")
     connection.execute(
-        f"""
+        """
         CREATE TEMP TABLE service_candidates AS
         WITH selected AS (
-            SELECT row_number() OVER () AS source_id, b.*, s.group_name,
+            SELECT row_number() OVER () AS source_id, b.*,
                    CASE WHEN b.x IS NOT NULL AND b.y IS NOT NULL THEN
                        ST_Transform(ST_Point(b.x, b.y), 'EPSG:' || b.epsg,
                                     'EPSG:3035', always_xy := true)
@@ -117,9 +166,7 @@ def place_services(
                    (b.x IS NULL OR b.y IS NULL) AS missing_coordinates,
                    CASE WHEN ? = '2021' THEN b.quality_xy = 'Mauvaise'
                         ELSE b.precision = '>= 500' END AS imprecise
-            FROM bpe{vintage} b JOIN service_codes s
-              ON s.code = b.TYPEQU AND s.vintage = ?
-            WHERE b.DEP NOT LIKE '97%' AND b.DEP NOT LIKE '98%'
+            FROM service_bpe_scope b
         ), placed AS (
             SELECT s.*, c.geom AS commune_geometry,
                    CASE WHEN NOT missing_coordinates AND NOT coalesce(imprecise, false)
@@ -151,7 +198,7 @@ def place_services(
                         false) AS commune_halo
         FROM placed p CROSS JOIN pilot_halo h CROSS JOIN pilot_department d
     """,
-        [vintage, vintage, vintage],
+        [vintage, vintage],
     )
     connection.execute(
         """
@@ -327,9 +374,9 @@ def _load_selected(
             _write_parquet(connection, "selected_checkpoint", data)
             connection.execute(f"DROP TABLE bpe{vintage}")
             connection.execute("DROP TABLE selected_checkpoint")
+    path = data.as_posix().replace("'", "''")
     connection.execute(
-        f"CREATE TEMP TABLE bpe{vintage} AS SELECT * FROM read_parquet(?)",
-        [str(data)],
+        f"CREATE TEMP VIEW bpe{vintage} AS SELECT * FROM read_parquet('{path}')"
     )
 
 
@@ -593,57 +640,74 @@ def run(root: Path, year: int) -> None:
             department, halo_km, temp_directory = _pilot_parameters(root)
             if not has_resource_environment():
                 connection.execute("SET temp_directory = ?", [str(temp_directory)])
-            labels = {
-                "2021": _read_code_labels(connection, files["2021"]["varmod"], "2021"),
-                "2025": _read_code_labels(connection, files["2025"]["typequ"], "2025"),
-            }
-            _load_codes(connection, labels, config)
-            _load_selected(connection, root, config, files, year, vintage)
-            halo_bounds = _build_geometry(connection, files, department, halo_km)
-            contours_source = contours_table(connection, files["2025"]["contours"])
-            connection.execute(
-                f"""
-                CREATE TEMP TABLE communes AS
-                SELECT code, departement,
-                       ST_Transform(ST_MakeValid(geom), 'EPSG:4326', 'EPSG:3035',
-                                    always_xy := true) AS geom
-                FROM {contours_source}
-                WHERE departement NOT LIKE '97%' AND departement NOT LIKE '98%'
-            """
-            )
-            connection.execute(
+            with _timed_stage("read-code-labels-and-groups"):
+                labels = {
+                    "2021": _read_code_labels(
+                        connection, files["2021"]["varmod"], "2021"
+                    ),
+                    "2025": _read_code_labels(
+                        connection, files["2025"]["typequ"], "2025"
+                    ),
+                }
+                _load_codes(connection, labels, config)
+            with _timed_stage("load-selected-bpe"):
+                _load_selected(connection, root, config, files, year, vintage)
+            with _timed_stage("build-area-geometry"):
+                halo_bounds = _build_geometry(connection, files, department, halo_km)
+                contours_source = contours_table(
+                    connection, files["2025"]["contours"]
+                )
+                connection.execute(
+                    f"""
+                    CREATE TEMP TABLE communes AS
+                    SELECT code, departement,
+                           ST_Transform(ST_MakeValid(geom), 'EPSG:4326',
+                                        'EPSG:3035', always_xy := true) AS geom
+                    FROM {contours_source}
+                    WHERE departement NOT LIKE '97%' AND departement NOT LIKE '98%'
                 """
-                CREATE TEMP TABLE pilot_department AS
-                SELECT ST_Union_Agg(geom) AS geom FROM communes
-                WHERE departement = ?
-            """,
-                [department],
-            )
-            connection.execute(
-                """
-                CREATE TEMP TABLE origins AS SELECT cell_id, ind FROM read_parquet(?)
-            """,
-                [str(origin)],
-            )
-            place_services(connection, vintage, year, department, child, parent)
-            aggregate_services(connection, year, config.scenario)
-            _create_reconciliation(
-                connection,
-                vintage,
-                department,
-                reference,
-                halo_bounds,
-                check_reference=department == config.reference_department,
-            )
-            connection.execute("""
-                CREATE TEMP VIEW output_points AS
-                SELECT * EXCLUDE (group_name, source_id), group_name AS "group"
-                FROM service_points
-            """)
-            _write_parquet(connection, "output_points", points)
-            _write_parquet(connection, "services_200m", cell_files[0])
-            _write_parquet(connection, "services_1km", cell_files[1])
-            _write_json(report_data, _report_data(connection, year, vintage))
+                )
+                connection.execute(
+                    """
+                    CREATE TEMP TABLE pilot_department AS
+                    SELECT ST_Union_Agg(geom) AS geom FROM communes
+                    WHERE departement = ?
+                """,
+                    [department],
+                )
+            with _timed_stage("load-origins"):
+                connection.execute(
+                    """
+                    CREATE TEMP TABLE origins AS
+                    SELECT cell_id, ind FROM read_parquet(?)
+                """,
+                    [str(origin)],
+                )
+            with _timed_stage("place-services"):
+                place_services(
+                    connection, vintage, year, department, child, parent
+                )
+            with _timed_stage("aggregate-services"):
+                aggregate_services(connection, year, config.scenario)
+            with _timed_stage("reconcile-published-counts"):
+                _create_reconciliation(
+                    connection,
+                    vintage,
+                    department,
+                    reference,
+                    halo_bounds,
+                    check_reference=department == config.reference_department,
+                )
+            with _timed_stage("write-service-outputs"):
+                connection.execute("""
+                    CREATE TEMP VIEW output_points AS
+                    SELECT * EXCLUDE (group_name, source_id), group_name AS "group"
+                    FROM service_points
+                """)
+                _write_parquet(connection, "output_points", points)
+                _write_parquet(connection, "services_200m", cell_files[0])
+                _write_parquet(connection, "services_1km", cell_files[1])
+                _write_json(report_data, _report_data(connection, year, vintage))
             _write_json(
                 checkpoint,
                 {
