@@ -259,14 +259,38 @@ def _write_features(
     public_amenities = _sql_values(_PUBLIC_AMENITIES)
     agricultural_landuses = _sql_values(_AGRICULTURAL_LANDUSES)
     farm_buildings = _sql_values(_FARM_BUILDINGS)
-    geometry_source = (
-        """SELECT f.osm_kind, f.osm_id, f.tags,
-                  CASE WHEN f.geom IS NULL THEN NULL
-                       ELSE ST_Intersection(f.geom, a.geom) END AS geom
-           FROM features f CROSS JOIN _osm_jobs_area a
-           WHERE f.geom IS NULL OR ST_Intersects(f.geom, a.geom)"""
-        if clip else "SELECT osm_kind, osm_id, tags, geom FROM features"
-    )
+    if clip:
+        connection.execute("""
+            CREATE OR REPLACE TEMP TABLE _osm_jobs_clipped AS
+            WITH tested AS MATERIALIZED (
+                SELECT f.*, a.geom AS area,
+                       TRY(ST_Intersects(f.geom, a.geom)) AS intersects
+                FROM osm_assembled f CROSS JOIN _osm_jobs_area a
+            ), intersections AS MATERIALIZED (
+                SELECT *, CASE WHEN geom IS NOT NULL AND intersects
+                    THEN TRY(ST_Intersection(geom, area)) END AS first_geom
+                FROM tested
+            )
+            SELECT *, CASE WHEN geom IS NULL THEN NULL
+                WHEN intersects = false THEN NULL
+                ELSE coalesce(first_geom, TRY(ST_Intersection(
+                    ST_Buffer(geom, 0), area)))
+                END AS clipped_geom
+            FROM intersections
+        """)
+        connection.execute("""
+            INSERT INTO _osm_failed_features
+            SELECT osm_kind, osm_id FROM _osm_jobs_clipped
+            WHERE geom IS NOT NULL AND intersects IS DISTINCT FROM false
+              AND clipped_geom IS NULL
+        """)
+        geometry_source = """
+            SELECT osm_kind, osm_id, tags, clipped_geom AS geom
+            FROM _osm_jobs_clipped
+            WHERE geom IS NULL OR clipped_geom IS NOT NULL
+        """
+    else:
+        geometry_source = "SELECT osm_kind, osm_id, tags, geom FROM features"
     query = f"""
         WITH features AS (SELECT * FROM osm_assembled),
         clipped AS (
@@ -433,12 +457,13 @@ def run_national(
                     "signature": signature, "columns": sorted(_CANDIDATE_COLUMNS),
                 })
         output = national_dir / f"osm_jobs_{year}"
-        national.assemble_partitioned(
+        assembly_counts = national.assemble_partitioned(
             connection, candidate, national_dir, checkpoint, output.name,
             "jobs", year, _feature_tag_filter("w.tags"),
             _node_tag_filter("n.tags"), "true",
             cells_per_degree=settings.grid_cells_per_degree,
             hash_buckets=settings.hash_buckets,
+            resume_legacy_jobs=resume_candidates,
         )
         counts = _feature_counts(connection, output / "*" / "*.parquet")
         elapsed = time.perf_counter() - started
@@ -451,6 +476,14 @@ def run_national(
         with summary_path.open("a", encoding="utf-8") as stream:
             peak = national._peak_memory_bytes() / 1e9
             stream.write(f"- Peak memory: {peak:.2f} GB\n")
+            stream.write(
+                f"- Skipped invalid geometries: "
+                f"{assembly_counts.get('skipped_geometry', 0)}\n"
+            )
+            for batch_marker in sorted((checkpoint / "assembly").glob("batch_*.json")):
+                batch_state = json.loads(batch_marker.read_text(encoding="utf-8"))
+                skipped = batch_state["counts"].get("skipped_geometry", 0)
+                stream.write(f"- {batch_marker.stem}: skipped geometry {skipped}\n")
             if benchmark_departments:
                 node_count, way_count, relation_count = national.candidate_counts(
                     connection, candidate

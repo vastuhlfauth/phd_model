@@ -39,8 +39,7 @@ def assemble_features(
         "ST_Collect(list(w.geom ORDER BY m.sequence) "
         "FILTER (WHERE w.id IS NOT NULL))"
     )
-    if node_relations:
-        relation_lines = f"ST_Node({relation_lines})"
+    first_lines = "ST_Node(lines)" if node_relations else "lines"
     connection.execute(
         f"""
         CREATE OR REPLACE TEMP TABLE _osm_jobs_way_lines AS
@@ -58,7 +57,7 @@ def assemble_features(
     )
     connection.execute(
         f"""
-        CREATE OR REPLACE TEMP TABLE osm_assembled AS
+        CREATE OR REPLACE TEMP TABLE _osm_prepared AS
         WITH relation_members AS (
             SELECT r.id AS relation_id, member.ordinal AS sequence,
                    list_extract(r.refs, member.ordinal) AS member_id,
@@ -67,35 +66,60 @@ def assemble_features(
             CROSS JOIN UNNEST(generate_series(1, len(r.refs))) AS member(ordinal)
             WHERE r.kind = 'relation'
         ),
-        relation_areas AS (
+        relation_lines AS (
             SELECT r.id, r.tags,
-                   CASE WHEN count(w.id) = 0 THEN NULL
-                        ELSE ST_MakeValid(ST_BuildArea({relation_lines}))
-                   END AS geom
+                   count(w.id) AS members,
+                   {relation_lines} AS lines
             FROM read_parquet('{candidate}') r
             LEFT JOIN relation_members m
               ON m.relation_id = r.id AND m.member_type = 'way'
             LEFT JOIN _osm_jobs_way_lines w ON w.id = m.member_id
             WHERE r.kind = 'relation'
             GROUP BY r.id, r.tags
+        ), relation_first AS MATERIALIZED (
+            SELECT *, TRY(ST_MakeValid(ST_BuildArea({first_lines}))) AS first_geom
+            FROM relation_lines
+        ), relation_areas AS MATERIALIZED (
+            SELECT *, CASE WHEN members = 0 THEN NULL
+                WHEN first_geom IS NOT NULL AND NOT ST_IsEmpty(first_geom)
+                    THEN first_geom
+                ELSE TRY(ST_MakeValid(ST_Buffer(
+                    ST_BuildArea(ST_Node(lines)), 0)))
+            END AS geom FROM relation_first
+        ), way_shapes AS MATERIALIZED (
+            SELECT *, TRY(CASE WHEN len(refs) >= 4
+                   AND list_extract(refs, 1) = list_extract(refs, -1)
+                   THEN ST_MakePolygon(geom) ELSE geom END) AS shape
+            FROM _osm_jobs_way_lines w WHERE {feature_filter}
+        ), way_first AS MATERIALIZED (
+            SELECT *, TRY(ST_MakeValid(shape)) AS first_geom FROM way_shapes
         )
         SELECT 'node' AS osm_kind, n.id AS osm_id, n.tags,
                ST_Transform(ST_Point(n.lon, n.lat),
-                   'EPSG:4326', 'EPSG:3035', true) AS geom
+                   'EPSG:4326', 'EPSG:3035', true) AS geom,
+               false AS failed
         FROM read_parquet('{candidate}') n
         WHERE n.kind = 'node' AND {node_filter}
         UNION ALL
         SELECT 'way', w.id, w.tags,
-               ST_MakeValid(CASE WHEN len(w.refs) >= 4
-                   AND list_extract(w.refs, 1) = list_extract(w.refs, -1)
-                   THEN ST_MakePolygon(w.geom) ELSE w.geom END)
-        FROM _osm_jobs_way_lines w WHERE {feature_filter}
+               coalesce(first_geom, TRY(ST_MakeValid(ST_Buffer(shape, 0)))),
+               first_geom IS NULL
+                   AND TRY(ST_MakeValid(ST_Buffer(shape, 0))) IS NULL
+        FROM way_first w
         UNION ALL
-        SELECT 'relation', r.id, r.tags, a.geom
-        FROM read_parquet('{candidate}') r
-        JOIN relation_areas a ON a.id = r.id WHERE r.kind = 'relation'
+        SELECT 'relation', id, tags, geom,
+               members > 0 AND (geom IS NULL OR ST_IsEmpty(geom))
+        FROM relation_areas
         """
     )
+    connection.execute("""
+        CREATE OR REPLACE TEMP TABLE _osm_failed_features AS
+        SELECT osm_kind, osm_id FROM _osm_prepared WHERE failed
+    """)
+    connection.execute("""
+        CREATE OR REPLACE TEMP TABLE osm_assembled AS
+        SELECT osm_kind, osm_id, tags, geom FROM _osm_prepared WHERE NOT failed
+    """)
 
 
 logger = logging.getLogger(__name__)

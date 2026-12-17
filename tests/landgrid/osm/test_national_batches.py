@@ -435,7 +435,9 @@ def test_jobs_resume_batches_and_do_not_clip_to_national_boundary(
         ('node',3,map(),NULL,44.1,-0.2,NULL,NULL),
         ('node',4,map(),NULL,44.1,-0.65,NULL,NULL),
         ('node',5,map {'amenity':'school'},NULL,44.05,-0.4,NULL,NULL),
-        ('way',10,map {'building':'school'},[1,2,3,4,1],NULL,NULL,NULL,NULL)
+        ('way',10,map {'building':'school'},[1,2,3,4,1],NULL,NULL,NULL,NULL),
+        ('way',11,map(),[1,2,1],NULL,NULL,NULL,NULL),
+        ('relation',20,map {'building':'school'},[11],NULL,NULL,['way'],['outer'])
     """)
     candidates = tmp_path / "candidates.parquet"
     con.execute("COPY candidates TO ? (FORMAT PARQUET)", [str(candidates)])
@@ -462,14 +464,26 @@ def test_jobs_resume_batches_and_do_not_clip_to_national_boundary(
         "jobs", 2022, "w.tags['building'] IS NOT NULL",
         "n.tags['amenity'] IS NOT NULL", "true",
     )
+    real_code_hash = national._assembly_code_hash
+    monkeypatch.setattr(
+        national, "_assembly_code_hash", lambda: national._LEGACY_JOBS_ASSEMBLY_HASH
+    )
     monkeypatch.setattr(extract, "_write_parquet_stage", interrupt)
     with pytest.raises(RuntimeError, match="interrupted"):
         national.assemble_partitioned(*args, cells_per_degree=20, hash_buckets=4)
     marker = tmp_path / "checkpoint" / "assembly" / "batch_A.json"
     stamp = marker.stat().st_mtime_ns
+    counts = json.loads(marker.read_text(encoding="utf-8"))["counts"]
+    assert counts["skipped_geometry"] == 1
+    index = tmp_path / "checkpoint" / "assembly" / "index.parquet"
+    index_stamp = index.stat().st_mtime_ns
     monkeypatch.setattr(extract, "_write_parquet_stage", original)
-    national.assemble_partitioned(*args, cells_per_degree=20, hash_buckets=4)
+    monkeypatch.setattr(national, "_assembly_code_hash", real_code_hash)
+    national.assemble_partitioned(
+        *args, cells_per_degree=20, hash_buckets=4, resume_legacy_jobs=True,
+    )
     assert marker.stat().st_mtime_ns == stamp
+    assert index.stat().st_mtime_ns == index_stamp
     rows = con.execute(
         "SELECT osm_kind, osm_id, geometry_wkb FROM read_parquet(?, "
         "hive_partitioning=true) ORDER BY osm_kind, osm_id",

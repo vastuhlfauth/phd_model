@@ -133,6 +133,38 @@ def test_synthetic_features_keep_tags_and_assemble_multipolygon(
     assert relation == ("POLYGON", 1)
 
 
+def test_self_intersecting_relation_is_repaired_before_clip(tmp_path: Path) -> None:
+    connection = duckdb.connect()
+    connection.execute("LOAD spatial")
+    _candidate_features(connection)
+    connection.execute("""
+        INSERT INTO osm_candidates VALUES
+          ('node', 30, map(), NULL, 44.0000, -0.5000, NULL, NULL),
+          ('node', 31, map(), NULL, 44.0010, -0.4990, NULL, NULL),
+          ('node', 32, map(), NULL, 44.0010, -0.5000, NULL, NULL),
+          ('node', 33, map(), NULL, 44.0000, -0.4990, NULL, NULL),
+          ('way', 130, map(), [30,31,32,33,30], NULL, NULL, NULL, NULL),
+          ('relation', 230, map {'type':'multipolygon','amenity':'school'},
+           [130], NULL, NULL, ['way'], ['outer']),
+          ('way', 131, map(), [30,31,30], NULL, NULL, NULL, NULL),
+          ('relation', 231, map {'type':'multipolygon','amenity':'school'},
+           [131], NULL, NULL, ['way'], ['outer'])
+    """)
+    candidates = tmp_path / "candidates.parquet"
+    connection.execute("COPY osm_candidates TO ? (FORMAT PARQUET)", [str(candidates)])
+    output = tmp_path / "jobs.parquet"
+    _write_features(connection, candidates, output, _area(connection), year=2022)
+    row = connection.execute("""
+        SELECT ST_IsValid(ST_GeomFromWKB(geometry_wkb)),
+               ST_Area(ST_GeomFromWKB(geometry_wkb)) > 0
+        FROM read_parquet(?) WHERE osm_kind = 'relation' AND osm_id = 230
+    """, [str(output)]).fetchone()
+    assert row == (True, True)
+    assert connection.execute(
+        "SELECT osm_kind, osm_id FROM _osm_failed_features"
+    ).fetchall() == [("relation", 231)]
+
+
 @pytest.mark.pilot
 def test_monaco_pbf_extracts_and_checkpoints_public_features(
     tmp_path: Path,

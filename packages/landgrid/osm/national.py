@@ -403,6 +403,21 @@ def _batch_candidates(
     extract._write_parquet_stage(connection, query, output)
 
 
+_LEGACY_JOBS_ASSEMBLY_HASH = (
+    "548cf9dfc10b37a41e55561896d9c51b5c2b06abab509c81347dcae26598f0ff"
+)
+
+
+def _assembly_code_hash() -> str:
+    from landgrid.jobs import osm_public
+
+    return hashlib.sha256("\n".join(inspect.getsource(function) for function in (
+        assemble_partitioned, _batch_index, build_node_grid_index, _batch_candidates,
+        extract.assemble_features, osm_public._write_features,
+        partition_by_department, partition_by_extent,
+    )).encode()).hexdigest()
+
+
 def assemble_partitioned(
     connection: duckdb.DuckDBPyConnection,
     candidates: Path,
@@ -417,6 +432,7 @@ def assemble_partitioned(
     *,
     cells_per_degree: int,
     hash_buckets: int,
+    resume_legacy_jobs: bool = False,
 ) -> dict[str, int]:
     """Assemble complete features one département at a time (sections 7.2–7.4)."""
     from landgrid.jobs import osm_public
@@ -428,22 +444,31 @@ def assemble_partitioned(
     work.mkdir(parents=True, exist_ok=True)
     index = work / "index.parquet"
     index_marker = work / "index.json"
-    identity = hashlib.sha256(json.dumps({
+    identity_inputs = {
         "candidate": _file_identity(candidates),
         "departments": _file_identity(national_dir / DEPARTMENTS_FILE),
         "way_filter": way_filter, "node_filter": node_filter,
         "feature_filter": feature_filter, "family": family, "year": year,
         "cells_per_degree": cells_per_degree, "hash_buckets": hash_buckets,
-        "code": hashlib.sha256("\n".join(inspect.getsource(function) for function in (
-            assemble_partitioned, _batch_index, build_node_grid_index,
-            _batch_candidates,
-            extract.assemble_features,
-            osm_public._write_features, partition_by_department, partition_by_extent,
-        )).encode()).hexdigest(),
-    }, sort_keys=True).encode()).hexdigest()
+        "code": _assembly_code_hash(),
+    }
+    identity = hashlib.sha256(
+        json.dumps(identity_inputs, sort_keys=True).encode()
+    ).hexdigest()
     index_state = (
         json.loads(index_marker.read_text("utf-8")) if index_marker.is_file() else {}
     )
+    if resume_legacy_jobs and family == "jobs" and index.is_file():
+        legacy_inputs = {**identity_inputs, "code": _LEGACY_JOBS_ASSEMBLY_HASH}
+        legacy_identity = hashlib.sha256(
+            json.dumps(legacy_inputs, sort_keys=True).encode()
+        ).hexdigest()
+        if (
+            index_state.get("signature") == legacy_identity
+            and index_state.get("output") == _file_identity(index)
+        ):
+            identity = legacy_identity
+            logger.warning("resuming verified legacy jobs assembly: %s", name)
     if (
         not index.is_file()
         or index_state.get("signature") != identity
@@ -476,7 +501,10 @@ def assemble_partitioned(
     batches = connection.execute(
         "SELECT DISTINCT batch FROM read_parquet(?) ORDER BY batch", [str(index)]
     ).fetchall()
-    totals = {"features": 0, "unlocated_relations": 0, "unlocated_other": 0}
+    totals = {
+        "features": 0, "unlocated_relations": 0, "unlocated_other": 0,
+        "skipped_geometry": 0,
+    }
     for (batch,) in batches:
         marker = work / f"batch_{batch}.json"
         batch_dir = work / f"batch_{batch}"
@@ -488,7 +516,7 @@ def assemble_partitioned(
         ]
         if state.get("signature") == identity and state.get("files") == current:
             for key in totals:
-                totals[key] += state["counts"][key]
+                totals[key] += state["counts"].get(key, 0)
             logger.warning("reusing %s batch %s", name, batch)
             continue
         started = time.monotonic()
@@ -529,6 +557,11 @@ def assemble_partitioned(
             "features": int(counts[0]), "unlocated_relations": int(counts[1]),
             "unlocated_other": int(counts[2]),
         }
+        batch_counts["skipped_geometry"] = int(connection.execute("""
+            SELECT count(*) FROM _osm_failed_features f
+            SEMI JOIN read_parquet(?) i
+                ON f.osm_kind = i.kind AND f.osm_id = i.id AND i.batch = ?
+        """, [str(index), batch]).fetchone()[0])
         if family == "jobs":
             partition_by_department(
                 connection, selected, batch_dir, "partitions",
@@ -551,8 +584,10 @@ def assemble_partitioned(
                       "_extent_keys", "_extent_departments"):
             connection.execute(f"DROP TABLE IF EXISTS {table}")
         logger.warning(
-            "assembled %s batch %s in %.1f s; peak memory %.2f GB",
-            name, batch, time.monotonic() - started, _peak_memory_bytes() / 1e9,
+            "assembled %s batch %s in %.1f s; skipped geometry %d; "
+            "peak memory %.2f GB",
+            name, batch, time.monotonic() - started, batch_counts["skipped_geometry"],
+            _peak_memory_bytes() / 1e9,
         )
     pending = national_dir / f".{name}.pending"
     progress = pending / "_assembly_in_progress.json"

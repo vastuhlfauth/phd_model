@@ -1,5 +1,17 @@
 # Landgrid origins
 
+## 2026-12-17 - National jobs geometry repair
+
+- Assemble and validate polygons per feature; retry failed/empty areas using
+  noded lines and a zero buffer, then skip and count unrecoverable features.
+  Clip intersections likewise retry after a zero buffer.
+- `--resume-candidates` accepts the verified previous jobs assembly identity:
+  completed fragments stay unchanged, so the resumed output mixes old and
+  repaired assembly. Batch markers and the summary report skipped counts;
+  legacy completed batches had no skipped features.
+- Synthetic self-intersection and interrupted-batch tests pass. No national
+  data were modified or rerun; the 2024 jobs pass remains running.
+
 ## 2026-12-17 - Temporal national growth regression
 
 - National fallback now pairs comparable census units per measure, excluding
