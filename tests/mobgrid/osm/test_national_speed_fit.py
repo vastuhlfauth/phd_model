@@ -1,3 +1,4 @@
+import json
 from datetime import time
 from pathlib import Path
 
@@ -7,7 +8,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 import shapely
-from mobgrid.osm import national_speed_fit
+from mobgrid.osm import national_radar_prepare, national_speed_fit
 from mobgrid.osm.config import load_network_config
 from mobgrid.osm.national_speed_fit import (
     aggregate_national_targets,
@@ -22,6 +23,64 @@ from mobgrid.osm.national_speed_fit import (
 )
 
 ROOT = Path(__file__).parents[3]
+
+
+def test_prepare_national_inputs_resumes_and_preserves_owners(tmp_path: Path) -> None:
+    contours = tmp_path / "communes.geojson"
+    contours.write_text(json.dumps({
+        "type": "FeatureCollection",
+        "features": [
+            {"type": "Feature", "properties": {"departement": department},
+             "geometry": shapely.geometry.mapping(shapely.box(west, 44, west + 1, 45))}
+            for department, west in (("25", 0), ("33", 1))
+        ],
+    }), encoding="utf-8")
+    csv = tmp_path / "radar.csv"
+    csv.write_text(
+        "date;position;mesure;limite\n"
+        "2021-01-04 10:00;44.5 0.5;60;80\n"
+        "2021-01-04 10:00;44.5 1.5;70;80\n"
+        "2021-01-04 08:00;44.5 1.5;70;80\n",
+        encoding="utf-8",
+    )
+    output = tmp_path / "prepared"
+    kwargs = {
+        "contours": contours,
+        "sources": [("fixture", csv, ";")],
+        "output": output,
+        "departments": ("25", "33"),
+        "periods": ((time(7), time(9, 30)),),
+    }
+    with duckdb.connect() as con:
+        con.execute("LOAD spatial")
+        owners = national_radar_prepare.prepare_inputs(con, **kwargs)
+        first_signature = owners.stat().st_mtime_ns
+        assert national_radar_prepare.prepare_inputs(con, **kwargs) == owners
+        assert owners.stat().st_mtime_ns == first_signature
+    result = pq.read_table(owners).sort_by("point_id")
+    assert result["point_id"].to_pylist() == [1, 2]
+    assert result["department"].to_pylist() == ["25", "33"]
+    csv.write_text(csv.read_text(encoding="utf-8") + "\n", encoding="utf-8")
+    with duckdb.connect() as con:
+        con.execute("LOAD spatial")
+        with pytest.raises(ValueError, match="stale"):
+            national_radar_prepare.prepare_inputs(con, **kwargs)
+
+
+def test_radar_stage_resumes_only_matching_pending_output(tmp_path: Path) -> None:
+    output = tmp_path / "stage.parquet"
+    signature = {"input": "fixture"}
+
+    def interrupted() -> None:
+        output.write_bytes(b"partial")
+        raise RuntimeError("interrupted")
+
+    with pytest.raises(RuntimeError, match="interrupted"):
+        national_radar_prepare._stage(output, signature, interrupted)
+    with pytest.raises(ValueError, match="stale"):
+        national_radar_prepare._stage(output, {"input": "changed"}, lambda: None)
+    national_radar_prepare._stage(output, signature, lambda: output.write_bytes(b"ok"))
+    assert output.read_bytes() == b"ok"
 
 
 def test_prepare_radar_csv_streams_pilot_filters_and_stable_ids(tmp_path: Path) -> None:

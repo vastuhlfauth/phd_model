@@ -34,6 +34,17 @@ Parquets using `python -m mobgrid.osm.national_speed_fit --help`. It checks
 ownership, pools and compares features, writes a state-specific model and
 report, and checkpoints both outputs.
 
-This is not yet an end-to-end national pipeline: exact-core preparation and
-the orchestration that creates those input Parquets remain pending. No national
-fit or numeric report has been produced.
+Exact unsimplified cores and owned points for all configured radar files can
+now be prepared, checkpointed and resumed with:
+
+```powershell
+python -m mobgrid.osm.national_radar_prepare --contours data\raw\contours\2026\communes-5m.geojson.gz --output-directory data\interim\speeds\national\inputs
+```
+
+Coordinates outside the metropolitan bounding box are excluded before
+projection; the summary counts unowned observations inside that box. Do not
+use the simplified partition polygons for ownership.
+
+This is not yet an end-to-end national pipeline: area matching and feature
+orchestration remain pending. No national fit or numeric report has been
+produced; runtime and resource requirements are unmeasured.

@@ -3,6 +3,15 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### N2a national radar owner preparation (2026-12-17)
+
+- Added checkpointed preparation of exact unsimplified 2026 département cores,
+  configured radar CSVs and combined owned observations, with resume.
+- Source IDs remain stable; outside-core points inside the national bounding
+  box remain unowned. Outside-box points are excluded and noted in the summary.
+- Area matching and predictor orchestration, real runtimes and the national
+  fit remain pending. Command: `docs/data/step06_speed_fit_national.md`.
+
 ### N2a road batch boundary repair (2026-12-17)
 
 - Road batch indexes use the shared jobs/nature 2026 département table;
