@@ -3,6 +3,14 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### N2a national radar fit orchestration (2026-12-17)
+
+- Added fit input discovery for all 96 areas, checking every match and feature
+  checkpoint, input signatures, and both activity tables' department coverage.
+- Synthetic tests cover missing coverage and stale features. Real matching,
+  numeric fits, per-state reports, runtime and memory remain pending.
+- Ordered commands and prerequisites: `docs/data/step06_speed_fit_national.md`.
+
 ### N2a radar ownership through the runner (2026-12-17)
 
 - Added area-runner radar input discovery: owned points, elevated halo network,

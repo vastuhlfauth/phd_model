@@ -47,6 +47,65 @@ def test_discover_area_radar_inputs_uses_national_assembly(tmp_path: Path) -> No
     assert paths["output"].name == "d25"
 
 
+@pytest.mark.parametrize("complete", [True, False])
+def test_discover_fit_inputs_checks_all_areas_and_stale_features(
+    tmp_path: Path, complete: bool,
+) -> None:
+    from mobgrid.osm.costs import _file_signature
+
+    owners = tmp_path / "owners.parquet"
+    pq.write_table(pa.table({"point_id": [1]}), owners)
+    origins = tmp_path / "origins.parquet"
+    jobs = tmp_path / "jobs.parquet"
+    pq.write_table(pa.table({"department": ["25", "33"]}), origins)
+    pq.write_table(pa.table({
+        "department": ["25", "33"] if complete else ["25"],
+    }), jobs)
+    network = load_network_config(ROOT / "config" / "network.yaml")
+    for department, measurements in (("25", [60.0]), ("33", [])):
+        area = tmp_path / f"d{department}"
+        area.mkdir()
+        matches = area / "matches.parquet"
+        pq.write_table(pa.table({
+            "segment": pa.array([1] * len(measurements), type=pa.int64()),
+            "mesure": pa.array(measurements, type=pa.float64()),
+        }), matches)
+        signature = {
+            "department": department, "state": 2021,
+            "network": network.model_dump(mode="json"),
+            "inputs": [_file_signature(owners)] * 5
+            + [_file_signature(origins), _file_signature(jobs)],
+        }
+        _save_checkpoint(matches.with_suffix(".checkpoint.json"), signature, matches)
+        if measurements:
+            features = area / "features.parquet"
+            pq.write_table(pa.table({"edge_key": ["a"]}), features)
+            _save_checkpoint(
+                features.with_suffix(".checkpoint.json"),
+                {**signature, "matches": _file_signature(matches)}, features,
+            )
+    with duckdb.connect() as connection:
+        if not complete:
+            with pytest.raises(ValueError, match="department coverage"):
+                national_speed_fit.discover_fit_inputs(
+                    connection, tmp_path, owners=owners, state=2021, network=network,
+                    departments=("25", "33"),
+                )
+            return
+        features, matches = national_speed_fit.discover_fit_inputs(
+            connection, tmp_path, owners=owners, state=2021, network=network,
+            departments=("25", "33"),
+        )
+        assert list(features) == ["25"]
+        assert len(matches) == 2
+        (tmp_path / "d25" / "features.parquet").write_bytes(b"changed")
+        with pytest.raises(ValueError, match="stale"):
+            national_speed_fit.discover_fit_inputs(
+                connection, tmp_path, owners=owners, state=2021, network=network,
+                departments=("25", "33"),
+            )
+
+
 def test_area_inputs_match_owned_points_and_build_features(tmp_path: Path) -> None:
     x, y = 4100100, 3000100
     owners = tmp_path / "owners.parquet"

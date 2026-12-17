@@ -18,14 +18,82 @@ import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
 import shapely
+from common.areas import area_name, metropolitan_departments
 from common.duckdb_io import open_connection
 
 from mobgrid.osm import radar_speeds, speed_fit
-from mobgrid.osm.config import RadarFitConfig, load_network_config
+from mobgrid.osm.config import NetworkConfig, RadarFitConfig, load_network_config
 from mobgrid.osm.costs import _checkpoint_matches, _file_signature, _save_checkpoint
 from mobgrid.osm.speeds import _sql_text
 
 logger = logging.getLogger(__name__)
+
+
+def discover_fit_inputs(
+    connection: duckdb.DuckDBPyConnection,
+    directory: Path,
+    *,
+    owners: Path,
+    state: int,
+    network: NetworkConfig,
+    departments: tuple[str, ...],
+) -> tuple[dict[str, Path], list[Path]]:
+    """Validate every area's checkpointed section 8.1 match and feature inputs."""
+    if not owners.is_file():
+        raise FileNotFoundError(owners)
+    if not departments or len(set(departments)) != len(departments):
+        raise ValueError("distinct departments are required")
+    feature_paths: dict[str, Path] = {}
+    match_paths: list[Path] = []
+    activity_inputs: list[dict[str, Any]] | None = None
+    for department in departments:
+        area = directory / area_name(department)
+        matches = area / "matches.parquet"
+        marker = matches.with_suffix(".checkpoint.json")
+        if not matches.is_file() or not marker.is_file():
+            raise FileNotFoundError(f"missing radar matches or checkpoint: {matches}")
+        signature = json.loads(marker.read_text(encoding="utf-8"))["signature"]
+        if (
+            not _checkpoint_matches(marker, signature, matches)
+            or signature.get("department") != department
+            or signature.get("state") != state
+            or signature.get("network") != network.model_dump(mode="json")
+            or len(signature.get("inputs", [])) != 7
+            or signature["inputs"][0] != _file_signature(owners)
+        ):
+            raise ValueError(f"stale area radar checkpoint: {marker}")
+        for item in signature["inputs"]:
+            path = Path(item["path"])
+            if not path.is_file() or _file_signature(path) != item:
+                raise ValueError(f"stale area radar input: {path}")
+        if activity_inputs is None:
+            activity_inputs = signature["inputs"][-2:]
+        elif signature["inputs"][-2:] != activity_inputs:
+            raise ValueError("area radar inputs use different national activity tables")
+        eligible = connection.execute("""
+            SELECT count(*) FROM (
+                SELECT segment FROM read_parquet(?) WHERE segment IS NOT NULL
+                GROUP BY segment HAVING median(mesure) > 0
+            )
+        """, [str(matches)]).fetchone()[0]
+        if eligible:
+            features = area / "features.parquet"
+            feature_marker = features.with_suffix(".checkpoint.json")
+            expected = {**signature, "matches": _file_signature(matches)}
+            if not _checkpoint_matches(feature_marker, expected, features):
+                raise ValueError(f"missing or stale area radar features: {features}")
+            feature_paths[department] = features
+        match_paths.append(matches)
+    if activity_inputs is None:
+        raise ValueError("no national activity inputs")
+    for item in activity_inputs:
+        rows = connection.execute(
+            "SELECT DISTINCT department FROM read_parquet(?)", [item["path"]]
+        ).fetchall()
+        if {row[0] for row in rows} != set(departments):
+            raise ValueError(f"national activity department coverage is incomplete: "
+                             f"{item['path']}")
+    return feature_paths, match_paths
 
 
 def prepare_radar_csv(
@@ -709,8 +777,12 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--state", type=int, required=True)
     parser.add_argument("--network-config", type=Path, required=True)
-    parser.add_argument("--features", nargs="+", required=True, metavar="DEPT=PATH")
-    parser.add_argument("--matches", nargs="+", type=Path, required=True)
+    parser.add_argument("--features", nargs="+", metavar="DEPT=PATH")
+    parser.add_argument("--matches", nargs="+", type=Path)
+    parser.add_argument(
+        "--area-directory", type=Path,
+        help="discover and validate all department radar outputs under this directory",
+    )
     parser.add_argument("--owners", type=Path, required=True)
     parser.add_argument("--model", type=Path, required=True)
     parser.add_argument("--report", type=Path, required=True)
@@ -720,13 +792,29 @@ def main(argv: list[str] | None = None) -> int:
     if args.state not in network.states:
         raise ValueError(f"unsupported state {args.state}")
     feature_paths: dict[str, Path] = {}
-    for item in args.features:
-        department, separator, path = item.partition("=")
-        if not separator or not department or not path or department in feature_paths:
-            raise ValueError(
-                f"invalid or duplicate department feature argument: {item}"
+    if args.area_directory is not None:
+        if args.features or args.matches:
+            parser.error(
+                "--area-directory cannot be combined with --features or --matches"
             )
-        feature_paths[department] = Path(path)
+        with open_connection() as connection:
+            feature_paths, args.matches = discover_fit_inputs(
+                connection, args.area_directory, owners=args.owners, state=args.state,
+                network=network, departments=metropolitan_departments(),
+            )
+    else:
+        if not args.features or not args.matches:
+            parser.error("provide --area-directory or both --features and --matches")
+        for item in args.features:
+            department, separator, path = item.partition("=")
+            if (
+                not separator or not department or not path
+                or department in feature_paths
+            ):
+                raise ValueError(
+                    f"invalid or duplicate department feature argument: {item}"
+                )
+            feature_paths[department] = Path(path)
     comparison = network.radar_speeds.department
     if comparison not in feature_paths:
         raise ValueError("Gironde comparison features are missing")

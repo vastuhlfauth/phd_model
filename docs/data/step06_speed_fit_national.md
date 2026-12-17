@@ -62,3 +62,45 @@ unfitted costs if needed and reads the N1 `origins_200m.parquet` and
 `jobs_200m.parquet` national assembly tables. Run it only after ownership
 preparation, area elevation and complete national landgrid assembly. No national
 fit or numeric report has been produced; runtimes are unmeasured.
+
+## Execution order
+
+Wait for the running jobs 2024 pass to finish before starting these commands;
+the jobs national lock is global and the area runner does not reserve memory
+against concurrent national passes. Resume jobs 2022 and prepare nature 2023
+if it is not already complete:
+
+```powershell
+python -m landgrid.osm.national jobs --year 2022 --resume-candidates
+python -m landgrid.osm.national nature --year 2023 --resume-candidates
+```
+
+After both national passes complete, finish landgrid area products and assemble
+their core cells. Do not fit on a partial assembly:
+
+```powershell
+python -m common.national run --states 2021 2023 --stages nature,jobs,destinations
+python -m landgrid.national_assembly --state 2021
+python -m landgrid.national_assembly --state 2023
+```
+
+Prepare elevated area networks and owned points, then match the points. Area
+elevation extracts BD ALTI per halo, duplicating tiles across areas; raster
+coverage and disk use have not been measured.
+
+```powershell
+python -m common.national run --states 2021 2023 --stages road_clip,road_edges,elevation
+python -m mobgrid.osm.national_radar_prepare --contours data\raw\contours\2026\communes-5m.geojson.gz --output-directory data\interim\speeds\national\inputs
+python -m common.national run --states 2021 2023 --stages radar
+```
+
+Each fit checks all 96 match checkpoints and the complete department coverage
+of both national activity tables. Output reports are separate by state:
+
+```powershell
+python -m mobgrid.osm.national_speed_fit --state 2021 --network-config config\network.yaml --area-directory data\interim\speeds\national\2021 --owners data\interim\speeds\national\inputs\owners.parquet --model data\interim\speeds\national\2021\speed_fit.json --report docs\data\step06_speed_fit_national_2021.md --log-directory logs
+python -m mobgrid.osm.national_speed_fit --state 2023 --network-config config\network.yaml --area-directory data\interim\speeds\national\2023 --owners data\interim\speeds\national\inputs\owners.parquet --model data\interim\speeds\national\2023\speed_fit.json --report docs\data\step06_speed_fit_national_2023.md --log-directory logs
+```
+
+All real runtimes and peak memory are unmeasured. Use the per-stage runner and
+dated summary logs to estimate them after the first completed areas.
