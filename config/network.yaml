@@ -528,6 +528,7 @@ radar_speeds:
 tile_size_m: 50000
 speed_features:
   batch_segments: 10000
+  batch_workers: 1
   comparison_tolerance: 1.0e-9
 avatar:
   # Public corrected series of AVATAR (Cerema), reusable for publication

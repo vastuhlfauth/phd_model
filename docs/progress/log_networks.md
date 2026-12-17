@@ -3,6 +3,18 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### N2a all-edge feature optimization, real validation pending (2026-12-17)
+
+- Synthetic profile identified repeated activity-grid work and density joins.
+  Build the grid once per run and restrict the 400 m candidate grid to its
+  actual radius; the distance predicate and 4 km density are unchanged.
+- Added parallel batches sharing a DuckDB database, and an exact keyed
+  comparison against existing features before replacement. Synthetic speed
+  tests: 10 passed; Ruff clean.
+- No real d33 comparison or timing was run; the 20-minute target is unverified.
+  Runner integration remains frozen. Command and details:
+  `docs/data/step06_speed_features_national.md`.
+
 ### N2a national radar fit/report stage (2026-12-17)
 
 - Added a resumable state-specific fit/report CLI for prepared owned points,

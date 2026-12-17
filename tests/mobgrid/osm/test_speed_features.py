@@ -20,6 +20,20 @@ from mobgrid.osm.costs import (
 from shapely import LineString
 
 
+def test_compare_feature_files_requires_exact_keyed_values(tmp_path):
+    reference = tmp_path / "before.parquet"
+    candidate = tmp_path / "after.parquet"
+    pq.write_table(pa.table({"edge_key": ["a", "b"], "value": [1.0, None]}), reference)
+    pq.write_table(pa.table({"edge_key": ["b", "a"], "value": [None, 1.0]}), candidate)
+    with duckdb.connect() as con:
+        assert speed_features.compare_feature_files(con, reference, candidate) == 2
+        pq.write_table(
+            pa.table({"edge_key": ["b", "a"], "value": [None, 1.01]}), candidate
+        )
+        with pytest.raises(ValueError, match="different"):
+            speed_features.compare_feature_files(con, reference, candidate)
+
+
 def test_refresh_urban_columns_joins_costs_and_refreshes_signatures(tmp_path):
     con = duckdb.connect()
     costs = tmp_path / "car_costs.parquet"
@@ -149,6 +163,15 @@ def test_all_edge_features_match_fit_and_spatial_reference_values(
         network,
         tmp_path / "targets.parquet",
     )
+    speed_fit._create_activity_cells(
+        con, origins_path=origins, jobs_path=jobs, network=network,
+        table_name="_shared_activity",
+    )
+    cached = speed_features.compute_batch(
+        con, edges, nodes, origins, jobs, segments, network,
+        tmp_path / "cached_targets.parquet", activity_table="_shared_activity",
+    )
+    assert cached.equals(actual)
     rows = actual.to_pylist()
     assert rows[1]["group_name"] == "B"
     assert rows[1]["intersection_spacing_m"] == pytest.approx(100)
@@ -285,7 +308,10 @@ def test_all_edge_features_match_fit_and_spatial_reference_values(
         return segments, None
 
     monkeypatch.setattr(speed_features.radar_speeds, "load_segments", load_segments)
-    args = ["--state", "2021", "--pilot-config", str(root / "config" / "pilot.yaml")]
+    args = [
+        "--state", "2021", "--pilot-config", str(root / "config" / "pilot.yaml"),
+        "--workers", "2",
+    ]
     if use_baseline:
         with pytest.raises(ValueError, match="radar fit features.*stale"):
             speed_features.main(args)
@@ -294,13 +320,18 @@ def test_all_edge_features_match_fit_and_spatial_reference_values(
     result = pq.read_table(out / "edge_features_2021.parquet")
     assert result.num_rows == 8
     assert len(set(result["edge_key"].to_pylist())) == 8
+    reference = {row["segment"]: row for row in actual.to_pylist()}
+    for row in result.to_pylist():
+        expected = reference[int(row["edge_key"].split(":")[1])]
+        for column in speed_features._FEATURES:
+            assert row[column] == expected[column]
     assert "activity_density_400m" in result.column_names
     assert result["untagged"].to_pylist() == [True] * 8
     assert "<50" in report.read_text(encoding="utf-8")
     part = out / "edge_features_2021_parts" / "000000000000.parquet"
     modified = part.stat().st_mtime_ns
     fit_modified = fit_file.stat().st_mtime_ns
-    assert speed_features.main(args) == 0
+    assert speed_features.main([*args, "--compare-existing"]) == 0
     assert part.stat().st_mtime_ns == modified
     assert fit_file.stat().st_mtime_ns == fit_modified
     assert report.read_text(encoding="utf-8").count("## All car-edge features") == 1

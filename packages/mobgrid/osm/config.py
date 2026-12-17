@@ -242,6 +242,7 @@ class SpeedFeaturesConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     batch_segments: int = Field(gt=0)
+    batch_workers: int = Field(gt=0)
     comparison_tolerance: float = Field(ge=0, allow_inf_nan=False)
 
 

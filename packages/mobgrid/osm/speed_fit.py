@@ -395,15 +395,17 @@ def _forward_select(
     }
 
 
-def build_activity_cells(
+def _create_activity_cells(
     con: duckdb.DuckDBPyConnection,
     *,
     origins_path: Path,
     jobs_path: Path,
     network: NetworkConfig,
-    table_name: str = "_fit_activity_cells",
-) -> pa.Table:
-    """Build the 200 m activity grid used by fitted network densities (section 12)."""
+    table_name: str,
+) -> None:
+    """Create the 200 m activity grid in DuckDB (sections 8.1 and 12)."""
+    if not table_name.isidentifier():
+        raise ValueError("activity table name must be a simple identifier")
     fit = network.radar_speeds.fit
     grid_cell_m = fit.activity_grid_cell_m
     spatial_cell_m = fit.spatial_index_cell_m
@@ -423,6 +425,19 @@ def build_activity_cells(
                coalesce(ind, 0)::DOUBLE + coalesce(jobs, 0)::DOUBLE AS activity
         FROM read_parquet('{_sql_path(origins_path)}') o
         FULL OUTER JOIN read_parquet('{_sql_path(jobs_path)}') j USING (cell_id)"""
+    )
+def build_activity_cells(
+    con: duckdb.DuckDBPyConnection,
+    *,
+    origins_path: Path,
+    jobs_path: Path,
+    network: NetworkConfig,
+    table_name: str = "_fit_activity_cells",
+) -> pa.Table:
+    """Build the 200 m activity grid used by fitted network densities (section 12)."""
+    _create_activity_cells(
+        con, origins_path=origins_path, jobs_path=jobs_path,
+        network=network, table_name=table_name,
     )
     return con.execute(
         f"SELECT x, y, gx, gy, activity FROM {table_name}"
@@ -475,6 +490,8 @@ def _build_fit_features(
     matched_paths: list[Path],
     segments: pa.Table,
     network: NetworkConfig,
+    *,
+    activity_table: str | None = None,
 ) -> pa.Table:
     """Build segment predictors; lengths/radii are metres and speeds km/h (8.1)."""
     fit = network.radar_speeds.fit
@@ -498,7 +515,7 @@ def _build_fit_features(
             for label, (lower, upper) in fit.speed_limit_classes_kmh.items()
         )
 
-    activity_cells = math.ceil(wide_radius_m / spatial_cell_m)
+    activity_cells = math.ceil(near_radius_m / spatial_cell_m)
     parallel_cells = math.ceil(fit.dual_carriageway_match_distance_m / spatial_cell_m)
     fit_segments = segments.append_column("geom", segments["geometry_wkb"])
     con.register("fit_segments", fit_segments)
@@ -587,17 +604,18 @@ def _build_fit_features(
         radius_m=intersection_radius_m,
         grid_cell_m=spatial_cell_m,
     )
-    build_activity_cells(
-        con,
-        origins_path=origins_path,
-        jobs_path=jobs_path,
-        network=network,
-        table_name="_fit_activity_cells",
-    )
+    if activity_table is None:
+        activity_table = "_fit_activity_cells"
+        _create_activity_cells(
+            con, origins_path=origins_path, jobs_path=jobs_path,
+            network=network, table_name=activity_table,
+        )
+    if not activity_table.isidentifier():
+        raise ValueError("activity table name must be a simple identifier")
     build_activity_density_4km(
         con,
         targets_table="_fit_base",
-        activity_table="_fit_activity_cells",
+        activity_table=activity_table,
         output_table="_fit_activity_density_4km",
         target_id="segment",
         radius_m=wide_radius_m,
@@ -615,7 +633,7 @@ def _build_fit_features(
                    AS activity_density_400m,
                d.activity_density_4km_log
         FROM _fit_base e
-        LEFT JOIN _fit_activity_cells c
+        LEFT JOIN {activity_table} c
           ON c.gx BETWEEN e.gx - {activity_cells}
                        AND e.gx + {activity_cells}
          AND c.gy BETWEEN e.gy - {activity_cells}

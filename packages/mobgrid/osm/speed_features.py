@@ -6,6 +6,7 @@ import argparse
 import hashlib
 import logging
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date
 from pathlib import Path
 from typing import Any
@@ -69,6 +70,8 @@ def compute_batch(
     network: NetworkConfig,
     targets_path: Path,
     batch: pa.Table | None = None,
+    *,
+    activity_table: str | None = None,
 ) -> pa.Table:
     """Compute fit predictors for physical segments; distances are metres (8.1)."""
     chosen = segments if batch is None else batch
@@ -82,7 +85,8 @@ def compute_batch(
     try:
         pq.write_table(targets, targets_path)
         result = speed_fit._build_fit_features(
-            con, edges, nodes, origins, jobs, [targets_path], segments, network
+            con, edges, nodes, origins, jobs, [targets_path], segments, network,
+            activity_table=activity_table,
         )
     finally:
         targets_path.unlink(missing_ok=True)
@@ -121,6 +125,48 @@ def compare_matched(
     if mismatches:
         raise ValueError(f"fit-feature mismatch on {mismatches} matched segments")
     return count
+
+
+def compare_feature_files(
+    con: duckdb.DuckDBPyConnection, reference: Path, candidate: Path
+) -> int:
+    """Compare every directed edge feature exactly, ignoring row order (8.1)."""
+    reference_schema = pq.read_schema(reference)
+    candidate_schema = pq.read_schema(candidate)
+    if set(reference_schema.names) != set(candidate_schema.names):
+        raise ValueError("feature comparison schemas differ")
+    if "edge_key" not in reference_schema.names:
+        raise ValueError("feature comparison requires edge_key")
+    columns = [name for name in reference_schema.names if name != "edge_key"]
+    if any(not name.isidentifier() for name in columns):
+        raise ValueError("feature comparison column names must be identifiers")
+    for path in (reference, candidate):
+        rows, keys = con.execute(
+            "SELECT count(*), count(DISTINCT edge_key) FROM read_parquet(?)",
+            [str(path)],
+        ).fetchone()
+        if rows != keys:
+            raise ValueError(f"{path} contains null or duplicate edge keys")
+    differences = " OR ".join(
+        f'a."{name}" IS DISTINCT FROM b."{name}"' for name in columns
+    ) or "false"
+    matched, missing, extra, changed = con.execute(
+        f"""SELECT count(*) FILTER (
+                       WHERE a.edge_key IS NOT NULL AND b.edge_key IS NOT NULL),
+                   count(*) FILTER (WHERE b.edge_key IS NULL),
+                   count(*) FILTER (WHERE a.edge_key IS NULL),
+                   count(*) FILTER (WHERE a.edge_key IS NOT NULL
+                       AND b.edge_key IS NOT NULL AND ({differences}))
+        FROM read_parquet(?) a FULL OUTER JOIN read_parquet(?) b
+          ON a.edge_key = b.edge_key""",
+        [str(reference), str(candidate)],
+    ).fetchone()
+    if missing or extra or changed:
+        raise ValueError(
+            f"feature files differ: {missing} missing, {extra} extra, "
+            f"{changed} different rows"
+        )
+    return int(matched)
 
 
 def _report(
@@ -373,6 +419,11 @@ def main(argv: list[str] | None = None) -> int:
     """Run resumable pilot edge-feature batches without refitting (sections 8.1, 12)."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--state", type=int, required=True)
+    parser.add_argument("--workers", type=int, help="parallel batches within this area")
+    parser.add_argument(
+        "--compare-existing", action="store_true",
+        help="require exact equality with the existing all-edge features",
+    )
     cost_source = parser.add_mutually_exclusive_group()
     cost_source.add_argument(
         "--baseline-costs",
@@ -392,7 +443,15 @@ def main(argv: list[str] | None = None) -> int:
     )
     parser.add_argument("--pilot-config", type=Path, default=Path("config/pilot.yaml"))
     args = parser.parse_args(argv)
+    if args.refresh_urban_only and args.compare_existing:
+        raise ValueError("exact comparison requires recomputing edge features")
     network = load_network_config(args.network_config)
+    workers = (
+        args.workers
+        if args.workers is not None else network.speed_features.batch_workers
+    )
+    if workers < 1:
+        raise ValueError("workers must be positive")
     pilot = load_pilot_config(args.pilot_config)
     cfg = network.radar_speeds
     if (
@@ -512,44 +571,74 @@ def main(argv: list[str] | None = None) -> int:
         signature = _edge_feature_signature(fit_path, fit_signature, network)
         parts_dir = out / f"edge_features_{args.state}_parts"
         parts_dir.mkdir(parents=True, exist_ok=True)
-        paths = []
-        matched_count = 0
         size = network.speed_features.batch_segments
-        for start in range(0, len(segments), size):
-            part = parts_dir / f"{start:012d}.parquet"
-            checkpoint = part.with_suffix(".json")
-            part_signature = {
+        starts = list(range(0, len(segments), size))
+        paths = [str(parts_dir / f"{start:012d}.parquet") for start in starts]
+
+        def part_signature(start: int) -> dict[str, Any]:
+            return {
                 **signature,
                 "start": start,
                 "count": min(size, len(segments) - start),
             }
-            if _checkpoint_matches(checkpoint, part_signature, part):
-                result = pq.read_table(part)
-                logger.info("reusing batch %s", start)
-            else:
-                logger.info("computing batch %s", start)
-                result = compute_batch(
-                    con,
-                    edges,
-                    nodes,
-                    origins,
-                    jobs,
-                    segments,
-                    network,
-                    parts_dir / f"{start:012d}.targets.tmp.parquet",
-                    segments.slice(start, size),
-                )
-                temporary = part.with_suffix(".tmp.parquet")
-                try:
-                    pq.write_table(result, temporary)
-                    temporary.replace(part)
-                finally:
-                    temporary.unlink(missing_ok=True)
-                _save_checkpoint(checkpoint, part_signature, part)
-            matched_count += compare_matched(
-                con, result, fit, network.speed_features.comparison_tolerance
+
+        if any(
+            not _checkpoint_matches(
+                (parts_dir / f"{start:012d}.parquet").with_suffix(".json"),
+                part_signature(start),
+                parts_dir / f"{start:012d}.parquet",
             )
-            paths.append(str(part))
+            for start in starts
+        ):
+            speed_fit._create_activity_cells(
+                con, origins_path=origins, jobs_path=jobs, network=network,
+                table_name="_edge_activity_temp",
+            )
+            con.execute(
+                "CREATE TABLE _edge_activity_shared AS "
+                "SELECT * FROM _edge_activity_temp"
+            )
+            con.execute("DROP TABLE _edge_activity_temp")
+
+        def process_batch(start: int) -> int:
+            part = parts_dir / f"{start:012d}.parquet"
+            checkpoint = part.with_suffix(".json")
+            batch_signature = part_signature(start)
+            with con.cursor() as batch_con:
+                if _checkpoint_matches(checkpoint, batch_signature, part):
+                    result = pq.read_table(part)
+                    logger.info("reusing batch %s", start)
+                else:
+                    logger.info("computing batch %s", start)
+                    result = compute_batch(
+                        batch_con, edges, nodes, origins, jobs, segments, network,
+                        parts_dir / f"{start:012d}.targets.tmp.parquet",
+                        segments.slice(start, size),
+                        activity_table="_edge_activity_shared",
+                    )
+                    temporary = part.with_suffix(".tmp.parquet")
+                    try:
+                        pq.write_table(result, temporary)
+                        temporary.replace(part)
+                    finally:
+                        temporary.unlink(missing_ok=True)
+                    _save_checkpoint(checkpoint, batch_signature, part)
+                return compare_matched(
+                    batch_con, result, fit, network.speed_features.comparison_tolerance
+                )
+
+        matched_count = 0
+        with ThreadPoolExecutor(max_workers=workers) as executor:
+            futures = [executor.submit(process_batch, start) for start in starts]
+            completed = False
+            try:
+                for future in as_completed(futures):
+                    matched_count += future.result()
+                completed = True
+            finally:
+                if not completed:
+                    for future in futures:
+                        future.cancel()
         if matched_count != len(fit):
             raise ValueError(
                 "not all radar fit segments were checked against edge features"
@@ -582,6 +671,11 @@ def main(argv: list[str] | None = None) -> int:
                 raise ValueError(
                     "edge feature output has missing or duplicate directed edges"
                 )
+            if args.compare_existing:
+                checked = compare_feature_files(con, output, temporary)
+                logger.info(
+                    "exactly compared %s existing directed-edge features", checked
+                )
             temporary.replace(output)
         finally:
             temporary.unlink(missing_ok=True)
@@ -593,6 +687,7 @@ def main(argv: list[str] | None = None) -> int:
             f"- Directed edges: {actual:,}\n"
             f"- Matched segments checked: {matched_count:,}\n"
             f"- Elapsed: {time.monotonic() - started:.1f} s\n"
+            f"- Exact comparison with existing output: {args.compare_existing}\n"
             "- Warnings: activity uses restricted inputs; fit definitions "
             "are provisional.\n"
             f"- Outputs: {output}, {root / cfg.report_path}\n",
