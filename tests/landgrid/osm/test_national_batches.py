@@ -1,0 +1,242 @@
+import hashlib
+import json
+from pathlib import Path
+from types import SimpleNamespace
+
+import duckdb
+import pytest
+from landgrid.osm import extract, national
+
+
+def test_partitioned_nature_keeps_cross_boundary_relation_and_resumes(
+    tmp_path: Path,
+) -> None:
+    con = duckdb.connect()
+    con.execute("LOAD spatial")
+    con.execute("""
+        CREATE TABLE candidates (
+            kind VARCHAR, id BIGINT, tags MAP(VARCHAR, VARCHAR), refs BIGINT[],
+            lat DOUBLE, lon DOUBLE, ref_types VARCHAR[], ref_roles VARCHAR[]
+        );
+        INSERT INTO candidates VALUES
+        ('node',1,map(),NULL,44.0,-0.6,NULL,NULL),
+        ('node',2,map(),NULL,44.0,-0.4,NULL,NULL),
+        ('node',3,map(),NULL,44.1,-0.4,NULL,NULL),
+        ('node',4,map(),NULL,44.1,-0.6,NULL,NULL),
+        ('way',10,map(),[1,2,3],NULL,NULL,NULL,NULL),
+        ('way',11,map(),[3,4,1],NULL,NULL,NULL,NULL),
+        ('relation',20,map {'natural':'wood'},[10,11],NULL,NULL,
+         ['way','way'],['outer','outer']),
+        ('relation',21,map {'natural':'wood'},[999],NULL,NULL,['way'],['outer'])
+    """)
+    candidates = tmp_path / "candidates.parquet"
+    con.execute("COPY candidates TO ? (FORMAT PARQUET)", [str(candidates)])
+    con.execute("""
+        COPY (
+            SELECT 'A' departement, ST_AsWKB(ST_Transform(
+                ST_MakeEnvelope(-0.7,43.9,-0.5,44.2),
+                'EPSG:4326','EPSG:3035',true)) geom_wkb
+            UNION ALL
+            SELECT 'B', ST_AsWKB(ST_Transform(
+                ST_MakeEnvelope(-0.5,43.9,-0.3,44.2),
+                'EPSG:4326','EPSG:3035',true))
+        ) TO ? (FORMAT PARQUET)
+    """, [str(tmp_path / "departments.parquet")])
+    counts = national.assemble_partitioned(
+        con, candidates, tmp_path, tmp_path / "checkpoint",
+        "nature_features_2023", "nature", 2023,
+        "w.tags['natural'] = 'wood'", "n.tags['natural'] = 'wood'",
+        "tags['natural'] = 'wood'",
+    )
+    assert counts["unlocated_relations"] == 1
+    rows = con.execute(
+        "SELECT dept, osm_id, ST_Area(geom) > 0 FROM read_parquet(?, "
+        "hive_partitioning=true) ORDER BY dept",
+        [str(tmp_path / "nature_features_2023" / "*" / "*.parquet")],
+    ).fetchall()
+    assert rows == [("A", 20, True), ("B", 20, True)]
+    markers = sorted((tmp_path / "checkpoint" / "assembly").glob("*.json"))
+    assert markers
+    before = [p.stat().st_mtime_ns for p in markers]
+    national.assemble_partitioned(
+        con, candidates, tmp_path, tmp_path / "checkpoint",
+        "nature_features_2023", "nature", 2023,
+        "w.tags['natural'] = 'wood'", "n.tags['natural'] = 'wood'",
+        "tags['natural'] = 'wood'",
+    )
+    assert [p.stat().st_mtime_ns for p in markers] == before
+
+
+def test_jobs_resume_batches_and_do_not_clip_to_national_boundary(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from landgrid.jobs.osm_public import _feature_counts
+
+    con = duckdb.connect()
+    con.execute("LOAD spatial")
+    con.execute("""
+        CREATE TABLE candidates (
+            kind VARCHAR, id BIGINT, tags MAP(VARCHAR, VARCHAR), refs BIGINT[],
+            lat DOUBLE, lon DOUBLE, ref_types VARCHAR[], ref_roles VARCHAR[]
+        );
+        INSERT INTO candidates VALUES
+        ('node',1,map(),NULL,44.0,-0.65,NULL,NULL),
+        ('node',2,map(),NULL,44.0,-0.2,NULL,NULL),
+        ('node',3,map(),NULL,44.1,-0.2,NULL,NULL),
+        ('node',4,map(),NULL,44.1,-0.65,NULL,NULL),
+        ('node',5,map {'amenity':'school'},NULL,44.05,-0.4,NULL,NULL),
+        ('way',10,map {'building':'school'},[1,2,3,4,1],NULL,NULL,NULL,NULL)
+    """)
+    candidates = tmp_path / "candidates.parquet"
+    con.execute("COPY candidates TO ? (FORMAT PARQUET)", [str(candidates)])
+    con.execute("""
+        COPY (
+            SELECT 'A' departement, ST_AsWKB(ST_Transform(
+                ST_MakeEnvelope(-0.7,43.9,-0.5,44.2),
+                'EPSG:4326','EPSG:3035',true)) geom_wkb
+            UNION ALL
+            SELECT 'B', ST_AsWKB(ST_Transform(
+                ST_MakeEnvelope(-0.5,43.9,-0.3,44.2),
+                'EPSG:4326','EPSG:3035',true))
+        ) TO ? (FORMAT PARQUET)
+    """, [str(tmp_path / "departments.parquet")])
+    original = extract._write_parquet_stage
+
+    def interrupt(connection, query, output):
+        if output.parent.name == "batch_B" and output.name == "candidates.parquet":
+            raise RuntimeError("interrupted")
+        original(connection, query, output)
+
+    args = (
+        con, candidates, tmp_path, tmp_path / "checkpoint", "osm_jobs_2022",
+        "jobs", 2022, "w.tags['building'] IS NOT NULL",
+        "n.tags['amenity'] IS NOT NULL", "true",
+    )
+    monkeypatch.setattr(extract, "_write_parquet_stage", interrupt)
+    with pytest.raises(RuntimeError, match="interrupted"):
+        national.assemble_partitioned(*args)
+    marker = tmp_path / "checkpoint" / "assembly" / "batch_A.json"
+    stamp = marker.stat().st_mtime_ns
+    monkeypatch.setattr(extract, "_write_parquet_stage", original)
+    national.assemble_partitioned(*args)
+    assert marker.stat().st_mtime_ns == stamp
+    rows = con.execute(
+        "SELECT osm_kind, osm_id, geometry_wkb FROM read_parquet(?, "
+        "hive_partitioning=true) ORDER BY osm_kind, osm_id",
+        [str(tmp_path / "osm_jobs_2022" / "*" / "*.parquet")],
+    ).fetchall()
+    assert [(row[0], row[1]) for row in rows] == [("node", 5), ("way", 10)]
+    assert _feature_counts(
+        con, tmp_path / "osm_jobs_2022" / "*" / "*.parquet"
+    )[0] == 2
+    area = con.execute("SELECT ST_Area(ST_GeomFromWKB(?))", [rows[1][2]]).fetchone()[0]
+    reference = con.execute("""
+        SELECT ST_Area(ST_MakePolygon(ST_MakeLine(list(
+            ST_Transform(ST_Point(lon,lat), 'EPSG:4326','EPSG:3035',true)
+            ORDER BY seq))))
+        FROM (SELECT * FROM (VALUES
+            (1,-0.65,44.0),(2,-0.2,44.0),(3,-0.2,44.1),
+            (4,-0.65,44.1),(5,-0.65,44.0)) t(seq,lon,lat))
+    """).fetchone()[0]
+    assert area == pytest.approx(reference)
+
+
+@pytest.mark.parametrize("family,year", [("jobs", 2022), ("nature", 2023)])
+def test_national_pass_reuses_verified_existing_candidates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, family: str, year: int,
+) -> None:
+    from landgrid.jobs import osm_public
+    from landgrid.nature import pipeline
+
+    pbf = tmp_path / "source.pbf"
+    pbf.write_bytes(b"synthetic")
+    directory = tmp_path / "national"
+    directory.mkdir()
+    con = duckdb.connect()
+    con.execute("LOAD spatial")
+    con.execute(
+        "COPY (SELECT '33' departement, "
+        "ST_AsWKB(ST_MakeEnvelope(0,0,100,100)) geom_wkb) TO ? (FORMAT PARQUET)",
+        [str(directory / "departments.parquet")],
+    )
+    area = national.national_area_wkb(con, directory, 50)
+    con.close()
+    checkpoint = directory / (
+        f"osm_jobs_{year}_checkpoint" if family == "jobs"
+        else f"nature_{year}_checkpoint"
+    )
+    checkpoint.mkdir()
+    candidate = checkpoint / "candidates.parquet"
+    con = duckdb.connect()
+    con.execute("""
+        COPY (SELECT 'node' kind, 1::BIGINT id, map() tags, NULL::BIGINT[] refs,
+        44.0 lat, 0.0 lon, NULL::VARCHAR[] ref_types, NULL::VARCHAR[] ref_roles)
+        TO ? (FORMAT PARQUET)
+    """, [str(candidate)])
+    con.close()
+    pilot = SimpleNamespace(halo_km=50, paths={"interim": "interim"})
+    monkeypatch.setattr(national, "write_departments", lambda *args: None)
+    seen = []
+    monkeypatch.setattr(
+        national, "assemble_partitioned",
+        lambda connection, path, *args: seen.append(path) or {
+            "features": 1, "unlocated_relations": 0, "unlocated_other": 0,
+        },
+    )
+    if family == "jobs":
+        monkeypatch.setattr(osm_public, "load_manifest", lambda *args: [])
+        monkeypatch.setattr(osm_public, "load_pilot_config", lambda *args: pilot)
+        monkeypatch.setattr(osm_public, "_source_path", lambda *args: pbf)
+        monkeypatch.setattr(
+            osm_public, "_source_for_year", lambda *args: SimpleNamespace(id="pbf")
+        )
+        monkeypatch.setattr(
+            osm_public, "_latest_contours_source",
+            lambda *args: SimpleNamespace(id="contours"),
+        )
+        monkeypatch.setattr(
+            osm_public, "_feature_counts", lambda *args: (1, 0, 0, 0, 0, 0)
+        )
+        monkeypatch.setattr(
+            osm_public, "_write_candidate_stage",
+            lambda *args: pytest.fail("candidate PBF must not be rescanned"),
+        )
+        signature = osm_public._run_signature(
+            pbf, osm_public.AreaGeometry(area, 0), year
+        )
+        (checkpoint / "candidates.json").write_text(json.dumps({
+            "signature": signature, "columns": sorted(osm_public._CANDIDATE_COLUMNS),
+        }), encoding="utf-8")
+        assert osm_public.run_national(tmp_path, year, pbf, directory) == 0
+    else:
+        tags = {"forest": [{"natural": "wood"}]}
+        config = SimpleNamespace(snapshots={year: "pbf"}, contours_source="contours",
+                                 class_tags=tags)
+        monkeypatch.setattr(pipeline, "load_nature_config", lambda *args: config)
+        monkeypatch.setattr(pipeline, "load_manifest", lambda *args: [])
+        monkeypatch.setattr(pipeline, "load_pilot_config", lambda *args: pilot)
+        monkeypatch.setattr(pipeline, "_find_source", lambda *args: None)
+        monkeypatch.setattr(pipeline, "_source_path", lambda *args: pbf)
+        monkeypatch.setattr(
+            extract, "_write_candidate_stage",
+            lambda *args: pytest.fail("candidate PBF must not be rescanned"),
+        )
+        rules = pipeline._tag_filter("tags", tags, include_coastline=True)
+        original = hashlib.sha256(
+            f"{pbf.stat().st_size}:{area.hex()}:unlocated".encode()
+        ).hexdigest()
+        signature = pipeline._candidate_signature(pbf, original, rules, rules)
+        (checkpoint / "candidates.json").write_text(json.dumps({
+            "signature": signature, "outputs": pipeline._output_signatures([candidate]),
+        }), encoding="utf-8")
+        assert pipeline.run_national(tmp_path, year, pbf, directory) == 0
+    assert seen == [candidate]
+    saved = json.loads((checkpoint / "candidates.json").read_text("utf-8"))
+    saved["signature"] = "previous-run-signature"
+    (checkpoint / "candidates.json").write_text(json.dumps(saved), encoding="utf-8")
+    seen.clear()
+    run = osm_public.run_national if family == "jobs" else pipeline.run_national
+    with pytest.raises(ValueError, match="unverified"):
+        run(tmp_path, year, pbf, directory)
+    assert run(tmp_path, year, pbf, directory, resume_candidates=True) == 0
+    assert seen == [candidate]

@@ -1,5 +1,18 @@
 # Landgrid origins
 
+## 2026-12-17 - N1 resumable national OSM assembly
+
+- Jobs and nature reuse verified candidate Parquets, assemble whole features in
+  département batches without national-boundary clipping, and checkpoint each
+  batch. Nature still partitions by extent; jobs still use centroids.
+- `--resume-candidates` explicitly permits a previous signature mismatch after
+  checking the available checkpoint metadata; it logs a warning. Final output
+  is staged and existing unmatched output is never overwritten.
+- Batch fragments remain on disk alongside final output; logs report batch time,
+  process peak memory and unlocated relations. National time, memory and disk
+  requirements remain unmeasured; no real pass was run.
+- Synthetic OSM tests: 23 passed, one pilot deselected; Ruff clean.
+
 ## 2026-12-17 - N1 DuckDB resource limits
 
 - `config/resources.yaml` controls the 32 GB memory budget, national 16 GB /

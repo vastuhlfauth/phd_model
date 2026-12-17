@@ -16,7 +16,13 @@ not seen.
 from __future__ import annotations
 
 import argparse
+import hashlib
+import inspect
+import json
 import logging
+import os
+import shutil
+import time
 from pathlib import Path
 
 import duckdb
@@ -31,6 +37,326 @@ MARGIN_KM = 60.0
 EXTENT_TOLERANCE_M = 1000.0
 DEPARTMENTS_FILE = "departments.parquet"
 _SIMPLIFY_M = 500.0
+
+
+def _file_identity(path: Path) -> dict[str, int | str]:
+    stat = path.stat()
+    return {
+        "path": str(path.resolve()), "size": stat.st_size, "mtime": stat.st_mtime_ns,
+    }
+
+
+def _peak_memory_bytes() -> int:
+    """Return the process high-water resident memory in bytes."""
+    if os.name == "nt":
+        import ctypes
+        from ctypes import wintypes
+
+        class Counters(ctypes.Structure):
+            _fields_ = [
+                ("cb", wintypes.DWORD), ("PageFaultCount", wintypes.DWORD),
+                ("PeakWorkingSetSize", ctypes.c_size_t),
+                ("WorkingSetSize", ctypes.c_size_t),
+                ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+                ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+                ("PagefileUsage", ctypes.c_size_t),
+                ("PeakPagefileUsage", ctypes.c_size_t),
+            ]
+
+        kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+        kernel.GetCurrentProcess.restype = wintypes.HANDLE
+        api = ctypes.WinDLL("psapi", use_last_error=True)
+        api.GetProcessMemoryInfo.argtypes = (
+            wintypes.HANDLE, ctypes.POINTER(Counters), wintypes.DWORD,
+        )
+        api.GetProcessMemoryInfo.restype = wintypes.BOOL
+        counters = Counters()
+        counters.cb = ctypes.sizeof(counters)
+        if not api.GetProcessMemoryInfo(
+            kernel.GetCurrentProcess(), ctypes.byref(counters), counters.cb
+        ):
+            raise ctypes.WinError(ctypes.get_last_error())
+        return int(counters.PeakWorkingSetSize)
+    import resource
+    import sys
+
+    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    return int(peak if sys.platform == "darwin" else peak * 1024)
+
+
+def _batch_index(
+    connection: duckdb.DuckDBPyConnection,
+    candidates: Path,
+    departments: Path,
+    output: Path,
+    way_filter: str,
+    node_filter: str,
+) -> None:
+    """Assign each feature to the département of its first available anchor."""
+    candidate = extract._sql_path(candidates)
+    boundary = extract._sql_path(departments)
+    connection.execute(f"""
+        CREATE OR REPLACE TEMP TABLE _batch_anchors AS
+        WITH ways AS MATERIALIZED (
+            SELECT id, list_extract(refs, 1) AS node_id
+            FROM read_parquet('{candidate}') WHERE kind = 'way'
+        ), anchors AS (
+            SELECT 'node' AS kind, n.id, n.lon, n.lat
+            FROM read_parquet('{candidate}') n
+            WHERE n.kind = 'node' AND ({node_filter})
+            UNION ALL
+            SELECT 'way', w.id, n.lon, n.lat
+            FROM read_parquet('{candidate}') w
+            LEFT JOIN read_parquet('{candidate}') n
+              ON n.kind = 'node' AND n.id = list_extract(w.refs, 1)
+            WHERE w.kind = 'way' AND ({way_filter})
+            UNION ALL
+            SELECT 'relation', r.id, n.lon, n.lat
+            FROM read_parquet('{candidate}') r
+            LEFT JOIN ways w
+              ON w.id = list_extract(r.refs, list_position(r.ref_types, 'way'))
+            LEFT JOIN read_parquet('{candidate}') n
+              ON n.kind = 'node' AND n.id = w.node_id
+            WHERE r.kind = 'relation'
+        )
+        SELECT kind, id,
+               CASE WHEN lon IS NULL OR lat IS NULL THEN NULL
+                    ELSE ST_Transform(ST_Point(lon, lat),
+                         'EPSG:4326', 'EPSG:3035', true) END AS geom
+        FROM anchors
+    """)
+    connection.execute(f"""
+        CREATE OR REPLACE TEMP TABLE _batch_departments AS
+        SELECT departement, ST_GeomFromWKB(geom_wkb) AS geom
+        FROM read_parquet('{boundary}')
+    """)
+    query = """
+        WITH inside AS (
+            SELECT a.kind, a.id, min(d.departement) AS batch
+            FROM _batch_anchors a JOIN _batch_departments d ON ST_Covers(d.geom, a.geom)
+            GROUP BY a.kind, a.id
+        ), outside AS (
+            SELECT a.kind, a.id,
+                   arg_min(d.departement, ST_Distance(d.geom, a.geom)) AS batch
+            FROM _batch_anchors a CROSS JOIN _batch_departments d
+            WHERE a.geom IS NOT NULL AND NOT EXISTS (
+                SELECT 1 FROM inside i WHERE i.kind = a.kind AND i.id = a.id
+            )
+            GROUP BY a.kind, a.id
+        )
+        SELECT a.kind, a.id, coalesce(i.batch, o.batch, 'XX') AS batch
+        FROM _batch_anchors a
+        LEFT JOIN inside i USING (kind, id)
+        LEFT JOIN outside o USING (kind, id)
+    """
+    extract._write_parquet_stage(connection, query, output)
+    connection.execute("DROP TABLE _batch_anchors")
+    connection.execute("DROP TABLE _batch_departments")
+
+
+def _batch_candidates(
+    connection: duckdb.DuckDBPyConnection,
+    candidates: Path,
+    index: Path,
+    batch: str,
+    output: Path,
+) -> None:
+    """Copy the batch features plus all member ways and their nodes."""
+    candidate = extract._sql_path(candidates)
+    lookup = extract._sql_path(index)
+    if not batch.isascii() or not batch.isalnum():
+        raise ValueError(f"invalid département batch {batch!r}")
+    query = f"""
+        WITH target AS MATERIALIZED (
+            SELECT kind, id FROM read_parquet('{lookup}') WHERE batch = '{batch}'
+        ), relations AS MATERIALIZED (
+            SELECT r.* FROM read_parquet('{candidate}') r
+            SEMI JOIN target t ON t.kind = 'relation' AND t.id = r.id
+            WHERE r.kind = 'relation'
+        ), needed_ways AS (
+            SELECT id FROM target WHERE kind = 'way'
+            UNION
+            SELECT list_extract(r.refs, m.i)
+            FROM relations r CROSS JOIN UNNEST(generate_series(1, len(r.refs))) m(i)
+            WHERE list_extract(r.ref_types, m.i) = 'way'
+        ), ways AS MATERIALIZED (
+            SELECT w.* FROM read_parquet('{candidate}') w
+            SEMI JOIN needed_ways needed ON needed.id = w.id WHERE w.kind = 'way'
+        ), needed_nodes AS (
+            SELECT id FROM target WHERE kind = 'node'
+            UNION
+            SELECT ref.id FROM ways w CROSS JOIN UNNEST(w.refs) ref(id)
+        )
+        SELECT n.* FROM read_parquet('{candidate}') n
+        SEMI JOIN needed_nodes needed ON needed.id = n.id WHERE n.kind = 'node'
+        UNION ALL SELECT * FROM ways
+        UNION ALL SELECT * FROM relations
+    """
+    extract._write_parquet_stage(connection, query, output)
+
+
+def assemble_partitioned(
+    connection: duckdb.DuckDBPyConnection,
+    candidates: Path,
+    national_dir: Path,
+    checkpoint: Path,
+    name: str,
+    family: str,
+    year: int,
+    way_filter: str,
+    node_filter: str,
+    feature_filter: str,
+) -> dict[str, int]:
+    """Assemble complete features one département at a time (sections 7.2–7.4)."""
+    from landgrid.jobs import osm_public
+
+    if family not in ("jobs", "nature"):
+        raise ValueError(f"unknown OSM family: {family}")
+    connection.execute("LOAD spatial")
+    work = checkpoint / "assembly"
+    work.mkdir(parents=True, exist_ok=True)
+    index = work / "index.parquet"
+    index_marker = work / "index.json"
+    identity = hashlib.sha256(json.dumps({
+        "candidate": _file_identity(candidates),
+        "departments": _file_identity(national_dir / DEPARTMENTS_FILE),
+        "way_filter": way_filter, "node_filter": node_filter,
+        "feature_filter": feature_filter, "family": family, "year": year,
+        "code": hashlib.sha256("\n".join(inspect.getsource(function) for function in (
+            assemble_partitioned, _batch_index, _batch_candidates,
+            extract.assemble_features,
+            osm_public._write_features, partition_by_department, partition_by_extent,
+        )).encode()).hexdigest(),
+    }, sort_keys=True).encode()).hexdigest()
+    index_state = (
+        json.loads(index_marker.read_text("utf-8")) if index_marker.is_file() else {}
+    )
+    if (
+        not index.is_file()
+        or index_state.get("signature") != identity
+        or index_state.get("output") != _file_identity(index)
+    ):
+        logger.warning("indexing candidate feature anchors for %s", name)
+        _batch_index(connection, candidates, national_dir / DEPARTMENTS_FILE,
+                     index, way_filter, node_filter)
+        extract._write_json(index_marker, {
+            "signature": identity, "output": _file_identity(index),
+        })
+    target = national_dir / name
+    completion = target / "_assembly_complete.json"
+    if target.exists():
+        completed = (
+            json.loads(completion.read_text("utf-8")) if completion.is_file() else {}
+        )
+        if completed.get("signature") == identity:
+            logger.warning("reusing completed national output %s", target)
+            return completed["counts"]
+        raise FileExistsError(
+            f"refusing to overwrite existing national output {target}"
+        )
+    batches = connection.execute(
+        "SELECT DISTINCT batch FROM read_parquet(?) ORDER BY batch", [str(index)]
+    ).fetchall()
+    totals = {"features": 0, "unlocated_relations": 0, "unlocated_other": 0}
+    for (batch,) in batches:
+        marker = work / f"batch_{batch}.json"
+        batch_dir = work / f"batch_{batch}"
+        fragments = batch_dir / "partitions"
+        state = json.loads(marker.read_text("utf-8")) if marker.is_file() else {}
+        current = [
+            _file_identity(path)
+            for path in sorted(fragments.glob("dept=*/*.parquet"))
+        ]
+        if state.get("signature") == identity and state.get("files") == current:
+            for key in totals:
+                totals[key] += state["counts"][key]
+            logger.warning("reusing %s batch %s", name, batch)
+            continue
+        started = time.monotonic()
+        batch_dir.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(national_dir / DEPARTMENTS_FILE, batch_dir / DEPARTMENTS_FILE)
+        subset, raw, selected = (batch_dir / f"{stem}.parquet"
+                                 for stem in ("candidates", "raw", "selected"))
+        _batch_candidates(connection, candidates, index, batch, subset)
+        if family == "jobs":
+            osm_public._write_features(
+                connection, subset, raw, None, year=year, clip=False
+            )
+        else:
+            extract.assemble_features(
+                connection, subset, way_filter, node_filter, node_relations=True
+            )
+            extract._write_parquet_stage(
+                connection,
+                f"SELECT osm_kind, osm_id, tags, "
+                f"ST_SetCRS(geom, 'EPSG:3035') AS geom FROM osm_assembled "
+                f"WHERE {feature_filter}", raw,
+            )
+        extract._write_parquet_stage(connection, f"""
+            SELECT f.* FROM read_parquet('{extract._sql_path(raw)}') f
+            SEMI JOIN read_parquet('{extract._sql_path(index)}') i
+              ON f.osm_kind = i.kind AND f.osm_id = i.id AND i.batch = '{batch}'
+        """, selected)
+        unlocated = (
+            "geometry_wkb IS NULL" if family == "jobs"
+            else "(geom IS NULL OR ST_IsEmpty(geom::GEOMETRY))"
+        )
+        counts = connection.execute(
+            f"SELECT count(*), count(*) FILTER (WHERE osm_kind = 'relation' "
+            f"AND {unlocated}), count(*) FILTER (WHERE osm_kind <> 'relation' "
+            f"AND {unlocated}) FROM read_parquet(?)", [str(selected)]
+        ).fetchone()
+        batch_counts = {
+            "features": int(counts[0]), "unlocated_relations": int(counts[1]),
+            "unlocated_other": int(counts[2]),
+        }
+        if family == "jobs":
+            partition_by_department(
+                connection, selected, batch_dir, "partitions",
+                "ST_GeomFromWKB(geometry_wkb)",
+            )
+        else:
+            partition_by_extent(connection, selected, batch_dir, "partitions")
+        for path in (subset, raw, selected):
+            path.unlink(missing_ok=True)
+        fragments = [_file_identity(path) for path in sorted(
+            (batch_dir / "partitions").glob("dept=*/*.parquet")
+        )]
+        extract._write_json(marker, {
+            "signature": identity, "files": fragments, "counts": batch_counts,
+        })
+        for key in totals:
+            totals[key] += batch_counts[key]
+        for table in ("osm_assembled", "_osm_jobs_way_lines", "_national_features",
+                      "_national_keys", "_national_departments", "_extent_features",
+                      "_extent_keys", "_extent_departments"):
+            connection.execute(f"DROP TABLE IF EXISTS {table}")
+        logger.warning(
+            "assembled %s batch %s in %.1f s; peak memory %.2f GB",
+            name, batch, time.monotonic() - started, _peak_memory_bytes() / 1e9,
+        )
+    pending = national_dir / f".{name}.pending"
+    progress = pending / "_assembly_in_progress.json"
+    if pending.exists():
+        if not progress.is_file() or json.loads(progress.read_text("utf-8")).get(
+            "signature"
+        ) != identity:
+            raise FileExistsError(f"unverified pending national output: {pending}")
+    else:
+        pending.mkdir(parents=True)
+        extract._write_json(progress, {"signature": identity})
+    for (batch,) in batches:
+        for source in (work / f"batch_{batch}" / "partitions").glob("dept=*/*.parquet"):
+            directory = pending / source.parent.name
+            directory.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(source, directory / f"batch_{batch}_{source.name}")
+    extract._write_json(pending / "_assembly_complete.json", {
+        "signature": identity, "counts": totals,
+    })
+    pending.rename(target)
+    return totals
 
 
 def national_area_wkb(
@@ -176,11 +502,13 @@ def partition_by_extent(
     connection.execute(
         f"""
         CREATE OR REPLACE TEMP TABLE _extent_features AS
-        SELECT row_number() OVER () AS _rid, s.*,
-               ST_MakeEnvelope(ST_XMin(s.geom), ST_YMin(s.geom),
-                               ST_XMax(s.geom), ST_YMax(s.geom)) AS _box
+        SELECT row_number() OVER () AS _rid, s.* EXCLUDE (geom),
+               ST_SetCRS(s.geom::GEOMETRY, 'EPSG:3035') AS geom,
+               ST_MakeEnvelope(ST_XMin(s.geom::GEOMETRY), ST_YMin(s.geom::GEOMETRY),
+                               ST_XMax(s.geom::GEOMETRY),
+                               ST_YMax(s.geom::GEOMETRY)) AS _box
         FROM read_parquet('{extract._sql_path(source)}') s
-        WHERE s.geom IS NOT NULL AND NOT ST_IsEmpty(s.geom)
+        WHERE s.geom IS NOT NULL AND NOT ST_IsEmpty(s.geom::GEOMETRY)
         """
     )
     connection.execute(
@@ -262,6 +590,10 @@ def _parser() -> argparse.ArgumentParser:
                           help="sample run: read this PBF (e.g. Monaco) instead")
         item.add_argument("--output-dir", type=Path,
                           help="national directory (default under data/interim)")
+        item.add_argument(
+            "--resume-candidates", action="store_true",
+            help="reuse existing candidate checkpoints even if run signatures differ",
+        )
     return parser
 
 
@@ -275,11 +607,15 @@ def main(argv: list[str] | None = None) -> int:
             from landgrid.jobs import osm_public
 
             return osm_public.run_national(
-                root, args.year, args.pbf, args.output_dir
+                root, args.year, args.pbf, args.output_dir,
+                resume_candidates=args.resume_candidates,
             )
         from landgrid.nature import pipeline
 
-        return pipeline.run_national(root, args.year, args.pbf, args.output_dir)
+        return pipeline.run_national(
+            root, args.year, args.pbf, args.output_dir,
+            resume_candidates=args.resume_candidates,
+        )
 
 
 if __name__ == "__main__":

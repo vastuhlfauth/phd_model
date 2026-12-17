@@ -8,6 +8,7 @@ import json
 import logging
 import time
 from collections.abc import Callable, Sequence
+from datetime import date
 from pathlib import Path
 
 import duckdb
@@ -186,6 +187,22 @@ def _clear_extract_pass_checkpoints(checkpoint_directory: Path) -> None:
         (checkpoint_directory / f"{name}.json").unlink(missing_ok=True)
 
 
+def _candidate_signature(
+    pbf_path: Path, signature: str, feature_filter: str, node_filter: str
+) -> str:
+    return hashlib.sha256(
+        json.dumps(
+            {
+                "signature": signature,
+                "pbf": _file_signature(pbf_path),
+                "feature_filter": feature_filter,
+                "node_filter": node_filter,
+            },
+            sort_keys=True,
+        ).encode()
+    ).hexdigest()
+
+
 def _extract_features(
     connection: duckdb.DuckDBPyConnection,
     *,
@@ -211,17 +228,9 @@ def _extract_features(
         _clear_extract_pass_checkpoints(checkpoint_directory)
     candidate_path = checkpoint_directory / "candidates.parquet"
     candidate_marker = checkpoint_directory / "candidates.json"
-    candidate_signature = hashlib.sha256(
-        json.dumps(
-            {
-                "signature": signature,
-                "pbf": _file_signature(pbf_path),
-                "feature_filter": feature_filter,
-                "node_filter": node_filter,
-            },
-            sort_keys=True,
-        ).encode()
-    ).hexdigest()
+    candidate_signature = _candidate_signature(
+        pbf_path, signature, feature_filter, node_filter
+    )
     _run_stage(
         [candidate_path], candidate_marker, candidate_signature,
         lambda: extract._write_candidate_stage(
@@ -278,7 +287,8 @@ def _clip_national_features(
 
 
 def run_national(
-    root: Path, year: int, pbf_override: Path | None, output_dir: Path | None
+    root: Path, year: int, pbf_override: Path | None, output_dir: Path | None,
+    *, resume_candidates: bool = False,
 ) -> int:
     """Scan the France PBF of one state's snapshot once; partition by d?partement."""
     root = root.resolve()
@@ -291,7 +301,18 @@ def run_national(
     pilot = load_pilot_config(root / "config" / "pilot.yaml")
     national_dir = output_dir or root / pilot.paths["interim"] / "landgrid" / "national"
     national_dir.mkdir(parents=True, exist_ok=True)
-    raw = national_dir / f"nature_features_{year}_all.parquet"
+    task = f"national_osm_nature_{year}"
+    log_path = root / "logs" / f"{date.today().isoformat()}_{task}.log"
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(message)s",
+        handlers=[
+            logging.StreamHandler(),
+            logging.FileHandler(log_path, encoding="utf-8"),
+        ],
+    )
+    started = time.monotonic()
     connection = open_connection()
     try:
         connection.execute("LOAD spatial")
@@ -306,37 +327,73 @@ def run_national(
             "SELECT ST_GeomFromWKB(?) AS geom",
             [area_wkb],
         )
-        _extract_features(
-            connection,
-            pbf_path=pbf_path,
-            checkpoint_directory=national_dir / f"nature_{year}_checkpoint",
-            output_path=raw,
-            signature=hashlib.sha256(
-                f"{pbf_path.stat().st_size}:{area_wkb.hex()}:unlocated".encode()
-            ).hexdigest(),
-            class_tags=config.class_tags,
-            force=False,
-            keep_unlocated=True,
+        checkpoint = national_dir / f"nature_{year}_checkpoint"
+        checkpoint.mkdir(parents=True, exist_ok=True)
+        candidate = checkpoint / "candidates.parquet"
+        marker = checkpoint / "candidates.json"
+        feature_filter = _tag_filter("tags", config.class_tags, include_coastline=True)
+        signature = hashlib.sha256(
+            f"{pbf_path.stat().st_size}:{area_wkb.hex()}:unlocated".encode()
+        ).hexdigest()
+        candidate_signature = _candidate_signature(
+            pbf_path, signature, feature_filter, feature_filter
         )
-        national.write_departments(connection, contours_path, national_dir)
-        dropped = connection.execute(
-            f"""
-            SELECT osm_kind, count(*) FROM read_parquet('{extract._sql_path(raw)}')
-            WHERE geom IS NULL OR ST_IsEmpty(geom) GROUP BY osm_kind
-            """
-        ).fetchall()
-        written = national.partition_by_extent(
-            connection, raw, national_dir, f"nature_features_{year}"
+        if candidate.exists() or marker.exists():
+            saved = json.loads(marker.read_text("utf-8")) if marker.is_file() else {}
+            valid_output = (
+                candidate.is_file()
+                and saved.get("outputs") == _output_signatures([candidate])
+            )
+            if not valid_output or not isinstance(saved.get("signature"), str):
+                raise ValueError(
+                    f"unverified OSM candidate checkpoint: {candidate}"
+                )
+            if saved["signature"] != candidate_signature:
+                if not resume_candidates:
+                    raise ValueError(
+                        f"unverified OSM candidate checkpoint: {candidate}"
+                    )
+                logger.warning(
+                    "using requested candidates with a different signature: %s",
+                    candidate,
+                )
+            logger.info("reusing nature candidates %s", candidate)
+        else:
+            _run_stage(
+                [candidate], marker, candidate_signature,
+                lambda: extract._write_candidate_stage(
+                    connection, pbf_path, checkpoint, candidate, candidate_signature,
+                    feature_filter, feature_filter,
+                ),
+            )
+        counts = national.assemble_partitioned(
+            connection, candidate, national_dir, checkpoint,
+            f"nature_features_{year}", "nature", year,
+            _tag_filter("w.tags", config.class_tags, include_coastline=True),
+            _tag_filter("n.tags", config.class_tags, include_coastline=True),
+            feature_filter,
         )
         report = {
             "year": year,
-            "features_written": written,
-            "unlocated_dropped": {str(kind): int(count) for kind, count in dropped},
+            "features_written": (
+                counts["features"] - counts["unlocated_relations"]
+                - counts["unlocated_other"]
+            ),
+            "unlocated_dropped": {"relation": counts["unlocated_relations"]},
         }
         (national_dir / f"nature_features_{year}_summary.json").write_text(
             json.dumps(report, indent=2), encoding="utf-8"
         )
         logger.warning("national nature %s: %s", year, report)
+        summary = root / "logs" / f"{date.today().isoformat()}_{task}_summary.md"
+        summary.write_text(
+            f"# National nature {year}\n\nInput: {pbf_path}\n\n"
+            f"Candidates: {candidate}\n\nCounts: {report}\n\n"
+            f"Elapsed: {time.monotonic() - started:.1f} seconds\n\n"
+            f"Peak memory: {national._peak_memory_bytes() / 1e9:.2f} GB\n\n"
+            f"Output: {national_dir / f'nature_features_{year}'}\n",
+            encoding="utf-8",
+        )
     finally:
         connection.close()
     return 0

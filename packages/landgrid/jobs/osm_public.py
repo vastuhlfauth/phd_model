@@ -232,19 +232,23 @@ def _write_features(
     connection: duckdb.DuckDBPyConnection,
     candidate_path: str | Path,
     output_path: str | Path,
-    area: AreaGeometry,
+    area: AreaGeometry | None,
     *,
     year: int,
+    clip: bool = True,
 ) -> None:
     """Assemble EPSG:3035 ways and multipolygons, then clip to the pilot area."""
     output = Path(output_path)
     temporary = output.with_suffix(".tmp.parquet")
     temporary.unlink(missing_ok=True)
-    connection.execute(
-        "CREATE OR REPLACE TEMP TABLE _osm_jobs_area AS "
-        "SELECT ST_GeomFromWKB(?) AS geom",
-        [area.geometry_wkb],
-    )
+    if clip:
+        if area is None:
+            raise ValueError("an area is required when clipping OSM jobs")
+        connection.execute(
+            "CREATE OR REPLACE TEMP TABLE _osm_jobs_area AS "
+            "SELECT ST_GeomFromWKB(?) AS geom",
+            [area.geometry_wkb],
+        )
 
     extract.assemble_features(
         connection, candidate_path,
@@ -254,16 +258,18 @@ def _write_features(
     public_amenities = _sql_values(_PUBLIC_AMENITIES)
     agricultural_landuses = _sql_values(_AGRICULTURAL_LANDUSES)
     farm_buildings = _sql_values(_FARM_BUILDINGS)
+    geometry_source = (
+        """SELECT f.osm_kind, f.osm_id, f.tags,
+                  CASE WHEN f.geom IS NULL THEN NULL
+                       ELSE ST_Intersection(f.geom, a.geom) END AS geom
+           FROM features f CROSS JOIN _osm_jobs_area a
+           WHERE f.geom IS NULL OR ST_Intersects(f.geom, a.geom)"""
+        if clip else "SELECT osm_kind, osm_id, tags, geom FROM features"
+    )
     query = f"""
         WITH features AS (SELECT * FROM osm_assembled),
         clipped AS (
-            SELECT f.osm_kind, f.osm_id, f.tags,
-                   CASE WHEN f.geom IS NULL THEN NULL
-                        ELSE ST_Intersection(f.geom, a.geom)
-                   END AS geom
-            FROM features f
-            CROSS JOIN _osm_jobs_area a
-            WHERE f.geom IS NULL OR ST_Intersects(f.geom, a.geom)
+            {geometry_source}
         )
         SELECT {year}::INTEGER AS year,
                osm_kind, osm_id, tags,
@@ -354,7 +360,8 @@ def clip_national_jobs(
 
 
 def run_national(
-    root: Path, year: int, pbf_override: Path | None, output_dir: Path | None
+    root: Path, year: int, pbf_override: Path | None, output_dir: Path | None,
+    *, resume_candidates: bool = False,
 ) -> int:
     """Scan the France PBF of one snapshot once and partition it by département."""
     sources = load_manifest(root / "config" / "sources.yaml")
@@ -371,21 +378,58 @@ def run_national(
         area = AreaGeometry(
             national.national_area_wkb(connection, national_dir, pilot.halo_km), 0
         )
-        raw = national_dir / f"osm_jobs_{year}_all.parquet"
-        summary = extract_osm_pbf(
-            connection, pbf, national_dir / f"osm_jobs_{year}_checkpoint",
-            raw, area, year=year,
+        checkpoint = national_dir / f"osm_jobs_{year}_checkpoint"
+        checkpoint.mkdir(parents=True, exist_ok=True)
+        candidate = checkpoint / "candidates.parquet"
+        marker = checkpoint / "candidates.json"
+        signature = _run_signature(pbf, area, year)
+        reused = _candidate_stage_is_valid(connection, candidate, marker, signature)
+        if not reused:
+            if candidate.exists() or marker.exists():
+                old = json.loads(marker.read_text("utf-8")) if marker.is_file() else {}
+                old_signature = old.get("signature")
+                if not (
+                    resume_candidates and isinstance(old_signature, str)
+                    and _candidate_stage_is_valid(
+                        connection, candidate, marker, old_signature
+                    )
+                ):
+                    raise ValueError(
+                        f"unverified OSM candidate checkpoint: {candidate}"
+                    )
+                logger.warning(
+                    "using requested candidates with a different signature: %s",
+                    candidate,
+                )
+                reused = True
+            else:
+                connection.execute(
+                    "CREATE OR REPLACE TEMP TABLE _osm_jobs_area AS "
+                    "SELECT ST_GeomFromWKB(?) AS geom", [area.geometry_wkb]
+                )
+                _write_candidate_stage(
+                    connection, pbf, checkpoint, candidate, signature
+                )
+                _write_json(marker, {
+                    "signature": signature, "columns": sorted(_CANDIDATE_COLUMNS),
+                })
+        output = national_dir / f"osm_jobs_{year}"
+        national.assemble_partitioned(
+            connection, candidate, national_dir, checkpoint, output.name,
+            "jobs", year, _feature_tag_filter("w.tags"),
+            _node_tag_filter("n.tags"), "true",
         )
-        national.write_departments(connection, contours_path, national_dir)
-        national.partition_by_department(
-            connection, raw, national_dir, f"osm_jobs_{year}",
-            "ST_GeomFromWKB(geometry_wkb)",
-        )
+        counts = _feature_counts(connection, output / "*" / "*.parquet")
         elapsed = time.perf_counter() - started
-        _write_summary(
-            summary,
-            root / "logs" / f"{date.today().isoformat()}_{task}_summary.md",
+        summary = ExtractionSummary(
+            year, str(pbf), str(output), str(checkpoint), elapsed, pbf.stat().st_size,
+            area.epci_count, *counts, candidate_stage_reused=reused,
         )
+        summary_path = root / "logs" / f"{date.today().isoformat()}_{task}_summary.md"
+        _write_summary(summary, summary_path)
+        with summary_path.open("a", encoding="utf-8") as stream:
+            peak = national._peak_memory_bytes() / 1e9
+            stream.write(f"- Peak memory: {peak:.2f} GB\n")
         logger.info("national jobs pass %s: %d features in %.0f s",
                     year, summary.feature_count, elapsed)
     finally:

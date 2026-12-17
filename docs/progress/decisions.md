@@ -1,5 +1,10 @@
 ## Decisions taken while coding
 
+- 2026-12-17, N1 OSM assembly: checkpoint complete features in département
+  batches, without clipping to the national boundary; retain batch fragments.
+  An explicit `--resume-candidates` allows a verified old checkpoint whose
+  signature differs, with a warning. This supersedes signature-only reuse.
+
 - 2026-12-17, N1 resources: DuckDB memory and threads are per process; worker
   count is bounded by the configured machine budget, with separate spill
   folders per process and at most one national OSM pass at a time.
