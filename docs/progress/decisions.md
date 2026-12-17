@@ -1,5 +1,11 @@
 ## Decisions taken while coding
 
+- 2026-12-17, origins.temporal: a base natural cell with no commune weights
+  (border or merged commune outside the census table) takes the residence-
+  weighted growth of the département holding most of its 200 m cells (commune
+  codes read from the base and target cell-commune tables), instead of failing.
+  Counted as `fallbacks.department_growth_cells` in the summary.
+
 - 2026-12-17, N1 OSM assembly: checkpoint complete features in département
   batches, without clipping to the national boundary; retain batch fragments.
   An explicit `--resume-candidates` allows a verified old checkpoint whose

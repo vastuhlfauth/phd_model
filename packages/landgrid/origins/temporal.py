@@ -1122,8 +1122,13 @@ def allocate_natural_controls(
     base_cell_communes_relation: str,
     growth_relation: str,
     variables: Sequence[str],
+    department_cells_relation: str | None = None,
 ) -> dict[str, int]:
-    """Apply residence-weighted commune growth to base natural-cell controls."""
+    """Apply residence-weighted commune growth to base natural-cell controls.
+
+    Cells without commune weights take the growth of the department holding
+    most of their 200 m cells (``department_cells_relation``: cell_id, idcom).
+    """
     variables = tuple(variables)
     if not variables or len(variables) != len(set(variables)):
         raise ValueError("invalid temporal natural-cell variables")
@@ -1257,6 +1262,14 @@ def allocate_natural_controls(
         GROUP BY w.natural_cell_id
         """
     )
+    department_cells = _fill_missing_natural_growth(
+        connection,
+        base=base,
+        communes=communes,
+        growth=growth,
+        variables=variables,
+        department_cells_relation=department_cells_relation,
+    )
     base_totals = ",\n".join(
         f"sum(try_cast({_quoted_identifier(name)} AS DOUBLE)) "
         f"AS {_quoted_identifier(name)}"
@@ -1284,19 +1297,6 @@ def allocate_natural_controls(
         JOIN _temporal_natural_growth_factors f USING (natural_cell_id)
         """
     )
-    missing_factors = int(connection.execute(
-        f"""
-        SELECT count(*) FROM (
-            SELECT DISTINCT natural_cell_id FROM {base}
-        ) b
-        LEFT JOIN _temporal_natural_growth_factors f USING (natural_cell_id)
-        WHERE f.natural_cell_id IS NULL
-        """
-    ).fetchone()[0])
-    if missing_factors:
-        raise ValueError(
-            f"{missing_factors} base natural cells lack commune growth weights"
-        )
     invalid_size = int(connection.execute(
         """
         SELECT count(*) FROM _temporal_natural_controls
@@ -1326,7 +1326,117 @@ def allocate_natural_controls(
             "SELECT count(*) FROM _temporal_natural_controls"
         ).fetchone()[0]),
         "equal_growth_weight_cells": unweighted_cells,
+        "department_growth_cells": department_cells,
     }
+
+
+def _fill_missing_natural_growth(
+    connection: duckdb.DuckDBPyConnection,
+    *,
+    base: str,
+    communes: str,
+    growth: str,
+    variables: tuple[str, ...],
+    department_cells_relation: str | None,
+) -> int:
+    """Give natural cells without commune weights their department's growth.
+
+    The department is the one holding most of the cell's 200 m cells, read
+    from the commune codes of ``department_cells_relation``; its growth is the
+    base-residence-weighted mean over its growth units. Returns the number of
+    cells filled (spec 6.3 fallback, see decisions.md).
+    """
+    missing = int(connection.execute(
+        f"""
+        SELECT count(*) FROM (SELECT DISTINCT natural_cell_id FROM {base}) b
+        LEFT JOIN _temporal_natural_growth_factors f USING (natural_cell_id)
+        WHERE f.natural_cell_id IS NULL
+        """
+    ).fetchone()[0])
+    if not missing:
+        return 0
+
+    def department(column: str) -> str:
+        code = f"trim(CAST({column} AS VARCHAR))"
+        return (
+            f"CASE WHEN left({code}, 2) IN ('97', '98') "
+            f"THEN left({code}, 3) ELSE left({code}, 2) END"
+        )
+
+    if department_cells_relation is None:
+        raise ValueError(
+            f"{missing} base natural cells lack commune growth weights"
+        )
+    cells = _quoted_identifier(department_cells_relation)
+    connection.execute(
+        f"""
+        CREATE OR REPLACE TEMP TABLE _temporal_natural_missing_department AS
+        WITH missing AS (
+            SELECT DISTINCT b.natural_cell_id FROM {base} b
+            LEFT JOIN _temporal_natural_growth_factors f
+                USING (natural_cell_id)
+            WHERE f.natural_cell_id IS NULL
+        ), votes AS (
+            SELECT b.natural_cell_id, {department("d.idcom")} AS department,
+                count(DISTINCT b.cell_id) AS cells
+            FROM {base} b
+            JOIN missing m USING (natural_cell_id)
+            JOIN {cells} d USING (cell_id)
+            WHERE d.idcom IS NOT NULL AND trim(CAST(d.idcom AS VARCHAR)) <> ''
+            GROUP BY b.natural_cell_id, department
+        )
+        SELECT natural_cell_id, department FROM (
+            SELECT *, row_number() OVER (
+                PARTITION BY natural_cell_id ORDER BY cells DESC, department
+            ) AS rank FROM votes
+        ) WHERE rank = 1
+        """
+    )
+    averages = ",\n".join(
+        f"CASE WHEN sum(u.weight) > 0 THEN sum(u.weight * try_cast("
+        f"g.{_quoted_identifier(name)} AS DOUBLE)) / sum(u.weight) "
+        f"ELSE avg(try_cast(g.{_quoted_identifier(name)} AS DOUBLE)) END "
+        f"AS {_quoted_identifier(name)}"
+        for name in variables
+    )
+    connection.execute(
+        f"""
+        CREATE OR REPLACE TEMP TABLE _temporal_department_growth AS
+        WITH units AS (
+            SELECT growth_unit AS commune_code,
+                sum(try_cast(main_residences AS DOUBLE)) AS weight
+            FROM {communes} GROUP BY growth_unit
+        )
+        SELECT {department("g.commune_code")} AS department, {averages}
+        FROM {growth} g LEFT JOIN units u USING (commune_code)
+        GROUP BY department
+        """
+    )
+    connection.execute(
+        f"""
+        INSERT INTO _temporal_natural_growth_factors
+        SELECT m.natural_cell_id,
+            {", ".join(
+                f"d.{_quoted_identifier(name)}" for name in variables
+            )},
+            NULL
+        FROM _temporal_natural_missing_department m
+        JOIN _temporal_department_growth d USING (department)
+        """
+    )
+    unresolved = int(connection.execute(
+        f"""
+        SELECT count(*) FROM (SELECT DISTINCT natural_cell_id FROM {base}) b
+        LEFT JOIN _temporal_natural_growth_factors f USING (natural_cell_id)
+        WHERE f.natural_cell_id IS NULL
+        """
+    ).fetchone()[0])
+    if unresolved:
+        raise ValueError(
+            f"{unresolved} base natural cells lack commune growth weights "
+            "and a department growth"
+        )
+    return missing
 
 
 def _natural_age_adjustment_distribution(
@@ -2430,12 +2540,20 @@ def build_temporal_origins(
                 method_choice_path, config.downscale
             )
             if allocation == "natural":
+                connection.execute(
+                    "CREATE OR REPLACE TEMP TABLE _temporal_department_cells AS "
+                    "SELECT cell_id, idcom FROM read_parquet(?) UNION "
+                    "SELECT cell_id, idcom FROM read_parquet(?)",
+                    [str(base_cell_communes_path),
+                     str(target_cell_communes_path)],
+                )
                 natural_growth_report = allocate_natural_controls(
                     connection,
                     base_relation="_temporal_base_origins",
                     base_cell_communes_relation="_temporal_base_cell_communes",
                     growth_relation="_temporal_growth_for_allocation",
                     variables=variables,
+                    department_cells_relation="_temporal_department_cells",
                 )
                 natural_controls = connection.execute(
                     "SELECT natural_cell_id AS idcar_nat, "
@@ -2523,6 +2641,9 @@ def build_temporal_origins(
                         "natural_cells": natural_growth_report["natural_cells"],
                         "equal_growth_weight_cells": (
                             natural_growth_report["equal_growth_weight_cells"]
+                        ),
+                        "department_growth_cells": (
+                            natural_growth_report["department_growth_cells"]
                         ),
                         "natural_downscale_fallback_cells": (
                             _natural_downscale_fallback_cell_counts(

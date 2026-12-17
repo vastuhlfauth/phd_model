@@ -259,7 +259,76 @@ def test_200m_natural_cell_control_uses_residence_weighted_growth() -> None:
     assert report == {
         "natural_cells": 1,
         "equal_growth_weight_cells": 0,
+        "department_growth_cells": 0,
     }
+
+
+def test_natural_cell_without_commune_takes_department_growth() -> None:
+    from landgrid.origins.temporal import allocate_natural_controls
+
+    with duckdb.connect() as connection:
+        connection.register(
+            "base",
+            pa.Table.from_pylist([
+                {"cell_id": 1, "natural_cell_id": "CRS3035RES200mN0E0",
+                 "ind": 10.0},
+                {"cell_id": 2, "natural_cell_id": "CRS3035RES1000mN0E0",
+                 "ind": 10.0},
+                {"cell_id": 3, "natural_cell_id": "CRS3035RES1000mN0E0",
+                 "ind": 10.0},
+                {"cell_id": 4, "natural_cell_id": "CRS3035RES1000mN0E0",
+                 "ind": 10.0},
+            ]),
+        )
+        connection.register(
+            "base_communes",
+            pa.Table.from_pylist([
+                {"cell_id": 1, "idcom": "01001", "growth_unit": "01001",
+                 "main_residences": 3.0},
+                {"cell_id": 99, "idcom": "01002", "growth_unit": "01002",
+                 "main_residences": 1.0},
+                {"cell_id": 98, "idcom": "02001", "growth_unit": "02001",
+                 "main_residences": 5.0},
+            ]),
+        )
+        connection.register(
+            "department_cells",
+            pa.Table.from_pylist([
+                {"cell_id": 2, "idcom": "01002"},
+                {"cell_id": 3, "idcom": "01001"},
+                {"cell_id": 4, "idcom": "02001"},
+            ]),
+        )
+        connection.register(
+            "growth",
+            pa.Table.from_pylist([
+                {"commune_code": "01001", "ind": 2.0},
+                {"commune_code": "01002", "ind": 4.0},
+                {"commune_code": "02001", "ind": 9.0},
+            ]),
+        )
+        kwargs = dict(
+            base_relation="base",
+            base_cell_communes_relation="base_communes",
+            growth_relation="growth",
+            variables=("ind",),
+        )
+        with pytest.raises(ValueError, match="lack commune growth weights"):
+            allocate_natural_controls(connection, **kwargs)
+        report = allocate_natural_controls(
+            connection, department_cells_relation="department_cells", **kwargs
+        )
+        controls = {
+            row["natural_cell_id"]: row["ind"]
+            for row in connection.execute(
+                "SELECT * FROM _temporal_natural_controls"
+            ).to_arrow_table().to_pylist()
+        }
+
+    # Department 01 holds two of three cells; its growth is residence-weighted.
+    assert controls["CRS3035RES1000mN0E0"] == pytest.approx(30.0 * 2.5)
+    assert controls["CRS3035RES200mN0E0"] == pytest.approx(10.0 * 2.0)
+    assert report["department_growth_cells"] == 1
 
 
 def test_natural_controls_reject_duplicate_cell_commune_rows() -> None:
