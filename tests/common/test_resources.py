@@ -14,7 +14,7 @@ def test_resource_defaults_and_worker_budget() -> None:
     config = load_resources(ROOT / "config" / "resources.yaml")
     assert config.runner.workers == 3
     assert config.runner.memory_gb == 6 and config.runner.threads == 3
-    assert config.national.memory_gb == 16 and config.national.threads == 6
+    assert config.national.memory_gb == 12 and config.national.threads == 4
     config.validate_workers(5)
     with pytest.raises(ValueError, match="memory"):
         config.validate_workers(6)
@@ -97,7 +97,7 @@ def test_national_resources_are_exclusive_and_cleaned(tmp_path: Path) -> None:
     with national_resources(config, tmp_path):
         with open_connection() as con:
             threads = con.execute("SELECT current_setting('threads')").fetchone()[0]
-        assert threads == 6
+        assert threads == 4
         with pytest.raises(RuntimeError, match="another national"):
             with national_resources(config, tmp_path):
                 pass

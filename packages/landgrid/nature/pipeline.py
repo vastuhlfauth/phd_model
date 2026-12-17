@@ -315,6 +315,7 @@ def run_national(
     started = time.monotonic()
     connection = open_connection()
     try:
+        national.configure_spill_limit(connection, root)
         connection.execute("LOAD spatial")
         if not has_resource_environment():
             connection.execute(

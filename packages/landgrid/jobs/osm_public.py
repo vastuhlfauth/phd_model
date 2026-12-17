@@ -373,6 +373,7 @@ def run_national(
     _configure_logging(root / "logs" / f"{date.today().isoformat()}_{task}.log")
     connection = open_connection()
     try:
+        national.configure_spill_limit(connection, root)
         started = time.perf_counter()
         national.write_departments(connection, contours_path, national_dir)
         area = AreaGeometry(

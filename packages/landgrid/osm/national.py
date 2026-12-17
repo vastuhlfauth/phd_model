@@ -26,6 +26,7 @@ import time
 from pathlib import Path
 
 import duckdb
+import yaml
 from common.resources import load_resources, national_resources
 
 from landgrid.contours import contours_table
@@ -37,6 +38,18 @@ MARGIN_KM = 60.0
 EXTENT_TOLERANCE_M = 1000.0
 DEPARTMENTS_FILE = "departments.parquet"
 _SIMPLIFY_M = 500.0
+
+
+def configure_spill_limit(connection: duckdb.DuckDBPyConnection, root: Path) -> None:
+    """Limit DuckDB-managed temporary spill for a national OSM pass."""
+    path = root / "config" / "national_osm.yaml"
+    settings = yaml.safe_load(path.read_text(encoding="utf-8"))
+    if not isinstance(settings, dict) or set(settings) != {"spill_limit_gb"}:
+        raise ValueError(f"{path}: expected spill_limit_gb")
+    limit = settings["spill_limit_gb"]
+    if isinstance(limit, bool) or not isinstance(limit, int) or limit <= 0:
+        raise ValueError(f"{path}: spill_limit_gb must be a positive integer")
+    connection.execute("SET max_temp_directory_size = ?", [f"{limit}GB"])
 
 
 def _file_identity(path: Path) -> dict[str, int | str]:

@@ -1,5 +1,18 @@
 # Landgrid origins
 
+## 2026-12-17 - N1 national jobs spill incident
+
+- The user reports the resumed 2022 jobs pass spent over 30 minutes in
+  `_batch_index` and spilled 133 GB; terminals were killed and spill deleted.
+- The candidate-anchor query joins the national candidate table repeatedly;
+  neither the jobs pass nor nature 2023 should use it until redesigned.
+- Reduced the configured national DuckDB defaults to 12 GB and four threads;
+  runner limits are unchanged. National jobs and nature configure DuckDB's
+  60 GB spill limit from `config/national_osm.yaml` without changing the
+  runner's config schema. DuckDB spill is cleaned on ordinary failures.
+- Bounded-memory assembly and the two-department benchmark remain pending.
+  Do not restart the national jobs or nature 2023 pass; no run was started.
+
 ## 2026-12-17 - N1 resumable national OSM assembly
 
 - Jobs and nature reuse verified candidate Parquets, assemble whole features in

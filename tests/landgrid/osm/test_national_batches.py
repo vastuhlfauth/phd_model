@@ -5,7 +5,50 @@ from types import SimpleNamespace
 
 import duckdb
 import pytest
+from common.resources import load_resources, national_resources
 from landgrid.osm import extract, national
+
+
+def test_national_spill_limit_is_configured(tmp_path: Path) -> None:
+    config = tmp_path / "config"
+    config.mkdir()
+    (config / "national_osm.yaml").write_text("spill_limit_gb: 3\n", "utf-8")
+    con = duckdb.connect()
+    try:
+        national.configure_spill_limit(con, tmp_path)
+        limit = con.execute(
+            "SELECT current_setting('max_temp_directory_size')"
+        ).fetchone()[0]
+        assert limit == "2.7 GiB"
+    finally:
+        con.close()
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "true", "'invalid'"])
+def test_national_spill_limit_rejects_invalid_values(
+    tmp_path: Path, value: str
+) -> None:
+    config = tmp_path / "config"
+    config.mkdir()
+    (config / "national_osm.yaml").write_text(f"spill_limit_gb: {value}\n", "utf-8")
+    con = duckdb.connect()
+    try:
+        with pytest.raises(ValueError, match="spill_limit_gb"):
+            national.configure_spill_limit(con, tmp_path)
+    finally:
+        con.close()
+
+
+def test_national_spill_is_cleaned_after_failure(tmp_path: Path) -> None:
+    root = Path(__file__).resolve().parents[3]
+    resources = load_resources(root / "config" / "resources.yaml")
+    with pytest.raises(RuntimeError, match="failure"):
+        with national_resources(resources, tmp_path):
+            directories = list(resources.spill_root(tmp_path).glob("national_*"))
+            assert len(directories) == 1
+            (directories[0] / "spill.tmp").write_bytes(b"synthetic spill")
+            raise RuntimeError("failure")
+    assert not list(resources.spill_root(tmp_path).glob("national_*"))
 
 
 def test_partitioned_nature_keeps_cross_boundary_relation_and_resumes(
@@ -148,6 +191,9 @@ def test_national_pass_reuses_verified_existing_candidates(
     from landgrid.jobs import osm_public
     from landgrid.nature import pipeline
 
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    (config_dir / "national_osm.yaml").write_text("spill_limit_gb: 3\n", "utf-8")
     pbf = tmp_path / "source.pbf"
     pbf.write_bytes(b"synthetic")
     directory = tmp_path / "national"
