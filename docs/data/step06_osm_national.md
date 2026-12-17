@@ -6,6 +6,9 @@ The batch label is assigned by the grid lookup of the first way node, not an
 exact administrative membership. Batch bounds include all referenced nodes, so
 an area also reads batches whose long ways reach its halo. It then applies the
 pilot's node-in-simplified-halo rule and retains complete ways and their nodes.
+The batch grid uses the existing shared jobs/nature `departments.parquet`,
+derived from the 2026 contours; that table must already exist and have no null
+department codes. Area clipping still uses the configured pilot contours.
 Directed edges are built after the area clip, so crossing ways determine the
 same graph-node splits as in the pilot. Duplicate OSM ids across extracts must
 agree; conflicting versions fail rather than being silently merged.
@@ -18,6 +21,8 @@ continuously, and cannot reserve memory against simultaneous starts. The
 it is independent of the existing landgrid national lock. There is no global
 cap on concurrent passes.
 Completed scans, batches, area clips and comparison edges are checkpointed.
+Changing the department table invalidates any index and batch checkpoints, but
+does not invalidate the PBF candidate scan.
 Existing incompatible outputs are not overwritten. Each source and batch has
 persistent checkpoints; DuckDB spill is transient. All configured neighbouring
 extracts for the snapshot must be present. No downloads are started.

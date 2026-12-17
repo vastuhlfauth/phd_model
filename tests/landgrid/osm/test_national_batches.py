@@ -9,6 +9,36 @@ from common.resources import load_resources, national_resources
 from landgrid.osm import extract, national
 
 
+def test_write_departments_rejects_null_codes_before_writing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    con = duckdb.connect()
+    con.execute("LOAD spatial")
+    con.execute("""
+        CREATE TABLE contours AS
+        SELECT '33'::VARCHAR departement, ST_MakeEnvelope(0, 0, 1, 1) geom
+        UNION ALL
+        SELECT NULL::VARCHAR, ST_MakeEnvelope(1, 0, 2, 1)
+    """)
+    monkeypatch.setattr(national, "contours_table", lambda *_: "contours")
+    with pytest.raises(ValueError, match="null.*departement"):
+        national.write_departments(con, tmp_path / "contours", tmp_path / "output")
+    assert not (tmp_path / "output" / national.DEPARTMENTS_FILE).exists()
+    con.close()
+
+
+def test_write_departments_rejects_cached_null_codes(tmp_path: Path) -> None:
+    con = duckdb.connect()
+    target = tmp_path / national.DEPARTMENTS_FILE
+    con.execute(
+        "COPY (SELECT NULL::VARCHAR departement, 'geometry'::BLOB geom_wkb) TO ?",
+        [str(target)],
+    )
+    with pytest.raises(ValueError, match="null.*departement"):
+        national.write_departments(con, tmp_path / "unused", tmp_path)
+    con.close()
+
+
 def test_national_spill_limit_is_configured(tmp_path: Path) -> None:
     config = tmp_path / "config"
     config.mkdir()

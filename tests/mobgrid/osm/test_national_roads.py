@@ -1,9 +1,11 @@
+import json
 from pathlib import Path
 
 import duckdb
 import pyarrow.parquet as pq
 import pytest
 import yaml
+from landgrid.osm import national
 from mobgrid.osm import national_roads
 from mobgrid.osm.config import load_network_config
 from mobgrid.osm.edges import build_directed_edges
@@ -11,6 +13,29 @@ from mobgrid.osm.extract import AreaGeometry, _build_ways_candidates_query
 from mobgrid.osm.national_edge_check import compare_edges
 
 ROOT = Path(__file__).parents[3]
+
+
+def test_shared_departments_are_required(tmp_path: Path) -> None:
+    with pytest.raises(FileNotFoundError, match="departments.parquet"):
+        national_roads.shared_departments(tmp_path, Path("interim"))
+    expected = tmp_path / "interim" / "landgrid" / "national" / "departments.parquet"
+    expected.parent.mkdir(parents=True)
+    expected.touch()
+    assert national_roads.shared_departments(tmp_path, Path("interim")) == expected
+
+
+def test_scan_reuses_verified_candidates(tmp_path: Path) -> None:
+    pbf = tmp_path / "input.pbf"
+    pbf.write_bytes(b"synthetic PBF")
+    candidates = tmp_path / "candidates.parquet"
+    candidates.write_bytes(b"previously scanned")
+    (tmp_path / "candidates.json").write_text(json.dumps({
+        "signature": {"input": national._file_identity(pbf), "version": 1},
+        "file": national._file_identity(candidates),
+    }), encoding="utf-8")
+    with duckdb.connect() as con:
+        assert national_roads.scan_candidates(con, pbf, tmp_path) == candidates
+    assert candidates.read_bytes() == b"previously scanned"
 
 
 def test_road_resource_settings_use_snapshot_year() -> None:

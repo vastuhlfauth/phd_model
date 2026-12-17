@@ -3,6 +3,15 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### N2a road batch boundary repair (2026-12-17)
+
+- Road batch indexes use the shared jobs/nature 2026 département table;
+  area clipping retains the configured pilot contours.
+- Département creation and reuse reject null codes. Existing road PBF
+  candidates remain independently checkpointed; the failed index must restart.
+- Synthetic road and national-batch tests cover nulls and candidate reuse.
+  Real index timing and d33 comparison remain pending.
+
 ### N2a all-edge feature optimization, real validation pending (2026-12-17)
 
 - Synthetic profile identified repeated activity-grid work and density joins.

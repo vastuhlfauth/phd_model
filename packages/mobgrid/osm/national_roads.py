@@ -48,6 +48,14 @@ class RoadResourceSettings(BaseModel):
     lock_name: str = Field(pattern=r"^[A-Za-z0-9_-]+\{year\}$")
 
 
+def shared_departments(root: Path, interim: Path) -> Path:
+    """Use the same département batching table as jobs and nature (8.1)."""
+    path = root / interim / "landgrid" / "national" / national.DEPARTMENTS_FILE
+    if not path.is_file():
+        raise FileNotFoundError(f"shared national department table missing: {path}")
+    return path
+
+
 def scan_candidates(
     connection: duckdb.DuckDBPyConnection, pbf: Path, output: Path
 ) -> Path:
@@ -361,6 +369,7 @@ def main(argv: list[str] | None = None) -> int:
     national_dir = (
         root / pilot.paths["interim"] / "osm" / str(args.state) / "national_roads"
     )
+    departments = shared_departments(root, Path(pilot.paths["interim"]))
     logs = root / "logs"
     logs.mkdir(parents=True, exist_ok=True)
     task = f"national_roads_{args.action}_{args.state}"
@@ -377,7 +386,8 @@ def main(argv: list[str] | None = None) -> int:
     started = time.monotonic()
     details = [
         "Inputs: " + ", ".join(str(root / source.local_path) for source in inputs),
-        f"Department contours: {contours}",
+        f"Area contours: {contours}",
+        f"Shared partition departments: {departments}",
     ]
     try:
         resources = load_resources(root / "config" / "resources.yaml")
@@ -412,18 +422,6 @@ def main(argv: list[str] | None = None) -> int:
         ):
             settings = national.configure_spill_limit(connection, root)
             connection.execute("LOAD spatial")
-            department_marker = national_dir / "departments.json"
-            boundary_signature = national._file_identity(contours)
-            if department_marker.exists():
-                if json.loads(department_marker.read_text(encoding="utf-8")) != (
-                    boundary_signature
-                ):
-                    raise ValueError("national department boundary cache is stale")
-            elif (national_dir / national.DEPARTMENTS_FILE).exists():
-                raise FileExistsError("unverified national department boundary cache")
-            departments = national.write_departments(connection, contours, national_dir)
-            if not department_marker.exists():
-                osm_extract._write_json(department_marker, boundary_signature)
             if args.action == "scan":
                 for source in inputs:
                     source_started = time.monotonic()

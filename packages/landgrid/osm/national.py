@@ -622,8 +622,19 @@ def write_departments(
     national_dir.mkdir(parents=True, exist_ok=True)
     target = national_dir / DEPARTMENTS_FILE
     if target.exists():
+        missing = connection.execute(
+            "SELECT count(*) FROM read_parquet(?) WHERE departement IS NULL",
+            [str(target)],
+        ).fetchone()[0]
+        if missing:
+            raise ValueError(f"{target}: {missing} null departement codes")
         return target
     source = contours_table(connection, contours_path)
+    missing = connection.execute(
+        f"SELECT count(*) FROM {source} WHERE departement IS NULL"
+    ).fetchone()[0]
+    if missing:
+        raise ValueError(f"{contours_path}: {missing} null departement codes")
     connection.execute(
         f"""
         COPY (
