@@ -134,8 +134,12 @@ def test_area_inputs_match_owned_points_and_build_features(tmp_path: Path) -> No
     origins = tmp_path / "origins.parquet"
     jobs = tmp_path / "jobs.parquet"
     cell = (y // 200) * 100000 + (x // 200)
-    pq.write_table(pa.table({"cell_id": [cell], "ind": [100]}), origins)
-    pq.write_table(pa.table({"cell_id": [cell], "jobs": [20]}), jobs)
+    pq.write_table(pa.table({
+        "cell_id": [cell], "ind": [100], "department": ["25"],
+    }), origins)
+    pq.write_table(pa.table({
+        "cell_id": [cell], "jobs": [20], "department": ["25"],
+    }), jobs)
     costs = tmp_path / "car_costs.parquet"
     pq.write_table(pa.table({
         "edge_key": ["1:0:car:f", "1:0:car:r"], "is_urban": [False, False],
@@ -175,16 +179,22 @@ def test_area_inputs_match_owned_points_and_build_features(tmp_path: Path) -> No
         assert pq.read_table(zero_matches)["edge_key"].to_pylist() == ["1:0:car:f"]
         automatic_matches, automatic_features = national_radar_area.prepare_area(
             con, department="25", state=2021, owners=owners, edges=edges, nodes=nodes,
-            costs=None, origins=origins, jobs=jobs, output=tmp_path / "automatic",
+            costs=None, origins=origins, jobs=jobs, output=tmp_path / "d25",
             network=network,
         )
-        assert (tmp_path / "automatic" / "unfitted" / "car.json").is_file()
+        assert (tmp_path / "d25" / "unfitted" / "car.json").is_file()
         assert automatic_matches.is_file()
         assert automatic_features is not None
+        discovered, matched = national_speed_fit.discover_fit_inputs(
+            con, tmp_path, owners=owners, state=2021, network=network,
+            departments=("25",),
+        )
+        assert discovered == {"25": automatic_features}
+        assert matched == [automatic_matches]
         stamp = automatic_features.stat().st_mtime_ns
         national_radar_area.prepare_area(
             con, department="25", state=2021, owners=owners, edges=edges, nodes=nodes,
-            costs=None, origins=origins, jobs=jobs, output=tmp_path / "automatic",
+            costs=None, origins=origins, jobs=jobs, output=tmp_path / "d25",
             network=network,
         )
         assert automatic_features.stat().st_mtime_ns == stamp
