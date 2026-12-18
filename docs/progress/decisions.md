@@ -1,5 +1,10 @@
 ## Decisions taken while coding
 
+- 2026-12-18, N2b cap45: approved exception to section 11.4. Cap each
+  underlying car edge before rebuilding the car_local grid, trunk links,
+  connectors, bridges and national car graph; reuse unchanged baseline outputs.
+  Reduced-edge capping is inexact because segment speeds and paths can change.
+
 - 2026-12-18, N2b: retain fractional job allocations in atlas threshold sums;
   store rounded 0.1-job values as float32. Services and distinct sites are
   integer counts.

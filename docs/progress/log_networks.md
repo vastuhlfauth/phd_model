@@ -3,6 +3,12 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### N2b cap45 scenario decision (2026-12-18)
+
+- The user approved an exception to section 11.4: cap underlying car edges,
+  then rebuild affected layers and the national graph; see `decisions.md`.
+- N2a costs and N2b items 2–6 remain pending.
+
 ### N2b network resource groundwork (2026-12-18)
 
 - Added separately validated network-stage memory settings; null overrides
