@@ -48,7 +48,7 @@ from common.resources import (
 LANDGRID_STAGES = ("origins", "services", "nature", "social", "jobs", "destinations")
 STAGES = (
     *LANDGRID_STAGES, "road_clip", "road_edges", "elevation", "radar", "costs",
-    "points", "grids",
+    "points", "graphs", "grids",
 )
 NETWORK_STAGES = (
     "costs", "graphs", "points", "grids", "trunk", "connectors",
@@ -67,6 +67,7 @@ _DEPENDS = {
     "radar": ("elevation",),
     "costs": ("radar",),
     "points": ("destinations", "road_edges"),
+    "graphs": ("costs", "points"),
     "grids": ("graphs",),
 }
 _JOBS_GROUPS = ("BE,FZ,GZ,HZ,IZ,JZ-NZ,RZ-UZ", "OZ,PZ,QA,QB", "AZ")
@@ -304,6 +305,11 @@ def build_steps(
                 "mobgrid.layers.gridgraph", "points", "--state", state,
                 "--area", "national", "--core-only",
             ),)))
+        if "graphs" in wanted:
+            steps.append(Step("graphs", state, (_module(
+                "mobgrid.layers.national_graphs", "--state", state,
+                "--repo-root", "{repo_root}",
+            ),)))
         if "grids" in wanted:
             steps.append(Step("grids", state, tuple(
                 _module(
@@ -364,18 +370,18 @@ def run_area(
             dep for dep in _DEPENDS[step.stage] if (dep, step.state) in failed
         ]
         if blockers:
-            if step.stage in ("costs", "points", "grids"):
+            if step.stage in ("costs", "points", "graphs", "grids"):
                 _marker(root, step).unlink(missing_ok=True)
             result.steps[step.key] = StepResult("skipped", detail=f"after {blockers}")
             failed.add((step.stage, step.state))
             continue
         marker = _marker(root, step)
         if marker.exists() and not force and step.stage not in (
-            "costs", "points", "grids"
+            "costs", "points", "graphs", "grids"
         ):
             result.steps[step.key] = StepResult("reused")
             continue
-        if step.stage in ("costs", "points", "grids"):
+        if step.stage in ("costs", "points", "graphs", "grids"):
             marker.unlink(missing_ok=True)
         started = time.perf_counter()
         status = "done"

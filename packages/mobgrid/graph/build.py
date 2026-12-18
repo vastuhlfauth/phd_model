@@ -461,7 +461,9 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--energy-config", type=Path, default=Path("config/energy.yaml")
     )
-    parser.add_argument("--report", type=Path)
+    reports = parser.add_mutually_exclusive_group()
+    reports.add_argument("--report", type=Path)
+    reports.add_argument("--no-report", action="store_true")
     parser.add_argument("--points-200m", type=Path)
     parser.add_argument("--points-1000m", type=Path)
     parser.add_argument("--trunk-nodes", type=Path)
@@ -491,7 +493,7 @@ def main(argv: list[str] | None = None) -> int:
     for path in (edges_path, costs_path, nodes_path):
         if not path.is_file():
             raise FileNotFoundError(path)
-    if not report_path.is_file():
+    if not args.no_report and not report_path.is_file():
         raise FileNotFoundError(f"build the step 6 report first: {report_path}")
 
     car_rate = activity_rate_kj_per_min(
@@ -516,12 +518,13 @@ def main(argv: list[str] | None = None) -> int:
         )
     finally:
         connection.close()
-    write_graph_report(
-        report_path,
-        result,
-        state=args.state,
-        area=args.area,
-    )
+    if not args.no_report:
+        write_graph_report(
+            report_path,
+            result,
+            state=args.state,
+            area=args.area,
+        )
     print(_graph_report_section(result, state=args.state, area=args.area))
     for summary in result.modes:
         print(f"Wrote {summary.output_path}")

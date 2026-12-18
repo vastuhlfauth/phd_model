@@ -273,6 +273,39 @@ def test_graph_report_replaces_previous_graph_section(tmp_path):
     assert "contraction" in text
 
 
+def test_build_cli_can_skip_report_for_area_graphs(tmp_path, monkeypatch):
+    config = tmp_path / "config"
+    config.mkdir()
+    pilot_config = config / "pilot.yaml"
+    energy_config = config / "energy.yaml"
+    pilot_config.write_text("synthetic: true\n", encoding="utf-8")
+    energy_config.write_text("synthetic: true\n", encoding="utf-8")
+    monkeypatch.setattr(
+        graph_build, "load_pilot_config",
+        lambda _: SimpleNamespace(years=(2021,), paths={"base": "data/base"}),
+    )
+    monkeypatch.setattr(
+        graph_build, "load_energy_config",
+        lambda _: SimpleNamespace(
+            reference_mass_kg=74.0,
+            bike=SimpleNamespace(bike_mass_kg=15.0),
+            rate_set="compendium",
+            activity_rates={
+                "driving_free_flow": SimpleNamespace(compendium_net_met=1.0)
+            },
+        ),
+    )
+    base = tmp_path / "data" / "base" / "network" / "2021" / "national"
+    base.mkdir(parents=True)
+    _pilot_inputs(base)
+    assert main([
+        "--state", "2021", "--area", "national", "--no-report",
+        "--pilot-config", str(pilot_config), "--energy-config", str(energy_config),
+    ]) == 0
+    assert (base / "graph" / "car_local.npz").is_file()
+    assert not (tmp_path / "docs").exists()
+
+
 def test_build_cli_uses_configured_base_and_updates_pilot_report(
     tmp_path,
     monkeypatch,

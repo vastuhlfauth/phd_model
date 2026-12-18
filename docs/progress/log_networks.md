@@ -12,10 +12,10 @@ Newest entry first. Add yours at the top.
 - Synthetic tests cover both bike-access cases and runner checkpoint rechecks.
 - National assembly checks area checkpoints, unique ownership and coverage of
   inhabited/flagged cells by points or dropped rows. Real assembly is pending.
-- The runner `grids` stage can search only core origins with halo destinations;
-  it requires the not-yet-built area points and point-enabled graphs.
-- Other halo network stages and the d33 comparison remain pending. Pilot and
-  national point jobs were not run; see `docs/data/step09_points_national.md`.
+- The runner `graphs` stage clips national points to the halo, adds transit
+  points and builds point-enabled graphs; `grids` uses only core origins.
+- Trunk, connectors and the d33 comparison remain pending. No real point or
+  network run was made; see `docs/data/step09_points_national.md`.
 
 ### N2a item 5: per-area costs (2026-12-18)
 

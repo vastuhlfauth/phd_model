@@ -130,6 +130,13 @@ def test_core_grids_stage_runs_both_modes_and_rechecks(repo):
     assert calls == ["car-edges", "bike-edges"]
 
 
+def test_graph_stage_uses_national_point_preparation(repo):
+    steps = national.build_steps([2021], ["graphs", "grids"], None)
+    assert _names(steps) == ["graphs_2021", "grids_2021"]
+    assert steps[0].commands[0][2] == "mobgrid.layers.national_graphs"
+    assert national._DEPENDS["grids"] == ("graphs",)
+
+
 def test_non_osm_stages_do_not_require_national_tables(repo, monkeypatch):
     seen = []
 

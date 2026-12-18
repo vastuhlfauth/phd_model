@@ -21,7 +21,14 @@ non-core cells and verifies that every inhabited or flagged national cell is
 present in either the points or dropped table. Logs and summaries are written
 under `logs/`; elapsed time has not yet been measured.
 
-The runner's `grids` stage supports core-origin car and bike edges while keeping
-halo points as destinations. It requires the area point-enabled graphs and
-halo points, whose preparation is not yet implemented. The Gironde
-area-to-pilot comparison and the other network stages remain pending.
+Once both national point assemblies and area costs are complete, area graphs
+and core-origin grids can be built with:
+
+```powershell
+python -m common.national run --states 2021 2023 --stages graphs,grids --workers 3
+```
+
+Each graph stage clips national points to the halo, generates transit points
+and rebuilds point-enabled graphs. Grid searches use core origins and retain
+halo destinations. Trunk, connectors and the Gironde area-to-pilot comparison
+remain pending. None of these commands has yet been run on real data.
