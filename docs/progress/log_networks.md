@@ -3,6 +3,16 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### N2b item 2: core points (2026-12-18)
+
+- Added the `points` runner stage and a separate core-only point output.
+  Cell-centre membership uses the same department boundary as destinations.
+- Candidate nodes and SCCs use the full area network; only core cells supply
+  weighted selections. Dropped rows carry `core`; transit is deferred.
+- Synthetic tests cover both bike-access cases and runner checkpoint rechecks.
+- National assembly, halo network stages and the d33 comparison remain pending.
+  Pilot and national point jobs were not run.
+
 ### N2a item 5: per-area costs (2026-12-18)
 
 - Added the runner `costs` stage after `radar`, with isolated network resource

@@ -90,6 +90,26 @@ def test_costs_stage_follows_radar_and_rechecks_its_checkpoint(repo):
     assert result.steps["costs_2021"].status == "skipped"
 
 
+def test_core_points_stage_is_additive_and_rechecks_checkpoint(repo):
+    steps = national.build_steps([2021], ["road_edges", "points"], None)
+    assert _names(steps) == ["road_edges_2021", "points_2021"]
+    assert steps[-1].commands[0][2:] == (
+        "mobgrid.layers.gridgraph", "points", "--state", "2021",
+        "--area", "national", "--core-only",
+    )
+    spec = resolve_area("d90", repo)
+    calls = []
+
+    def run(command, cwd, log):
+        calls.append(command[2])
+        return 0
+
+    national.run_area(spec, repo, steps, runner=run)
+    calls.clear()
+    national.run_area(spec, repo, steps, runner=run)
+    assert calls == ["mobgrid.layers.gridgraph"]
+
+
 def test_non_osm_stages_do_not_require_national_tables(repo, monkeypatch):
     seen = []
 

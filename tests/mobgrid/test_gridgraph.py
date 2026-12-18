@@ -3463,3 +3463,39 @@ def test_points_command_builds_outputs_and_honours_checkpoint(
     assert len(premise_calls) == 4
     assert all(path.is_file() for path in service_points.values())
     assert all(path.is_file() for path in nature_paths.values())
+
+    def create_core(connection, _contours, _department):
+        connection.execute("""
+            CREATE OR REPLACE TEMP TABLE department_boundary AS
+            SELECT ST_GeomFromText(
+                'POLYGON ((0 0, 2600 0, 2600 2000, 0 2000, 0 0))'
+            ) AS geom
+        """)
+
+    monkeypatch.setattr(gridgraph, "_create_boundary", create_core)
+    assert main(
+        ["points", "--state", "2021", "--area", "pilot", "--core-only"], root=root
+    ) == 0
+    capsys.readouterr()
+    for resolution, pilot_points in ((200, output_200), (1000, output_1000)):
+        core = pq.read_table(
+            root / f"data/base/network/2021/pilot/core/points_{resolution}m.parquet"
+        ).to_pydict()
+        assert all(core["core"])
+        assert all(
+            (cell % 100000) * resolution + resolution / 2 <= 2600
+            for cell in core["cell_id"]
+        )
+        if resolution == 1000:
+            assert "transit" not in core["role"]
+        for cell, node in zip(core["cell_id"], core["node_id"], strict=True):
+            assert node == pilot_points["node_id"][pilot_points["cell_id"].index(cell)]
+        dropped = pq.read_table(
+            root
+            / f"data/base/network/2021/pilot/core/points_{resolution}m_dropped.parquet"
+        ).to_pydict()
+        assert all(dropped["core"])
+        assert all(
+            (cell % 100000) * resolution + resolution / 2 <= 2600
+            for cell in dropped["cell_id"]
+        )

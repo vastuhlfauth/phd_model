@@ -29,6 +29,7 @@ from acquire.manifest import SourceFile, load_manifest
 from common.config import load_pilot_config
 from common.fileio import replace_with_retry
 from common.grid import _CELL_ID_BASE, NEIGHBOUR_OFFSETS
+from landgrid.destinations import _create_boundary
 from landgrid.jobs.controls import (
     PremisesConfig,
     _read_epci_members,
@@ -3508,6 +3509,7 @@ def run_points(
     *,
     force: bool = False,
     root: Path = Path("."),
+    core_only: bool = False,
 ) -> dict[str, object]:
     """Build EPSG:3035 representative points in bounded cell blocks (4.2)."""
     root = root.resolve()
@@ -3594,19 +3596,20 @@ def run_points(
     )
     edges_path = network_directory / "edges.parquet"
     nodes_path = network_directory / "nodes.parquet"
+    output_directory = network_directory / "core" if core_only else network_directory
     outputs = {
-        child_resolution: network_directory
+        child_resolution: output_directory
         / network.gridgraph.points_200m_pattern,
-        parent_resolution: network_directory
+        parent_resolution: output_directory
         / network.gridgraph.points_1000m_pattern,
     }
     dropped_outputs = {
-        child_resolution: network_directory
+        child_resolution: output_directory
         / network.gridgraph.points_200m_dropped_pattern,
-        parent_resolution: network_directory
+        parent_resolution: output_directory
         / network.gridgraph.points_1000m_dropped_pattern,
     }
-    marker = network_directory / network.gridgraph.checkpoint_pattern
+    marker = output_directory / network.gridgraph.checkpoint_pattern
     config_paths = [
         root / "config" / name
         for name in (
@@ -3684,6 +3687,8 @@ def run_points(
         inspect.getsource(function).encode("utf-8")
         for function in logic_functions
     )
+    if core_only:
+        logic += b"\ncore-only\n" + inspect.getsource(_create_boundary).encode("utf-8")
     fingerprint = point_fingerprint(fingerprint_inputs, logic)
     log_directory = _rooted_path(root, jobs.report.logs_directory)
     run_date = date.today().isoformat()
@@ -3716,7 +3721,7 @@ def run_points(
 
     interim_directory = _rooted_path(root, pilot.paths["interim"])
     interim_directory.mkdir(parents=True, exist_ok=True)
-    network_directory.mkdir(parents=True, exist_ok=True)
+    output_directory.mkdir(parents=True, exist_ok=True)
     timings: dict[str, float] = {}
     counts: dict[int, tuple[int, int, int]] = {}
     with tempfile.TemporaryDirectory(
@@ -3739,6 +3744,26 @@ def run_points(
                 ),
             )
             timings["cell universe"] = elapsed
+            if core_only:
+                _create_boundary(connection, contours_path, pilot.department)
+                for resolution in resolutions:
+                    connection.execute(f"""
+                        DELETE FROM _point_cells_{resolution} c
+                        WHERE NOT EXISTS (
+                            SELECT 1 FROM department_boundary d
+                            WHERE ST_Covers(
+                                d.geom,
+                                ST_Point(c.lower_x + {resolution} / 2.0,
+                                         c.lower_y + {resolution} / 2.0)
+                            )
+                        )
+                    """)
+                    connection.execute(f"""
+                        DELETE FROM _point_cells_geom_{resolution}
+                        WHERE cell_id NOT IN (
+                            SELECT cell_id FROM _point_cells_{resolution}
+                        )
+                    """)
 
             def build_candidates() -> CandidatePointData:
                 car_from, car_to, highways, motorroad = _edge_arrays(
@@ -3946,31 +3971,48 @@ def run_points(
                     bike_xy=candidate_data.bike_xy,
                     bike_tree=candidate_data.bike_tree,
                 )
-                transit = _candidate_transit_points(
-                    connection,
-                    nodes_path,
-                    parent_resolution,
-                    temporary_outputs[parent_resolution],
-                )
-                merged_output = working / (
-                    f"{temporary_outputs[parent_resolution].stem}_with_transit.parquet"
-                )
-                connection.register("_transit_point_rows", transit)
-                try:
-                    connection.execute(f"""
-                        COPY (
-                            SELECT * FROM read_parquet(
-                                '{_sql_path(temporary_outputs[parent_resolution])}'
-                            )
-                            UNION ALL BY NAME
-                            SELECT * FROM _transit_point_rows
-                            ORDER BY cell_id
-                        ) TO '{_sql_path(merged_output)}'
-                        (FORMAT PARQUET, COMPRESSION ZSTD)
-                    """)
-                finally:
-                    connection.unregister("_transit_point_rows")
-                replace_with_retry(merged_output, temporary_outputs[parent_resolution])
+                if not core_only:
+                    transit = _candidate_transit_points(
+                        connection,
+                        nodes_path,
+                        parent_resolution,
+                        temporary_outputs[parent_resolution],
+                    )
+                    merged_output = working / (
+                        f"{temporary_outputs[parent_resolution].stem}_with_transit.parquet"
+                    )
+                    connection.register("_transit_point_rows", transit)
+                    try:
+                        connection.execute(f"""
+                            COPY (
+                                SELECT * FROM read_parquet(
+                                    '{_sql_path(temporary_outputs[parent_resolution])}'
+                                )
+                                UNION ALL BY NAME
+                                SELECT * FROM _transit_point_rows
+                                ORDER BY cell_id
+                            ) TO '{_sql_path(merged_output)}'
+                            (FORMAT PARQUET, COMPRESSION ZSTD)
+                        """)
+                    finally:
+                        connection.unregister("_transit_point_rows")
+                    replace_with_retry(
+                        merged_output, temporary_outputs[parent_resolution]
+                    )
+                else:
+                    all_temporary = (
+                        *temporary_outputs.values(), *temporary_dropped.values()
+                    )
+                    for path in all_temporary:
+                        flagged = path.with_name(f"{path.stem}_core.parquet")
+                        connection.execute(f"""
+                            COPY (
+                                SELECT *, TRUE AS core
+                                FROM read_parquet('{_sql_path(path)}')
+                            ) TO '{_sql_path(flagged)}'
+                            (FORMAT PARQUET, COMPRESSION ZSTD)
+                        """)
+                        replace_with_retry(flagged, path)
                 for resolution in resolutions:
                     replace_with_retry(
                         temporary_outputs[resolution], outputs[resolution],
@@ -5432,6 +5474,7 @@ def main(argv: list[str] | None = None, *, root: Path | None = None) -> int:
     points.add_argument("--state", type=int, required=True)
     points.add_argument("--area", required=True)
     points.add_argument("--force", action="store_true")
+    points.add_argument("--core-only", action="store_true")
     car_edges = commands.add_parser("car-edges", help="build car-local grid edges")
     car_edges.add_argument("--state", type=int, required=True)
     car_edges.add_argument("--area", required=True)
@@ -5506,7 +5549,8 @@ def main(argv: list[str] | None = None, *, root: Path | None = None) -> int:
         return 0
     if args.command == "points":
         result = run_points(
-            args.state, args.area, force=args.force, root=root or Path.cwd()
+            args.state, args.area, force=args.force, root=root or Path.cwd(),
+            core_only=args.core_only,
         )
         status = "skipped" if result["skipped"] else "written"
         for resolution, (count, outside, dropped) in sorted(

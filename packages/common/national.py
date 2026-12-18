@@ -46,7 +46,10 @@ from common.resources import (
 )
 
 LANDGRID_STAGES = ("origins", "services", "nature", "social", "jobs", "destinations")
-STAGES = (*LANDGRID_STAGES, "road_clip", "road_edges", "elevation", "radar", "costs")
+STAGES = (
+    *LANDGRID_STAGES, "road_clip", "road_edges", "elevation", "radar", "costs",
+    "points",
+)
 NETWORK_STAGES = (
     "costs", "graphs", "points", "grids", "trunk", "connectors",
     "national_car_graph", "cap45", "atlas",
@@ -63,6 +66,7 @@ _DEPENDS = {
     "elevation": ("road_edges",),
     "radar": ("elevation",),
     "costs": ("radar",),
+    "points": ("destinations", "road_edges"),
 }
 _JOBS_GROUPS = ("BE,FZ,GZ,HZ,IZ,JZ-NZ,RZ-UZ", "OZ,PZ,QA,QB", "AZ")
 # State -> OSM snapshot year and Fichiers fonciers vintage (config/jobs.yaml).
@@ -294,6 +298,11 @@ def build_steps(
                 "mobgrid.osm.costs", "--state", state,
                 "--department-area", "{area}", "--repo-root", "{repo_root}",
             ),)))
+        if "points" in wanted:
+            steps.append(Step("points", state, (_module(
+                "mobgrid.layers.gridgraph", "points", "--state", state,
+                "--area", "national", "--core-only",
+            ),)))
     return steps
 
 
@@ -346,16 +355,16 @@ def run_area(
             dep for dep in _DEPENDS[step.stage] if (dep, step.state) in failed
         ]
         if blockers:
-            if step.stage == "costs":
+            if step.stage in ("costs", "points"):
                 _marker(root, step).unlink(missing_ok=True)
             result.steps[step.key] = StepResult("skipped", detail=f"after {blockers}")
             failed.add((step.stage, step.state))
             continue
         marker = _marker(root, step)
-        if marker.exists() and not force and step.stage != "costs":
+        if marker.exists() and not force and step.stage not in ("costs", "points"):
             result.steps[step.key] = StepResult("reused")
             continue
-        if step.stage == "costs":
+        if step.stage in ("costs", "points"):
             marker.unlink(missing_ok=True)
         started = time.perf_counter()
         status = "done"
