@@ -3,6 +3,19 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### N2b item 3: national car graph groundwork (2026-12-18)
+
+- Added a time-and-distance CSR constructor for canonical cell and transit
+  points, grid edges, trunk links, connectors and bridges; it computes no energy.
+- Added synthetic SCC membership and exact selected-pair comparison helpers.
+  SCCs are reported, not automatically classified as geographic islands.
+- Synthetic helper and runner tests: 30 passed; Ruff clean.
+- Item 3 remains incomplete: N2a's national road batches contain ways and
+  nodes, not a costed national trunk graph. Area trunk links are contracted
+  independently and cannot safely be deduplicated as a national trunk.
+- No production assembly, island classification, real Gironde comparison or
+  national run was performed. See `docs/data/step09_points_national.md`.
+
 ### N2 network memory and margin (2026-12-18)
 
 - Road-edge workers reserve 8 GB, allowing two under the 20 GB runner budget.

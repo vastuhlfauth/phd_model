@@ -45,3 +45,18 @@ Bridge assembly checks all area connector checkpoints and retains the fastest
 free-flow path for each directed node pair, with deterministic tie-breaking.
 The Gironde pilot-input comparison is not yet implemented. None of these
 commands has yet been run on real data.
+
+## National car graph: incomplete
+
+The time-and-distance CSR constructor combines already-assembled national
+car-routable points, transit points, core grid edges, trunk links, connectors
+and bridges without calculating energy. Synthetic check helpers label every
+strongly connected component and compare selected cell-pair times exactly.
+They do not classify components as islands.
+
+These are library helpers, not a runnable national pipeline. N2a currently
+stores national road ways and nodes in batches; it does not produce the
+costed, contracted national trunk layer required by the constructor. Area
+trunk links are contracted independently, so unioning them can create
+inconsistent overlapping paths. A national trunk producer and checkpointed
+assembly are still needed before the SCC and Gironde checks can run.
