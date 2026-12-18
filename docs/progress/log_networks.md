@@ -13,9 +13,11 @@ Newest entry first. Add yours at the top.
   Point and graph halo checkpoints include the separate network setting.
 - Synthetic tests cover crossing ways, core-start edges and missing nodes:
   151 passed; Ruff clean.
-  The isolated d03 comparison remains pending: its existing 50 km edge
-  summary records 757.5 s, but not peak memory. BD ALTI tile extraction still
-  uses the 50 km pilot setting to cover retained ways.
+- An isolated comparison checks original core-start edge fields. Fresh 50 km
+  and 20 km builds can measure Windows peak working set. Real d03 results
+  remain pending: the old 50 km summary records 757.5 s but not peak memory.
+  Comparator, edge and runner tests: 51 passed. BD ALTI extraction still uses
+  the 50 km pilot setting.
 
 ### N2b item 2: core-owned transit (2026-12-18)
 

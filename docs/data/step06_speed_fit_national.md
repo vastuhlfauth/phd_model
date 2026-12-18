@@ -164,6 +164,33 @@ Default three workers obey the shared budget: two 8 GB road_edges stages may
 overlap; two nature stages cannot. An explicit road_edges out-of-memory failure
 is retried once at 14 GB after reserving that amount; unrelated failures are
 not retried. Waiting and retries are recorded in area logs.
+
+### Isolated d03 margin comparison
+
+The existing 50 km d03 2021 build took 757.5 seconds; its peak memory was not
+recorded. The commands below rebuild both margins separately to measure their
+elapsed time and process peak working set. They do not overwrite the finished
+area network. Run them sequentially with the area runner stopped; each can take
+more than two minutes. These standalone measurements use the standalone DuckDB
+settings, not the runner's 8 GB reservation. Stop on any nonzero exit.
+
+```powershell
+$day = Get-Date -Format yyyy-MM-dd
+python -m mobgrid.osm.edges --state 2021 --area national --input-area national_roads --config data\areas\d03\config\network.yaml --pilot-config data\areas\d03\config\pilot.yaml --output-directory data\areas\d03\data\interim\osm\2021\margin_check\50 --force --measure-peak-memory --log "logs\${day}_d03_margin_50.log" --summary "logs\${day}_d03_margin_50_summary.md" --report docs\data\d03_margin_50_report.md
+python -m mobgrid.osm.edges --state 2021 --area national --input-area national_roads --network-margin --config data\areas\d03\config\network.yaml --pilot-config data\areas\d03\config\pilot.yaml --output-directory data\areas\d03\data\interim\osm\2021\margin_check\20 --force --measure-peak-memory --log "logs\${day}_d03_margin_20.log" --summary "logs\${day}_d03_margin_20_summary.md" --report docs\data\d03_margin_20_report.md
+python -m mobgrid.layers.network_margin_check --previous-edges data\areas\d03\data\base\network\2021\national\edges.parquet --previous-nodes data\areas\d03\data\base\network\2021\national\nodes.parquet --reduced-edges data\areas\d03\data\interim\osm\2021\margin_check\20\edges.parquet --reduced-nodes data\areas\d03\data\interim\osm\2021\margin_check\20\nodes.parquet --contours data\raw\contours\2026\communes-5m.geojson.gz --department 03 --output "logs\${day}_d03_margin_historical_comparison.json"
+python -m mobgrid.layers.network_margin_check --previous-edges data\areas\d03\data\interim\osm\2021\margin_check\50\edges.parquet --previous-nodes data\areas\d03\data\interim\osm\2021\margin_check\50\nodes.parquet --reduced-edges data\areas\d03\data\interim\osm\2021\margin_check\20\edges.parquet --reduced-nodes data\areas\d03\data\interim\osm\2021\margin_check\20\nodes.parquet --contours data\raw\contours\2026\communes-5m.geojson.gz --department 03 --output "logs\${day}_d03_margin_fresh_comparison.json"
+```
+
+The comparator checks original edge fields for starts in the 2026 département
+core, excluding added elevation fields. Outputs count missing, extra and changed
+edges and exit nonzero if any differ. The report and fresh 50 km
+timing do not reconstruct the original build's unrecorded peak.
+After the check, restart the runner without `--force`:
+
+```powershell
+python -m common.national run --states 2021 2023 --stages road_clip,road_edges,elevation --workers 2
+```
 Use the dated runner summaries for actual rerun times; no reliable national
 road/elevation/nature timing has been measured. Stop before radar matching and
 the next N2a item until the user confirms these reruns pass.

@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import argparse
+import ctypes
 import hashlib
 import inspect
 import json
 import logging
+import sys
 import time
 from dataclasses import dataclass
 from datetime import date
@@ -373,6 +375,8 @@ def _filter_network_inputs(
     nodes: Path,
     geometry_wkb: bytes,
     output: Path,
+    *,
+    force: bool = False,
 ) -> tuple[Path, Path]:
     """Keep complete ways intersecting the EPSG:3035 network margin (8.1)."""
     def identity(path: Path) -> dict[str, int | str]:
@@ -392,7 +396,10 @@ def _filter_network_inputs(
     }, sort_keys=True).encode()).hexdigest()
     filtered_ways, filtered_nodes = output / "ways.parquet", output / "nodes.parquet"
     marker = output / "completed.json"
-    if marker.is_file() and filtered_ways.is_file() and filtered_nodes.is_file():
+    if (
+        not force and marker.is_file()
+        and filtered_ways.is_file() and filtered_nodes.is_file()
+    ):
         checkpoint = json.loads(marker.read_text(encoding="utf-8"))
         if checkpoint == {
             "signature": signature,
@@ -1272,19 +1279,59 @@ def _write_edge_summary(
     input_nodes: Path,
     result: EdgeBuildSummary,
     report_path: Path,
+    peak_working_set_bytes: int | None = None,
 ) -> None:
+    peak = (
+        f"- Peak working set: {peak_working_set_bytes / (1024 * 1024):.1f} MiB\n"
+        if peak_working_set_bytes is not None else ""
+    )
     text = f"""# OSM directed-edge build summary
 
 - Inputs: `{input_ways}`, `{input_nodes}`
 - Outputs: `{result.edges_path}`, `{result.nodes_path}`
 - Report: `{report_path}`
 - Elapsed: {elapsed_seconds:.1f} seconds
+{peak}\
 - Directed mode edges: {result.edge_count:,}
 - Nodes: {result.node_count:,}
 - Warnings: none
 """
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(text, encoding="utf-8")
+
+
+def _peak_working_set_bytes() -> int:
+    """Return this process's peak resident memory on Windows."""
+    if sys.platform != "win32":
+        raise RuntimeError("peak working-set measurement requires Windows")
+
+    class ProcessMemoryCounters(ctypes.Structure):
+        _fields_ = [
+            ("cb", ctypes.c_ulong),
+            ("page_fault_count", ctypes.c_ulong),
+            ("peak_working_set_size", ctypes.c_size_t),
+            ("working_set_size", ctypes.c_size_t),
+            ("quota_peak_paged_pool_usage", ctypes.c_size_t),
+            ("quota_paged_pool_usage", ctypes.c_size_t),
+            ("quota_peak_non_paged_pool_usage", ctypes.c_size_t),
+            ("quota_non_paged_pool_usage", ctypes.c_size_t),
+            ("pagefile_usage", ctypes.c_size_t),
+            ("peak_pagefile_usage", ctypes.c_size_t),
+        ]
+
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    psapi = ctypes.WinDLL("psapi", use_last_error=True)
+    kernel.GetCurrentProcess.restype = ctypes.c_void_p
+    psapi.GetProcessMemoryInfo.argtypes = [
+        ctypes.c_void_p, ctypes.POINTER(ProcessMemoryCounters), ctypes.c_ulong,
+    ]
+    counters = ProcessMemoryCounters()
+    counters.cb = ctypes.sizeof(counters)
+    if not psapi.GetProcessMemoryInfo(
+        kernel.GetCurrentProcess(), ctypes.byref(counters), counters.cb
+    ):
+        raise ctypes.WinError(ctypes.get_last_error())
+    return int(counters.peak_working_set_size)
 
 
 def _parser() -> argparse.ArgumentParser:
@@ -1298,6 +1345,8 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--config", type=Path, default=Path("config/network.yaml"))
     parser.add_argument("--pilot-config", type=Path, default=Path("config/pilot.yaml"))
     parser.add_argument("--network-margin", action="store_true")
+    parser.add_argument("--output-directory", type=Path)
+    parser.add_argument("--measure-peak-memory", action="store_true")
     parser.add_argument("--report", type=Path)
     parser.add_argument("--log", type=Path)
     parser.add_argument("--summary", type=Path)
@@ -1316,12 +1365,13 @@ def main(argv: list[str] | None = None) -> int:
         )
     task = f"osm_edges_{args.state}_{args.area}"
     _configure_logging(args.log or _artifact_path(task, ".log"))
+    root = args.pilot_config.resolve().parent.parent
     input_directory = (
-        Path(pilot.paths["interim"]) / "osm" / str(args.state)
+        root / pilot.paths["interim"] / "osm" / str(args.state)
         / (args.input_area or args.area)
     )
-    output_directory = (
-        Path(pilot.paths["base"]) / "network" / str(args.state) / args.area
+    output_directory = args.output_directory or (
+        root / pilot.paths["base"] / "network" / str(args.state) / args.area
     )
     report_path = args.report or (
         Path("docs/data/step06_osm_pilot.md")
@@ -1333,13 +1383,12 @@ def main(argv: list[str] | None = None) -> int:
     started = time.perf_counter()
     connection = open_connection()
     connection_started = time.perf_counter()
-    _configure_edge_connection(connection, pilot.paths["interim"])
+    _configure_edge_connection(connection, str(root / pilot.paths["interim"]))
     _log_stage_elapsed("configure-connection", connection_started)
     try:
         if args.network_margin:
             if args.input_area != "national_roads":
                 raise ValueError("network margin requires the national_roads clip")
-            root = args.pilot_config.resolve().parent.parent
             margin = network_halo_km(
                 root / "config" / "areas.yaml", clip_halo_km=pilot.halo_km
             )
@@ -1354,7 +1403,9 @@ def main(argv: list[str] | None = None) -> int:
             )
             ways_path, nodes_path = _filter_network_inputs(
                 connection, ways_path, nodes_path, area.geometry_wkb,
-                input_directory / "network_margin",
+                (output_directory / "_network_margin_inputs"
+                 if args.output_directory else input_directory / "network_margin"),
+                force=args.force,
             )
         result = build_directed_edges(
             connection,
@@ -1385,6 +1436,9 @@ def main(argv: list[str] | None = None) -> int:
         input_nodes=nodes_path,
         result=result,
         report_path=report_path,
+        peak_working_set_bytes=(
+            _peak_working_set_bytes() if args.measure_peak_memory else None
+        ),
     )
     logger.info(
         "wrote report %s and %s directed edges",

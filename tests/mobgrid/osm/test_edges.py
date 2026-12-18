@@ -1,9 +1,11 @@
 import logging
 from pathlib import Path
+from types import SimpleNamespace
 
 import duckdb
 import pytest
 from common.grid import cell_id
+from mobgrid.osm import edges as edges_module
 from mobgrid.osm.config import load_network_config
 from mobgrid.osm.edges import (
     _build_graph_nodes,
@@ -16,6 +18,42 @@ from mobgrid.osm.edges import (
     connectivity_summaries,
     write_step06_report,
 )
+
+
+def test_edge_cli_writes_isolated_output_with_area_root(tmp_path, monkeypatch):
+    root = tmp_path / "area"
+    root.mkdir()
+    existing = root / "data" / "base" / "network" / "2021" / "national"
+    existing.mkdir(parents=True)
+    (existing / "edges.parquet").write_bytes(b"existing")
+    pilot = SimpleNamespace(
+        years=(2021,), halo_km=50, department="03",
+        paths={"interim": "data/interim", "base": "data/base"},
+    )
+    monkeypatch.setattr(edges_module, "load_pilot_config", lambda _: pilot)
+    monkeypatch.setattr(edges_module, "_configure_logging", lambda _: None)
+    monkeypatch.setattr(edges_module, "_configure_edge_connection", lambda *_: None)
+    monkeypatch.setattr(edges_module, "write_step06_report", lambda *_a, **_kw: None)
+    monkeypatch.setattr(edges_module, "_write_edge_summary", lambda *_a, **_kw: None)
+    calls = []
+
+    def build(_connection, ways, nodes, output, **_kwargs):
+        calls.append((ways, nodes, output))
+        return edges_module.EdgeBuildSummary("edges", "nodes", 1, 1)
+
+    monkeypatch.setattr(edges_module, "build_directed_edges", build)
+    output = root / "scratch"
+    assert edges_module.main([
+        "--state", "2021", "--area", "national", "--input-area", "national_roads",
+        "--pilot-config", str(root / "config" / "pilot.yaml"),
+        "--output-directory", str(output),
+    ]) == 0
+    assert calls == [(
+        root / "data" / "interim" / "osm" / "2021" / "national_roads" / "ways.parquet",
+        root / "data" / "interim" / "osm" / "2021" / "national_roads" / "nodes.parquet",
+        output,
+    )]
+    assert (existing / "edges.parquet").read_bytes() == b"existing"
 
 
 def test_network_margin_keeps_crossing_ways_and_all_their_nodes(tmp_path):
