@@ -207,6 +207,7 @@ class AtlasProducts:
         nature_class_count: int,
         destination_time_s: np.ndarray,
         thresholds_s: tuple[float, float],
+        stop_when_complete: bool = False,
     ) -> None:
         opportunity_counts = np.asarray(opportunity_counts, dtype=np.float64)
         nearest_flags = np.asarray(nearest_flags)
@@ -252,6 +253,7 @@ class AtlasProducts:
             or not np.isfinite(thresholds).all()
             or np.any(thresholds <= 0)
             or np.any(np.diff(thresholds) <= 0)
+            or type(stop_when_complete) is not bool
         ):
             raise ValueError("invalid atlas opportunity, site or threshold arrays")
         self.opportunity_counts = opportunity_counts
@@ -276,6 +278,11 @@ class AtlasProducts:
         )
         self._origin_node = np.full(1, -1, dtype=np.int64)
         self._cutoff_s = np.full(1, np.inf, dtype=np.float64)
+        self._initial_remaining = (
+            opportunity_counts.shape[1] + nature_class_count
+            if stop_when_complete else -1
+        )
+        self._remaining = np.array([self._initial_remaining], dtype=np.int64)
         self.arrays = (
             self.opportunity_counts,
             self.nearest_flags,
@@ -291,6 +298,7 @@ class AtlasProducts:
             self.nature_nearest_times_s,
             self._origin_node,
             self._cutoff_s,
+            self._remaining,
         )
 
     def reset(self) -> None:
@@ -300,6 +308,7 @@ class AtlasProducts:
         self.nearest_times_s.fill(np.inf)
         self.nature_counts_by_threshold.fill(0)
         self.nature_nearest_times_s.fill(np.inf)
+        self._remaining[0] = self._initial_remaining
 
     def set_origin(self, node: int) -> None:
         if not 0 <= node < len(self.opportunity_counts):
@@ -330,6 +339,7 @@ def record_atlas_settled(node, time_s, arrays):
         nature_nearest_times_s,
         origin_node,
         cutoff_s,
+        remaining,
     ) = arrays
     own_cell = node == origin_node[0]
     total_time_s = 0.0 if own_cell else time_s + destination_time_s[node]
@@ -337,6 +347,8 @@ def record_atlas_settled(node, time_s, arrays):
         return
     for kind in range(opportunity_counts.shape[1]):
         if nearest_flags[node, kind] and total_time_s < nearest_times_s[kind]:
+            if remaining[0] >= 0 and not np.isfinite(nearest_times_s[kind]):
+                remaining[0] -= 1
             nearest_times_s[kind] = total_time_s
         value = opportunity_counts[node, kind]
         if value == 0:
@@ -351,6 +363,10 @@ def record_atlas_settled(node, time_s, arrays):
         visited_sites[site] = True
         nature_class = site_classes[site]
         if total_time_s < nature_nearest_times_s[nature_class]:
+            if remaining[0] >= 0 and not np.isfinite(
+                nature_nearest_times_s[nature_class]
+            ):
+                remaining[0] -= 1
             nature_nearest_times_s[nature_class] = total_time_s
         if total_time_s < nature_nearest_times_s[-1]:
             nature_nearest_times_s[-1] = total_time_s
@@ -358,6 +374,25 @@ def record_atlas_settled(node, time_s, arrays):
             if total_time_s < thresholds_s[threshold]:
                 nature_counts_by_threshold[nature_class, threshold] += 1
                 nature_counts_by_threshold[-1, threshold] += 1
+
+
+@njit(cache=True)
+def atlas_can_stop(time_s, arrays):
+    """Test whether all counts and nearest door-to-door times are final, in seconds."""
+    thresholds_s = arrays[7]
+    nearest_times_s = arrays[9]
+    nature_nearest_times_s = arrays[11]
+    remaining = arrays[14]
+    if remaining[0] != 0 or time_s < thresholds_s[-1]:
+        return False
+    # Non-negative destination legs make the search frontier a lower bound.
+    for nearest in nearest_times_s:
+        if time_s < nearest:
+            return False
+    for nearest in nature_nearest_times_s:
+        if time_s < nearest:
+            return False
+    return True
 
 
 @njit(cache=True)

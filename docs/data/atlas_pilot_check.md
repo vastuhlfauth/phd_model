@@ -3,8 +3,9 @@
 ## Status
 
 The user reported that Gironde atlas runs failed when fractional job counts
-were rejected. That error is fixed and covered by synthetic tests; the Gironde
-rerun, atlas-to-step-10 differences and atlas speed-up remain pending.
+were rejected. That error is fixed and covered by synthetic tests; a Gironde
+AM car atlas exists, but atlas-to-step-10 differences and atlas speed-up remain
+pending.
 
 Job counts are accumulated as float64 and stored as float32 after rounding
 to 0.1 jobs. The nearest-job destination has at least one job; service and
@@ -33,3 +34,31 @@ complete one-minute step-10 curve bins below 15 and 30 minutes, and nearest
 times to the step-10 nearest product, applying the specified zero-minute
 own-cell rule. Record the measured differences and per-origin speed-up here
 after the pilot runs; none are inferred from the existing full-product times.
+
+## Car early-stop comparison (2026-12-18)
+
+The AM car atlas now stops only when the 30-minute count frontier is complete,
+all nearest types have been found, and the frontier is no earlier than every
+current nearest door-to-door time. This last condition is needed because
+destination legs differ. Missing types still require the existing cutoff.
+
+The current Gironde atlas has 6,883 origins. At the reported 38.3 ms/origin,
+the previous search alone took approximately 264 seconds, so the complete
+rerun was not performed under the two-minute command limit. Equality and the
+new time per origin are pending. To preserve the baseline outside the output
+partition, run from the project root (stop if the backup already exists):
+
+```powershell
+if (Test-Path 'logs\atlas_car_2021_pilot_before_early_stop.parquet') { throw 'Baseline backup already exists' }
+Copy-Item -LiteralPath 'data\results\atlas\state=2021\scenario=baseline\mode=car\area=pilot\atlas.parquet' -Destination 'logs\atlas_car_2021_pilot_before_early_stop.parquet' -ErrorAction Stop
+$runDay = Get-Date -Format yyyy-MM-dd
+python -m mobgrid.od run --state 2021 --area pilot --mode car --products atlas
+if ($LASTEXITCODE -ne 0) { throw 'Atlas run failed; do not compare outputs' }
+python -c "import pyarrow.parquet as pq,sys; old=pq.ParquetFile(r'logs\atlas_car_2021_pilot_before_early_stop.parquet').read(); new=pq.ParquetFile(r'data\results\atlas\state=2021\scenario=baseline\mode=car\area=pilot\atlas.parquet').read(); equal=old.equals(new,check_metadata=True); print('Exact ordered table and schema match:',equal,'rows:',old.num_rows,new.num_rows); sys.exit(not equal)"
+if ($LASTEXITCODE -ne 0) { throw 'Atlas comparison failed' }
+Get-Content ("logs\{0}_od_2021_pilot_car_atlas_summary.md" -f $runDay)
+```
+
+The comparison checks the full ordered table, schema, metadata and row count;
+the summary reports the new search time per origin. Do not treat either result
+as established until these commands complete.

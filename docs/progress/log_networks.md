@@ -3,6 +3,18 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Car atlas early stopping (2026-12-18)
+
+- Car atlas searches can stop after the final count threshold when all nearest
+  types are found and the search frontier cannot improve their door-to-door
+  times; missing types retain the existing cutoff. Other modes are unchanged.
+- Synthetic heap and Dial comparisons cover terminal legs, own cells, strict
+  count boundaries and missing types.
+- Atlas, O-D, Dijkstra and runner tests: 80 passed, 1 deselected; Ruff clean.
+- The full Gironde comparison and new per-origin time remain pending: the
+  previous 38.3 ms/origin for 6,883 origins implies over two minutes.
+  Baseline-preserving commands are in `docs/data/atlas_pilot_check.md`.
+
 ### N2b item 3: national car graph groundwork (2026-12-18)
 
 - Added a time-and-distance CSR constructor for canonical cell and transit

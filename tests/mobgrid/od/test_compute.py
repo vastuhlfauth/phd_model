@@ -44,11 +44,14 @@ from mobgrid.od.compute import (
     resolve_run_paths,
 )
 from mobgrid.od.config import load_od_config
-from mobgrid.od.products import SearchProducts
+from mobgrid.od.products import AtlasProducts, SearchProducts
 from mobgrid.osm.config import load_network_config
 
 
-def test_atlas_writes_fractional_job_totals_as_rounded_float32(tmp_path, monkeypatch):
+@pytest.mark.parametrize("mode", ["walk", "bike", "car"])
+def test_atlas_writes_fractional_job_totals_as_rounded_float32(
+    tmp_path, monkeypatch, mode
+):
     root = Path(__file__).resolve().parents[3]
     od = load_od_config(root / "config" / "od.yaml")
     destinations = load_config(root / "config" / "destinations.yaml")
@@ -56,8 +59,12 @@ def test_atlas_writes_fractional_job_totals_as_rounded_float32(tmp_path, monkeyp
     energy = load_energy_config(root / "config" / "energy.yaml")
     cells = np.array([10, 20, 30], dtype=np.int64)
     graph = csr_from_indexed_edges(
-        "walk", cells, np.array([0, 0]), np.array([1, 2]),
-        {"time_s": np.array([60, 1000], dtype=np.float32)},
+        mode, cells, np.array([0, 0]), np.array([1, 2]),
+        {
+            "time_s": np.array([60, 1000], dtype=np.float32),
+            "time_ff_s": np.array([60, 1000], dtype=np.float32),
+            f"time_{od.atlas_car_period}_s": np.array([60, 1000], dtype=np.float32),
+        },
         reference_mass_kg=74, bike_mass_kg=15,
     )
     counts = np.zeros((3, len(od.od_counted_types)), dtype=np.float64)
@@ -84,10 +91,16 @@ def test_atlas_writes_fractional_job_totals_as_rounded_float32(tmp_path, monkeyp
         "mobgrid.od.compute._atlas_origin_attributes",
         lambda *args: (np.array([1.0]), [100.0]),
     )
+
+    def checked_products(*args, **kwargs):
+        assert kwargs["stop_when_complete"] is (mode == "car")
+        return AtlasProducts(*args, **kwargs)
+
+    monkeypatch.setattr("mobgrid.od.compute.AtlasProducts", checked_products)
     with duckdb.connect() as connection:
         result = _run_atlas(
             connection, inputs, paths, root=tmp_path, state=2021, area="pilot",
-            mode="walk", resolution_m=200, od_config=od,
+            mode=mode, resolution_m=200, od_config=od,
             destination_config=destinations, service_config=services,
             energy_config=energy, period=None,
         )
@@ -96,7 +109,8 @@ def test_atlas_writes_fractional_job_totals_as_rounded_float32(tmp_path, monkeyp
     assert table.schema.field("jobs_within_30min").type == pa.float32()
     assert table["jobs_within_15min"][0].as_py() == pytest.approx(10676.5)
     assert table["jobs_within_30min"][0].as_py() == pytest.approx(10676.7)
-    assert table["jobs_nearest_time_10s"][0].as_py() == 6
+    if mode == "walk":
+        assert table["jobs_nearest_time_10s"][0].as_py() == 6
     assert table.schema.field(
         f"{destinations.service_groups[0]}_within_15min"
     ).type == pa.int64()

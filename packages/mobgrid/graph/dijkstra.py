@@ -13,6 +13,7 @@ from mobgrid.graph.csr import CSRGraph
 from mobgrid.od.products import (
     AtlasProducts,
     SearchProducts,
+    atlas_can_stop,
     record_atlas_settled,
     record_settled,
 )
@@ -168,6 +169,13 @@ def _run(
             or settled_stamps[node] == generation
         ):
             continue
+        if (
+            atlas_arrays is not None
+            and count
+            and atlas_arrays[14][0] == 0  # No nearest types remain.
+            and atlas_can_stop(time * resolution, atlas_arrays)
+        ):
+            break
         settled_stamps[node] = generation
         settled[count] = node
         count += 1

@@ -1152,6 +1152,7 @@ def _run_atlas(
         nature_class_count=len(nature_classes),
         destination_time_s=terminal.destination_time_s,
         thresholds_s=thresholds_s,
+        stop_when_complete=mode == "car",
     )
     attributes = _atlas_origin_attributes(
         connection, paths.origins, inputs.origin_cells, resolution_m
