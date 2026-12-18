@@ -4,6 +4,10 @@ national:
   memory_gb: 12
   threads: 4
 runner:
+  budget_gb: 20
+  stage_memory_gb:
+    road_edges: 14
+    nature: 12
   workers: 3
   memory_gb: 6
   threads: 3

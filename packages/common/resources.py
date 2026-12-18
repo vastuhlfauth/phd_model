@@ -25,6 +25,16 @@ class RunnerLimits(DuckDBLimits):
     """Area worker count and per-process DuckDB limits."""
 
     workers: int = Field(gt=0)
+    budget_gb: int = Field(default=20, gt=0)
+    stage_memory_gb: dict[str, int] = Field(default_factory=dict)
+
+    def for_stage(self, stage: str | None) -> DuckDBLimits:
+        """Return a stage's configured memory in GB and worker thread limit."""
+        return DuckDBLimits(
+            memory_gb=self.stage_memory_gb.get(stage, self.memory_gb)
+            if stage is not None else self.memory_gb,
+            threads=self.threads,
+        )
 
 
 class ResourceConfig(BaseModel):
@@ -37,13 +47,17 @@ class ResourceConfig(BaseModel):
     runner: RunnerLimits
 
     def validate_workers(self, workers: int) -> None:
-        """Reject invalid worker counts and those exceeding the memory budget."""
+        """Validate workers and stage reservations against the runner budget."""
         if workers < 1:
             raise ValueError("workers must be positive")
-        if workers * self.runner.memory_gb > self.memory_budget_gb:
+        if self.runner.budget_gb > self.memory_budget_gb:
+            raise ValueError("runner budget exceeds configured memory budget")
+        if any(
+            value <= 0 or value > self.runner.budget_gb
+            for value in (self.runner.memory_gb, *self.runner.stage_memory_gb.values())
+        ):
             raise ValueError(
-                f"{workers} workers require {workers * self.runner.memory_gb} GB, "
-                f"exceeding configured memory budget {self.memory_budget_gb} GB"
+                "stage memory must be positive and within the runner budget"
             )
 
     def spill_root(self, root: Path) -> Path:

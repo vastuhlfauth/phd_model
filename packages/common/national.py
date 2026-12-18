@@ -14,16 +14,19 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
 import os
 import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Generator, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
+from threading import Condition
 
 from common.areas import (
     AreaSpec,
@@ -54,6 +57,48 @@ _FF_VINTAGE = {2021: 2022, 2023: 2024}
 NATIONAL_SUBDIR = Path("data") / "interim" / "landgrid" / "national"
 
 Command = list[str]
+logger = logging.getLogger(__name__)
+
+
+class StageMemoryBudget:
+    """Reserve configured stage memory in GB across all area threads."""
+
+    def __init__(self, budget_gb: int) -> None:
+        self.budget_gb = budget_gb
+        self.used = 0
+        self.waiting = 0
+        self.condition = Condition()
+
+    @contextmanager
+    def reserve(
+        self, memory_gb: int, log: Path, label: str,
+    ) -> Generator[None, None, None]:
+        if memory_gb <= 0 or memory_gb > self.budget_gb:
+            raise ValueError(f"{label}: stage memory exceeds runner budget")
+        with self.condition:
+            if self.used + memory_gb > self.budget_gb:
+                message = (
+                    f"{label}: waiting for memory ({self.used} GB running + "
+                    f"{memory_gb} GB requested; budget {self.budget_gb} GB)"
+                )
+                logger.warning(message)
+                with log.open("a", encoding="utf-8") as stream:
+                    stream.write(message + "\n")
+                self.waiting += 1
+                self.condition.notify_all()
+                try:
+                    self.condition.wait_for(
+                        lambda: self.used + memory_gb <= self.budget_gb
+                    )
+                finally:
+                    self.waiting -= 1
+            self.used += memory_gb
+        try:
+            yield
+        finally:
+            with self.condition:
+                self.used -= memory_gb
+                self.condition.notify_all()
 
 
 @dataclass(frozen=True)
@@ -195,7 +240,9 @@ def build_steps(
     return steps
 
 
-def _run_command(command: Sequence[str], cwd: Path, log: Path) -> int:
+def _run_command(
+    command: Sequence[str], cwd: Path, log: Path, *, stage: str | None = None,
+) -> int:
     resources = load_resources(cwd / "config" / "resources.yaml")
     spill = resources.spill_root(cwd)
     spill.mkdir(parents=True, exist_ok=True)
@@ -204,7 +251,9 @@ def _run_command(command: Sequence[str], cwd: Path, log: Path) -> int:
         stream.write(f"\n$ {' '.join(command)}\n")
         stream.flush()
         env = os.environ.copy()
-        env.update(resource_environment(resources.runner, Path(directory)))
+        env.update(resource_environment(
+            resources.runner.for_stage(stage), Path(directory),
+        ))
         return subprocess.run(
             list(command), cwd=cwd, stdout=stream, stderr=subprocess.STDOUT, env=env
         ).returncode
@@ -221,10 +270,13 @@ def run_area(
     *,
     runner: Callable[[Sequence[str], Path, Path], int] = _run_command,
     force: bool = False,
+    memory_budget: StageMemoryBudget | None = None,
 ) -> AreaResult:
     """Run the steps of one area in order; failures skip dependent stages."""
     result = AreaResult(spec.name)
     root = prepare_area(spec, repo_root)
+    resources = load_resources(repo_root / "config" / "resources.yaml")
+    budget = memory_budget or StageMemoryBudget(resources.runner.budget_gb)
     (root / "logs" / "_runner").mkdir(parents=True, exist_ok=True)
     log = root / "logs" / f"{date.today().isoformat()}_national_{spec.name}.log"
     failed: set[tuple[str, int]] = set()
@@ -243,16 +295,23 @@ def run_area(
         started = time.perf_counter()
         status = "done"
         detail = ""
-        for command in step.commands:
-            resolved = tuple(
-                spec.name if value == "{area}" else
-                str(repo_root.resolve()) if value == "{repo_root}" else value
-                for value in command
-            )
-            code = runner(resolved, root, log)
-            if code != 0:
-                status, detail = "failed", f"exit {code}: {' '.join(command[2:5])}"
-                break
+        with budget.reserve(
+            resources.runner.for_stage(step.stage).memory_gb, log,
+            f"{spec.name} {step.key}",
+        ):
+            for command in step.commands:
+                resolved = tuple(
+                    spec.name if value == "{area}" else
+                    str(repo_root.resolve()) if value == "{repo_root}" else value
+                    for value in command
+                )
+                code = (
+                    _run_command(resolved, root, log, stage=step.stage)
+                    if runner is _run_command else runner(resolved, root, log)
+                )
+                if code != 0:
+                    status, detail = "failed", f"exit {code}: {' '.join(command[2:5])}"
+                    break
         seconds = time.perf_counter() - started
         result.steps[step.key] = StepResult(status, seconds, detail)
         if status == "failed":
@@ -302,11 +361,17 @@ def run_all(
 ) -> tuple[list[AreaResult], list[Step]]:
     """Run every area (in parallel) and return results in the requested order."""
     steps = build_steps(states, stages, national_dir)
+    resources = load_resources(repo_root / "config" / "resources.yaml")
+    resources.validate_workers(workers)
+    budget = StageMemoryBudget(resources.runner.budget_gb)
 
     def work(name: str) -> AreaResult:
         spec = resolve_area(name, repo_root)
         try:
-            return run_area(spec, repo_root, steps, runner=runner, force=force)
+            return run_area(
+                spec, repo_root, steps, runner=runner, force=force,
+                memory_budget=budget,
+            )
         except Exception as error:  # noqa: BLE001 - recorded, other areas go on
             failed = AreaResult(spec.name)
             failed.steps[steps[0].key] = StepResult("failed", detail=repr(error))

@@ -3,6 +3,16 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Runner stage memory (2026-12-18)
+
+- Area stages reserve memory from a shared 20 GB runner budget: road_edges
+  14 GB, nature 12 GB, other stages 6 GB. National OSM retains its separate
+  12 GB profile. Waiting is logged to the area's runner log.
+- Reservations cover the entire stage and release on success or failure.
+  Synthetic tests verify stage subprocess limits, waiting and budget release.
+- User reports all 96 road clips complete for both states; edge/nature native
+  crashes and out-of-memory failures require reruns. No real runs started.
+
 ### N2a national radar fit orchestration (2026-12-17)
 
 - Added fit input discovery for all 96 areas, checking every match and feature

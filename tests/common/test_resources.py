@@ -15,9 +15,9 @@ def test_resource_defaults_and_worker_budget() -> None:
     assert config.runner.workers == 3
     assert config.runner.memory_gb == 6 and config.runner.threads == 3
     assert config.national.memory_gb == 12 and config.national.threads == 4
-    config.validate_workers(5)
-    with pytest.raises(ValueError, match="memory"):
-        config.validate_workers(6)
+    config.validate_workers(6)
+    with pytest.raises(ValueError, match="positive"):
+        config.validate_workers(0)
 
 
 def test_duckdb_connection_honors_environment(tmp_path: Path, monkeypatch) -> None:
@@ -58,7 +58,7 @@ def test_incomplete_duckdb_environment_is_rejected(monkeypatch) -> None:
         open_connection()
 
 
-def test_runner_rejects_excess_workers_before_running(tmp_path: Path, capsys) -> None:
+def test_runner_rejects_invalid_workers_before_running(tmp_path: Path, capsys) -> None:
     config = tmp_path / "config"
     config.mkdir()
     (config / "resources.yaml").write_text(
@@ -67,9 +67,9 @@ def test_runner_rejects_excess_workers_before_running(tmp_path: Path, capsys) ->
     )
     assert national.main([
         "run", "--repo-root", str(tmp_path), "--areas", "d75",
-        "--stages", "origins", "--workers", "6",
+        "--stages", "origins", "--workers", "0",
     ]) == 2
-    assert "memory" in capsys.readouterr().err.lower()
+    assert "positive" in capsys.readouterr().err.lower()
 
 
 def test_runner_passes_limits_to_subprocess(tmp_path: Path) -> None:
@@ -90,6 +90,24 @@ def test_runner_passes_limits_to_subprocess(tmp_path: Path) -> None:
     assert national._run_command(command, tmp_path, log) == 0
     assert "5.5 GiB" in log.read_text(encoding="utf-8")
     assert not list((tmp_path / "data" / "interim" / "_duckdb_temp").iterdir())
+
+
+@pytest.mark.parametrize("stage, expected", [("road_edges", "14"), ("nature", "12")])
+def test_runner_passes_stage_memory_to_subprocess(
+    tmp_path: Path, stage: str, expected: str,
+) -> None:
+    config = tmp_path / "config"
+    config.mkdir()
+    (config / "resources.yaml").write_text(
+        (ROOT / "config" / "resources.yaml").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
+    log = tmp_path / "stage.log"
+    assert national._run_command([
+        sys.executable, "-c",
+        "import os; print(os.environ['PHD_DUCKDB_MEMORY_GB'])",
+    ], tmp_path, log, stage=stage) == 0
+    assert log.read_text(encoding="utf-8").splitlines()[-1] == expected
 
 
 def test_national_resources_are_exclusive_and_cleaned(

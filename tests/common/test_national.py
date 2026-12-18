@@ -1,4 +1,6 @@
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from threading import Event
 
 import pytest
 import yaml
@@ -156,3 +158,32 @@ def test_run_all_continues_after_area_exception(repo):
         ["d75", "d90"], [2021], ["origins"], runner=runner, **steps_args
     )
     assert [r.steps["origins_2021"].status for r in results] == ["failed", "done"]
+
+
+def test_stage_budget_waits_and_releases_after_failure(tmp_path):
+    budget = national.StageMemoryBudget(20)
+    started = Event()
+    log = tmp_path / "runner.log"
+
+    def heavy():
+        with budget.reserve(14, log, "d25 road_edges_2021"):
+            started.set()
+            raise RuntimeError("stage failed")
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with budget.reserve(12, log, "d33 nature_2021"):
+            future = pool.submit(heavy)
+            with budget.condition:
+                assert budget.condition.wait_for(
+                    lambda: budget.waiting > 0, timeout=5
+                )
+            assert not started.is_set()
+            assert "waiting for memory" in log.read_text(encoding="utf-8")
+        with pytest.raises(RuntimeError, match="stage failed"):
+            future.result(timeout=5)
+    assert budget.used == 0
+    with budget.reserve(20, log, "exact budget"):
+        assert budget.used == 20
+    with pytest.raises(ValueError, match="budget"):
+        with budget.reserve(21, log, "oversized"):
+            pass
