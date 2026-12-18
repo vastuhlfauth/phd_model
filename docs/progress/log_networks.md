@@ -10,8 +10,10 @@ Newest entry first. Add yours at the top.
 - Candidate nodes and SCCs use the full area network; only core cells supply
   weighted selections. Dropped rows carry `core`; transit is deferred.
 - Synthetic tests cover both bike-access cases and runner checkpoint rechecks.
-- National assembly, halo network stages and the d33 comparison remain pending.
-  Pilot and national point jobs were not run.
+- National assembly checks area checkpoints, unique ownership and coverage of
+  inhabited/flagged cells by points or dropped rows. Real assembly is pending.
+- Halo network stages and the d33 comparison remain pending. Pilot and
+  national point jobs were not run; see `docs/data/step09_points_national.md`.
 
 ### N2a item 5: per-area costs (2026-12-18)
 
