@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import yaml
+from pydantic import BaseModel, ConfigDict, Field
 
 PILOT_AREA = "pilot"
 PILOT_DEPARTMENT = "33"
@@ -77,6 +78,23 @@ def _configured_halo(repo_root: Path | None, department: str) -> float:
     settings = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     overrides = settings.get("halo_km_by_department") or {}
     return float(overrides.get(department, settings.get("halo_km", DEFAULT_HALO_KM)))
+
+
+class NetworkAreaSettings(BaseModel):
+    """Network-stage halo in kilometres, independent of the road clip."""
+
+    model_config = ConfigDict(extra="ignore")
+    network_halo_km: float = Field(gt=0, allow_inf_nan=False)
+
+
+def network_halo_km(path: Path, *, clip_halo_km: float) -> float:
+    """Load the network margin, which must fit within the road clip (8.1)."""
+    settings = NetworkAreaSettings.model_validate(
+        yaml.safe_load(path.read_text(encoding="utf-8"))
+    )
+    if settings.network_halo_km > clip_halo_km:
+        raise ValueError("network halo must not exceed the road-clip halo")
+    return settings.network_halo_km
 
 
 def area_root(spec: AreaSpec, repo_root: Path) -> Path:

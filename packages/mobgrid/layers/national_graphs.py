@@ -12,6 +12,7 @@ from pathlib import Path
 
 import duckdb
 from acquire.manifest import load_manifest
+from common.areas import network_halo_km
 from common.config import load_pilot_config
 from common.fileio import replace_with_retry
 from common.grid import _CELL_ID_BASE
@@ -130,6 +131,9 @@ def run(
 
     root = root.resolve()
     pilot = load_pilot_config(root / "config" / "pilot.yaml")
+    network_halo = network_halo_km(
+        root / "config" / "areas.yaml", clip_halo_km=pilot.halo_km
+    )
     network = load_network_config(root / "config" / "network.yaml")
     if state not in pilot.years or state not in network.states:
         raise ValueError(f"unsupported state: {state}")
@@ -184,6 +188,7 @@ def run(
         root / "config" / "network.yaml",
         root / "config" / "energy.yaml",
         root / "config" / "national_network.yaml",
+        root / "config" / "areas.yaml",
         Path(inspect.getfile(run)),
         Path(inspect.getfile(graph_build)),
         Path(inspect.getfile(gridgraph)),
@@ -221,7 +226,7 @@ def run(
                     connection.execute("LOAD spatial")
                     _create_boundary(connection, contours, pilot.department)
                     gridgraph._build_point_pilot_halo(
-                        connection, contours, pilot.department, pilot.halo_km
+                        connection, contours, pilot.department, network_halo
                     )
                     child = work / point_names[0]
                     parent = work / point_names[1]

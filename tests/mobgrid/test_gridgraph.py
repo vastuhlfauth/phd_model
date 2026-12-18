@@ -3036,6 +3036,9 @@ def test_points_command_builds_outputs_and_honours_checkpoint(
     ):
         (root / "config").mkdir(exist_ok=True)
         (root / "config" / name).write_text("synthetic\n", encoding="utf-8")
+    (root / "config" / "areas.yaml").write_text(
+        "network_halo_km: 0.05\n", encoding="utf-8"
+    )
 
     inputs = {}
     for year in (2021, 2023):
@@ -3362,7 +3365,10 @@ def test_points_command_builds_outputs_and_honours_checkpoint(
         gridgraph, "_stage_occupied_dwelling_locations", stage_dwellings
     )
 
+    nature_halos = []
+
     def stage_nature(connection, *_args):
+        nature_halos.append(_args[4])
         connection.execute(
             """
             CREATE OR REPLACE TEMP TABLE _point_nature_boundaries AS
@@ -3501,6 +3507,7 @@ def test_points_command_builds_outputs_and_honours_checkpoint(
     assert main(
         ["points", "--state", "2021", "--area", "pilot", "--core-only"], root=root
     ) == 0
+    assert nature_halos[-1] == 0.05
     capsys.readouterr()
     for resolution, pilot_points in ((200, output_200), (1000, output_1000)):
         core = pq.read_table(

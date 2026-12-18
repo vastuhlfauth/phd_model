@@ -112,7 +112,11 @@ python -m landgrid.national_assembly --state 2023
 
 Prepare elevated area networks and owned points, then match the points. Area
 elevation extracts BD ALTI per halo, duplicating tiles across areas; raster
-coverage and disk use have not been measured.
+coverage and disk use have not been measured. New networks use the configured
+20 km network margin; the road clip and BD ALTI extraction retain their 50 km
+setting, and completed 50 km edge builds are reused. Complete intersecting ways
+are retained, including nodes outside the margin. The d03 real-data comparison
+and memory measurements remain pending.
 
 ```powershell
 python -m common.national run --states 2021 2023 --stages road_clip,road_edges,elevation --workers 1

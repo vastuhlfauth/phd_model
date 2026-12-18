@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import inspect
 import json
 import logging
 import time
@@ -14,6 +15,8 @@ from pathlib import Path
 import duckdb
 import numpy as np
 import pyarrow as pa
+from acquire.manifest import load_manifest
+from common.areas import network_halo_km
 from common.config import load_pilot_config
 from common.duckdb_io import (
     has_resource_environment,
@@ -27,6 +30,7 @@ from numba import njit
 
 from mobgrid.osm.bike_infra import bike_infrastructure_sql, maxspeed_sql
 from mobgrid.osm.config import Mode, NetworkConfig, load_network_config
+from mobgrid.osm.extract import build_area
 from mobgrid.pt.osm_route_extraction import configure_extraction_connection
 
 logger = logging.getLogger(__name__)
@@ -361,6 +365,91 @@ def _write_parquet_atomic(
     temporary = destination.with_suffix(".tmp.parquet")
     write_parquet(connection, query, temporary)
     replace_with_retry(temporary, destination)
+
+
+def _filter_network_inputs(
+    connection: duckdb.DuckDBPyConnection,
+    ways: Path,
+    nodes: Path,
+    geometry_wkb: bytes,
+    output: Path,
+) -> tuple[Path, Path]:
+    """Keep complete ways intersecting the EPSG:3035 network margin (8.1)."""
+    def identity(path: Path) -> dict[str, int | str]:
+        stat = path.stat()
+        return {
+            "path": str(path.resolve()), "size": stat.st_size,
+            "mtime_ns": stat.st_mtime_ns,
+        }
+
+    input_identities = [identity(ways), identity(nodes)]
+    signature = hashlib.sha256(json.dumps({
+        "inputs": input_identities,
+        "geometry": hashlib.sha256(geometry_wkb).hexdigest(),
+        "logic": hashlib.sha256(
+            inspect.getsource(_filter_network_inputs).encode()
+        ).hexdigest(),
+    }, sort_keys=True).encode()).hexdigest()
+    filtered_ways, filtered_nodes = output / "ways.parquet", output / "nodes.parquet"
+    marker = output / "completed.json"
+    if marker.is_file() and filtered_ways.is_file() and filtered_nodes.is_file():
+        checkpoint = json.loads(marker.read_text(encoding="utf-8"))
+        if checkpoint == {
+            "signature": signature,
+            "outputs": [identity(filtered_ways), identity(filtered_nodes)],
+        }:
+            return filtered_ways, filtered_nodes
+    output.mkdir(parents=True, exist_ok=True)
+    marker.unlink(missing_ok=True)
+    way_source, node_source = _sql_path(ways), _sql_path(nodes)
+    connection.execute(f"""
+        CREATE OR REPLACE TEMP TABLE _network_way_points AS
+        SELECT w.way_id, r.node_sequence, r.node_id, n.lon, n.lat
+        FROM read_parquet('{way_source}') w
+        CROSS JOIN UNNEST(w.refs) WITH ORDINALITY AS r(node_id, node_sequence)
+        LEFT JOIN read_parquet('{node_source}') n USING (node_id)
+    """)
+    missing = connection.execute(
+        "SELECT count(*) FROM _network_way_points WHERE lon IS NULL OR lat IS NULL"
+    ).fetchone()[0]
+    if missing:
+        raise ValueError(f"{missing} way node references are missing coordinates")
+    connection.execute(f"""
+        CREATE OR REPLACE TEMP TABLE _network_way_ids AS
+        SELECT way_id FROM _network_way_points
+        GROUP BY way_id
+        HAVING ST_Intersects(
+            CASE WHEN count(*) = 1 THEN
+                first(ST_Transform(ST_Point(lon, lat),
+                    'EPSG:4326', 'EPSG:3035', true))
+            ELSE ST_MakeLine(list(ST_Transform(ST_Point(lon, lat),
+                    'EPSG:4326', 'EPSG:3035', true) ORDER BY node_sequence))
+            END,
+            ST_GeomFromWKB(from_hex('{geometry_wkb.hex()}'))
+        )
+    """)
+    _write_parquet_atomic(connection, f"""
+        SELECT w.* FROM read_parquet('{way_source}') w
+        SEMI JOIN _network_way_ids ids USING (way_id)
+    """, filtered_ways)
+    _write_parquet_atomic(connection, f"""
+        SELECT n.* FROM read_parquet('{node_source}') n
+        SEMI JOIN (
+            SELECT DISTINCT p.node_id FROM _network_way_points p
+            SEMI JOIN _network_way_ids ids USING (way_id)
+        ) refs USING (node_id)
+    """, filtered_nodes)
+    connection.execute("DROP TABLE _network_way_ids")
+    connection.execute("DROP TABLE _network_way_points")
+    if [identity(ways), identity(nodes)] != input_identities:
+        raise ValueError("network inputs changed during filtering")
+    temporary = marker.with_suffix(".tmp.json")
+    temporary.write_text(json.dumps({
+        "signature": signature,
+        "outputs": [identity(filtered_ways), identity(filtered_nodes)],
+    }, sort_keys=True), encoding="utf-8")
+    replace_with_retry(temporary, marker)
+    return filtered_ways, filtered_nodes
 
 
 def _input_signature(
@@ -1208,6 +1297,7 @@ def _parser() -> argparse.ArgumentParser:
     )
     parser.add_argument("--config", type=Path, default=Path("config/network.yaml"))
     parser.add_argument("--pilot-config", type=Path, default=Path("config/pilot.yaml"))
+    parser.add_argument("--network-margin", action="store_true")
     parser.add_argument("--report", type=Path)
     parser.add_argument("--log", type=Path)
     parser.add_argument("--summary", type=Path)
@@ -1246,6 +1336,26 @@ def main(argv: list[str] | None = None) -> int:
     _configure_edge_connection(connection, pilot.paths["interim"])
     _log_stage_elapsed("configure-connection", connection_started)
     try:
+        if args.network_margin:
+            if args.input_area != "national_roads":
+                raise ValueError("network margin requires the national_roads clip")
+            root = args.pilot_config.resolve().parent.parent
+            margin = network_halo_km(
+                root / "config" / "areas.yaml", clip_halo_km=pilot.halo_km
+            )
+            sources = {
+                source.id: source
+                for source in load_manifest(root / "config" / "sources.yaml")
+            }
+            contour = root / sources[config.contour_source_id].local_path
+            area = build_area(
+                connection, contour, area="pilot", department=pilot.department,
+                halo_km=margin,
+            )
+            ways_path, nodes_path = _filter_network_inputs(
+                connection, ways_path, nodes_path, area.geometry_wkb,
+                input_directory / "network_margin",
+            )
         result = build_directed_edges(
             connection,
             ways_path,

@@ -1,5 +1,9 @@
 ## Decisions taken while coding
 
+- 2026-12-18, N2: keep the 50 km road clip, but use a 20 km network
+  margin for newly built area networks; reuse completed 50 km areas. Reserve
+  8 GB per road-edge worker and retry explicit OOM once at 14 GB.
+
 - 2026-12-18, N2b: each transit cell is placed once by its core département.
   Graphs use the national union clipped to their halos. Bridges are generated
   for core ramps and de-duplicated by directed key in national assembly.

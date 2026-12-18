@@ -36,6 +36,17 @@ def test_halo_from_config(tmp_path):
     assert resolve_area("d75", tmp_path).halo_km == 10
 
 
+def test_network_halo_is_validated_separately_from_clip(tmp_path):
+    from common.areas import network_halo_km
+
+    path = tmp_path / "areas.yaml"
+    path.write_text("halo_km: 50\nnetwork_halo_km: 20\n", encoding="utf-8")
+    assert network_halo_km(path, clip_halo_km=50) == 20
+    path.write_text("halo_km: 50\nnetwork_halo_km: 51\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="network halo"):
+        network_halo_km(path, clip_halo_km=50)
+
+
 def test_prepare_area_generates_config_and_links_raw(tmp_path):
     (tmp_path / "config").mkdir()
     (tmp_path / "config" / "pilot.yaml").write_text(

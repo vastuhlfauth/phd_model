@@ -2,6 +2,7 @@ import logging
 from pathlib import Path
 
 import duckdb
+import pytest
 from common.grid import cell_id
 from mobgrid.osm.config import load_network_config
 from mobgrid.osm.edges import (
@@ -9,11 +10,80 @@ from mobgrid.osm.edges import (
     _build_points_sql,
     _build_segments_sql,
     _configure_edge_connection,
+    _filter_network_inputs,
     _input_signature,
     build_directed_edges,
     connectivity_summaries,
     write_step06_report,
 )
+
+
+def test_network_margin_keeps_crossing_ways_and_all_their_nodes(tmp_path):
+    with duckdb.connect() as connection:
+        connection.execute("LOAD spatial")
+        connection.execute("""
+            CREATE TABLE ways AS
+            SELECT 1::BIGINT way_id, map {'highway': 'residential'} tags,
+                   [1::BIGINT, 5::BIGINT, 2::BIGINT] refs
+            UNION ALL
+            SELECT 2, map {'highway': 'residential'}, [3, 4]
+            UNION ALL
+            SELECT 3, map {'highway': 'residential'}, [5, 6]
+        """)
+        connection.execute("""
+            CREATE TABLE nodes AS
+            SELECT * FROM (VALUES
+                (1, 1.9, 47.0), (2, 2.1, 47.0), (3, 3.0, 47.0),
+                (4, 3.1, 47.0), (5, 2.0, 47.0), (6, 2.001, 47.0),
+                (7, 2.0, 47.0)
+            ) n(node_id, lon, lat)
+        """)
+        connection.execute("ALTER TABLE nodes ADD COLUMN tags MAP(VARCHAR, VARCHAR)")
+        ways, nodes = tmp_path / "ways.parquet", tmp_path / "nodes.parquet"
+        connection.execute("COPY ways TO ? (FORMAT PARQUET)", [str(ways)])
+        connection.execute("COPY nodes TO ? (FORMAT PARQUET)", [str(nodes)])
+        area = connection.execute("""
+            SELECT ST_AsWKB(ST_Buffer(
+                ST_Transform(ST_Point(2, 47), 'EPSG:4326', 'EPSG:3035', true),
+                2000))
+        """).fetchone()[0]
+        filtered_ways, filtered_nodes = _filter_network_inputs(
+            connection, ways, nodes, bytes(area), tmp_path / "network"
+        )
+        assert connection.execute(
+            "SELECT way_id FROM read_parquet(?) ORDER BY way_id", [str(filtered_ways)]
+        ).fetchall() == [(1,), (3,)]
+        assert connection.execute(
+            "SELECT node_id FROM read_parquet(?) ORDER BY node_id",
+            [str(filtered_nodes)],
+        ).fetchall() == [(1,), (2,), (5,), (6,)]
+        config = load_network_config("config/network.yaml")
+        full = build_directed_edges(
+            connection, ways, nodes, tmp_path / "full", config=config
+        )
+        reduced = build_directed_edges(
+            connection, filtered_ways, filtered_nodes, tmp_path / "reduced",
+            config=config,
+        )
+        for left, right in (
+            (full.edges_path, reduced.edges_path),
+            (reduced.edges_path, full.edges_path),
+        ):
+            assert connection.execute("""
+                (SELECT * FROM read_parquet(?) WHERE from_node_id = 5)
+                EXCEPT
+                (SELECT * FROM read_parquet(?) WHERE from_node_id = 5)
+            """, [left, right]).fetchall() == []
+        assert connection.execute(
+            "SELECT count(*) FROM read_parquet(?) WHERE from_node_id = 5",
+            [full.edges_path],
+        ).fetchone()[0] > 0
+        connection.execute("DELETE FROM nodes WHERE node_id = 2")
+        connection.execute("COPY nodes TO ? (FORMAT PARQUET)", [str(nodes)])
+        with pytest.raises(ValueError, match="missing coordinates"):
+            _filter_network_inputs(
+                connection, ways, nodes, bytes(area), tmp_path / "network"
+            )
 
 
 def _raw_tables(tmp_path):

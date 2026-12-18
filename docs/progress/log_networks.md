@@ -8,9 +8,14 @@ Newest entry first. Add yours at the top.
 - Road-edge workers reserve 8 GB, allowing two under the 20 GB runner budget.
   An explicit out-of-memory failure retries once with a 14 GB reservation;
   other failures are not retried. Forced failures cannot leave a success marker.
-- Synthetic runner and resource tests: 41 passed; Ruff clean.
-- The network-margin change and isolated d03 comparison remain pending.
-  The existing d03 2021 50 km edge summary records 757.5 s, but no peak memory.
+- New area builds filter complete road ways intersecting the 20 km network
+  margin from the unchanged 50 km clip. Existing edge markers remain reusable.
+  Point and graph halo checkpoints include the separate network setting.
+- Synthetic tests cover crossing ways, core-start edges and missing nodes:
+  151 passed; Ruff clean.
+  The isolated d03 comparison remains pending: its existing 50 km edge
+  summary records 757.5 s, but not peak memory. BD ALTI tile extraction still
+  uses the 50 km pilot setting to cover retained ways.
 
 ### N2b item 2: core-owned transit (2026-12-18)
 

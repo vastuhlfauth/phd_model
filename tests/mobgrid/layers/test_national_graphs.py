@@ -131,7 +131,10 @@ def test_graph_stage_reuses_checkpoints_and_refreshes_costs(tmp_path, monkeypatc
     root = repo / "data" / "areas" / "d33"
     config = root / "config"
     config.mkdir(parents=True)
-    for name in ("pilot.yaml", "network.yaml", "energy.yaml", "national_network.yaml"):
+    for name in (
+        "pilot.yaml", "network.yaml", "energy.yaml", "national_network.yaml",
+        "areas.yaml",
+    ):
         shutil.copyfile(f"config/{name}", config / name)
     area = root / "data" / "base" / "network" / "2021" / "national"
     area.mkdir(parents=True)
@@ -165,8 +168,10 @@ def test_graph_stage_reuses_checkpoints_and_refreshes_costs(tmp_path, monkeypatc
         lambda *_: type("Source", (), {"local_path": "contours.parquet"})(),
     )
     monkeypatch.setattr(national_graphs, "_create_boundary", lambda *_: None)
+    halos = []
     monkeypatch.setattr(
-        national_graphs.gridgraph, "_build_point_pilot_halo", lambda *_: None
+        national_graphs.gridgraph, "_build_point_pilot_halo",
+        lambda _con, _contours, _department, halo: halos.append(halo),
     )
     monkeypatch.setattr(
         national_graphs, "_clip_points",
@@ -197,3 +202,12 @@ def test_graph_stage_reuses_checkpoints_and_refreshes_costs(tmp_path, monkeypatc
     costs.write_text(json.dumps({"status": "complete", "model": "updated"}))
     assert national_graphs.run(2021, root=root, repo_root=repo)["status"] == "written"
     assert len(calls) == 2
+    settings = config / "areas.yaml"
+    settings.write_text(
+        settings.read_text(encoding="utf-8").replace(
+            "network_halo_km: 20", "network_halo_km: 18"
+        ),
+        encoding="utf-8",
+    )
+    assert national_graphs.run(2021, root=root, repo_root=repo)["status"] == "written"
+    assert halos == [20, 20, 18]

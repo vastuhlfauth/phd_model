@@ -283,7 +283,7 @@ def build_steps(
         if "road_edges" in wanted:
             steps.append(Step("road_edges", state, (_module(
                 "mobgrid.osm.edges", "--state", state, "--area", "national",
-                "--input-area", "national_roads",
+                "--input-area", "national_roads", "--network-margin",
             ),)))
         if "elevation" in wanted:
             steps.append(Step("elevation", state, (

@@ -26,6 +26,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import shapely
 from acquire.manifest import SourceFile, load_manifest
+from common.areas import network_halo_km
 from common.config import load_pilot_config
 from common.fileio import replace_with_retry
 from common.grid import _CELL_ID_BASE, NEIGHBOUR_OFFSETS
@@ -3543,6 +3544,10 @@ def run_points(
     if Path(area).name != area or area in {"", ".", ".."}:
         raise ValueError(f"invalid network area: {area!r}")
     pilot = load_pilot_config(root / "config" / "pilot.yaml")
+    network_halo = (
+        network_halo_km(root / "config" / "areas.yaml", clip_halo_km=pilot.halo_km)
+        if core_only else pilot.halo_km
+    )
     if state not in pilot.years:
         raise ValueError(f"unsupported point state: {state}")
     network = load_network_config(root / "config" / "network.yaml")
@@ -3649,6 +3654,8 @@ def run_points(
             "sources.yaml",
         )
     ]
+    if core_only:
+        config_paths.append(root / "config" / "areas.yaml")
     fingerprint_inputs = [
         *config_paths,
         epci_path,
@@ -3922,7 +3929,7 @@ def run_points(
                         nature_polygons,
                         contours_path,
                         pilot.department,
-                        pilot.halo_km,
+                        network_halo,
                         nature.clip_tolerance_m,
                         interim_directory
                         / network.gridgraph.pilot_halo_cache_pattern,
