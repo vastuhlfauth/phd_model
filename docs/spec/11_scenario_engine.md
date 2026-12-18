@@ -66,9 +66,9 @@ _Figure 6. Scenario pipeline for network edits. Level 1 edits skip the tile rebu
 | `road_capacity` | Selection (area, class, edges); lanes or capacity factor; date | 1 | Congested costs (section 12); free-flow costs unchanged |
 | `trunk_add` | Line geometry, speed, lanes, interchanges (motorways and voies express only) | 2 | Trunk graph and connectors; triage |
 | `urban_extension` | Polygon of the new development zone; type of development or reference cells; date | 1 | Grid edges copied from comparable cells; searches for new cells |
-| `bike_infra` | Selection (area, class, edges); share of separated infrastructure or class; date | 1 | Bike speeds, stop probabilities and energy of the selected edges; affected origins |
+| `bike_infra` | Selection (area, class, edges); share of separated infrastructure or class; date | 1 | Bike speeds and stop probabilities of the selected edges; affected origins |
 | `pt_speed`, `pt_frequency` | Routes; factor, segment times or headway by period | 1 | Stop times or trips regenerated; path-fixed update or affected origins |
-| `pt_quality` | Routes; seats, capacity, standing shares | 1 | Ride energy; no search |
+| `pt_quality` | Routes; seats, capacity | 1 | Waits at crush load (denied boarding); no search |
 | `pt_extend`, `pt_new_line`, `station_reopen` | Stops, headways, speeds or segment times, dwell times | 2 | New stops and trips; walk access; affected origins via route groups |
 
 Land-use edits: `jobs_totals` (growth by sector, zone and year), `jobs_add` (project geometry, sector, jobs), `services_edit` (open or close an equipment type at a location), `nature_add` (polygon and class), `population_update` (totals by zone and year, or new dwellings). They change the tables of sections 6 and 7 and trigger searches only for new cells (section 11.3).

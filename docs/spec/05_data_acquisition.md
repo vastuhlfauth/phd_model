@@ -25,7 +25,7 @@ The baseline is 2021, the year of Filosofi 2021 and of the census and employment
 | PT timetables | 2026 GTFS, rebuilt for the network of 1 January 2022 (section 5.6) | 2026 GTFS, rebuilt for 1 January 2024 | No archived feeds found; frequencies are those of 2026 |
 | Commuting flows and modes | MOBPRO 2021 | MOBPRO 2023 | Validation of mode choice and of commune-to-commune work flows |
 | Car speeds | Radar-car spot speeds 2021 (free flow) | Radar-car spot speeds 2023; road-operator station speeds (AVATAR) from 25 October 2023 (peak factors) | Streets without stations: car trip durations of the travel surveys by departure hour (section 12) |
-| Daily travel time per mode, mode use (and energy) | EMP 2019; EMC² surveys of 14 EPCIs (Cerema, published 2019–2022) | Same | EMP 2019 is pre-COVID; EMC² surveys were carried out from 2018 to 2022, some during the COVID period but never during lockdowns |
+| Daily travel time per mode, mode use | EMP 2019; EMC² surveys of 14 EPCIs (Cerema, published 2019–2022) | Same | EMP 2019 is pre-COVID; EMC² surveys were carried out from 2018 to 2022, some during the COVID period but never during lockdowns |
 | Foreign regions | NUTS3 employment 2021 (Eurostat `nama_10r_3empers`) | NUTS3 employment 2023 | Jobs only, allocated with Overture (section 7.2) |
 | Boundaries | Communes and EPCI 2026; NUTS 2024 | Same | Recoding with the table de passage |
 

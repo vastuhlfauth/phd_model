@@ -38,7 +38,7 @@ mobility-france/
 │       ├── pt/              gtfs_clean, osm route relations, gtfs_rebuild, pt_changes, pt_openings, pt_policy, route_edits, raptor, r5py
 │       ├── energy/          rates, walk, bike, legs
 │       ├── od/              compute, products, aggregate, store
-│       ├── budget/          survey days, time per mode, daily time and energy
+│       ├── budget/          survey days, time per mode, daily time
 │       ├── mobility/        mode use, allocation within f_m, destinations (section 10.4)
 │       ├── scenario/        schema, timeline, triage, bounds, affected, run
 │       └── validation/      compare
@@ -49,7 +49,7 @@ mobility-france/
 ## 14.3 Conventions for the coding agents (.github/copilot-instructions.md)
 
 - Coordinates in EPSG:3035 metres; cell ids = (N // res) × 100,000 + (E // res), with the resolution stored alongside; INSPIRE text codes `CRS3035RES{res}mN{N}E{E}` for joins with INSEE files.
-- Units: time in seconds (outputs in 10 s units), distance in metres (outputs in 10 m), energy in kJ above rest for the reference mass set in `config/energy.yaml` (outputs in 0.1 kJ), with net MET-minutes derived; counts of people, jobs and services as floats until the final rounding step.
+- Units: time in seconds (outputs in 10 s units), distance in metres (outputs in 10 m); counts of people, jobs and services as floats until the final rounding step.
 - States are named by year (2021, 2023); physical stocks are dated 1 January of the following year; all zones in the 2026 geography.
 - Every external file comes through `acquire` and the manifest; no hard-coded paths or URLs in other packages.
 - Graphs are CSR arrays; searches always take a cutoff, support several sources with initial offsets, and fill the three products of section 10.2.
@@ -139,7 +139,7 @@ Then: walk layer, trunk layer, PT engine and fast variant, mobility model (secti
 | Decomposition by first new element | Few added links or stops | Forward and backward searches per element |
 | Weighted 1-median on network nodes | Representative points (section 4.2) | Occupied dwellings as weights; candidate nodes of the cell's main component |
 | Path tracing from predecessor edges | Stray check of grid edges, assignment later | Only for the neighbour targets of each cell |
-| Degree-2 contraction, largest component | Shrinking the OSM graph | Keeps exact times, distances and energy |
+| Degree-2 contraction, largest component | Shrinking the OSM graph | Keeps exact times and distances |
 | RAPTOR and range RAPTOR (Delling et al. 2015) | PT over the departure window | Range RAPTOR reuses labels across departures |
 | ULTRA transfer shortcuts (Baum et al. 2023) | Unrestricted walking between stops | Later, if transfer limits matter |
 | Content hashing per tile | Rebuilding only changed tiles | Hash of inputs, parameters and code version |
@@ -153,4 +153,4 @@ Then: walk layer, trunk layer, PT engine and fast variant, mobility model (secti
 | 1. Pilot | Opportunities and destination flags; representative points; all network layers with leg formulas; comparison of 8, 16 and 24 neighbours; products; validation; r5py vs RAPTOR benchmark and fast variant; AequilibraE benchmark; free-flow speeds fitted on radar-car speeds, peak factors from station speeds and survey times; storage decisions; re-estimation of time per mode and of the mode-use model on EMP 2019 and ENTD 2008 | Validation report; neighbourhood, engine, storage, allocation and energy choices |
 | 2. National baseline | Origins and opportunities nationally; tiled national run, all modes, for 2021 | Baseline 2021 tables and products |
 | 3. Second state and scenarios | 2023 build; scenario engine (timeline, triage, bounds, caching); back-test 2021 to 2023 | 2023 tables; back-test report; scenario runs with logs |
-| 4. Congestion and crowding | Capacities of the reduced network; BPR functions calibrated on station speeds and flows (AVATAR) and survey times; equilibrium assignment; PT loads and crowding | Congested car costs; crowding-dependent PT energy |
+| 4. Congestion and crowding | Capacities of the reduced network; BPR functions calibrated on station speeds and flows (AVATAR) and survey times; equilibrium assignment; PT loads and crowding | Congested car costs; crowding-dependent PT waits |

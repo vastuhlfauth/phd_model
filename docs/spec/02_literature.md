@@ -45,7 +45,7 @@ Hagen-Zanker & Jin (2012, 2015) let destination zones grow with distance from ea
 
 ## 2.6 Bodily energy of travel
 
-Section 9 turns this literature into formulas; the main sources by theme:
+Kept as background: bodily energy was the project's first constant and is no longer computed (decision of 18 December 2026, section 9.9). The main sources by theme:
 
 - **Reference rates.** The Compendium of Physical Activities (Ainsworth et al. 2011; Herrmann et al. 2024) gives METs for walking, cycling, e-cycling, driving and riding. Kölbl & Helbing (2003) use ergonomic tables of oxygen consumption (Spitzer, Hettinger & Kaminsky 1982) that give energy above rest in kJ per minute for sitting, standing, walking, cycling and driving. Byrne et al. (2005) show that the conventional resting value behind the MET (3.5 mL O2/kg/min) overstates measured resting rates for many adults, which limits the precision of any MET-to-kJ conversion.
 - **Walking.** Minetti et al. (2002) measure the net energy cost of walking from −45% to +45% gradient (minimum 1.64 J/kg/m at 1 m/s on level ground) and fit a fifth-order polynomial in the gradient. Pandolf, Givoni & Goldman (1977) predict metabolic rate from body mass, carried load, speed and grade. Ludlow & Weyand (2016) compare predictive equations for level walking; Weyand et al. (2010) show that the mass-specific cost of walking depends on stature. Tobler (1993) relates walking speed to slope.
@@ -67,6 +67,6 @@ Section 9 turns this literature into formulas; the main sources by theme:
 - Exactness matters most for short trips; storage precision can fall with distance, but accessibility must be computed before any aggregation.
 - Edit the network (at grid-edge or source level), not the outputs, for physical projects; validate changes, not only levels.
 - Baseline and scenarios must share one engine.
-- Energy must be built leg by leg along paths, because slopes and walking legs dominate its variation; walking legs must come from observation, since assumed walks decide whether daily energy looks constant (section 9.9).
+- Walking legs must come from observation: assumed walks decided whether daily energy looked constant, and with declared walks energy is no more stable than time (section 9.9).
 - The stable unit of daily travel time is the mode, not the person's day: total time follows from the modes used and from how far activities are (sections 9.9 and 10.4).
 - Origins and opportunities should preserve official totals and put local information in the allocation keys.

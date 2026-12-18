@@ -5,7 +5,9 @@
 A Python pipeline that builds, for metropolitan France:
 
 - **`landgrid`**: origins (population, households, dwellings at 200 m) and opportunities (jobs, services, nature, social) per cell, year and scenario;
-- **`mobgrid`**: multimodal O-D costs and accessibility (time, distance, bodily energy, monetary cost) for walk, bike, car and public transport (PT).
+- **`mobgrid`**: multimodal O-D costs and accessibility (time, distance, monetary cost) for walk, bike, car and public transport (PT).
+
+**Energy is being removed (decision of 18 December 2026, spec section 9.1).** The spec no longer computes bodily energy. Existing code keeps computing it until a dedicated removal step after the national runs of December 2026: do not remove it before that step, and do not add energy to any new code. This is the one known, intended difference between code and spec; it is not a reason to stop and ask.
 
 It covers two states (2021 and 2023) and scenarios. The full specification is in `docs/spec/`; start with `docs/spec/README.md`. **The spec is the source of truth.** When code and spec disagree, or the spec is unclear, stop and ask before writing code.
 

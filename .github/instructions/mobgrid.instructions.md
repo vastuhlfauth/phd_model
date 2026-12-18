@@ -5,7 +5,7 @@ description: Rules for networks, energy, O-D costs and scenarios (mobgrid)
 
 # mobgrid: networks, energy, O-D costs
 
-Spec: `docs/spec/08_networks.md`, `docs/spec/09_trip_legs_energy.md`, `docs/spec/10_od_accessibility.md`, `docs/spec/11_scenario_engine.md`.
+Spec: `docs/spec/08_networks.md`, `docs/spec/09_trip_legs.md` (energy removed on 18 December 2026; the existing energy code stays until its removal step, and new code must not compute energy), `docs/spec/10_od_accessibility.md`, `docs/spec/11_scenario_engine.md`.
 
 ## Graphs and searches
 

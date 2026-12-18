@@ -16,9 +16,9 @@ Macro-economic dynamics enter through the totals T (for example sector growth by
 
 | Type | Measure | Stored per origin and mode |
 |---|---|---|
-| Jobs (total and by sector) | Radiative accessibility; time, distance, energy and monetary cost of each O-D pair, for the distribution model and modal shares | Opportunity curves; O-D table |
-| Social (population) | Radiative accessibility, calibrated on surveys; time, distance, energy and monetary cost of each O-D pair | Opportunity curves; O-D table |
-| Services (BPE groups of section 7.3) | First one, or first k, in reach; time to reach all types of a set | Time, distance and energy of the k nearest |
+| Jobs (total and by sector) | Radiative accessibility; time, distance and monetary cost of each O-D pair, for the distribution model and modal shares | Opportunity curves; O-D table |
+| Social (population) | Radiative accessibility, calibrated on surveys; time, distance and monetary cost of each O-D pair | Opportunity curves; O-D table |
+| Services (BPE groups of section 7.3) | First one, or first k, in reach; time to reach all types of a set | Time and distance of the k nearest |
 | Nature (each class) | First one in reach | Same |
 | PT stops (for walk and car) | First one in reach, by class of stop | Same |
 
@@ -110,7 +110,7 @@ Groups retained:
 
 - **Purpose:** visits to family and friends, measured as population within reach.
 - **Destinations:** 200 m cells with more than 50 inhabitants (walk and PT) and 1 km cells with more than 200 inhabitants (bike and car), from the origin tables; France only.
-- **Measure:** radiative accessibility from the opportunity curves (section 10.2), calibrated on surveys (EMP 2019, EMC²); time, distance, energy and monetary cost of each O-D pair in the O-D table, for modal shares.
+- **Measure:** radiative accessibility from the opportunity curves (section 10.2), calibrated on surveys (EMP 2019, EMC²); time, distance and monetary cost of each O-D pair in the O-D table, for modal shares.
 - **Dynamics:** follows the population of each state and scenario.
 
 ## 7.6 Outputs and use
