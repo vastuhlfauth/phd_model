@@ -29,6 +29,7 @@ from landgrid.destinations import (
 from landgrid.destinations import (
     load_config as load_destinations_config,
 )
+from landgrid.nature.config import load_nature_config
 from landgrid.origins.fichiers_fonciers import load_origins_config
 from landgrid.services.code_list import (
     ServicesConfig,
@@ -49,6 +50,7 @@ from mobgrid.graph.config import load_search_config
 from mobgrid.graph.csr import CSRGraph, csr_from_indexed_edges, load_graph
 from mobgrid.graph.dijkstra import SearchResult, SearchWorkspace, search
 from mobgrid.od.config import OdConfig, load_od_config
+from mobgrid.od.products import AtlasProducts
 from mobgrid.od.products import SearchProducts as Products
 from mobgrid.od.store import (
     FinalizedRun,
@@ -114,6 +116,7 @@ class RunPaths:
     nature: Path
     cell_density: Path
     foot_graph: Path | None = None
+    nature_polygons: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -346,7 +349,13 @@ def _rooted(root: Path, configured: str | Path) -> Path:
 
 
 def resolve_run_paths(
-    root: Path, state: int, area: str, mode: Mode, resolution_m: int
+    root: Path,
+    state: int,
+    area: str,
+    mode: Mode,
+    resolution_m: int,
+    *,
+    include_nature_polygons: bool = False,
 ) -> RunPaths:
     """Resolve and verify all section 10 source files from project config."""
     root = root.resolve()
@@ -356,6 +365,12 @@ def resolve_run_paths(
     destination_sources = destination_input_paths(root, destinations, state)
     origins = load_origins_config(root / "config" / "origins.yaml")
     settings = network.gridgraph
+    nature_polygons = None
+    if include_nature_polygons:
+        nature_config = load_nature_config(root / "config" / "nature.yaml")
+        nature_polygons = _rooted(
+            root, nature_config.polygons_pattern.format(year=state)
+        )
     base = _rooted(root, pilot.paths["base"]) / "network" / str(state) / area
     destination_directory = root / origins.report.output_directory
     walk = mode == "walk"
@@ -377,6 +392,7 @@ def resolve_run_paths(
         destinations=root / destinations.destinations_pattern.format(year=state),
         services=destination_sources[f"services_{resolution_m}"],
         nature=destination_sources[f"nature_{resolution_m}"],
+        nature_polygons=nature_polygons,
         cell_density=_rooted(
             root, load_od_config(root / "config" / "od.yaml")
             .cell_density_output_pattern.format(state=state)
@@ -391,6 +407,7 @@ def resolve_run_paths(
         paths.destinations,
         paths.services,
         paths.nature,
+        *((paths.nature_polygons,) if paths.nature_polygons is not None else ()),
         *(() if walk else (paths.cell_density,)),
         *((paths.foot_graph,) if walk else ()),
         *((paths.bike_edges, paths.bike_graph) if mode == "bike" else ()),
@@ -533,9 +550,47 @@ def _load_origins(
 
 
 def _build_bike_graph(
-    connection: duckdb.DuckDBPyConnection, paths: RunPaths
+    connection: duckdb.DuckDBPyConnection,
+    paths: RunPaths,
+    *,
+    time_only: bool = False,
 ) -> CSRGraph:
     source_graph = load_graph(paths.bike_graph)
+    if time_only:
+        edges = connection.execute(
+            """
+            SELECT from_cell, to_cell, time_s
+            FROM read_parquet(?)
+            ORDER BY from_cell, to_cell
+            """,
+            [str(paths.bike_edges)],
+        ).to_arrow_table()
+        from_cells = _column(edges, "from_cell", np.int64)
+        to_cells = _column(edges, "to_cell", np.int64)
+        node_ids = np.unique(
+            np.concatenate(
+                (_column(
+                    connection.execute(
+                        """
+                        SELECT cell_id FROM read_parquet(?)
+                        WHERE bike_node_id IS NOT NULL
+                        """,
+                        [str(paths.points)],
+                    ).to_arrow_table(),
+                    "cell_id",
+                    np.int64,
+                ), from_cells, to_cells)
+            )
+        )
+        return csr_from_indexed_edges(
+            "bike",
+            node_ids,
+            np.searchsorted(node_ids, from_cells),
+            np.searchsorted(node_ids, to_cells),
+            {"time_s": _column(edges, "time_s", np.float32)},
+            reference_mass_kg=source_graph.reference_mass_kg,
+            bike_mass_kg=source_graph.bike_mass_kg,
+        )
     edges = connection.execute(
         """
         SELECT from_cell, to_cell, time_s, distance_m, energy_kj,
@@ -595,9 +650,11 @@ def _load_graph(
     paths: RunPaths,
     mode: Mode,
     points: pa.Table,
+    *,
+    time_only: bool = False,
 ) -> tuple[CSRGraph, np.ndarray, np.ndarray]:
     if mode == "bike":
-        graph = _build_bike_graph(connection, paths)
+        graph = _build_bike_graph(connection, paths, time_only=time_only)
         node_to_cell = graph.node_ids.copy()
     else:
         graph = load_graph(paths.car_graph)
@@ -736,6 +793,8 @@ def _load_search_inputs(
     service_config: ServicesConfig,
     scenario: str,
     resolution_m: int,
+    *,
+    time_only: bool = False,
 ) -> SearchInputs:
     points = pq.read_table(paths.points)
     if mode == "walk":
@@ -751,7 +810,7 @@ def _load_search_inputs(
             points,
         )
     graph, node_to_cell, recordable = _load_graph(
-        connection, paths, mode, points
+        connection, paths, mode, points, time_only=time_only
     )
     density_class_ids = _density_classes_by_node(
         connection, paths.cell_density, node_to_cell
@@ -793,7 +852,411 @@ def _load_search_inputs(
     )
 
 
-def _period_graph(graph: CSRGraph, period: str) -> CSRGraph:
+def _atlas_site_arrays(
+    connection: duckdb.DuckDBPyConnection,
+    polygon_path: Path,
+    node_to_cell: np.ndarray,
+    nature_classes: tuple[str, ...],
+    resolution_m: int,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Map graph cells to nature polygons whose boundary crosses the cell."""
+    if not nature_classes or len(set(nature_classes)) != len(nature_classes):
+        raise ValueError("atlas nature classes must be non-empty and unique")
+    cell_nodes = np.flatnonzero(node_to_cell >= 0).astype(np.int64)
+    cell_ids = node_to_cell[cell_nodes]
+    _assert_unique(cell_ids, "atlas graph cell mapping")
+    connection.execute("LOAD spatial")
+    connection.register(
+        "_atlas_cells",
+        pa.table(
+            {
+                "node": cell_nodes,
+                "cell_id": cell_ids,
+                "x": cell_ids % _CELL_ID_BASE,
+                "y": cell_ids // _CELL_ID_BASE,
+            }
+        ),
+    )
+    class_params = ", ".join("?" for _ in nature_classes)
+    connection.execute(
+        f"""
+        CREATE OR REPLACE TEMP TABLE _atlas_boundaries AS
+        SELECT class, polygon_id, ST_Boundary(geom) AS geom
+        FROM read_parquet(?)
+        WHERE class IN ({class_params})
+        """,
+        [str(polygon_path), *nature_classes],
+    )
+    invalid_polygons = connection.execute(
+        """
+        SELECT count(*) FROM _atlas_boundaries
+        WHERE polygon_id IS NULL OR class IS NULL OR geom IS NULL
+           OR ST_IsEmpty(geom)
+        """
+    ).fetchone()[0]
+    if invalid_polygons:
+        raise ValueError(f"{invalid_polygons} atlas nature polygons are invalid")
+    connection.execute(
+        f"""
+        CREATE OR REPLACE TEMP TABLE _atlas_site_map AS
+        WITH intersections AS (
+            SELECT c.node, c.x, c.y, p.class, p.polygon_id,
+                   ST_Intersection(
+                       p.geom,
+                       ST_MakeEnvelope(
+                           c.x * {resolution_m}, c.y * {resolution_m},
+                           (c.x + 1) * {resolution_m},
+                           (c.y + 1) * {resolution_m}
+                       )
+                   ) AS geom
+            FROM _atlas_cells c
+            JOIN _atlas_boundaries p
+              ON ST_Intersects(
+                  p.geom,
+                  ST_MakeEnvelope(
+                      c.x * {resolution_m}, c.y * {resolution_m},
+                      (c.x + 1) * {resolution_m},
+                      (c.y + 1) * {resolution_m}
+                  )
+              )
+        )
+        SELECT DISTINCT node, class, polygon_id
+        FROM intersections
+        WHERE ST_Length(geom) > 0
+          AND ST_XMin(geom) <> (x + 1) * {resolution_m}
+          AND ST_YMin(geom) <> (y + 1) * {resolution_m}
+        """
+    )
+    connection.execute(
+        """
+        CREATE OR REPLACE TEMP TABLE _atlas_sites AS
+        SELECT row_number() OVER (ORDER BY class, polygon_id) - 1 AS site_index,
+               class, polygon_id
+        FROM (SELECT DISTINCT class, polygon_id FROM _atlas_site_map)
+        """
+    )
+    mapped = connection.execute(
+        """
+        SELECT m.node, s.site_index
+        FROM _atlas_site_map m
+        JOIN _atlas_sites s USING (class, polygon_id)
+        ORDER BY m.node, s.site_index
+        """
+    ).to_arrow_table()
+    class_cases = " ".join("WHEN ? THEN ?" for _ in nature_classes)
+    class_parameters = tuple(
+        value
+        for index, name in enumerate(nature_classes)
+        for value in (name, index)
+    )
+    sites = connection.execute(
+        f"""
+        SELECT site_index,
+               CASE class {class_cases} ELSE -1 END AS class_id
+        FROM _atlas_sites
+        ORDER BY site_index
+        """,
+        class_parameters,
+    ).to_arrow_table()
+    mapped_nodes = _column(mapped, "node", np.int64)
+    mapped_sites = _column(mapped, "site_index", np.int64)
+    site_count_by_node = np.bincount(mapped_nodes, minlength=len(node_to_cell))
+    site_indptr = np.empty(len(node_to_cell) + 1, dtype=np.int64)
+    site_indptr[0] = 0
+    np.cumsum(site_count_by_node, out=site_indptr[1:])
+    site_classes = _column(sites, "class_id", np.int64)
+    if np.any(site_classes < 0):
+        raise ValueError("atlas nature polygons include an unknown class")
+    return site_indptr, mapped_sites, site_classes
+
+
+def _atlas_origin_attributes(
+    connection: duckdb.DuckDBPyConnection,
+    path: Path,
+    origin_cells: np.ndarray,
+    resolution_m: int,
+) -> tuple[np.ndarray, list[float | None]]:
+    """Read resident totals and mean income from the configured origin product."""
+    cells = np.asarray(origin_cells, dtype=np.int64)
+    connection.register("_atlas_origins", pa.table({"cell_id": cells}))
+    if resolution_m == 200:
+        population_name = "ind"
+        income_expression = (
+            "CASE WHEN o.ind > 0 THEN o.ind_snv / o.ind END"
+        )
+    elif resolution_m == 1000:
+        population_name = "individuals"
+        income_expression = "o.income_snv_mean"
+    else:
+        raise ValueError(f"unsupported atlas origin resolution: {resolution_m}")
+    table = connection.execute(
+        f"""
+        SELECT a.cell_id, o.{population_name} AS individuals,
+               {income_expression} AS income_snv_mean
+        FROM _atlas_origins a
+        LEFT JOIN read_parquet(?) o USING (cell_id)
+        ORDER BY a.cell_id
+        """,
+        [str(path)],
+    ).to_arrow_table()
+    if table.column("individuals").null_count:
+        raise ValueError("atlas origins lack resident counts")
+    individuals = _column(table, "individuals", np.float64)
+    if np.any(individuals <= 0):
+        raise ValueError("atlas origins must have positive resident counts")
+    income = table.column("income_snv_mean").to_pylist()
+    if len(income) != len(cells):
+        raise ValueError("atlas origin attributes do not align with origin cells")
+    return individuals, income
+
+
+def _atlas_schema(
+    service_groups: tuple[str, ...],
+    nature_classes: tuple[str, ...],
+    accessibility_minutes: tuple[int, int],
+) -> pa.Schema:
+    fields = [
+        ("origin_cell", pa.int64()),
+        ("individuals", pa.float32()),
+        ("income_snv_mean", pa.float32()),
+    ]
+    for kind in ("jobs", *service_groups):
+        fields.extend(
+            [
+                *(
+                    (f"{kind}_within_{minutes}min", pa.int64())
+                    for minutes in accessibility_minutes
+                ),
+                (f"{kind}_nearest_time_10s", pa.uint16()),
+            ]
+        )
+    for kind in (*nature_classes, "all"):
+        fields.extend(
+            [
+                *(
+                    (f"nature_{kind}_sites_{minutes}min", pa.int64())
+                    for minutes in accessibility_minutes
+                ),
+                (f"nature_{kind}_nearest_time_10s", pa.uint16()),
+            ]
+        )
+    return pa.schema(fields)
+
+
+def _atlas_rows(
+    origin_cell: int,
+    individuals: float,
+    income_snv_mean: float | None,
+    products: AtlasProducts,
+    service_groups: tuple[str, ...],
+    nature_classes: tuple[str, ...],
+    accessibility_minutes: tuple[int, int],
+) -> dict[str, object]:
+    row: dict[str, object] = {
+        "origin_cell": origin_cell,
+        "individuals": individuals,
+        "income_snv_mean": income_snv_mean,
+    }
+    for index, kind in enumerate(("jobs", *service_groups)):
+        for threshold, minutes in enumerate(accessibility_minutes):
+            row[f"{kind}_within_{minutes}min"] = int(
+                products.counts_by_threshold[index, threshold]
+            )
+        nearest = products.nearest_times_s[index]
+        row[f"{kind}_nearest_time_10s"] = (
+            None if not np.isfinite(nearest) else int(np.rint(nearest / 10.0))
+        )
+    for index, kind in enumerate((*nature_classes, "all")):
+        for threshold, minutes in enumerate(accessibility_minutes):
+            row[f"nature_{kind}_sites_{minutes}min"] = int(
+                products.nature_counts_by_threshold[index, threshold]
+            )
+        nearest = products.nature_nearest_times_s[index]
+        row[f"nature_{kind}_nearest_time_10s"] = (
+            None if not np.isfinite(nearest) else int(np.rint(nearest / 10.0))
+        )
+    return row
+
+
+def _run_atlas(
+    connection: duckdb.DuckDBPyConnection,
+    inputs: SearchInputs,
+    paths: RunPaths,
+    *,
+    root: Path,
+    state: int,
+    area: str,
+    mode: Mode,
+    resolution_m: int,
+    od_config: OdConfig,
+    destination_config: DestinationsConfig,
+    service_config: ServicesConfig,
+    energy_config: EnergyConfig,
+    period: str | None,
+) -> dict[str, object]:
+    if paths.nature_polygons is None:
+        raise ValueError("atlas runs need the national nature polygon path")
+    if not paths.nature_polygons.is_file():
+        raise FileNotFoundError(paths.nature_polygons)
+    if tuple(destination_config.service_groups) != tuple(service_config.groups):
+        raise ValueError("service and destination bit orders disagree")
+    service_groups = tuple(destination_config.service_groups)
+    nature_classes = tuple(destination_config.nature_classes)
+    minutes = tuple(od_config.atlas_accessibility_minutes)
+    thresholds_s = tuple(float(value * 60) for value in minutes)
+    product_inputs = inputs.product_inputs
+    try:
+        jobs_index = tuple(od_config.od_counted_types).index("jobs")
+    except ValueError as exc:
+        raise ValueError("atlas O-D counted types must include total jobs") from exc
+    opportunity_counts = np.empty(
+        (len(inputs.node_to_cell), len(service_groups) + 1), dtype=np.int64
+    )
+    job_counts = product_inputs.counts[:, jobs_index]
+    service_counts = product_inputs.nearest_sizes[:, : len(service_groups)]
+    for values in (job_counts, service_counts):
+        if np.any(values < 0) or np.any(values != np.floor(values)):
+            raise ValueError(
+                "atlas jobs and service counts must be non-negative integers"
+            )
+    opportunity_counts[:, 0] = job_counts
+    opportunity_counts[:, 1:] = service_counts
+    terminal = _terminal_values(
+        mode,
+        product_inputs.density_class_ids,
+        energy_config,
+        time_only=True,
+    )
+    site_indptr, site_indices, site_classes = _atlas_site_arrays(
+        connection,
+        paths.nature_polygons,
+        inputs.node_to_cell,
+        nature_classes,
+        resolution_m,
+    )
+    products = AtlasProducts(
+        opportunity_counts,
+        opportunity_counts > 0,
+        site_indptr,
+        site_indices,
+        site_classes,
+        nature_class_count=len(nature_classes),
+        destination_time_s=terminal.destination_time_s,
+        thresholds_s=thresholds_s,
+    )
+    attributes = _atlas_origin_attributes(
+        connection, paths.origins, inputs.origin_cells, resolution_m
+    )
+    if mode == "car":
+        period = period or od_config.atlas_car_period
+        if period not in od_config.od_car_periods:
+            raise ValueError(f"unconfigured atlas car period: {period}")
+    else:
+        if period not in (None, "free_flow"):
+            raise ValueError(f"{mode} atlas runs only support free flow")
+        period = "free_flow"
+    period_graph = (
+        _period_graph(inputs.graph, period, time_only=True)
+        if mode == "car"
+        else inputs.graph
+    )
+    workspace = SearchWorkspace(period_graph, ())
+    output_directory = (
+        root
+        / od_config.atlas_results_directory
+        / f"state={state}"
+        / f"scenario={od_config.od_scenario}"
+        / f"mode={mode}"
+        / f"area={area}"
+    )
+    if mode == "car" and period != od_config.atlas_car_period:
+        output_directory /= f"period={period}"
+    output_directory.mkdir(parents=True, exist_ok=True)
+    output_path = output_directory / "atlas.parquet"
+    temporary_path = output_path.with_suffix(".tmp.parquet")
+    schema = _atlas_schema(service_groups, nature_classes, minutes)
+    batch_size = od_config.origin_batch_size
+    buffered: list[dict[str, object]] = []
+    elapsed_s = 0.0
+    null_nearest = np.zeros(len(service_groups) + 1, dtype=np.int64)
+    null_nature_nearest = np.zeros(len(nature_classes) + 1, dtype=np.int64)
+    try:
+        with pq.ParquetWriter(temporary_path, schema, compression="zstd") as writer:
+            for index, (cell, source) in enumerate(
+                zip(inputs.origin_cells, inputs.origin_nodes, strict=True)
+            ):
+                source_node = int(source)
+                products.set_origin(source_node)
+                started = time.perf_counter()
+                search(
+                    period_graph,
+                    workspace,
+                    np.asarray([source_node], dtype=np.int32),
+                    np.asarray(
+                        [terminal.source_time_s[source_node]], dtype=np.float64
+                    ),
+                    od_config.cutoff_s_by_mode[mode],
+                    products=products,
+                )
+                elapsed_s += time.perf_counter() - started
+                null_nearest += ~np.isfinite(products.nearest_times_s)
+                null_nature_nearest += ~np.isfinite(
+                    products.nature_nearest_times_s
+                )
+                buffered.append(
+                    _atlas_rows(
+                        int(cell),
+                        float(attributes[0][index]),
+                        attributes[1][index],
+                        products,
+                        service_groups,
+                        nature_classes,
+                        minutes,
+                    )
+                )
+                if len(buffered) >= batch_size:
+                    writer.write_table(
+                        pa.Table.from_pylist(buffered, schema=schema)
+                    )
+                    buffered.clear()
+            if buffered:
+                writer.write_table(pa.Table.from_pylist(buffered, schema=schema))
+        from common.fileio import replace_with_retry
+
+        replace_with_retry(temporary_path, output_path)
+    except Exception:
+        if temporary_path.exists():
+            temporary_path.unlink()
+        raise
+    return {
+        "status": "complete",
+        "output": output_path,
+        "origins": len(inputs.origin_cells),
+        "period": period,
+        "search_elapsed_s": elapsed_s,
+        "search_ms_per_origin": (
+            1000.0 * elapsed_s / len(inputs.origin_cells)
+            if len(inputs.origin_cells)
+            else 0.0
+        ),
+        "null_nearest": {
+            name: int(count)
+            for name, count in zip(
+                ("jobs", *service_groups), null_nearest, strict=True
+            )
+        },
+        "null_nature_nearest": {
+            name: int(count)
+            for name, count in zip(
+                (*nature_classes, "all"), null_nature_nearest, strict=True
+            )
+        },
+    }
+
+
+def _period_graph(
+    graph: CSRGraph, period: str, *, time_only: bool = False
+) -> CSRGraph:
     if period == "free_flow":
         time_name = "time_ff_s"
     else:
@@ -802,6 +1265,8 @@ def _period_graph(graph: CSRGraph, period: str) -> CSRGraph:
         raise ValueError(f"combined car graph has no {period} period weight")
     if "time_ff_s" not in graph.weights:
         raise ValueError("combined car graph has no free-flow time weight")
+    if time_only:
+        return replace(graph, weights={"time_s": graph.weights[time_name]})
     return replace(
         graph,
         weights={
@@ -1031,7 +1496,11 @@ def _max_accumulated(
 
 
 def _terminal_values(
-    mode: Mode, density_class_ids: np.ndarray, config: EnergyConfig
+    mode: Mode,
+    density_class_ids: np.ndarray,
+    config: EnergyConfig,
+    *,
+    time_only: bool = False,
 ) -> TerminalValues:
     """Build configured section 9.6/9.7 end legs for each local class."""
     density_class_ids = np.asarray(density_class_ids, dtype=np.int8)
@@ -1052,18 +1521,19 @@ def _terminal_values(
 
     if mode == "bike":
         duration_s = config.bike.get_park_min * 60.0
-        energy_kj = sedentary_energy_kj(
-            activity_rate_kj_per_min(
-                config.activity_rates["standing_relaxed"],
-                config.rate_set,
-                config.reference_mass_kg,
+        if not time_only:
+            energy_kj = sedentary_energy_kj(
+                activity_rate_kj_per_min(
+                    config.activity_rates["standing_relaxed"],
+                    config.rate_set,
+                    config.reference_mass_kg,
+                ),
+                duration_s,
             ),
-            duration_s,
-        )
+            source_energy[valid] = energy_kj
+            destination_energy[valid] = energy_kj
         source_time[valid] = duration_s
         destination_time[valid] = duration_s
-        source_energy[valid] = energy_kj
-        destination_energy[valid] = energy_kj
         return TerminalValues(
             source_time, destination_time, source_energy, destination_energy
         )
@@ -1081,11 +1551,13 @@ def _terminal_values(
         )
         return energy_kj
 
-    driving_rate = activity_rate_kj_per_min(
-        config.activity_rates["driving_free_flow"],
-        config.rate_set,
-        config.reference_mass_kg,
-    )
+    driving_rate = 0.0
+    if not time_only:
+        driving_rate = activity_rate_kj_per_min(
+            config.activity_rates["driving_free_flow"],
+            config.rate_set,
+            config.reference_mass_kg,
+        )
     for class_id, name in enumerate(_DENSITY_CLASSES):
         selected = density_class_ids == class_id
         if not np.any(selected):
@@ -1094,11 +1566,12 @@ def _terminal_values(
         parking_s = config.car.parking_search_min_by_density[name] * 60.0
         source_time[selected] = walk_half_s
         destination_time[selected] = walk_half_s + parking_s
-        source_energy[selected] = flat_walk_energy(walk_half_s)
-        destination_energy[selected] = (
-            flat_walk_energy(walk_half_s)
-            + sedentary_energy_kj(driving_rate, parking_s)
-        )
+        if not time_only:
+            source_energy[selected] = flat_walk_energy(walk_half_s)
+            destination_energy[selected] = (
+                flat_walk_energy(walk_half_s)
+                + sedentary_energy_kj(driving_rate, parking_s)
+            )
     return TerminalValues(
         source_time, destination_time, source_energy, destination_energy
     )
@@ -1471,9 +1944,13 @@ def run_od(
     mode: Mode,
     *,
     force: bool = False,
+    output_products: Literal["full", "atlas"] = "full",
+    period: str | None = None,
     root: Path = Path("."),
 ) -> dict[str, object]:
     """Run exact heap searches and checkpoint long-form section 10 products."""
+    if output_products not in ("full", "atlas"):
+        raise ValueError(f"unknown O-D products option: {output_products}")
     root = root.resolve()
     od_path = root / "config" / "od.yaml"
     search_path = root / "config" / "search.yaml"
@@ -1492,6 +1969,11 @@ def run_od(
     service_config = load_services_config(services_config_path)
     if state not in od_config.od_states or state not in pilot.years:
         raise ValueError(f"unsupported O-D state: {state}")
+    if period is not None and (
+        (mode == "car" and period not in od_config.od_car_periods)
+        or (mode != "car" and period != "free_flow")
+    ):
+        raise ValueError(f"unsupported {mode} O-D period: {period}")
     if destination_config.scenario != od_config.od_scenario:
         raise ValueError("O-D scenario differs from the configured pilot scenario")
     if tuple(destination_config.service_groups) != tuple(service_config.groups):
@@ -1506,7 +1988,14 @@ def run_od(
     resolution_m = (
         od_config.walk_resolution_m if mode == "walk" else od_config.od_resolution_m
     )
-    paths = resolve_run_paths(root, state, area, mode, resolution_m)
+    paths = resolve_run_paths(
+        root,
+        state,
+        area,
+        mode,
+        resolution_m,
+        include_nature_polygons=output_products == "atlas",
+    )
     config_values = tuple(
         path
         for path in (
@@ -1542,17 +2031,25 @@ def run_od(
         paths.destinations,
         paths.services,
         paths.nature,
+        *((paths.nature_polygons,) if paths.nature_polygons is not None else ()),
         *(() if mode == "walk" else (paths.cell_density,)),
         *config_values,
         *code_values,
         *((paths.car_grid_edges,) if mode == "car" else ()),
     )
     day = date.today().isoformat()
-    log_path = root / od_config.log_directory / f"{day}_od_{state}_{area}_{mode}.log"
+    product_suffix = "_atlas" if output_products == "atlas" else ""
+    if period is not None:
+        product_suffix += f"_{period}"
+    log_path = (
+        root
+        / od_config.log_directory
+        / f"{day}_od_{state}_{area}_{mode}{product_suffix}.log"
+    )
     summary_path = (
         root
         / od_config.log_directory
-        / f"{day}_od_{state}_{area}_{mode}_summary.md"
+        / f"{day}_od_{state}_{area}_{mode}{product_suffix}_summary.md"
     )
     summary_json_path = summary_path.with_suffix(".json")
     _append_log(log_path, f"Started {mode} {state} {area} force={force}")
@@ -1570,7 +2067,65 @@ def run_od(
                 service_config,
                 od_config.od_scenario,
                 resolution_m,
+                time_only=output_products == "atlas",
             )
+            if output_products == "atlas":
+                result = _run_atlas(
+                    connection,
+                    inputs,
+                    paths,
+                    root=root,
+                    state=state,
+                    area=area,
+                    mode=mode,
+                    resolution_m=resolution_m,
+                    od_config=od_config,
+                    destination_config=destination_config,
+                    service_config=service_config,
+                    energy_config=energy_config,
+                    period=period,
+                )
+                result["summary"] = summary_path
+                origin_count = int(result["origins"])
+                search_ms_per_origin = float(result["search_ms_per_origin"])
+                search_elapsed_s = float(result["search_elapsed_s"])
+                output_path = str(result["output"])
+                _append_log(
+                    log_path,
+                    f"Atlas complete: {origin_count} origins; "
+                    f"{search_ms_per_origin:.3f} ms/search/origin; "
+                    f"output {output_path}",
+                )
+                summary_path.write_text(
+                    "\n".join(
+                        [
+                            f"# Atlas O-D summary: {state} {area} {mode}",
+                            "",
+                            f"- Origins: {origin_count:,}",
+                            f"- Search time: {search_elapsed_s:.3f} s",
+                            f"- Search time per origin: "
+                            f"{search_ms_per_origin:.3f} ms",
+                            f"- Output: `{output_path}`",
+                            f"- Null nearest by type: `{result['null_nearest']}`",
+                            "- Null nearest nature: "
+                            f"`{result['null_nature_nearest']}`",
+                        ]
+                    )
+                    + "\n",
+                    encoding="utf-8",
+                )
+                summary_json_path.write_text(
+                    json.dumps(
+                        {
+                            key: str(value) if isinstance(value, Path) else value
+                            for key, value in result.items()
+                        },
+                        indent=2,
+                    )
+                    + "\n",
+                    encoding="utf-8",
+                )
+                return result
             graph = inputs.graph
             product_inputs = inputs.product_inputs
             terminal = _terminal_values(
@@ -1582,7 +2137,11 @@ def run_od(
             origin_tiles = _tile_names(origin_cells, tile_size, resolution_m)
             tile_keys = np.unique(origin_tiles)
             search_modes = (
-                tuple(od_config.od_car_periods) if mode == "car" else ("free_flow",)
+                (period,)
+                if period is not None
+                else tuple(od_config.od_car_periods)
+                if mode == "car"
+                else ("free_flow",)
             )
             raw_base = (
                 root
@@ -1935,10 +2494,20 @@ def _parser() -> argparse.ArgumentParser:
     )
     density_parser.add_argument("--state", type=int, required=True)
     density_parser.add_argument("--root", type=Path, default=Path.cwd())
-    run_parser = commands.add_parser("run", help="run car or bike O-D searches")
+    run_parser = commands.add_parser("run", help="run bounded O-D searches")
     run_parser.add_argument("--state", type=int, required=True)
     run_parser.add_argument("--area", choices=("pilot",), required=True)
     run_parser.add_argument("--mode", choices=("car", "bike", "walk"), required=True)
+    run_parser.add_argument(
+        "--products",
+        choices=("full", "atlas"),
+        default="full",
+        help="full O-D outputs or the time-only accessibility atlas",
+    )
+    run_parser.add_argument(
+        "--period",
+        help="optional car period, or free_flow for walk and bike",
+    )
     run_parser.add_argument("--force", action="store_true")
     run_parser.add_argument("--root", type=Path, default=Path.cwd())
     validate_parser = commands.add_parser(
@@ -1970,6 +2539,8 @@ def main(argv: list[str] | None = None) -> int:
             args.area,
             args.mode,
             force=args.force,
+            output_products=args.products,
+            period=args.period,
             root=args.root,
         )
         print(f"Completed O-D run. Summary: {result['summary']}")

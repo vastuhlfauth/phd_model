@@ -3,6 +3,22 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### N2b item 1: time-only accessibility atlas (2026-12-18)
+
+- Added `--products atlas`; it records per-origin service/job counts, nearest
+  times and distinct nature-site counts without O-D rows or full curves.
+- Atlas searches use time only; full-product behavior remains the default.
+  Thresholds are strict (`t < minutes`), matching complete step 10 curve bins;
+  `--period free_flow` enables the requested car pilot comparison.
+- Synthetic acceptance tests: 35 passed across atlas, O-D compute and products;
+  Ruff passed. Pylance reported no diagnostics in changed source files.
+- The Gironde comparisons and per-origin speed-up were not measured. Existing
+  full-product baselines are in `docs/data/step10_od_pilot.md`; commands and
+  pending results are in `docs/data/atlas_pilot_check.md`.
+- No national run started. Item 2 needs `common.national` runner integration
+  and resource/network stage coordination, which the user prohibited during
+  active national passes; items 3–6 depend on those outputs.
+
 ### N2a item 4: national AVATAR (2026-12-18)
 
 - Added an executable national download with one cached all-operator catalogue,

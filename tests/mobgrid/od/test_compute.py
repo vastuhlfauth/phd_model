@@ -21,11 +21,14 @@ from mobgrid.od.compute import (
     IntraCellTrip,
     RunPaths,
     TerminalValues,
+    _atlas_origin_attributes,
+    _atlas_site_arrays,
     _density_classes_by_node,
     _fingerprint,
     _intra_cell_trip,
     _load_intra_edge_medians,
     _load_origins,
+    _parser,
     _period_graph,
     _product_rows,
     _read_product_tables,
@@ -766,3 +769,143 @@ def test_product_tables_are_filtered_to_graph_cells(tmp_path):
     for table in products:
         assert table.column("cell_id").to_pylist() == [10]
     assert products[2].column("ind").to_pylist() == [3.0]
+
+
+def test_run_cli_accepts_atlas_products_and_keeps_full_as_default():
+    atlas = _parser().parse_args(
+        [
+            "run",
+            "--state",
+            "2021",
+            "--area",
+            "pilot",
+            "--mode",
+            "car",
+            "--products",
+            "atlas",
+            "--period",
+            "free_flow",
+        ]
+    )
+    full = _parser().parse_args(
+        ["run", "--state", "2021", "--area", "pilot", "--mode", "car"]
+    )
+
+    assert atlas.products == "atlas"
+    assert atlas.period == "free_flow"
+    assert full.products == "full"
+
+
+def test_time_only_terminal_values_do_not_evaluate_energy(monkeypatch):
+    root = Path(__file__).resolve().parents[3]
+    energy = load_energy_config(root / "config" / "energy.yaml")
+
+    def unexpected_energy(*args, **kwargs):
+        raise AssertionError(
+            f"time-only atlas computed energy with {args!r} and {kwargs!r}"
+        )
+
+    monkeypatch.setattr(
+        "mobgrid.od.compute.activity_rate_kj_per_min", unexpected_energy
+    )
+    monkeypatch.setattr("mobgrid.od.compute.walking_time_and_energy", unexpected_energy)
+    monkeypatch.setattr("mobgrid.od.compute.sedentary_energy_kj", unexpected_energy)
+    terminal = _terminal_values(
+        "car", np.array([0, 1, 2, 3], dtype=np.int8), energy, time_only=True
+    )
+
+    assert np.all(terminal.source_energy_kj == 0)
+    assert np.all(terminal.destination_energy_kj == 0)
+    assert np.all(terminal.source_time_s > 0)
+
+
+def test_period_graph_time_only_drops_secondary_weights():
+    graph = csr_from_indexed_edges(
+        "car",
+        np.arange(2, dtype=np.int64),
+        np.array([0]),
+        np.array([1]),
+        {
+            "time_s": np.array([120], dtype=np.float32),
+            "time_ff_s": np.array([60], dtype=np.float32),
+            "time_am_school_term_weekday_s": np.array([90], dtype=np.float32),
+            "distance_m": np.array([500], dtype=np.float32),
+            "energy_kj": np.array([20], dtype=np.float32),
+        },
+        reference_mass_kg=74,
+        bike_mass_kg=15,
+    )
+
+    period = _period_graph(
+        graph, "am_school_term_weekday", time_only=True
+    )
+
+    assert tuple(period.weights) == ("time_s",)
+    np.testing.assert_array_equal(period.weights["time_s"], [90])
+
+
+def test_atlas_nature_sites_use_the_half_open_cell_boundary_rule(tmp_path):
+    polygon_path = tmp_path / "nature.parquet"
+    output = str(polygon_path).replace("\\", "/").replace("'", "''")
+    with duckdb.connect() as connection:
+        connection.execute("LOAD spatial")
+        connection.execute(
+            "COPY (SELECT 'park' AS class, 7::BIGINT AS polygon_id, "
+            "ST_GeomFromText('POLYGON ((1000 0, 2000 0, 2000 1000, "
+            "1000 1000, 1000 0))') AS geom) "
+            f"TO '{output}' (FORMAT PARQUET)"
+        )
+        site_indptr, site_indices, site_classes = _atlas_site_arrays(
+            connection,
+            polygon_path,
+            np.array([0, 1, 100000, 100001], dtype=np.int64),
+            ("park",),
+            1000,
+        )
+
+    np.testing.assert_array_equal(site_indptr, [0, 0, 1, 1, 2])
+    np.testing.assert_array_equal(site_indices, [0, 0])
+    np.testing.assert_array_equal(site_classes, [0])
+
+
+@pytest.mark.parametrize(
+    ("resolution", "origin_table", "expected_individuals", "expected_income"),
+    [
+        (
+            200,
+            pa.table(
+                {
+                    "cell_id": [10],
+                    "ind": [20],
+                    "ind_snv": [400.0],
+                }
+            ),
+            [20.0],
+            [20.0],
+        ),
+        (
+            1000,
+            pa.table(
+                {
+                    "cell_id": [10],
+                    "individuals": [20],
+                    "income_snv_mean": [30.0],
+                }
+            ),
+            [20.0],
+            [30.0],
+        ),
+    ],
+)
+def test_atlas_origin_attributes_use_the_n1_income_fields(
+    tmp_path, resolution, origin_table, expected_individuals, expected_income
+):
+    origin_path = tmp_path / "origins.parquet"
+    pq.write_table(origin_table, origin_path)
+    with duckdb.connect() as connection:
+        individuals, income = _atlas_origin_attributes(
+            connection, origin_path, np.array([10], dtype=np.int64), resolution
+        )
+
+    np.testing.assert_array_equal(individuals, expected_individuals)
+    assert income == expected_income

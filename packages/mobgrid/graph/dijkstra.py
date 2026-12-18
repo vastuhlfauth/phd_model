@@ -10,7 +10,12 @@ import numpy.typing as npt
 from numba import njit
 
 from mobgrid.graph.csr import CSRGraph
-from mobgrid.od.products import SearchProducts, record_settled
+from mobgrid.od.products import (
+    AtlasProducts,
+    SearchProducts,
+    record_atlas_settled,
+    record_settled,
+)
 
 
 @njit(cache=True)
@@ -95,6 +100,7 @@ def _run(
     bucket_tails,
     bucket_next,
     product_arrays,
+    atlas_arrays,
     distance_index,
     energy_index,
     free_flow_index,
@@ -179,6 +185,8 @@ def _run(
                 ),
                 product_arrays,
             )
+        elif atlas_arrays is not None:
+            record_atlas_settled(node, time * resolution, atlas_arrays)
         if target_count and target_stamps[node] == generation:
             target_count -= 1
             if target_count == 0:
@@ -350,7 +358,7 @@ def search(
     queue: Literal["heap", "dial"] = "heap",
     resolution_s: float | None = None,
     source_secondary: npt.NDArray[np.floating] | None = None,
-    products: SearchProducts | None = None,
+    products: SearchProducts | AtlasProducts | None = None,
     reverse: bool = False,
     target_nodes: npt.NDArray[np.integer] | None = None,
 ) -> SearchResult:
@@ -379,7 +387,7 @@ def search(
         if queue != "heap":
             raise ValueError("target-limited search requires the heap queue")
         if products is not None:
-            raise ValueError("target-limited search cannot produce complete curves")
+            raise ValueError("target-limited search cannot produce complete products")
         if (
             target_nodes.ndim != 1
             or not np.issubdtype(target_nodes.dtype, np.integer)
@@ -409,10 +417,22 @@ def search(
         if cutoff >= len(workspace.bucket_heads):
             raise ValueError("Dial cutoff exceeds workspace bucket capacity")
     product_arrays = None
+    atlas_arrays = None
     distance_index = -1
     energy_index = -1
     free_flow_index = -1
-    if products is not None:
+    if isinstance(products, AtlasProducts):
+        atlas_products = products
+        if len(atlas_products.opportunity_counts) != len(graph.node_ids):
+            raise ValueError("atlas arrays must align with graph nodes")
+        if len(workspace.secondary_names):
+            raise ValueError("atlas searches must not accumulate secondary weights")
+        if len(sources) != 1 or atlas_products._origin_node[0] != sources[0]:
+            raise ValueError("atlas searches require their single origin node")
+        atlas_products.reset()
+        atlas_products.set_cutoff(cutoff_s)
+        atlas_arrays = atlas_products.arrays
+    elif products is not None:
         if len(products.od_flags) != len(graph.node_ids):
             raise ValueError("destination arrays must align with graph nodes")
         try:
@@ -487,11 +507,12 @@ def search(
         workspace.bucket_tails,
         workspace.bucket_next,
         product_arrays,
+        atlas_arrays,
         distance_index,
         energy_index,
         free_flow_index,
     )
-    if products is not None and products._overflow[0]:
+    if isinstance(products, SearchProducts) and products._overflow[0]:
         raise ValueError("product bin capacity is insufficient")
     return SearchResult(workspace, workspace.generation, count, scale)
 

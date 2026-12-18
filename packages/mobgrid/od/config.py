@@ -181,6 +181,8 @@ class OdConfig(BaseModel):
     od_validation_seed: int = Field(ge=0)
     od_validation_sample_size: int = Field(gt=0)
     od_accessibility_minutes: list[int] = Field(min_length=1)
+    atlas_accessibility_minutes: tuple[int, int]
+    atlas_car_period: CarPeriod
     od_national_cell_estimate: int = Field(gt=0)
     walk_national_origin_estimate: int = Field(gt=0)
     cutoff_s_by_mode: dict[Literal["car", "bike", "walk"], PositiveSeconds]
@@ -189,11 +191,23 @@ class OdConfig(BaseModel):
     walk_report_path: Path
     origin_batch_size: int = Field(gt=0)
     results_directory: Path
+    atlas_results_directory: Path
     cell_density_output_pattern: str = Field(min_length=1)
     interim_directory: Path
     report_path: Path
     log_directory: Path
     survey_check: SurveyCheckConfig
+
+    @field_validator("atlas_accessibility_minutes")
+    @classmethod
+    def require_ordered_atlas_thresholds(
+        cls, value: tuple[int, int]
+    ) -> tuple[int, int]:
+        if value[0] <= 0 or value[0] >= value[1]:
+            raise ValueError(
+                "atlas accessibility thresholds must be positive and increasing"
+            )
+        return value
 
     @field_validator("od_states", "od_accessibility_minutes")
     @classmethod

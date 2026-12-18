@@ -193,6 +193,163 @@ class SearchProducts:
         self._intra_costs[:] = costs
 
 
+class AtlasProducts:
+    """Preallocated time-only counts, nearest times and distinct-site counts."""
+
+    def __init__(
+        self,
+        opportunity_counts: np.ndarray,
+        nearest_flags: npt.NDArray[np.bool_],
+        site_indptr: npt.NDArray[np.integer],
+        site_indices: npt.NDArray[np.integer],
+        site_classes: npt.NDArray[np.integer],
+        *,
+        nature_class_count: int,
+        destination_time_s: np.ndarray,
+        thresholds_s: tuple[float, float],
+    ) -> None:
+        opportunity_counts = np.asarray(opportunity_counts, dtype=np.float64)
+        nearest_flags = np.asarray(nearest_flags)
+        site_indptr = np.asarray(site_indptr, dtype=np.int64)
+        site_indices = np.asarray(site_indices, dtype=np.int64)
+        site_classes = np.asarray(site_classes, dtype=np.int64)
+        destination_time_s = np.asarray(destination_time_s, dtype=np.float64)
+        thresholds = np.asarray(thresholds_s, dtype=np.float64)
+        if (
+            opportunity_counts.ndim != 2
+            or not np.isfinite(opportunity_counts).all()
+            or np.any(opportunity_counts < 0)
+            or np.any(opportunity_counts != np.floor(opportunity_counts))
+            or nearest_flags.shape != opportunity_counts.shape
+            or nearest_flags.dtype != np.bool_
+            or not np.array_equal(nearest_flags, opportunity_counts > 0)
+            or site_indptr.shape != (opportunity_counts.shape[0] + 1,)
+            or site_indptr[0] != 0
+            or site_indptr[-1] != len(site_indices)
+            or np.any(np.diff(site_indptr) < 0)
+            or site_indices.ndim != 1
+            or site_classes.ndim != 1
+            or type(nature_class_count) is not int
+            or nature_class_count <= 0
+            or np.any(site_classes < 0)
+            or np.any(site_classes >= nature_class_count)
+            or np.any(site_indices < 0)
+            or np.any(site_indices >= len(site_classes))
+            or destination_time_s.shape != (opportunity_counts.shape[0],)
+            or not np.isfinite(destination_time_s).all()
+            or np.any(destination_time_s < 0)
+            or thresholds.shape != (2,)
+            or not np.isfinite(thresholds).all()
+            or np.any(thresholds <= 0)
+            or np.any(np.diff(thresholds) <= 0)
+        ):
+            raise ValueError("invalid atlas opportunity, site or threshold arrays")
+        self.opportunity_counts = opportunity_counts
+        self.nearest_flags = nearest_flags
+        self.site_indptr = site_indptr
+        self.site_indices = site_indices
+        self.site_classes = site_classes
+        self.visited_sites = np.zeros(len(site_classes), dtype=np.bool_)
+        self.destination_time_s = destination_time_s
+        self.thresholds_s = thresholds
+        self.counts_by_threshold = np.zeros(
+            (opportunity_counts.shape[1], len(thresholds)), dtype=np.float64
+        )
+        self.nearest_times_s = np.full(
+            opportunity_counts.shape[1], np.inf, dtype=np.float64
+        )
+        self.nature_counts_by_threshold = np.zeros(
+            (nature_class_count + 1, len(thresholds)), dtype=np.int64
+        )
+        self.nature_nearest_times_s = np.full(
+            nature_class_count + 1, np.inf, dtype=np.float64
+        )
+        self._origin_node = np.full(1, -1, dtype=np.int64)
+        self._cutoff_s = np.full(1, np.inf, dtype=np.float64)
+        self.arrays = (
+            self.opportunity_counts,
+            self.nearest_flags,
+            self.site_indptr,
+            self.site_indices,
+            self.site_classes,
+            self.visited_sites,
+            self.destination_time_s,
+            self.thresholds_s,
+            self.counts_by_threshold,
+            self.nearest_times_s,
+            self.nature_counts_by_threshold,
+            self.nature_nearest_times_s,
+            self._origin_node,
+            self._cutoff_s,
+        )
+
+    def reset(self) -> None:
+        """Reset metrics and distinct-site marks before each origin."""
+        self.visited_sites.fill(False)
+        self.counts_by_threshold.fill(0)
+        self.nearest_times_s.fill(np.inf)
+        self.nature_counts_by_threshold.fill(0)
+        self.nature_nearest_times_s.fill(np.inf)
+
+    def set_origin(self, node: int) -> None:
+        if not 0 <= node < len(self.opportunity_counts):
+            raise ValueError("atlas origin node is outside the graph")
+        self._origin_node[0] = node
+
+    def set_cutoff(self, cutoff_s: float) -> None:
+        if not np.isfinite(cutoff_s) or cutoff_s < 0:
+            raise ValueError("atlas cutoff must be finite and non-negative")
+        self._cutoff_s[0] = cutoff_s
+
+
+@njit(cache=True)
+def record_atlas_settled(node, time_s, arrays):
+    """Accumulate the atlas metrics without distance or energy state."""
+    (
+        opportunity_counts,
+        nearest_flags,
+        site_indptr,
+        site_indices,
+        site_classes,
+        visited_sites,
+        destination_time_s,
+        thresholds_s,
+        counts_by_threshold,
+        nearest_times_s,
+        nature_counts_by_threshold,
+        nature_nearest_times_s,
+        origin_node,
+        cutoff_s,
+    ) = arrays
+    own_cell = node == origin_node[0]
+    total_time_s = 0.0 if own_cell else time_s + destination_time_s[node]
+    if total_time_s > cutoff_s[0]:
+        return
+    for kind in range(opportunity_counts.shape[1]):
+        if nearest_flags[node, kind] and total_time_s < nearest_times_s[kind]:
+            nearest_times_s[kind] = total_time_s
+        value = opportunity_counts[node, kind]
+        if value == 0:
+            continue
+        for threshold in range(len(thresholds_s)):
+            if total_time_s < thresholds_s[threshold]:
+                counts_by_threshold[kind, threshold] += value
+    for position in range(site_indptr[node], site_indptr[node + 1]):
+        site = site_indices[position]
+        if visited_sites[site]:
+            continue
+        visited_sites[site] = True
+        nature_class = site_classes[site]
+        if total_time_s < nature_nearest_times_s[nature_class]:
+            nature_nearest_times_s[nature_class] = total_time_s
+        if total_time_s < nature_nearest_times_s[-1]:
+            nature_nearest_times_s[-1] = total_time_s
+        for threshold in range(len(thresholds_s)):
+            if total_time_s < thresholds_s[threshold]:
+                nature_counts_by_threshold[nature_class, threshold] += 1
+                nature_counts_by_threshold[-1, threshold] += 1
+
+
 @njit(cache=True)
 def record_settled(
     node,

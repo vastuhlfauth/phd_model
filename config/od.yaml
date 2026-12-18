@@ -30,6 +30,8 @@ od_accessibility_minutes:
   - 15
   - 30
   - 45
+atlas_accessibility_minutes: [15, 30]
+atlas_car_period: am_school_term_weekday
 od_national_cell_estimate: 544000
 cutoff_s_by_mode:
   car: 7200 # TODO(confirm): 120 min aligns with section 10.2's 120 one-minute bins.
@@ -43,6 +45,7 @@ walk_report_path: docs/data/step10_walk_pilot.md
 walk_national_origin_estimate: 2300000 # 200 m origins, section 10.2 storage note.
 origin_batch_size: 16
 results_directory: data/results/od
+atlas_results_directory: data/results/atlas
 cell_density_output_pattern: data/results/od/state={state}/cell_density_1km.parquet
 interim_directory: data/interim/od
 report_path: docs/data/step10_od_pilot.md
