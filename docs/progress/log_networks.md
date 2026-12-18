@@ -3,6 +3,15 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### N2 network memory and margin (2026-12-18)
+
+- Road-edge workers reserve 8 GB, allowing two under the 20 GB runner budget.
+  An explicit out-of-memory failure retries once with a 14 GB reservation;
+  other failures are not retried. Forced failures cannot leave a success marker.
+- Synthetic runner and resource tests: 41 passed; Ruff clean.
+- The network-margin change and isolated d03 comparison remain pending.
+  The existing d03 2021 50 km edge summary records 757.5 s, but no peak memory.
+
 ### N2b item 2: core-owned transit (2026-12-18)
 
 - Added the `transit_points` area stage, excluding core activity and dropped

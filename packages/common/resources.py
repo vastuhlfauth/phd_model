@@ -27,6 +27,7 @@ class RunnerLimits(DuckDBLimits):
     workers: int = Field(gt=0)
     budget_gb: int = Field(default=20, gt=0)
     stage_memory_gb: dict[str, int] = Field(default_factory=dict)
+    retry_memory_gb: dict[str, int] = Field(default_factory=dict)
 
     def for_stage(self, stage: str | None) -> DuckDBLimits:
         """Return a stage's configured memory in GB and worker thread limit."""
@@ -59,6 +60,12 @@ class ResourceConfig(BaseModel):
             raise ValueError(
                 "stage memory must be positive and within the runner budget"
             )
+        if any(
+            memory > self.runner.budget_gb
+            or memory <= self.runner.for_stage(stage).memory_gb
+            for stage, memory in self.runner.retry_memory_gb.items()
+        ):
+            raise ValueError("retry memory must exceed stage memory and fit the budget")
 
     def spill_root(self, root: Path) -> Path:
         """Return the configured spill root under the workspace."""

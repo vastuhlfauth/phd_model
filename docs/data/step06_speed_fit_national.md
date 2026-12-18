@@ -92,7 +92,7 @@ area runtime or real-data output has been measured.
 ## Execution order
 
 National-pass locks are per family and year. Area stages reserve a shared 20 GB
-budget (road_edges 14 GB, nature 12 GB, others 6 GB); national OSM retains its
+budget (road_edges 8 GB, nature 12 GB, others 6 GB); national OSM retains its
 separate 12 GB profile. Wait for the jobs 2024 output before downstream activity
 assembly. Resume jobs 2022 and prepare nature 2023 if needed:
 
@@ -156,8 +156,10 @@ invocation, after their prerequisite succeeds or is reused. This is stage
 resumption, not verification of output files deleted after a successful stage.
 Do not remove markers or use `--force` for these overnight failures.
 
-Default three workers obey the shared budget: two road_edges stages or two
-nature stages cannot overlap. Waiting is recorded in area logs.
+Default three workers obey the shared budget: two 8 GB road_edges stages may
+overlap; two nature stages cannot. An explicit road_edges out-of-memory failure
+is retried once at 14 GB after reserving that amount; unrelated failures are
+not retried. Waiting and retries are recorded in area logs.
 Use the dated runner summaries for actual rerun times; no reliable national
 road/elevation/nature timing has been measured. Stop before radar matching and
 the next N2a item until the user confirms these reruns pass.

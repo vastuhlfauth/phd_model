@@ -343,6 +343,7 @@ def build_steps(
 
 def _run_command(
     command: Sequence[str], cwd: Path, log: Path, *, stage: str | None = None,
+    limits: DuckDBLimits | None = None,
 ) -> int:
     resources = load_resources(cwd / "config" / "resources.yaml")
     spill = resources.spill_root(cwd)
@@ -353,7 +354,7 @@ def _run_command(
         stream.flush()
         env = os.environ.copy()
         env.update(resource_environment(
-            _stage_limits(resources, cwd, stage), Path(directory),
+            limits or _stage_limits(resources, cwd, stage), Path(directory),
         ))
         return subprocess.run(
             list(command), cwd=cwd, stdout=stream, stderr=subprocess.STDOUT, env=env
@@ -362,6 +363,21 @@ def _run_command(
 
 def _marker(root: Path, step: Step) -> Path:
     return root / "logs" / "_runner" / f"{step.key}.done.json"
+
+
+def _out_of_memory(code: int, log: Path, offset: int) -> bool:
+    """Recognise explicit memory failures from this command, not older log lines."""
+    if code & 0xFFFFFFFF == 0xC0000017:
+        return True
+    if not log.is_file():
+        return False
+    with log.open("rb") as stream:
+        stream.seek(offset)
+        output = stream.read().decode("utf-8", errors="replace").casefold()
+    return any(message in output for message in (
+        "out of memory error", "outofmemoryexception", "memoryerror",
+        "std::bad_alloc", "cannot allocate memory",
+    ))
 
 
 def run_area(
@@ -410,26 +426,50 @@ def run_area(
             "connectors"
         ):
             marker.unlink(missing_ok=True)
+        if force:
+            marker.unlink(missing_ok=True)
         started = time.perf_counter()
         status = "done"
         detail = ""
-        with budget.reserve(
-            _stage_limits(resources, repo_root, step.stage).memory_gb, log,
-            f"{spec.name} {step.key}",
-        ):
-            for command in step.commands:
-                resolved = tuple(
-                    spec.name if value == "{area}" else
-                    str(repo_root.resolve()) if value == "{repo_root}" else value
-                    for value in command
+        limits = _stage_limits(resources, repo_root, step.stage)
+        retry_memory = resources.runner.retry_memory_gb.get(step.stage)
+        while True:
+            failure_code = 0
+            failure_offset = 0
+            with budget.reserve(limits.memory_gb, log, f"{spec.name} {step.key}"):
+                for command in step.commands:
+                    resolved = tuple(
+                        spec.name if value == "{area}" else
+                        str(repo_root.resolve()) if value == "{repo_root}" else value
+                        for value in command
+                    )
+                    failure_offset = log.stat().st_size if log.exists() else 0
+                    code = (
+                        _run_command(
+                            resolved, root, log, stage=step.stage, limits=limits
+                        )
+                        if runner is _run_command else runner(resolved, root, log)
+                    )
+                    if code != 0:
+                        failure_code = code
+                        detail = f"exit {code}: {' '.join(command[2:5])}"
+                        break
+            if not failure_code:
+                status = "done"
+                detail = ""
+                break
+            if retry_memory is None or not _out_of_memory(
+                failure_code, log, failure_offset
+            ):
+                status = "failed"
+                break
+            with log.open("a", encoding="utf-8") as stream:
+                stream.write(
+                    f"{spec.name} {step.key}: out of memory at {limits.memory_gb} GB; "
+                    f"retrying at {retry_memory} GB\n"
                 )
-                code = (
-                    _run_command(resolved, root, log, stage=step.stage)
-                    if runner is _run_command else runner(resolved, root, log)
-                )
-                if code != 0:
-                    status, detail = "failed", f"exit {code}: {' '.join(command[2:5])}"
-                    break
+            limits = DuckDBLimits(memory_gb=retry_memory, threads=limits.threads)
+            retry_memory = None
         seconds = time.perf_counter() - started
         result.steps[step.key] = StepResult(status, seconds, detail)
         if status == "failed":

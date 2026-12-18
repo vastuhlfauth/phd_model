@@ -377,6 +377,11 @@ def test_network_stage_uses_configured_memory_for_reservation_and_subprocess(
     ) == 0
     assert seen["PHD_DUCKDB_MEMORY_GB"] == "4"
     assert seen["PHD_DUCKDB_THREADS"] == "3"
+    assert national._run_command(
+        ("command",), repo, repo / "logs" / "test.log", stage="graphs",
+        limits=national.DuckDBLimits(memory_gb=14, threads=3),
+    ) == 0
+    assert seen["PHD_DUCKDB_MEMORY_GB"] == "14"
 
 
 def test_radar_stage_uses_area_discovery(repo):
@@ -432,3 +437,61 @@ def test_stage_budget_waits_and_releases_after_failure(tmp_path):
     with pytest.raises(ValueError, match="budget"):
         with budget.reserve(21, log, "oversized"):
             pass
+
+
+def test_road_edges_retries_only_fresh_out_of_memory_with_larger_reservation(repo):
+    resources = repo / "config" / "resources.yaml"
+    settings = yaml.safe_load(resources.read_text(encoding="utf-8"))
+    settings["runner"]["stage_memory_gb"]["road_edges"] = 8
+    settings["runner"]["retry_memory_gb"] = {"road_edges": 14}
+    resources.write_text(yaml.safe_dump(settings), encoding="utf-8")
+    budget = national.StageMemoryBudget(20)
+    spec = resolve_area("d90", repo)
+    step = national.build_steps([2021], ["road_edges"], None)[0]
+    limits = []
+
+    def oom_then_success(command, cwd, log):
+        limits.append(budget.used)
+        if len(limits) == 1:
+            with log.open("a", encoding="utf-8") as stream:
+                stream.write("Out of Memory Error: failed to allocate\n")
+            return 1
+        return 0
+
+    result = national.run_area(
+        spec, repo, [step], runner=oom_then_success, memory_budget=budget
+    )
+    assert limits == [8, 14]
+    assert result.steps[step.key].status == "done"
+    assert budget.used == 0
+
+    calls = []
+
+    def ordinary_failure(command, cwd, log):
+        calls.append(budget.used)
+        return 1
+
+    result = national.run_area(
+        spec, repo, [step], runner=ordinary_failure, force=True, memory_budget=budget
+    )
+    assert calls == [8]
+    assert result.steps[step.key].status == "failed"
+    assert not national._marker(national.prepare_area(spec, repo), step).exists()
+
+
+def test_two_road_edge_reservations_fit_but_retry_waits(tmp_path):
+    budget = national.StageMemoryBudget(20)
+    log = tmp_path / "runner.log"
+    def retry():
+        with budget.reserve(14, log, "retry"):
+            return budget.used
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with budget.reserve(8, log, "first"):
+            with budget.reserve(8, log, "second"):
+                assert budget.used == 16
+                future = pool.submit(retry)
+                with budget.condition:
+                    assert budget.condition.wait_for(lambda: budget.waiting, timeout=5)
+            assert not future.done()
+        assert future.result(timeout=5) == 14

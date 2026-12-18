@@ -92,7 +92,7 @@ def test_runner_passes_limits_to_subprocess(tmp_path: Path) -> None:
     assert not list((tmp_path / "data" / "interim" / "_duckdb_temp").iterdir())
 
 
-@pytest.mark.parametrize("stage, expected", [("road_edges", "14"), ("nature", "12")])
+@pytest.mark.parametrize("stage, expected", [("road_edges", "8"), ("nature", "12")])
 def test_runner_passes_stage_memory_to_subprocess(
     tmp_path: Path, stage: str, expected: str,
 ) -> None:
