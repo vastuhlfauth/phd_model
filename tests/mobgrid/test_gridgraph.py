@@ -1902,6 +1902,15 @@ def test_bike_grid_batches_resume_only_completed_parts(tmp_path, monkeypatch):
     )
     assert calls == [(1,)]
     assert counts == (2, 0)
+    calls.clear()
+    core_points = points.append_column("core", pa.array([True, False]))
+    counts = gridgraph.write_bike_grid_batches(
+        graph, core_points, 900, attributes, outputs, parts, "core-fingerprint", 1,
+        tmp_path / "run.log", core_only=True,
+    )
+    assert counts == (1, 0)
+    edges = pq.read_table(outputs[0]).to_pylist()
+    assert [(row["from_cell"], row["to_cell"]) for row in edges] == [(0, 1)]
 
 
 def test_car_grid_attribute_loader_apportions_split_edges(tmp_path):
@@ -2434,6 +2443,22 @@ def test_car_grid_batches_resume_only_completed_parts(tmp_path, monkeypatch):
     assert calls == [(1,)]
     assert counts[0] == 2
     assert pq.read_table(outputs[0]).num_rows == 2
+    core_points = points.append_column("core", pa.array([True, False]))
+    counts = gridgraph.write_car_grid_batches(
+        graph, core_points, 600, np.array([10.0, 0.0]), attributes, outputs,
+        tmp_path / "parts", "core-fingerprint", 1, tmp_path / "run.log",
+        core_only=True,
+    )
+    assert counts[0] == 1
+    edges = pq.read_table(outputs[0]).to_pylist()
+    assert [(row["from_cell"], row["to_cell"]) for row in edges] == [(0, 1)]
+
+
+def test_core_grid_requires_valid_core_flags():
+    with pytest.raises(ValueError, match="requires a core flag"):
+        gridgraph._core_origin_mask(pa.table({"cell_id": [1]}), True)
+    with pytest.raises(ValueError, match="non-null booleans"):
+        gridgraph._core_origin_mask(pa.table({"core": [True, None]}), True)
 
 
 def test_weighted_median_is_not_cell_centre_snap():

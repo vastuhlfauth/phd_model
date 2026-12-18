@@ -1153,6 +1153,19 @@ def write_car_grid_paths(
     return counts[0], counts[1], counts[2]
 
 
+def _core_origin_mask(
+    points: pa.Table, core_only: bool
+) -> npt.NDArray[np.bool_] | None:
+    if not core_only:
+        return None
+    if "core" not in points.column_names:
+        raise ValueError("core-only grid construction requires a core flag")
+    core = points.column("core")
+    if not pa.types.is_boolean(core.type) or core.null_count:
+        raise ValueError("core flags must be non-null booleans")
+    return np.asarray(core.to_numpy(zero_copy_only=False), dtype=np.bool_)
+
+
 def write_car_grid_batches(
     graph: CSRGraph,
     points: pa.Table,
@@ -1166,11 +1179,13 @@ def write_car_grid_batches(
     log_path: Path,
     *,
     force: bool = False,
+    core_only: bool = False,
 ) -> tuple[int, int, int]:
     """Resume fingerprinted origin batches and merge their Parquet outputs (8.4)."""
     if batch_origins <= 0 or len({p.parent for p in outputs}) != 1:
         raise ValueError("invalid grid batch size or output directories")
     parts_directory.mkdir(parents=True, exist_ok=True)
+    core_mask = _core_origin_mask(points, core_only)
     parts: list[tuple[Path, Path, Path]] = []
     for start in range(0, len(points), batch_origins):
         end = min(start + batch_origins, len(points))
@@ -1181,16 +1196,21 @@ def write_car_grid_batches(
         part = (names[0], names[1], names[2])
         marker = parts_directory / f"{start:09d}_{end:09d}.json"
         part_fingerprint = f"{fingerprint}:{start}:{end}"
+        if core_only:
+            part_fingerprint += ":core"
         if not force and checkpoint_matches(marker, part_fingerprint, part):
             _append_point_stage_log(
                 log_path, f"origins {start}:{end}: checkpoint skipped"
             )
         else:
             started = time.perf_counter()
+            origins = np.arange(start, end, dtype=np.int64)
+            if core_mask is not None:
+                origins = origins[core_mask[start:end]]
             write_car_grid_paths(
                 graph, points, cutoff_s, urban_time_s, *part,
                 batch_origins=batch_origins, attributes=attributes,
-                origin_indices=np.arange(start, end, dtype=np.int64),
+                origin_indices=origins,
             )
             write_point_checkpoint(marker, part_fingerprint, part)
             elapsed = time.perf_counter() - started
@@ -1292,11 +1312,13 @@ def write_bike_grid_batches(
     log_path: Path,
     *,
     force: bool = False,
+    core_only: bool = False,
 ) -> tuple[int, int]:
     """Resume fingerprinted bike-origin batches and merge their Parquet files."""
     if batch_origins <= 0 or len({p.parent for p in outputs}) != 1:
         raise ValueError("invalid bike-grid batch size or output directories")
     parts_directory.mkdir(parents=True, exist_ok=True)
+    core_mask = _core_origin_mask(points, core_only)
     parts: list[tuple[Path, Path]] = []
     for start in range(0, len(points), batch_origins):
         end = min(start + batch_origins, len(points))
@@ -1307,16 +1329,21 @@ def write_bike_grid_batches(
         part = (names[0], names[1])
         marker = parts_directory / f"{start:09d}_{end:09d}.json"
         part_fingerprint = f"{fingerprint}:{start}:{end}"
+        if core_only:
+            part_fingerprint += ":core"
         if not force and checkpoint_matches(marker, part_fingerprint, part):
             _append_point_stage_log(
                 log_path, f"origins {start}:{end}: checkpoint skipped"
             )
         else:
             started = time.perf_counter()
+            origins = np.arange(start, end, dtype=np.int64)
+            if core_mask is not None:
+                origins = origins[core_mask[start:end]]
             write_bike_grid_paths(
                 graph, points, cutoff_s, *part, batch_origins=batch_origins,
                 attributes=attributes,
-                origin_indices=np.arange(start, end, dtype=np.int64),
+                origin_indices=origins,
             )
             write_point_checkpoint(marker, part_fingerprint, part)
             elapsed = time.perf_counter() - started
@@ -4344,7 +4371,8 @@ def run_report(state: int, area: str, *, root: Path = Path(".")) -> Path:
 
 
 def run_car_edges(
-    state: int, area: str, *, force: bool = False, root: Path = Path(".")
+    state: int, area: str, *, force: bool = False, root: Path = Path("."),
+    core_only: bool = False,
 ) -> dict[str, object]:
     """Write checkpointed 1 km car-local grid costs in seconds/metres (8.3–8.4)."""
     root = root.resolve()
@@ -4394,7 +4422,8 @@ def run_car_edges(
         check_graph_freshness(
             [graph_path], [points_path, split_edges, split_costs, source_edges]
         )
-        fingerprint = point_fingerprint([*inputs, *code], b"car-grid-edges")
+        signature = b"car-grid-edges:core" if core_only else b"car-grid-edges"
+        fingerprint = point_fingerprint([*inputs, *code], signature)
         timings["preflight"] = time.perf_counter() - started
         _append_point_stage_log(log_path, f"preflight: {timings['preflight']:.3f} s")
         if not force and checkpoint_matches(marker, fingerprint, outputs):
@@ -4404,9 +4433,10 @@ def run_car_edges(
         else:
             started = time.perf_counter()
             graph = load_graph(graph_path)
-            points = pq.read_table(
-                points_path, columns=["cell_id", "node_id", "x", "y"]
-            )
+            point_columns = ["cell_id", "node_id", "x", "y"]
+            if core_only:
+                point_columns.append("core")
+            points = pq.read_table(points_path, columns=point_columns)
             points = points.filter(points.column("node_id").is_valid())
             timings["load graph and points"] = time.perf_counter() - started
             elapsed = timings["load graph and points"]
@@ -4428,6 +4458,7 @@ def run_car_edges(
                 graph, points, settings.car_grid_cutoff_s, urban, attributes, outputs,
                 interim / settings.car_grid_parts_directory / fingerprint[:12],
                 fingerprint, settings.cell_block_size, log_path, force=force,
+                core_only=core_only,
             )
             timings["search and write"] = time.perf_counter() - started
             _append_point_stage_log(
@@ -4461,7 +4492,8 @@ def run_car_edges(
 
 
 def run_bike_edges(
-    state: int, area: str, *, force: bool = False, root: Path = Path(".")
+    state: int, area: str, *, force: bool = False, root: Path = Path("."),
+    core_only: bool = False,
 ) -> dict[str, object]:
     """Write checkpointed 1 km bike-grid costs in seconds/metres/kJ (8.3)."""
     root = root.resolve()
@@ -4507,7 +4539,8 @@ def run_bike_edges(
         check_graph_freshness(
             [graph_path], [points_path, split_edges, split_costs]
         )
-        fingerprint = point_fingerprint([*inputs, *code], b"bike-grid-edges")
+        signature = b"bike-grid-edges:core" if core_only else b"bike-grid-edges"
+        fingerprint = point_fingerprint([*inputs, *code], signature)
         timings["preflight"] = time.perf_counter() - started
         _append_point_stage_log(log_path, f"preflight: {timings['preflight']:.3f} s")
         if not force and checkpoint_matches(marker, fingerprint, outputs):
@@ -4523,10 +4556,10 @@ def run_bike_edges(
                 if {"bike_x", "bike_y"}.issubset(point_columns)
                 else ["x", "y"]
             )
-            points = pq.read_table(
-                points_path,
-                columns=["cell_id", "bike_node_id", *bike_coordinates],
-            )
+            columns = ["cell_id", "bike_node_id", *bike_coordinates]
+            if core_only:
+                columns.append("core")
+            points = pq.read_table(points_path, columns=columns)
             points = points.filter(points.column("bike_node_id").is_valid())
             timings["load graph and points"] = time.perf_counter() - started
             _append_point_stage_log(
@@ -4550,6 +4583,7 @@ def run_bike_edges(
                 graph, points, settings.bike_grid_cutoff_s, attributes, outputs,
                 interim / settings.bike_grid_parts_directory / fingerprint[:12],
                 fingerprint, settings.cell_block_size, log_path, force=force,
+                core_only=core_only,
             )
             timings["search and write"] = time.perf_counter() - started
             _append_point_stage_log(
@@ -5479,6 +5513,7 @@ def main(argv: list[str] | None = None, *, root: Path | None = None) -> int:
     car_edges.add_argument("--state", type=int, required=True)
     car_edges.add_argument("--area", required=True)
     car_edges.add_argument("--force", action="store_true")
+    car_edges.add_argument("--core-only", action="store_true")
     car_report = commands.add_parser(
         "car-report", help="write aggregate car-grid pilot diagnostics"
     )
@@ -5488,6 +5523,7 @@ def main(argv: list[str] | None = None, *, root: Path | None = None) -> int:
     bike_edges.add_argument("--state", type=int, required=True)
     bike_edges.add_argument("--area", required=True)
     bike_edges.add_argument("--force", action="store_true")
+    bike_edges.add_argument("--core-only", action="store_true")
     bike_report = commands.add_parser(
         "bike-report", help="write aggregate bike-grid pilot diagnostics"
     )
@@ -5522,7 +5558,8 @@ def main(argv: list[str] | None = None, *, root: Path | None = None) -> int:
         return 0
     if args.command == "car-edges":
         result = run_car_edges(
-            args.state, args.area, force=args.force, root=root or Path.cwd()
+            args.state, args.area, force=args.force, root=root or Path.cwd(),
+            core_only=args.core_only,
         )
         print(f"car-edges: {result['status']}; summary: {result['summary']}")
         return 0
@@ -5534,7 +5571,8 @@ def main(argv: list[str] | None = None, *, root: Path | None = None) -> int:
         return 0
     if args.command == "bike-edges":
         result = run_bike_edges(
-            args.state, args.area, force=args.force, root=root or Path.cwd()
+            args.state, args.area, force=args.force, root=root or Path.cwd(),
+            core_only=args.core_only,
         )
         print(f"bike-edges: {result['status']}; summary: {result['summary']}")
         return 0

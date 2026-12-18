@@ -21,4 +21,7 @@ non-core cells and verifies that every inhabited or flagged national cell is
 present in either the points or dropped table. Logs and summaries are written
 under `logs/`; elapsed time has not yet been measured.
 
-The Gironde area-to-pilot comparison and the network stages remain pending.
+The runner's `grids` stage supports core-origin car and bike edges while keeping
+halo points as destinations. It requires the area point-enabled graphs and
+halo points, whose preparation is not yet implemented. The Gironde
+area-to-pilot comparison and the other network stages remain pending.

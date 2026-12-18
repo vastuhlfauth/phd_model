@@ -110,6 +110,26 @@ def test_core_points_stage_is_additive_and_rechecks_checkpoint(repo):
     assert calls == ["mobgrid.layers.gridgraph"]
 
 
+def test_core_grids_stage_runs_both_modes_and_rechecks(repo):
+    steps = national.build_steps([2021], ["grids"], None)
+    assert _names(steps) == ["grids_2021"]
+    assert [command[3] for command in steps[0].commands] == [
+        "car-edges", "bike-edges"
+    ]
+    assert all("--core-only" in command for command in steps[0].commands)
+    spec = resolve_area("d90", repo)
+    calls = []
+
+    def run(command, cwd, log):
+        calls.append(command[3])
+        return 0
+
+    national.run_area(spec, repo, steps, runner=run)
+    calls.clear()
+    national.run_area(spec, repo, steps, runner=run)
+    assert calls == ["car-edges", "bike-edges"]
+
+
 def test_non_osm_stages_do_not_require_national_tables(repo, monkeypatch):
     seen = []
 
