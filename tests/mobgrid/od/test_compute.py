@@ -8,6 +8,7 @@ import pyarrow.parquet as pq
 import pytest
 from common.config import load_pilot_config
 from landgrid.destinations import input_paths, load_config
+from landgrid.services.code_list import load_config as load_services_config
 from mobgrid.energy.legs import driving_rate_kj_per_min
 from mobgrid.energy.rates import (
     activity_rate_kj_per_min,
@@ -19,7 +20,9 @@ from mobgrid.graph.dijkstra import SearchWorkspace, search
 from mobgrid.od.compute import (
     IntraCellEdgeMedians,
     IntraCellTrip,
+    ProductInputs,
     RunPaths,
+    SearchInputs,
     TerminalValues,
     _atlas_origin_attributes,
     _atlas_site_arrays,
@@ -32,6 +35,7 @@ from mobgrid.od.compute import (
     _period_graph,
     _product_rows,
     _read_product_tables,
+    _run_atlas,
     _set_intra_bike_components,
     _terminal_values,
     _tile_names,
@@ -42,6 +46,61 @@ from mobgrid.od.compute import (
 from mobgrid.od.config import load_od_config
 from mobgrid.od.products import SearchProducts
 from mobgrid.osm.config import load_network_config
+
+
+def test_atlas_writes_fractional_job_totals_as_rounded_float32(tmp_path, monkeypatch):
+    root = Path(__file__).resolve().parents[3]
+    od = load_od_config(root / "config" / "od.yaml")
+    destinations = load_config(root / "config" / "destinations.yaml")
+    services = load_services_config(root / "config" / "services.yaml")
+    energy = load_energy_config(root / "config" / "energy.yaml")
+    cells = np.array([10, 20, 30], dtype=np.int64)
+    graph = csr_from_indexed_edges(
+        "walk", cells, np.array([0, 0]), np.array([1, 2]),
+        {"time_s": np.array([60, 1000], dtype=np.float32)},
+        reference_mass_kg=74, bike_mass_kg=15,
+    )
+    counts = np.zeros((3, len(od.od_counted_types)), dtype=np.float64)
+    counts[:, od.od_counted_types.index("jobs")] = [0.26, 10676.26, 0.21]
+    sizes = np.zeros((3, len(destinations.service_groups)), dtype=np.int64)
+    sizes[1, 0] = 2
+    inputs = SearchInputs(
+        graph, cells,
+        ProductInputs(
+            cells, np.ones(3, dtype=bool), np.zeros(3, dtype=bool),
+            counts, sizes > 0, sizes, tuple(destinations.service_groups),
+            np.ones(sizes.shape[1], dtype=np.int64), np.zeros(3, dtype=np.int8),
+        ),
+        cells[:1], np.array([0], dtype=np.int32),
+    )
+    polygon = tmp_path / "nature.parquet"
+    polygon.touch()
+    paths = RunPaths(*(tmp_path for _ in range(14)), nature_polygons=polygon)
+    monkeypatch.setattr(
+        "mobgrid.od.compute._atlas_site_arrays",
+        lambda *args: (np.array([0, 1, 1, 1]), np.array([0]), np.array([0])),
+    )
+    monkeypatch.setattr(
+        "mobgrid.od.compute._atlas_origin_attributes",
+        lambda *args: (np.array([1.0]), [100.0]),
+    )
+    with duckdb.connect() as connection:
+        result = _run_atlas(
+            connection, inputs, paths, root=tmp_path, state=2021, area="pilot",
+            mode="walk", resolution_m=200, od_config=od,
+            destination_config=destinations, service_config=services,
+            energy_config=energy, period=None,
+        )
+    table = pq.ParquetFile(result["output"]).read()
+    assert table.schema.field("jobs_within_15min").type == pa.float32()
+    assert table.schema.field("jobs_within_30min").type == pa.float32()
+    assert table["jobs_within_15min"][0].as_py() == pytest.approx(10676.5)
+    assert table["jobs_within_30min"][0].as_py() == pytest.approx(10676.7)
+    assert table["jobs_nearest_time_10s"][0].as_py() == 6
+    assert table.schema.field(
+        f"{destinations.service_groups[0]}_within_15min"
+    ).type == pa.int64()
+    assert table["nature_forest_sites_15min"][0].as_py() == 1
 
 
 def test_density_classes_align_to_graph_cells_and_terminal_values_are_local(tmp_path):

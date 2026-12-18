@@ -1024,7 +1024,10 @@ def _atlas_schema(
         fields.extend(
             [
                 *(
-                    (f"{kind}_within_{minutes}min", pa.int64())
+                    (
+                        f"{kind}_within_{minutes}min",
+                        pa.float32() if kind == "jobs" else pa.int64(),
+                    )
                     for minutes in accessibility_minutes
                 ),
                 (f"{kind}_nearest_time_10s", pa.uint16()),
@@ -1059,8 +1062,9 @@ def _atlas_rows(
     }
     for index, kind in enumerate(("jobs", *service_groups)):
         for threshold, minutes in enumerate(accessibility_minutes):
-            row[f"{kind}_within_{minutes}min"] = int(
-                products.counts_by_threshold[index, threshold]
+            count = products.counts_by_threshold[index, threshold]
+            row[f"{kind}_within_{minutes}min"] = (
+                round(float(count), 1) if kind == "jobs" else int(count)
             )
         nearest = products.nearest_times_s[index]
         row[f"{kind}_nearest_time_10s"] = (
@@ -1110,17 +1114,22 @@ def _run_atlas(
     except ValueError as exc:
         raise ValueError("atlas O-D counted types must include total jobs") from exc
     opportunity_counts = np.empty(
-        (len(inputs.node_to_cell), len(service_groups) + 1), dtype=np.int64
+        (len(inputs.node_to_cell), len(service_groups) + 1), dtype=np.float64
     )
     job_counts = product_inputs.counts[:, jobs_index]
     service_counts = product_inputs.nearest_sizes[:, : len(service_groups)]
-    for values in (job_counts, service_counts):
-        if np.any(values < 0) or np.any(values != np.floor(values)):
-            raise ValueError(
-                "atlas jobs and service counts must be non-negative integers"
-            )
+    if not np.isfinite(job_counts).all() or np.any(job_counts < 0):
+        raise ValueError("atlas jobs must be finite and non-negative")
+    if (
+        not np.isfinite(service_counts).all()
+        or np.any(service_counts < 0)
+        or np.any(service_counts != np.floor(service_counts))
+    ):
+        raise ValueError("atlas service counts must be non-negative integers")
     opportunity_counts[:, 0] = job_counts
     opportunity_counts[:, 1:] = service_counts
+    nearest_flags = opportunity_counts > 0
+    nearest_flags[:, 0] = job_counts >= destination_config.jobs_minimum
     terminal = _terminal_values(
         mode,
         product_inputs.density_class_ids,
@@ -1136,7 +1145,7 @@ def _run_atlas(
     )
     products = AtlasProducts(
         opportunity_counts,
-        opportunity_counts > 0,
+        nearest_flags,
         site_indptr,
         site_indices,
         site_classes,

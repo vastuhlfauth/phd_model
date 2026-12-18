@@ -5,6 +5,30 @@ from mobgrid.graph.dijkstra import SearchWorkspace, search
 from mobgrid.od.products import AtlasProducts
 
 
+@pytest.mark.parametrize(
+    "values",
+    [[[float("nan"), 1]], [[float("inf"), 1]], [[-0.1, 1]], [[0.5, 1.5]]],
+)
+def test_atlas_rejects_invalid_jobs_or_fractional_equipment(values):
+    counts = np.asarray(values)
+    with pytest.raises(ValueError, match="invalid atlas"):
+        AtlasProducts(
+            counts, counts > 0, np.array([0, 0]), np.array([], dtype=np.int64),
+            np.array([], dtype=np.int64), nature_class_count=1,
+            destination_time_s=np.zeros(1), thresholds_s=(900.0, 1800.0),
+        )
+
+
+def test_atlas_rejects_fractional_nature_site_ids():
+    with pytest.raises(ValueError, match="atlas site"):
+        AtlasProducts(
+            np.zeros((1, 1)), np.zeros((1, 1), dtype=bool),
+            np.array([0, 1]), np.array([0.5]), np.array([0]),
+            nature_class_count=1, destination_time_s=np.zeros(1),
+            thresholds_s=(900.0, 1800.0),
+        )
+
+
 def test_atlas_accumulates_counts_and_distinct_nature_sites_with_time_only():
     graph = csr_from_indexed_edges(
         "car",

@@ -1,5 +1,9 @@
 ## Decisions taken while coding
 
+- 2026-12-18, N2b: retain fractional job allocations in atlas threshold sums;
+  store rounded 0.1-job values as float32. Services and distinct sites are
+  integer counts.
+
 - 2026-12-18, N2b: the accessibility atlas stores time-only products and does
   not calculate bodily energy. Counts use strict thresholds (`t < 15` and
   `t < 30` minutes), matching complete one-minute bins in section 10.2; own-cell

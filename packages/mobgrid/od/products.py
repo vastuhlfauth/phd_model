@@ -194,7 +194,7 @@ class SearchProducts:
 
 
 class AtlasProducts:
-    """Preallocated time-only counts, nearest times and distinct-site counts."""
+    """Time-only products; first count column is jobs, others are equipment."""
 
     def __init__(
         self,
@@ -210,6 +210,11 @@ class AtlasProducts:
     ) -> None:
         opportunity_counts = np.asarray(opportunity_counts, dtype=np.float64)
         nearest_flags = np.asarray(nearest_flags)
+        if any(
+            not np.issubdtype(np.asarray(values).dtype, np.integer)
+            for values in (site_indptr, site_indices, site_classes)
+        ):
+            raise ValueError("atlas site indices and classes must be integers")
         site_indptr = np.asarray(site_indptr, dtype=np.int64)
         site_indices = np.asarray(site_indices, dtype=np.int64)
         site_classes = np.asarray(site_classes, dtype=np.int64)
@@ -219,10 +224,15 @@ class AtlasProducts:
             opportunity_counts.ndim != 2
             or not np.isfinite(opportunity_counts).all()
             or np.any(opportunity_counts < 0)
-            or np.any(opportunity_counts != np.floor(opportunity_counts))
+            or np.any(
+                opportunity_counts[:, 1:] != np.floor(opportunity_counts[:, 1:])
+            )
             or nearest_flags.shape != opportunity_counts.shape
             or nearest_flags.dtype != np.bool_
-            or not np.array_equal(nearest_flags, opportunity_counts > 0)
+            or np.any(nearest_flags & (opportunity_counts <= 0))
+            or not np.array_equal(
+                nearest_flags[:, 1:], opportunity_counts[:, 1:] > 0
+            )
             or site_indptr.shape != (opportunity_counts.shape[0] + 1,)
             or site_indptr[0] != 0
             or site_indptr[-1] != len(site_indices)

@@ -186,7 +186,8 @@ def _run(
                 product_arrays,
             )
         elif atlas_arrays is not None:
-            record_atlas_settled(node, time * resolution, atlas_arrays)
+            atlas_time_s = time * resolution
+            record_atlas_settled(node, atlas_time_s, atlas_arrays)
         if target_count and target_stamps[node] == generation:
             target_count -= 1
             if target_count == 0:

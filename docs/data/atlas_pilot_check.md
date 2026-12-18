@@ -2,9 +2,14 @@
 
 ## Status
 
-The atlas implementation has passed synthetic acceptance tests. No Gironde
-pilot run was started, so atlas-to-step-10 differences and atlas speed-up per
-origin are not measured yet.
+The user reported that Gironde atlas runs failed when fractional job counts
+were rejected. That error is fixed and covered by synthetic tests; the Gironde
+rerun, atlas-to-step-10 differences and atlas speed-up remain pending.
+
+Job counts are accumulated as float64 and stored as float32 after rounding
+to 0.1 jobs. The nearest-job destination has at least one job; service and
+distinct nature-site counts remain integers. Compare job counts to the curves
+after applying the same output rounding.
 
 The existing full-product pilot baselines in
 [`step10_od_pilot.md`](./step10_od_pilot.md) are 2.603 ms/origin for bike,

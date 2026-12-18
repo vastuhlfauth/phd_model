@@ -3,6 +3,16 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### N2b item 1: fractional atlas jobs (2026-12-18)
+
+- Fixed rejection and truncation of fractional job allocations: atlas searches
+  sum jobs in float64 and write counts rounded to 0.1 as float32.
+- Nearest jobs use the configured minimum of one job; service equipment and
+  distinct nature-site counts remain integers. Invalid inputs are rejected.
+- Synthetic atlas and compute tests passed; the Gironde rerun is still pending.
+- Items 2–6 remain dependent on per-area runner integration and active inputs;
+  the protected runner and national pipelines were not modified.
+
 ### N2b item 1: time-only accessibility atlas (2026-12-18)
 
 - Added `--products atlas`; it records per-origin service/job counts, nearest
