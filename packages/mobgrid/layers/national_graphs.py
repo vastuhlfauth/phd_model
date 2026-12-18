@@ -55,7 +55,7 @@ def _clip_points(
     """)
 
 
-def _add_transit(
+def _build_core_transit(
     connection: duckdb.DuckDBPyConnection,
     edges: Path,
     nodes: Path,
@@ -64,7 +64,7 @@ def _add_transit(
     resolution: int,
     classes: tuple[str, ...],
 ) -> None:
-    """Add routing-only transit cells using the halo network (section 4.2)."""
+    """Generate routing-only transit cells owned by the core (section 4.2)."""
     car_from, car_to, highway, motorroad = gridgraph._edge_arrays(
         connection, edges, "car", classes
     )
@@ -85,19 +85,11 @@ def _add_transit(
     try:
         connection.execute(f"""
             COPY (
-                SELECT * FROM read_parquet('{gridgraph._sql_path(points)}')
-                UNION ALL BY NAME
-                SELECT t.*, EXISTS (
-                    SELECT 1 FROM department_boundary d
-                    WHERE ST_Covers(d.geom, ST_Point(
-                        ((t.cell_id % {_CELL_ID_BASE}) + 0.5) * {resolution},
-                        ((t.cell_id // {_CELL_ID_BASE}) + 0.5) * {resolution}
-                    ))
-                ) AS core
+                SELECT t.*, TRUE AS core
                 FROM _national_transit t
                 WHERE EXISTS (
-                    SELECT 1 FROM pilot_halo h
-                    WHERE ST_Covers(h.geom, ST_Point(
+                    SELECT 1 FROM department_boundary d
+                    WHERE ST_Covers(d.geom, ST_Point(
                         ((t.cell_id % {_CELL_ID_BASE}) + 0.5) * {resolution},
                         ((t.cell_id // {_CELL_ID_BASE}) + 0.5) * {resolution}
                     ))
@@ -109,6 +101,24 @@ def _add_transit(
         connection.unregister("_national_transit")
 
 
+def _merge_points(
+    connection: duckdb.DuckDBPyConnection, points: Path, transit: Path, output: Path,
+) -> None:
+    """Combine clipped activity and canonical transit points without duplicates."""
+    duplicate = connection.execute("""
+        SELECT count(*) FROM read_parquet(?) p
+        JOIN read_parquet(?) t USING (cell_id)
+    """, [str(points), str(transit)]).fetchone()[0]
+    if duplicate:
+        raise ValueError(f"{duplicate} cells have both activity and transit points")
+    connection.execute(f"""
+        COPY (SELECT * FROM read_parquet('{gridgraph._sql_path(points)}')
+              UNION ALL BY NAME
+              SELECT * FROM read_parquet('{gridgraph._sql_path(transit)}'))
+        TO '{gridgraph._sql_path(output)}' (FORMAT PARQUET, COMPRESSION ZSTD)
+    """)
+
+
 def run(
     state: int,
     *,
@@ -116,6 +126,8 @@ def run(
     repo_root: Path,
 ) -> dict[str, object]:
     """Build checkpointed area graphs from national points and complete costs."""
+    from mobgrid.layers.national_transit import _check_marker, load_files
+
     root = root.resolve()
     pilot = load_pilot_config(root / "config" / "pilot.yaml")
     network = load_network_config(root / "config" / "network.yaml")
@@ -142,6 +154,10 @@ def run(
         national_marker, fingerprint, national_outputs
     ):
         raise ValueError(f"national points are incomplete or stale: {national_marker}")
+    files = load_files(root)
+    transit = national / files.transit_points_file
+    transit_marker = national / files.national_transit_checkpoint
+    _check_marker(transit_marker, [transit])
     cost_metadata = base / "car_peak_model.json"
     if not cost_metadata.is_file():
         raise FileNotFoundError(f"area costs metadata missing: {cost_metadata}")
@@ -161,10 +177,13 @@ def run(
         cost_metadata,
         contours,
         national_marker,
+        transit_marker,
+        transit,
         *national_outputs,
         root / "config" / "pilot.yaml",
         root / "config" / "network.yaml",
         root / "config" / "energy.yaml",
+        root / "config" / "national_network.yaml",
         Path(inspect.getfile(run)),
         Path(inspect.getfile(graph_build)),
         Path(inspect.getfile(gridgraph)),
@@ -208,16 +227,10 @@ def run(
                     parent = work / point_names[1]
                     _clip_points(connection, national / point_names[0], child, 200)
                     _clip_points(connection, national / point_names[1], parent, 1000)
+                    clipped_transit = work / files.transit_points_file
+                    _clip_points(connection, transit, clipped_transit, 1000)
                     combined = work / f"transit_{point_names[1]}"
-                    _add_transit(
-                        connection,
-                        edges,
-                        nodes,
-                        parent,
-                        combined,
-                        1000,
-                        settings.local_car_candidate_classes,
-                    )
+                    _merge_points(connection, parent, clipped_transit, combined)
                     replace_with_retry(combined, parent)
                 for source, target in zip((child, parent), point_outputs, strict=True):
                     replace_with_retry(source, target)

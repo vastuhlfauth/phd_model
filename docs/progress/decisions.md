@@ -1,5 +1,9 @@
 ## Decisions taken while coding
 
+- 2026-12-18, N2b: each transit cell is placed once by its core département.
+  Graphs use the national union clipped to their halos. Bridges are generated
+  for core ramps and de-duplicated by directed key in national assembly.
+
 - 2026-12-18, N2b cap45: approved exception to section 11.4. Cap each
   underlying car edge before rebuilding the car_local grid, trunk links,
   connectors, bridges and national car graph; reuse unchanged baseline outputs.

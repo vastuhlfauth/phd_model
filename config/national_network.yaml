@@ -1,0 +1,5 @@
+transit_points_file: transit_points_1000m.parquet
+area_transit_checkpoint: .transit_points.checkpoint.json
+national_transit_checkpoint: .national_transit_points.checkpoint.json
+national_bridges_file: trunk_bridges.parquet
+national_bridges_checkpoint: .national_bridges.checkpoint.json

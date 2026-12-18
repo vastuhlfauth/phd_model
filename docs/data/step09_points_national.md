@@ -3,8 +3,8 @@
 The per-area `points` stage writes core-only point and dropped-cell files under
 each area's `data/base/network/{state}/national/core/`. Membership uses the
 cell centre and the same département boundary as destination flags. The halo
-network supplies candidate nodes, not halo-cell weights. Transit points are
-added later when each area's halo graph is built.
+network supplies candidate nodes, not halo-cell weights. Each area generates
+transit points separately, only for empty core cells.
 
 After all areas' points and N1 national origins and destinations are complete:
 
@@ -12,6 +12,9 @@ After all areas' points and N1 national origins and destinations are complete:
 python -m common.national run --states 2021 2023 --stages points --workers 3
 python -m mobgrid.layers.national_points --state 2021
 python -m mobgrid.layers.national_points --state 2023
+python -m common.national run --states 2021 2023 --stages transit_points --workers 3
+python -m mobgrid.layers.national_transit assemble --state 2021
+python -m mobgrid.layers.national_transit assemble --state 2023
 ```
 
 Assembly requires all 96 areas and valid area point checkpoints. It writes
@@ -21,20 +24,20 @@ non-core cells and verifies that every inhabited or flagged national cell is
 present in either the points or dropped table. Logs and summaries are written
 under `logs/`; elapsed time has not yet been measured.
 
-Once both national point assemblies and area costs are complete, area graphs,
+The transit union requires every area checkpoint and rejects duplicate cells
+and any overlap with activity or dropped cells. Once both national point and
+transit assemblies and area costs are complete, area graphs,
 core-origin grids, trunk links and core-ramp connectors can be built with:
 
 ```powershell
 python -m common.national run --states 2021 2023 --stages graphs,grids,trunk,connectors --workers 3
 ```
 
-Each graph stage clips national points to the halo, generates transit points
-and rebuilds point-enabled graphs. Grid searches use core origins and retain
+Each graph stage clips national activity and transit points to the halo and
+rebuilds point-enabled graphs. Grid searches use core origins and retain
 halo destinations. Trunk links use the area network; connectors search from
 core ramps, while bridge targets include halo ramps. Areas with no trunk or no
 core ramps produce empty layers.
 
-These outputs are not yet cleared for national graph assembly: independently
-generated transit points in overlapping areas may select different physical
-locations for the same cell. The Gironde pilot-input comparison is not yet
+National bridge assembly and the Gironde pilot-input comparison are not yet
 implemented. None of these commands has yet been run on real data.

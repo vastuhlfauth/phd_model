@@ -4,6 +4,7 @@ stage_memory_gb:
   costs: null
   graphs: null
   points: null
+  transit_points: null
   grids: null
   trunk: null
   connectors: null

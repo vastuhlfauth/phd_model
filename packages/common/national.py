@@ -48,10 +48,10 @@ from common.resources import (
 LANDGRID_STAGES = ("origins", "services", "nature", "social", "jobs", "destinations")
 STAGES = (
     *LANDGRID_STAGES, "road_clip", "road_edges", "elevation", "radar", "costs",
-    "points", "graphs", "grids", "trunk", "connectors",
+    "points", "transit_points", "graphs", "grids", "trunk", "connectors",
 )
 NETWORK_STAGES = (
-    "costs", "graphs", "points", "grids", "trunk", "connectors",
+    "costs", "graphs", "points", "transit_points", "grids", "trunk", "connectors",
     "national_car_graph", "cap45", "atlas",
 )
 _DEPENDS = {
@@ -67,7 +67,8 @@ _DEPENDS = {
     "radar": ("elevation",),
     "costs": ("radar",),
     "points": ("destinations", "road_edges"),
-    "graphs": ("costs", "points"),
+    "transit_points": ("points",),
+    "graphs": ("costs", "points", "transit_points"),
     "grids": ("graphs",),
     "trunk": ("graphs",),
     "connectors": ("trunk",),
@@ -307,6 +308,10 @@ def build_steps(
                 "mobgrid.layers.gridgraph", "points", "--state", state,
                 "--area", "national", "--core-only",
             ),)))
+        if "transit_points" in wanted:
+            steps.append(Step("transit_points", state, (_module(
+                "mobgrid.layers.national_transit", "area", "--state", state,
+            ),)))
         if "graphs" in wanted:
             steps.append(Step("graphs", state, (_module(
                 "mobgrid.layers.national_graphs", "--state", state,
@@ -386,7 +391,8 @@ def run_area(
         ]
         if blockers:
             if step.stage in (
-                "costs", "points", "graphs", "grids", "trunk", "connectors"
+                "costs", "points", "transit_points", "graphs", "grids",
+                "trunk", "connectors"
             ):
                 _marker(root, step).unlink(missing_ok=True)
             result.steps[step.key] = StepResult("skipped", detail=f"after {blockers}")
@@ -394,11 +400,15 @@ def run_area(
             continue
         marker = _marker(root, step)
         if marker.exists() and not force and step.stage not in (
-            "costs", "points", "graphs", "grids", "trunk", "connectors"
+            "costs", "points", "transit_points", "graphs", "grids", "trunk",
+            "connectors"
         ):
             result.steps[step.key] = StepResult("reused")
             continue
-        if step.stage in ("costs", "points", "graphs", "grids", "trunk", "connectors"):
+        if step.stage in (
+            "costs", "points", "transit_points", "graphs", "grids", "trunk",
+            "connectors"
+        ):
             marker.unlink(missing_ok=True)
         started = time.perf_counter()
         status = "done"

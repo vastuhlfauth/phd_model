@@ -4,6 +4,7 @@ import shutil
 import duckdb
 import pyarrow as pa
 import pyarrow.parquet as pq
+import pytest
 import shapely
 from mobgrid.layers import national_graphs
 from mobgrid.layers.gridgraph import write_point_checkpoint
@@ -45,7 +46,34 @@ def test_clip_points_uses_cell_centres_and_marks_area_core(tmp_path):
     ]
 
 
-def test_transit_points_keep_halo_destinations_and_core_flags(tmp_path):
+def test_clipped_transit_keeps_owner_location_and_rejects_activity_collision(tmp_path):
+    transit = tmp_path / "transit.parquet"
+    activity = tmp_path / "activity.parquet"
+    output = tmp_path / "output.parquet"
+    pq.write_table(pa.table({"cell_id": [1], "core": [True], "x": [1400.0]}), transit)
+    pq.write_table(pa.table({"cell_id": [2], "core": [True], "x": [2500.0]}), activity)
+    with duckdb.connect() as connection:
+        connection.execute("LOAD spatial")
+        connection.execute("""
+            CREATE TEMP TABLE department_boundary AS
+            SELECT ST_GeomFromText('POLYGON ((0 0,1000 0,1000 1000,0 1000,0 0))') geom
+        """)
+        connection.execute("""
+            CREATE TEMP TABLE pilot_halo AS
+            SELECT ST_GeomFromText('POLYGON ((0 0,3000 0,3000 1000,0 1000,0 0))') geom
+        """)
+        clipped = tmp_path / "clipped.parquet"
+        national_graphs._clip_points(connection, transit, clipped, 1000)
+        national_graphs._merge_points(connection, activity, clipped, output)
+        rows = pq.read_table(output).to_pylist()
+        assert [(r["cell_id"], r["x"], r["core"]) for r in rows] == [
+            (2, 2500.0, True), (1, 1400.0, False),
+        ]
+        with pytest.raises(ValueError, match="both activity and transit"):
+            national_graphs._merge_points(connection, transit, clipped, output)
+
+
+def test_transit_points_are_generated_only_for_empty_core_cells(tmp_path):
     nodes = tmp_path / "nodes.parquet"
     edges = tmp_path / "edges.parquet"
     points = tmp_path / "points.parquet"
@@ -89,15 +117,12 @@ def test_transit_points_keep_halo_destinations_and_core_flags(tmp_path):
                 'POLYGON ((0 0, 4000 0, 4000 1000, 0 1000, 0 0))'
             ) AS geom
         """)
-        national_graphs._add_transit(
+        national_graphs._build_core_transit(
             connection, edges, nodes, points, output, 1000, ("residential",)
         )
     rows = pq.read_table(output).to_pylist()
     assert [(row["cell_id"], row["role"], row["core"]) for row in rows] == [
-        (0, "activity", True),
         (1, "transit", True),
-        (2, "transit", False),
-        (3, "transit", False),
     ]
 
 
@@ -106,7 +131,7 @@ def test_graph_stage_reuses_checkpoints_and_refreshes_costs(tmp_path, monkeypatc
     root = repo / "data" / "areas" / "d33"
     config = root / "config"
     config.mkdir(parents=True)
-    for name in ("pilot.yaml", "network.yaml", "energy.yaml"):
+    for name in ("pilot.yaml", "network.yaml", "energy.yaml", "national_network.yaml"):
         shutil.copyfile(f"config/{name}", config / name)
     area = root / "data" / "base" / "network" / "2021" / "national"
     area.mkdir(parents=True)
@@ -125,6 +150,11 @@ def test_graph_stage_reuses_checkpoints_and_refreshes_costs(tmp_path, monkeypatc
             pq.write_table(pa.table({"cell_id": [1], "core": [True]}), path)
             outputs.append(path)
     write_point_checkpoint(national / ".national_points.checkpoint.json", "x", outputs)
+    transit = national / "transit_points_1000m.parquet"
+    pq.write_table(pa.table({"cell_id": [2], "core": [True]}), transit)
+    write_point_checkpoint(
+        national / ".national_transit_points.checkpoint.json", "x", [transit]
+    )
     monkeypatch.setattr(national_graphs, "load_manifest", lambda _: [])
     monkeypatch.setattr(
         national_graphs, "load_nature_config",
@@ -143,10 +173,8 @@ def test_graph_stage_reuses_checkpoints_and_refreshes_costs(tmp_path, monkeypatc
         lambda _con, source, output, _resolution: shutil.copyfile(source, output),
     )
     monkeypatch.setattr(
-        national_graphs, "_add_transit",
-        lambda _con, _edges, _nodes, points, output, *_: shutil.copyfile(
-            points, output
-        ),
+        national_graphs, "_merge_points",
+        lambda _con, points, _transit, output: shutil.copyfile(points, output),
     )
     calls = []
 

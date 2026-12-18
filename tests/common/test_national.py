@@ -137,6 +137,23 @@ def test_graph_stage_uses_national_point_preparation(repo):
     assert national._DEPENDS["grids"] == ("graphs",)
 
 
+def test_transit_stage_precedes_graphs_and_rechecks(repo):
+    steps = national.build_steps([2021], ["points", "transit_points", "graphs"], None)
+    assert _names(steps) == ["points_2021", "transit_points_2021", "graphs_2021"]
+    assert steps[1].commands[0][2] == "mobgrid.layers.national_transit"
+    assert "transit_points" in national._DEPENDS["graphs"]
+    calls = []
+    spec = resolve_area("d90", repo)
+    national.run_area(
+        spec, repo, steps, runner=lambda c, cwd, log: calls.append(c) or 0
+    )
+    calls.clear()
+    national.run_area(
+        spec, repo, steps, runner=lambda c, cwd, log: calls.append(c) or 0
+    )
+    assert any(c[2] == "mobgrid.layers.national_transit" for c in calls)
+
+
 def test_trunk_stages_run_core_ramps_and_bridges():
     steps = national.build_steps([2021], ["trunk", "connectors"], None)
     assert _names(steps) == ["trunk_2021", "connectors_2021"]
