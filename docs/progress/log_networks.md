@@ -10,7 +10,8 @@ Newest entry first. Add yours at the top.
   other failures are not retried. Forced failures cannot leave a success marker.
 - New area builds filter complete road ways intersecting the 20 km network
   margin from the unchanged 50 km clip. Existing edge markers remain reusable.
-  Point and graph halo checkpoints include the separate network setting.
+  The margin uses the configured core geography; point and graph halo
+  checkpoints include the separate network setting.
 - Synthetic tests cover crossing ways, core-start edges and missing nodes:
   151 passed; Ruff clean.
 - An isolated comparison checks original core-start edge fields. Fresh 50 km

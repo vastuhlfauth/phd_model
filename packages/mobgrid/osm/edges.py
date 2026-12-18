@@ -28,6 +28,7 @@ from common.duckdb_io import (
 )
 from common.fileio import replace_with_retry
 from common.grid import cell_id
+from landgrid.nature.config import load_nature_config
 from numba import njit
 
 from mobgrid.osm.bike_infra import bike_infrastructure_sql, maxspeed_sql
@@ -1396,7 +1397,8 @@ def main(argv: list[str] | None = None) -> int:
                 source.id: source
                 for source in load_manifest(root / "config" / "sources.yaml")
             }
-            contour = root / sources[config.contour_source_id].local_path
+            nature = load_nature_config(root / "config" / "nature.yaml")
+            contour = root / sources[nature.contours_source].local_path
             area = build_area(
                 connection, contour, area="pilot", department=pilot.department,
                 halo_km=margin,

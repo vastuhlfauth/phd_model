@@ -54,6 +54,35 @@ def test_edge_cli_writes_isolated_output_with_area_root(tmp_path, monkeypatch):
         output,
     )]
     assert (existing / "edges.parquet").read_bytes() == b"existing"
+    (root / "config").mkdir()
+    (root / "config" / "areas.yaml").write_text(
+        "network_halo_km: 20\n", encoding="utf-8"
+    )
+    monkeypatch.setattr(
+        edges_module, "load_nature_config",
+        lambda _: SimpleNamespace(contours_source="core-contours"),
+    )
+    monkeypatch.setattr(
+        edges_module, "load_manifest",
+        lambda _: [SimpleNamespace(id="core-contours", local_path="data/core.geojson")],
+    )
+    contours = []
+    monkeypatch.setattr(
+        edges_module, "build_area",
+        lambda _con, contour, **_kw: (
+            contours.append(contour) or SimpleNamespace(geometry_wkb=b"area")
+        ),
+    )
+    monkeypatch.setattr(
+        edges_module, "_filter_network_inputs",
+        lambda _con, ways, nodes, *_a, **_kw: (ways, nodes),
+    )
+    assert edges_module.main([
+        "--state", "2021", "--area", "national", "--input-area", "national_roads",
+        "--pilot-config", str(root / "config" / "pilot.yaml"),
+        "--output-directory", str(output), "--network-margin",
+    ]) == 0
+    assert contours == [root / "data" / "core.geojson"]
 
 
 def test_network_margin_keeps_crossing_ways_and_all_their_nodes(tmp_path):
