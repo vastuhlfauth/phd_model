@@ -15,6 +15,7 @@ from typing import Self
 import duckdb
 import numpy as np
 import yaml
+from common.fileio import replace_with_retry
 from pydantic import BaseModel, ConfigDict, model_validator
 
 from mobgrid.budget import emp2019, entd2008, modes_cache, scope_cube, variation
@@ -1114,7 +1115,7 @@ def _checkpoint_write(path: Path, payload: dict) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(".tmp")
     temporary.write_text(json.dumps(payload, default=_json_value), encoding="utf-8")
-    temporary.replace(path)
+    replace_with_retry(temporary, path)
 
 
 def _table(

@@ -17,6 +17,7 @@ from acquire.manifest import SourceFile, load_manifest
 from common.areas import metropolitan_departments
 from common.config import load_pilot_config
 from common.duckdb_io import has_resource_environment, open_connection
+from common.fileio import replace_with_retry
 
 from landgrid.osm import extract, national
 
@@ -331,7 +332,7 @@ def _write_features(
             f"COPY ({query}) TO '{_sql_path(temporary)}' "
             "(FORMAT PARQUET, COMPRESSION ZSTD)"
         )
-        temporary.replace(output)
+        replace_with_retry(temporary, output)
     finally:
         temporary.unlink(missing_ok=True)
 
@@ -378,7 +379,7 @@ def clip_national_jobs(
             f"COPY ({query}) TO '{_sql_path(temporary)}' "
             "(FORMAT PARQUET, COMPRESSION ZSTD)"
         )
-        temporary.replace(output)
+        replace_with_retry(temporary, output)
     finally:
         temporary.unlink(missing_ok=True)
     return _feature_counts(connection, output)[0]

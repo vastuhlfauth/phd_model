@@ -9,6 +9,7 @@ from pathlib import Path
 import duckdb
 from acquire.manifest import load_manifest
 from common.config import load_pilot_config
+from common.fileio import replace_with_retry
 
 from landgrid.jobs.controls import (
     PremisesConfig,
@@ -380,7 +381,7 @@ def build_premises(year: int, root: Path = Path(".")) -> Path:
                     "SELECT * FROM premises_aggregated "
                     "ORDER BY cell_id, commune, job_group"
                 ).write_parquet(str(temporary))
-                temporary.replace(output)
+                replace_with_retry(temporary, output)
             finally:
                 temporary.unlink(missing_ok=True)
             for table, destination in (
@@ -393,7 +394,7 @@ def build_premises(year: int, root: Path = Path(".")) -> Path:
                     connection.sql(f"SELECT * FROM {table} ORDER BY ALL").write_parquet(
                         str(temporary)
                     )
-                    temporary.replace(destination)
+                    replace_with_retry(temporary, destination)
                 finally:
                     temporary.unlink(missing_ok=True)
             report_temp = report.with_suffix(".tmp.md")
@@ -401,7 +402,7 @@ def build_premises(year: int, root: Path = Path(".")) -> Path:
                 _report(connection, config.report.small_count_threshold),
                 encoding="utf-8",
             )
-            report_temp.replace(report)
+            replace_with_retry(report_temp, report)
             summary_temp = summary.with_suffix(".tmp.json")
             summary_temp.write_text(
                 json.dumps(
@@ -420,7 +421,7 @@ def build_premises(year: int, root: Path = Path(".")) -> Path:
                 + "\n",
                 encoding="utf-8",
             )
-            summary_temp.replace(summary)
+            replace_with_retry(summary_temp, summary)
             job.outputs = [
                 str(p.relative_to(root))
                 for p in (

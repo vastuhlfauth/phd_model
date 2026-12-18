@@ -18,6 +18,7 @@ import pyarrow.compute as pc
 import pyarrow.parquet as pq
 from common.config import load_pilot_config
 from common.duckdb_io import open_connection
+from common.fileio import replace_with_retry
 
 from mobgrid.osm import radar_speeds, speed_fit, speeds
 from mobgrid.osm.config import NetworkConfig, load_network_config
@@ -378,7 +379,7 @@ def _refresh_feature_context(
         ).fetchone()
         if output_rows != feature_rows or output_keys != feature_keys:
             raise ValueError(f"urban refresh changed rows in {features_path}")
-        temporary.replace(features_path)
+        replace_with_retry(temporary, features_path)
     finally:
         temporary.unlink(missing_ok=True)
     logger.info(
@@ -619,7 +620,7 @@ def main(argv: list[str] | None = None) -> int:
                     temporary = part.with_suffix(".tmp.parquet")
                     try:
                         pq.write_table(result, temporary)
-                        temporary.replace(part)
+                        replace_with_retry(temporary, part)
                     finally:
                         temporary.unlink(missing_ok=True)
                     _save_checkpoint(checkpoint, batch_signature, part)
@@ -676,7 +677,7 @@ def main(argv: list[str] | None = None) -> int:
                 logger.info(
                     "exactly compared %s existing directed-edge features", checked
                 )
-            temporary.replace(output)
+            replace_with_retry(temporary, output)
         finally:
             temporary.unlink(missing_ok=True)
         _save_checkpoint(output.with_suffix(".json"), signature, output)

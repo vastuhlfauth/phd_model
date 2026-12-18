@@ -18,6 +18,7 @@ import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
 from common.config import PilotConfig, load_pilot_config
+from common.fileio import replace_with_retry
 from common.grid import _CELL_ID_BASE
 from landgrid.origins.fichiers_fonciers import load_origins_config
 
@@ -644,7 +645,7 @@ def _write_arrow_table(table: pa.Table, path: Path) -> None:
     temporary = path.with_name(path.name + ".tmp")
     try:
         pq.write_table(table, temporary, compression="zstd")
-        temporary.replace(path)
+        replace_with_retry(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
 
@@ -667,7 +668,7 @@ def _combine_parquet_parts(parts: list[Path], destination: Path) -> None:
                 f"TO '{gridgraph._sql_path(temporary)}' "
                 "(FORMAT PARQUET, COMPRESSION ZSTD)"
             )
-        temporary.replace(destination)
+        replace_with_retry(temporary, destination)
     finally:
         temporary.unlink(missing_ok=True)
 
@@ -679,7 +680,7 @@ def _write_compare_checkpoint(path: Path, checkpoint: dict[str, object]) -> None
         temporary.write_text(
             json.dumps(checkpoint, sort_keys=True, indent=2), encoding="utf-8"
         )
-        temporary.replace(path)
+        replace_with_retry(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
 

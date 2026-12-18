@@ -3,6 +3,22 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Windows stage promotions (2026-12-18)
+
+- Every file/directory rename or replace in landgrid and mobgrid uses
+  common.fileio's bounded PermissionError retry; non-lock failures still raise.
+  BD ALTI directory promotion retries without repeating extraction.
+- Complete national pending outputs are verified against input/index signatures,
+  all fragment checkpoints, staged file sizes/times and totals before promotion.
+  Nature `--resume-candidates` accepts the exact pre-retry assembly identity;
+  verification runs before indexing, assembly or copying. Incomplete/stale
+  completed outputs fail explicitly. Earlier jobs checkpoint reuse is retained.
+- Synthetic tests: 38 passed (fileio, national batches and BD ALTI); no real
+  computation or promotion started. Nature 2023 completion command:
+  `python -m landgrid.osm.national nature --year 2023 --resume-candidates`.
+- The existing nature 2023 pending signature matches the pre-retry inputs;
+  the user must run promotion, then confirm the overnight reruns.
+
 ### Runner stage memory (2026-12-18)
 
 - Area stages reserve memory from a shared 20 GB runner budget: road_edges

@@ -14,6 +14,7 @@ import numpy as np
 import yaml
 from acquire.manifest import load_manifest
 from common.config import load_pilot_config
+from common.fileio import replace_with_retry
 from numpy.typing import NDArray
 from pydantic import BaseModel, ConfigDict, model_validator
 
@@ -732,7 +733,7 @@ def _write_json(path: Path, payload: dict[str, object]) -> None:
         temporary.write_text(
             json.dumps(payload, indent=2, sort_keys=True) + "\n", encoding="utf-8"
         )
-        temporary.replace(path)
+        replace_with_retry(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
 
@@ -812,13 +813,13 @@ def build_farm_land(year: int, root: Path = Path(".")) -> Path:
                     SELECT * FROM farm_land_cells
                     ORDER BY cell_id, commune
                 """).write_parquet(str(temporary), compression="zstd")
-                temporary.replace(output)
+                replace_with_retry(temporary, output)
             finally:
                 temporary.unlink(missing_ok=True)
             report_temp = report.with_suffix(".tmp.md")
             try:
                 report_temp.write_text(report_text, encoding="utf-8")
-                report_temp.replace(report)
+                replace_with_retry(report_temp, report)
             finally:
                 report_temp.unlink(missing_ok=True)
             _write_json(checkpoint, {

@@ -40,6 +40,7 @@ import pyarrow.parquet as pq
 import shapely
 from common.config import load_pilot_config
 from common.duckdb_io import open_connection
+from common.fileio import replace_with_retry
 from shapely import STRtree
 
 from mobgrid.osm.config import AvatarConfig, NetworkConfig, load_network_config
@@ -242,7 +243,7 @@ def fetch_csv(
                 f"{target.name}: {rows} rows reach the row limit; use fewer points "
                 "per request"
             )
-        temporary.replace(target)
+        replace_with_retry(temporary, target)
     finally:
         temporary.unlink(missing_ok=True)
     meta = {
@@ -495,7 +496,7 @@ def fetch_count_points(client: httpx.Client, cfg: AvatarConfig, target: Path) ->
     target.parent.mkdir(parents=True, exist_ok=True)
     temporary = target.with_name(target.name + ".part")
     temporary.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
-    temporary.replace(target)
+    replace_with_retry(temporary, target)
     target.with_suffix(".meta.json").write_text(
         json.dumps(
             {
@@ -623,7 +624,7 @@ def clean_measures(
             ORDER BY count_point_id, measure_start_utc
         ) TO {_sql_text(_sql_path(temporary))} (FORMAT parquet, COMPRESSION zstd)"""
         )
-        temporary.replace(output)
+        replace_with_retry(temporary, output)
     finally:
         temporary.unlink(missing_ok=True)
     written = _sql_text(_sql_path(output))

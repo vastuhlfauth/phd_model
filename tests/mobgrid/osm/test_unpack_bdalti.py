@@ -127,8 +127,24 @@ def test_unpack_archive_is_atomic_and_resumable(tmp_path, monkeypatch):
         return subprocess.CompletedProcess(arguments, 0, stdout="", stderr="")
 
     monkeypatch.setattr("mobgrid.osm.unpack_bdalti.subprocess.run", fake_run)
+    from common import fileio
+
+    real_replace = Path.replace
+    promotions = 0
+
+    def flaky_replace(self, target):
+        nonlocal promotions
+        if target == destination:
+            promotions += 1
+            if promotions < 3:
+                raise PermissionError("brief directory lock")
+        return real_replace(self, target)
+
+    monkeypatch.setattr(Path, "replace", flaky_replace)
+    monkeypatch.setattr(fileio.time, "sleep", lambda delay: None)
 
     unpack_archive(archive, destination)
+    assert promotions == 3
     assert (destination / "tile.asc").is_file()
     first_call_count = len(calls)
 

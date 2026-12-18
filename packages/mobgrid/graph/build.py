@@ -14,6 +14,7 @@ import numpy.typing as npt
 import pyarrow as pa
 import pyarrow.parquet as pq
 from common.config import load_pilot_config
+from common.fileio import replace_with_retry
 
 from mobgrid.energy.rates import activity_rate_kj_per_min, load_energy_config
 from mobgrid.graph.csr import (
@@ -200,7 +201,7 @@ def build_graphs(
                     f"car_local saved graph is missing {len(missing)} boundaries"
                 )
         for mode in GRAPH_MODES:
-            (stage / f"{mode}.npz").replace(destination / f"{mode}.npz")
+            replace_with_retry(stage / f"{mode}.npz", destination / f"{mode}.npz")
     return GraphBuildResult(
         result.validation_seconds,
         tuple(
@@ -447,7 +448,7 @@ def write_graph_report(
             old.rstrip() + "\n\n" + section,
             encoding="utf-8",
         )
-        temporary.replace(report)
+        replace_with_retry(temporary, report)
     finally:
         temporary.unlink(missing_ok=True)
 

@@ -1,5 +1,17 @@
 # Landgrid origins
 
+## 2026-12-18 - Windows promotions and national nature completion
+
+- Landgrid file/directory promotions use common.fileio retries, as do mobgrid
+  stages. Lock exhaustion and non-permission errors remain explicit failures.
+- Nature's fully assembled pending output can finish promotion without
+  rebuilding its index, assembling batches or copying fragments; input and
+  completed-output signatures, fragment files and counts are verified first.
+- Synthetic tests cover a persistent final lock followed by rename-only resume,
+  missing completed files, and transient file/directory locks. No real runs.
+- Run `python -m landgrid.osm.national nature --year 2023 --resume-candidates`
+  before the area nature reruns. Completed 2024 jobs remain untouched.
+
 ## 2026-12-17 - National jobs geometry repair
 
 - Assemble and validate polygons per feature; retry failed/empty areas using

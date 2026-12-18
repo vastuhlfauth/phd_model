@@ -14,6 +14,7 @@ import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 import shapely
+from common.fileio import replace_with_retry
 
 from mobgrid.osm.config import NetworkConfig, RadarFitConfig
 from mobgrid.osm.costs import (
@@ -1075,7 +1076,7 @@ def run_fit(
         temporary = features_path.with_name(features_path.stem + ".tmp.parquet")
         try:
             pq.write_table(features, temporary)
-            temporary.replace(features_path)
+            replace_with_retry(temporary, features_path)
         finally:
             temporary.unlink(missing_ok=True)
         _save_checkpoint(features_checkpoint, inputs, features_path)
@@ -1112,7 +1113,7 @@ def run_fit(
             json.dumps(fitted, indent=2, sort_keys=True, allow_nan=False),
             encoding="utf-8",
         )
-        temporary_json.replace(fit_path)
+        replace_with_retry(temporary_json, fit_path)
     finally:
         temporary_json.unlink(missing_ok=True)
     _save_checkpoint(fit_checkpoint, fit_inputs, fit_path)

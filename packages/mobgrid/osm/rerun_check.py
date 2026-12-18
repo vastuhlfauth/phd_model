@@ -14,6 +14,7 @@ import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 from common.config import load_pilot_config
+from common.fileio import replace_with_retry
 
 from mobgrid.energy.rates import load_energy_config
 from mobgrid.od.config import OdConfig, load_od_config
@@ -1586,7 +1587,7 @@ def main(argv: list[str] | None = None) -> int:
             ),
             encoding="utf-8",
         )
-        temporary.replace(report)
+        replace_with_retry(temporary, report)
     finally:
         temporary.unlink(missing_ok=True)
     print(f"Wrote {report}")

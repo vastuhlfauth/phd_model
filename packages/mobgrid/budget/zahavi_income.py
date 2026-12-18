@@ -15,6 +15,7 @@ from types import ModuleType
 import duckdb
 import numpy as np
 import yaml
+from common.fileio import replace_with_retry
 from pydantic import BaseModel, ConfigDict, Field
 
 from mobgrid.budget import (
@@ -2262,7 +2263,7 @@ def run_report(
                     temporary = Path(stream.name)
                 try:
                     temporary.write_text(encoded, encoding="utf-8")
-                    temporary.replace(checkpoint)
+                    replace_with_retry(temporary, checkpoint)
                 finally:
                     temporary.unlink(missing_ok=True)
         levels = result["levels"]

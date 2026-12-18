@@ -15,6 +15,7 @@ import duckdb
 from acquire.manifest import SourceFile, load_manifest
 from common.config import load_pilot_config
 from common.duckdb_io import has_resource_environment, open_connection
+from common.fileio import replace_with_retry
 
 from landgrid.contours import contours_table
 from landgrid.nature import access_points as cells_logic
@@ -70,7 +71,7 @@ def _write_json(path: Path, payload: dict[str, object]) -> None:
     temporary.write_text(
         json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8"
     )
-    temporary.replace(path)
+    replace_with_retry(temporary, path)
 
 
 def _run_stage(
@@ -375,6 +376,7 @@ def run_national(
             feature_filter,
             cells_per_degree=settings.grid_cells_per_degree,
             hash_buckets=settings.hash_buckets,
+            resume_completed=resume_candidates,
         )
         report = {
             "year": year,

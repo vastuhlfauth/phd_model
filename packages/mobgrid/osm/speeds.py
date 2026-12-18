@@ -20,6 +20,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 from common.config import load_pilot_config
 from common.duckdb_io import open_connection, write_parquet
+from common.fileio import replace_with_retry
 from numba import njit
 
 from mobgrid.osm import speed_context
@@ -317,7 +318,7 @@ def _intersection_densities(
             "SELECT * FROM _car_intersection_densities",
             temporary_checkpoint,
         )
-        temporary_checkpoint.replace(checkpoint)
+        replace_with_retry(temporary_checkpoint, checkpoint)
         temporary_metadata.write_text(
             json.dumps(
                 {
@@ -329,7 +330,7 @@ def _intersection_densities(
             ),
             encoding="utf-8",
         )
-        temporary_metadata.replace(metadata_path)
+        replace_with_retry(temporary_metadata, metadata_path)
     finally:
         temporary_checkpoint.unlink(missing_ok=True)
         temporary_metadata.unlink(missing_ok=True)
@@ -865,7 +866,7 @@ def build_car_costs(
                     connection, "SELECT * FROM _car_edge_densities",
                     temporary_checkpoint,
                 )
-                temporary_checkpoint.replace(checkpoint)
+                replace_with_retry(temporary_checkpoint, checkpoint)
                 temporary_metadata.write_text(
                     json.dumps({
                         "signature": signature,
@@ -873,7 +874,7 @@ def build_car_costs(
                     }, indent=2, sort_keys=True),
                     encoding="utf-8",
                 )
-                temporary_metadata.replace(metadata_path)
+                replace_with_retry(temporary_metadata, metadata_path)
             finally:
                 temporary_checkpoint.unlink(missing_ok=True)
                 temporary_metadata.unlink(missing_ok=True)
@@ -980,7 +981,7 @@ def build_car_costs(
             "speed_limit_bucket FROM _car_edge_costs",
             temporary,
         )
-        temporary.replace(output)
+        replace_with_retry(temporary, output)
     finally:
         temporary.unlink(missing_ok=True)
 

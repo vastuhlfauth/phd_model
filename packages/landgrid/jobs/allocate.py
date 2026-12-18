@@ -12,6 +12,7 @@ import duckdb
 import numpy as np
 import yaml
 from acquire.manifest import load_manifest
+from common.fileio import replace_with_retry
 from numpy.typing import NDArray
 from pydantic import BaseModel, ConfigDict, model_validator
 
@@ -98,7 +99,7 @@ def _write_text_atomic(path: Path, text: str) -> None:
     temporary = path.with_suffix(f".tmp{path.suffix}")
     try:
         temporary.write_text(text, encoding="utf-8")
-        temporary.replace(path)
+        replace_with_retry(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
 
@@ -122,7 +123,7 @@ def write_allocation_product(
             GROUP BY cell_id, commune, epci, sector
             ORDER BY cell_id, commune, epci, sector
         """).write_parquet(str(temporary), compression="zstd")
-        temporary.replace(output)
+        replace_with_retry(temporary, output)
     finally:
         temporary.unlink(missing_ok=True)
 
@@ -1481,7 +1482,7 @@ def build_choice(root: Path = Path(".")) -> Path:
         temporary = output.with_suffix(".tmp.json")
         try:
             temporary.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-            temporary.replace(output)
+            replace_with_retry(temporary, output)
         finally:
             temporary.unlink(missing_ok=True)
         job.outputs = [str(output.relative_to(root))]
@@ -1777,7 +1778,7 @@ def build_market(
                 write_allocation_product(connection, output)
             report_temp = report.with_suffix(".tmp.md")
             report_temp.write_text(report_text, encoding="utf-8")
-            report_temp.replace(report)
+            replace_with_retry(report_temp, report)
             if scores is not None:
                 scores_temp = scores_path.with_suffix(".tmp.json")
                 try:
@@ -1785,7 +1786,7 @@ def build_market(
                         json.dumps(scores, indent=2, sort_keys=True) + "\n",
                         encoding="utf-8",
                     )
-                    scores_temp.replace(scores_path)
+                    replace_with_retry(scores_temp, scores_path)
                 finally:
                     scores_temp.unlink(missing_ok=True)
             checkpoint_temp = checkpoint.with_suffix(".tmp.json")
@@ -1801,7 +1802,7 @@ def build_market(
                 + "\n",
                 encoding="utf-8",
             )
-            checkpoint_temp.replace(checkpoint)
+            replace_with_retry(checkpoint_temp, checkpoint)
             job.outputs = [str(p.relative_to(root))
                            for p in (*written_products, checkpoint)]
         finally:
@@ -1945,7 +1946,7 @@ def build_public_choice(root: Path = Path(".")) -> Path:
         temporary = output.with_suffix(".tmp.json")
         try:
             temporary.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-            temporary.replace(output)
+            replace_with_retry(temporary, output)
         finally:
             temporary.unlink(missing_ok=True)
         job.outputs = [str(output.relative_to(root))]

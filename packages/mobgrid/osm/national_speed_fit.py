@@ -20,6 +20,7 @@ import pyarrow.parquet as pq
 import shapely
 from common.areas import area_name, metropolitan_departments
 from common.duckdb_io import open_connection
+from common.fileio import replace_with_retry
 
 from mobgrid.osm import radar_speeds, speed_fit
 from mobgrid.osm.config import NetworkConfig, RadarFitConfig, load_network_config
@@ -134,7 +135,7 @@ def prepare_radar_csv(
         count = connection.execute(
             "SELECT count(*) FROM read_parquet(?)", [str(temporary)]
         ).fetchone()[0]
-        temporary.replace(output)
+        replace_with_retry(temporary, output)
     finally:
         temporary.unlink(missing_ok=True)
     return int(count)
@@ -205,7 +206,7 @@ def assign_measurement_owners(
             "COPY _radar_owners TO ? (FORMAT PARQUET, COMPRESSION ZSTD)",
             [str(temporary)],
         )
-        temporary.replace(output)
+        replace_with_retry(temporary, output)
     finally:
         temporary.unlink(missing_ok=True)
     return {"owned": int(counts[0]), "outside": int(counts[1])}
@@ -487,7 +488,7 @@ def write_activity_subset(
                 [str(path)],
             )
         for path, output in zip(temporary, outputs, strict=True):
-            path.replace(output)
+            replace_with_retry(path, output)
     finally:
         for path in temporary:
             path.unlink(missing_ok=True)
@@ -892,7 +893,7 @@ def main(argv: list[str] | None = None) -> int:
                 temporary = path.with_name(path.name + ".tmp")
                 try:
                     temporary.write_text(content, encoding="utf-8")
-                    temporary.replace(path)
+                    replace_with_retry(temporary, path)
                 finally:
                     temporary.unlink(missing_ok=True)
             _save_checkpoint(model_checkpoint, signature, args.model)

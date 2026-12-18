@@ -12,6 +12,7 @@ import os
 from pathlib import Path
 
 import duckdb
+from common.fileio import replace_with_retry
 
 SHARED_DIRECTORY = Path("data") / "interim" / "landgrid" / "shared"
 
@@ -46,5 +47,5 @@ def contours_table(
             f"COPY (SELECT * FROM ST_Read('{_sql_path(contours_path)}')) "
             f"TO '{_sql_path(temporary)}' (FORMAT PARQUET)"
         )
-        os.replace(temporary, target)
+        replace_with_retry(temporary, target)
     return f"read_parquet('{_sql_path(target)}')"

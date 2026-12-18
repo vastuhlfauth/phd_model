@@ -11,6 +11,7 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 
 import duckdb
+from common.fileio import replace_with_retry
 
 logger = logging.getLogger(__name__)
 _ROUTE_TYPES = (
@@ -143,7 +144,7 @@ def _stage(
         return
     temporary = path.with_suffix(".tmp.parquet")
     connection.execute(_copy_sql(query, temporary))
-    temporary.replace(path)
+    replace_with_retry(temporary, path)
 
 
 _WAYS_REQUIRED_COLUMNS = frozenset((

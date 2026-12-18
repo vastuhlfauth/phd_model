@@ -11,6 +11,7 @@ from typing import Any
 
 import duckdb
 import pyarrow as pa
+from common.fileio import replace_with_retry
 from shapely import from_wkb, to_wkb
 from shapely.geometry import LineString
 from shapely.ops import substring
@@ -774,10 +775,10 @@ def split_graph_inputs(
                     temporary_node_path,
                 )
                 temporary_nodes[mode] = temporary_node_path
-            temporary_edges.replace(output_edges)
-            temporary_costs.replace(output_costs)
+            replace_with_retry(temporary_edges, output_edges)
+            replace_with_retry(temporary_costs, output_costs)
             for mode, destination in nodes_by_mode.items():
-                temporary_nodes[mode].replace(destination)
+                replace_with_retry(temporary_nodes[mode], destination)
     finally:
         connection.unregister(edge_name)
         connection.unregister(cost_name)

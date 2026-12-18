@@ -14,6 +14,7 @@ from datetime import date
 from pathlib import Path
 
 import duckdb
+from common.fileio import replace_with_retry
 
 from mobgrid.energy.rates import EnergyConfig, load_energy_config
 from mobgrid.od.config import SurveyDistanceBand, load_od_config
@@ -255,7 +256,7 @@ def _write_json(path: Path, value: object) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(path.name + ".tmp")
     temporary.write_text(json.dumps(value, indent=2), encoding="utf-8")
-    temporary.replace(path)
+    replace_with_retry(temporary, path)
 
 
 def _calibration_section(

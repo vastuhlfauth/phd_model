@@ -17,6 +17,7 @@ import pyarrow as pa
 from acquire.manifest import load_manifest
 from common.config import load_pilot_config
 from common.duckdb_io import open_connection
+from common.fileio import replace_with_retry
 
 from mobgrid.osm import radar_speeds, speed_features, speed_fit, speeds
 from mobgrid.osm.config import NetworkConfig, load_network_config
@@ -556,7 +557,7 @@ def _write_report(path: Path, lines: list[str]) -> None:
             before.rstrip() + "\n\n" + "\n".join(lines) + "\n" + after,
             encoding="utf-8",
         )
-        temporary.replace(path)
+        replace_with_retry(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
 
@@ -751,7 +752,7 @@ def main(argv: list[str] | None = None) -> int:
                     json.dumps(result, indent=2, sort_keys=True, allow_nan=False),
                     encoding="utf-8",
                 )
-                temporary.replace(cache)
+                replace_with_retry(temporary, cache)
             finally:
                 temporary.unlink(missing_ok=True)
             _save_checkpoint(checkpoint, input_signature, cache)

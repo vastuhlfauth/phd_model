@@ -27,6 +27,7 @@ import pyarrow.parquet as pq
 import shapely
 from acquire.manifest import SourceFile, load_manifest
 from common.config import load_pilot_config
+from common.fileio import replace_with_retry
 from common.grid import _CELL_ID_BASE, NEIGHBOUR_OFFSETS
 from landgrid.jobs.controls import (
     PremisesConfig,
@@ -1147,7 +1148,7 @@ def write_car_grid_paths(
                     writer.write_table(pa.Table.from_pylist(batch, schema=schema))
                     counts[position] += len(batch)
         for source, destination in zip(staged, outputs, strict=True):
-            source.replace(destination)
+            replace_with_retry(source, destination)
     return counts[0], counts[1], counts[2]
 
 
@@ -1213,7 +1214,7 @@ def write_car_grid_batches(
                     for batch in source.iter_batches():
                         writer.write_batch(batch)
         for source, destination in zip(staged, outputs, strict=True):
-            source.replace(destination)
+            replace_with_retry(source, destination)
     return counts[0], counts[1], counts[2]
 
 
@@ -1274,7 +1275,7 @@ def write_bike_grid_paths(
                     writer.write_table(pa.Table.from_pylist(batch, schema=schema))
                     counts[position] += len(batch)
         for source, destination in zip(staged, outputs, strict=True):
-            source.replace(destination)
+            replace_with_retry(source, destination)
     return counts[0], counts[1]
 
 
@@ -1339,7 +1340,7 @@ def write_bike_grid_batches(
                     for batch in source.iter_batches():
                         writer.write_batch(batch)
         for source, destination in zip(staged, outputs, strict=True):
-            source.replace(destination)
+            replace_with_retry(source, destination)
     return counts[0], counts[1]
 
 
@@ -1441,7 +1442,7 @@ def write_point_checkpoint(
     temporary = marker.with_name(marker.name + ".tmp")
     try:
         temporary.write_text(json.dumps(data, sort_keys=True), encoding="utf-8")
-        temporary.replace(marker)
+        replace_with_retry(temporary, marker)
     finally:
         temporary.unlink(missing_ok=True)
 
@@ -2432,12 +2433,12 @@ def _load_or_build_point_pilot_halo(
             """,
             [str(temporary)],
         )
-        temporary.replace(cache_path)
+        replace_with_retry(temporary, cache_path)
         marker_temporary.write_text(
             json.dumps({"fingerprint": fingerprint}, sort_keys=True),
             encoding="utf-8",
         )
-        marker_temporary.replace(marker)
+        replace_with_retry(marker_temporary, marker)
     finally:
         temporary.unlink(missing_ok=True)
         marker_temporary.unlink(missing_ok=True)
@@ -3969,11 +3970,13 @@ def run_points(
                     """)
                 finally:
                     connection.unregister("_transit_point_rows")
-                merged_output.replace(temporary_outputs[parent_resolution])
+                replace_with_retry(merged_output, temporary_outputs[parent_resolution])
                 for resolution in resolutions:
-                    temporary_outputs[resolution].replace(outputs[resolution])
-                    temporary_dropped[resolution].replace(
-                        dropped_outputs[resolution]
+                    replace_with_retry(
+                        temporary_outputs[resolution], outputs[resolution],
+                    )
+                    replace_with_retry(
+                        temporary_dropped[resolution], dropped_outputs[resolution],
                     )
 
             _, elapsed = _run_point_stage(

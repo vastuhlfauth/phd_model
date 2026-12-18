@@ -18,6 +18,7 @@ import numpy as np
 import pyarrow.parquet as pq
 from common.config import load_pilot_config
 from common.duckdb_io import open_connection, write_parquet
+from common.fileio import replace_with_retry
 
 from mobgrid.energy.rates import (
     EnergyConfig,
@@ -179,7 +180,7 @@ def _save_checkpoint(checkpoint: Path, signature: dict, output: Path) -> None:
             ),
             encoding="utf-8",
         )
-        temporary.replace(checkpoint)
+        replace_with_retry(temporary, checkpoint)
     finally:
         temporary.unlink(missing_ok=True)
 
@@ -254,7 +255,7 @@ def _write_costs(
         """,
             temporary,
         )
-        temporary.replace(output)
+        replace_with_retry(temporary, output)
     finally:
         temporary.unlink(missing_ok=True)
 
@@ -321,7 +322,7 @@ def _write_report(
         temporary.write_text(
             old.rstrip() + "\n\n" + "\n".join(lines) + "\n", encoding="utf-8"
         )
-        temporary.replace(report)
+        replace_with_retry(temporary, report)
     finally:
         temporary.unlink(missing_ok=True)
 
@@ -403,7 +404,7 @@ def _capture_speed_fit_baseline(
             """,
             temporary,
         )
-        temporary.replace(routing_costs)
+        replace_with_retry(temporary, routing_costs)
     finally:
         temporary.unlink(missing_ok=True)
     graph = _build_car_routing_graph(
@@ -479,7 +480,7 @@ def _write_speed_fit_baseline(
         temporary.write_text(
             json.dumps(baseline, indent=2, sort_keys=True), encoding="utf-8"
         )
-        temporary.replace(baseline_path)
+        replace_with_retry(temporary, baseline_path)
     finally:
         temporary.unlink(missing_ok=True)
     return baseline_path
@@ -814,7 +815,7 @@ def _write_speed_fit_report(
     temporary = report.with_suffix(".tmp.md")
     try:
         temporary.write_text("\n".join(lines) + "\n", encoding="utf-8")
-        temporary.replace(report)
+        replace_with_retry(temporary, report)
     finally:
         temporary.unlink(missing_ok=True)
 
@@ -1096,7 +1097,7 @@ def main(argv: list[str] | None = None) -> int:
                             json.dumps(speed_fit_baseline, indent=2, sort_keys=True),
                             encoding="utf-8",
                         )
-                        temporary.replace(baseline_path)
+                        replace_with_retry(temporary, baseline_path)
                     finally:
                         temporary.unlink(missing_ok=True)
                 timings["fit_baseline"] = time.perf_counter() - stage

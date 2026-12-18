@@ -15,6 +15,7 @@ from types import ModuleType
 
 import duckdb
 import pyarrow as pa
+from common.fileio import rename_with_retry
 
 from mobgrid.budget import daily_energy, emp2019, entd2008
 from mobgrid.budget import scope as scope_module
@@ -225,5 +226,5 @@ def load_survey(
             encoding="utf-8",
         )
         _verify_cache(staging, signature)
-        staging.root.rename(cache.root)
+        rename_with_retry(staging.root, cache.root)
     return cache

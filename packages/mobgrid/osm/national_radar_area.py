@@ -19,6 +19,7 @@ import shapely
 from common.areas import AreaSpec, area_root, metropolitan_departments, resolve_area
 from common.config import load_pilot_config
 from common.duckdb_io import open_connection
+from common.fileio import replace_with_retry
 
 from mobgrid.osm import (
     national_radar_prepare,
@@ -62,7 +63,7 @@ def _write_table(table: pa.Table, output: Path) -> None:
     temporary = output.with_suffix(".tmp.parquet")
     try:
         pq.write_table(table, temporary)
-        temporary.replace(output)
+        replace_with_retry(temporary, output)
     finally:
         temporary.unlink(missing_ok=True)
 

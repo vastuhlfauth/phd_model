@@ -19,6 +19,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 import pyarrow.parquet as pq
 import yaml
+from common.fileio import replace_with_retry
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from mobgrid.validation.osrm_calibration import CalibrationSettings
@@ -146,7 +147,7 @@ def _write_json(path: Path, value: object) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_name(path.name + ".tmp")
     temporary.write_text(json.dumps(value, ensure_ascii=False), encoding="utf-8")
-    temporary.replace(path)
+    replace_with_retry(temporary, path)
 
 
 def _utc(timestamp: float) -> str:

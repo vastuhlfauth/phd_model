@@ -12,6 +12,7 @@ import duckdb
 import numpy as np
 import numpy.typing as npt
 import pyarrow as pa
+from common.fileio import replace_with_retry
 from numba import njit
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -348,7 +349,7 @@ def _cached_paths(
     checkpoint.parent.mkdir(parents=True, exist_ok=True)
     temporary = checkpoint.with_suffix(".tmp")
     temporary.write_text(json.dumps(serializable), encoding="utf-8")
-    temporary.replace(checkpoint)
+    replace_with_retry(temporary, checkpoint)
     return rows
 
 

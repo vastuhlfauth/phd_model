@@ -16,6 +16,7 @@ import duckdb
 from acquire.manifest import load_manifest
 from common.areas import metropolitan_departments
 from common.duckdb_io import open_connection
+from common.fileio import replace_with_retry
 
 from mobgrid.osm import national_speed_fit, radar_speeds
 from mobgrid.osm.config import load_network_config
@@ -47,7 +48,7 @@ def _stage(output: Path, signature: dict, build: Callable[[], None]) -> None:
             temporary.write_text(
                 json.dumps(signature, sort_keys=True), encoding="utf-8"
             )
-            temporary.replace(pending)
+            replace_with_retry(temporary, pending)
         finally:
             temporary.unlink(missing_ok=True)
     logger.info("building %s", output)
@@ -95,7 +96,7 @@ def _write_cores(
                 GROUP BY departement
             ) TO {_sql_text(str(temporary))} (FORMAT PARQUET, COMPRESSION ZSTD)
         """)
-        temporary.replace(output)
+        replace_with_retry(temporary, output)
     finally:
         temporary.unlink(missing_ok=True)
 
@@ -169,7 +170,7 @@ def prepare_inputs(
                 f"COPY (SELECT * FROM read_parquet([{listing}])) "
                 f"TO {_sql_text(str(temporary))} (FORMAT PARQUET, COMPRESSION ZSTD)"
             )
-            temporary.replace(combined)
+            replace_with_retry(temporary, combined)
         finally:
             temporary.unlink(missing_ok=True)
 

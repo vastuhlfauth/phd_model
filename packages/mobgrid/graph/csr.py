@@ -10,6 +10,7 @@ import duckdb
 import numpy as np
 import numpy.typing as npt
 import pyarrow as pa
+from common.fileio import replace_with_retry
 
 FloatArray = npt.NDArray[np.float32]
 IndexArray = npt.NDArray[np.int32]
@@ -479,7 +480,7 @@ def save_graph(graph: CSRGraph, path: str | Path) -> None:
     try:
         with temporary.open("wb") as stream:
             np.savez(stream, **arrays)
-        temporary.replace(destination)
+        replace_with_retry(temporary, destination)
     finally:
         temporary.unlink(missing_ok=True)
 

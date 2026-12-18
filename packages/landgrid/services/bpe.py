@@ -14,6 +14,7 @@ from pathlib import Path
 
 import duckdb
 from common.duckdb_io import has_resource_environment, open_connection
+from common.fileio import replace_with_retry
 from common.grid import _CELL_ID_BASE
 
 from landgrid.contours import SHARED_DIRECTORY, contours_table
@@ -379,7 +380,7 @@ def _write_parquet(
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(".tmp.parquet")
     connection.execute(f"COPY {table} TO ? (FORMAT PARQUET)", [str(temporary)])
-    temporary.replace(path)
+    replace_with_retry(temporary, path)
 
 
 def _write_json(path: Path, value: object) -> None:
@@ -388,7 +389,7 @@ def _write_json(path: Path, value: object) -> None:
     temporary.write_text(
         json.dumps(value, ensure_ascii=False, indent=2), encoding="utf-8"
     )
-    temporary.replace(path)
+    replace_with_retry(temporary, path)
 
 
 @contextmanager
@@ -672,7 +673,7 @@ def _render_report(root: Path, config: ServicesConfig) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(".tmp.md")
     temporary.write_text("\n".join(lines), encoding="utf-8")
-    temporary.replace(path)
+    replace_with_retry(temporary, path)
 
 
 def run(root: Path, year: int) -> None:

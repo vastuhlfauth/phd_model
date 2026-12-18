@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 
 import duckdb
+from common.fileio import replace_with_retry
 
 
 def assemble_features(
@@ -432,7 +433,7 @@ def _write_parquet_stage(
             f"COPY ({query}) TO '{_sql_path(temporary)}' "
             "(FORMAT PARQUET, COMPRESSION ZSTD)"
         )
-        temporary.replace(path)
+        replace_with_retry(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
 
@@ -442,6 +443,6 @@ def _write_json(path: Path, payload: dict[str, object]) -> None:
     temporary.write_text(
         json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8"
     )
-    temporary.replace(path)
+    replace_with_retry(temporary, path)
 
 

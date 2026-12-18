@@ -14,6 +14,7 @@ from pathlib import Path
 
 import duckdb
 import yaml
+from common.fileio import replace_with_retry
 
 from mobgrid.pt.config import (
     GtfsRebuildConfig,
@@ -454,7 +455,7 @@ def _run_calibration(args: argparse.Namespace) -> int:
         temporary = args.results_pickle.with_suffix(".tmp")
         with temporary.open("wb") as stream:
             pickle.dump(run, stream)
-        temporary.replace(args.results_pickle)
+        replace_with_retry(temporary, args.results_pickle)
         signature_path.write_text(
             json.dumps({"signature": signature}), encoding="utf-8"
         )

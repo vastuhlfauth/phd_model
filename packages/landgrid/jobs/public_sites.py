@@ -9,6 +9,7 @@ from pathlib import Path
 import duckdb
 from acquire.manifest import load_manifest
 from common.config import load_pilot_config
+from common.fileio import replace_with_retry
 
 from landgrid.jobs.controls import (
     JobsConfig,
@@ -533,7 +534,7 @@ def _write_json(path: Path, payload: dict) -> None:
     temporary = path.with_suffix(".tmp.json")
     try:
         temporary.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
-        temporary.replace(path)
+        replace_with_retry(temporary, path)
     finally:
         temporary.unlink(missing_ok=True)
 
@@ -627,7 +628,7 @@ def build_public_sites(year: int, root: Path = Path(".")) -> Path:
                     connection.sql("SELECT * FROM premises_scoped").write_parquet(
                         str(temporary)
                     )
-                    temporary.replace(ff_checkpoint)
+                    replace_with_retry(temporary, ff_checkpoint)
                 finally:
                     temporary.unlink(missing_ok=True)
                 _write_json(ff_metadata, {
@@ -662,13 +663,13 @@ def build_public_sites(year: int, root: Path = Path(".")) -> Path:
                 connection.sql(
                     "SELECT * FROM public_cells ORDER BY cell_id, commune, job_group"
                 ).write_parquet(str(temporary))
-                temporary.replace(output)
+                replace_with_retry(temporary, output)
             finally:
                 temporary.unlink(missing_ok=True)
             report_temp = report.with_suffix(".tmp.md")
             try:
                 report_temp.write_text(report_text, encoding="utf-8")
-                report_temp.replace(report)
+                replace_with_retry(report_temp, report)
             finally:
                 report_temp.unlink(missing_ok=True)
             _write_json(checkpoint, {

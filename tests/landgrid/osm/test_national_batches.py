@@ -357,7 +357,7 @@ def test_jobs_benchmark_uses_box_and_separate_outputs(
 
 
 def test_partitioned_nature_keeps_cross_boundary_relation_and_resumes(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     con = duckdb.connect()
     con.execute("LOAD spatial")
@@ -390,31 +390,63 @@ def test_partitioned_nature_keeps_cross_boundary_relation_and_resumes(
                 'EPSG:4326','EPSG:3035',true))
         ) TO ? (FORMAT PARQUET)
     """, [str(tmp_path / "departments.parquet")])
-    counts = national.assemble_partitioned(
+    original_hash = national._assembly_code_hash
+    monkeypatch.setattr(
+        national, "_assembly_code_hash", lambda: national._PRE_RETRY_ASSEMBLY_HASH
+    )
+    real_rename = Path.rename
+
+    def locked(self, destination):
+        if self.name == ".nature_features_2023.pending":
+            raise PermissionError("locked")
+        return real_rename(self, destination)
+
+    from common import fileio
+
+    monkeypatch.setattr(Path, "rename", locked)
+    monkeypatch.setattr(fileio.time, "sleep", lambda delay: None)
+    args = (
         con, candidates, tmp_path, tmp_path / "checkpoint",
         "nature_features_2023", "nature", 2023,
         "w.tags['natural'] = 'wood'", "n.tags['natural'] = 'wood'",
         "tags['natural'] = 'wood'",
-        cells_per_degree=20, hash_buckets=4,
+    )
+    with pytest.raises(PermissionError, match="locked"):
+        national.assemble_partitioned(*args, cells_per_degree=20, hash_buckets=4)
+    markers = sorted((tmp_path / "checkpoint" / "assembly").glob("*.json"))
+    before = [p.stat().st_mtime_ns for p in markers]
+    monkeypatch.setattr(Path, "rename", real_rename)
+    monkeypatch.setattr(national, "_assembly_code_hash", original_hash)
+
+    def no_reassembly(*args, **kwargs):
+        raise AssertionError("must only promote completed pending output")
+
+    monkeypatch.setattr(national, "_batch_index", no_reassembly)
+    monkeypatch.setattr(national, "_batch_candidates", no_reassembly)
+    monkeypatch.setattr(national.shutil, "copy2", no_reassembly)
+    con.close()
+    counts = national.assemble_partitioned(
+        *args, cells_per_degree=20, hash_buckets=4, resume_completed=True,
     )
     assert counts["unlocated_relations"] == 1
-    rows = con.execute(
-        "SELECT dept, osm_id, ST_Area(geom) > 0 FROM read_parquet(?, "
-        "hive_partitioning=true) ORDER BY dept",
-        [str(tmp_path / "nature_features_2023" / "*" / "*.parquet")],
-    ).fetchall()
+    with duckdb.connect() as reader:
+        reader.execute("LOAD spatial")
+        rows = reader.execute(
+            "SELECT dept, osm_id, ST_Area(geom) > 0 FROM read_parquet(?, "
+            "hive_partitioning=true) ORDER BY dept",
+            [str(tmp_path / "nature_features_2023" / "*" / "*.parquet")],
+        ).fetchall()
     assert rows == [("A", 20, True), ("B", 20, True)]
-    markers = sorted((tmp_path / "checkpoint" / "assembly").glob("*.json"))
     assert markers
-    before = [p.stat().st_mtime_ns for p in markers]
     national.assemble_partitioned(
-        con, candidates, tmp_path, tmp_path / "checkpoint",
-        "nature_features_2023", "nature", 2023,
-        "w.tags['natural'] = 'wood'", "n.tags['natural'] = 'wood'",
-        "tags['natural'] = 'wood'",
-        cells_per_degree=20, hash_buckets=4,
+        *args, cells_per_degree=20, hash_buckets=4, resume_completed=True,
     )
     assert [p.stat().st_mtime_ns for p in markers] == before
+    next((tmp_path / "nature_features_2023").glob("dept=*/*.parquet")).unlink()
+    with pytest.raises(FileExistsError, match="incomplete national output"):
+        national.assemble_partitioned(
+            *args, cells_per_degree=20, hash_buckets=4, resume_completed=True,
+        )
 
 
 def test_jobs_resume_batches_and_do_not_clip_to_national_boundary(

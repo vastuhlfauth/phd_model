@@ -11,6 +11,7 @@ from typing import Any
 import duckdb
 from common.config import load_pilot_config
 from common.duckdb_io import open_connection
+from common.fileio import replace_with_retry
 from common.grid import _CELL_ID_BASE
 
 from landgrid.nature.config import NatureConfig
@@ -466,5 +467,5 @@ def write_report(root: Path, config: NatureConfig) -> Path:
     destination.parent.mkdir(parents=True, exist_ok=True)
     temporary = destination.with_suffix(".tmp.md")
     temporary.write_text("\n".join(lines), encoding="utf-8")
-    temporary.replace(destination)
+    replace_with_retry(temporary, destination)
     return destination

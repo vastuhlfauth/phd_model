@@ -18,6 +18,7 @@ import numpy.typing as npt
 import pyarrow as pa
 import pyarrow.parquet as pq
 from common.config import load_pilot_config
+from common.fileio import replace_with_retry
 from common.grid import _CELL_ID_BASE
 from landgrid.origins.fichiers_fonciers import load_origins_config
 from numba import njit
@@ -1430,7 +1431,7 @@ def run_trunk_connectors(
                     for table, path in zip(built, part, strict=True):
                         temporary = path.with_suffix(".tmp")
                         pq.write_table(table, temporary, compression="zstd")
-                        temporary.replace(path)
+                        replace_with_retry(temporary, path)
                     write_point_checkpoint(part_marker, part_fingerprint, part)
                     _append_log(log, f"Completed boundary batch starting {start}")
                 connector_parts.append(pq.read_table(part[0]))
@@ -1459,7 +1460,7 @@ def run_trunk_connectors(
                         )
                         temporary = part.with_suffix(".tmp")
                         pq.write_table(bridges, temporary, compression="zstd")
-                        temporary.replace(part)
+                        replace_with_retry(temporary, part)
                         write_point_checkpoint(
                             part_marker, part_fingerprint, (part,)
                         )
@@ -1492,7 +1493,7 @@ def run_trunk_connectors(
                     pq.write_table(
                         tables, temporary, compression="zstd"
                     )
-                    temporary.replace(path)
+                    replace_with_retry(temporary, path)
             write_point_checkpoint(marker, fingerprint, outputs)
             status = "written"
         connector_count = pq.ParquetFile(connectors_path).metadata.num_rows
@@ -1649,7 +1650,7 @@ def run_combined_car(
                      temporary_before),
                     outputs, strict=True,
                 ):
-                    source.replace(target)
+                    replace_with_retry(source, target)
             write_point_checkpoint(marker, fingerprint, outputs)
             status = "written"
         outside_cells = outside.num_rows - outside.column("cell_id").null_count
@@ -1818,8 +1819,8 @@ def run_trunk_links(
         temporary_nodes = temporary / inputs.trunk_nodes.name
         pq.write_table(links, temporary_links, compression="zstd")
         pq.write_table(kept_nodes, temporary_nodes, compression="zstd")
-        temporary_links.replace(inputs.links)
-        temporary_nodes.replace(inputs.trunk_nodes)
+        replace_with_retry(temporary_links, inputs.links)
+        replace_with_retry(temporary_nodes, inputs.trunk_nodes)
     write_point_checkpoint(
         inputs.checkpoint,
         fingerprint,

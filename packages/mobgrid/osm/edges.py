@@ -21,6 +21,7 @@ from common.duckdb_io import (
     read_parquet,
     write_parquet,
 )
+from common.fileio import replace_with_retry
 from common.grid import cell_id
 from numba import njit
 
@@ -359,7 +360,7 @@ def _write_parquet_atomic(
     destination.parent.mkdir(parents=True, exist_ok=True)
     temporary = destination.with_suffix(".tmp.parquet")
     write_parquet(connection, query, temporary)
-    temporary.replace(destination)
+    replace_with_retry(temporary, destination)
 
 
 def _input_signature(
@@ -756,7 +757,7 @@ def _write_metadata(path: Path, signature: str) -> None:
     temporary.write_text(
         json.dumps({"signature": signature}, indent=2), encoding="utf-8"
     )
-    temporary.replace(path)
+    replace_with_retry(temporary, path)
 
 
 def _summary_from_files(

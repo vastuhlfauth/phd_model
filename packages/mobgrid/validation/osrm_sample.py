@@ -13,6 +13,7 @@ import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 import shapely
+from common.fileio import replace_with_retry
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from shapely import STRtree
 
@@ -299,7 +300,7 @@ def _car_context_edges(
 def _write_checkpoint(path: Path, payload: dict) -> None:
     temporary = path.with_suffix(".tmp")
     temporary.write_text(json.dumps(payload), encoding="utf-8")
-    temporary.replace(path)
+    replace_with_retry(temporary, path)
 
 
 def generate_sample(
@@ -421,7 +422,7 @@ def generate_sample(
                 connection.unregister("_sample_pairs")
         temporary = sample_path.with_suffix(".tmp.parquet")
         pq.write_table(table, temporary)
-        temporary.replace(sample_path)
+        replace_with_retry(temporary, sample_path)
     except (ValueError, OSError, RuntimeError, duckdb.Error) as exc:
         error = str(exc)
         raise

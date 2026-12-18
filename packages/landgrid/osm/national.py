@@ -33,6 +33,7 @@ from pathlib import Path
 
 import duckdb
 import yaml
+from common.fileio import rename_with_retry
 from common.resources import load_resources, national_resources
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -406,6 +407,56 @@ def _batch_candidates(
 _LEGACY_JOBS_ASSEMBLY_HASH = (
     "548cf9dfc10b37a41e55561896d9c51b5c2b06abab509c81347dcae26598f0ff"
 )
+_PRE_RETRY_ASSEMBLY_HASH = (
+    "602295cf3fc6705c848a413bab49b8d53584eeaf131df78232c1b8759ee66293"
+)
+
+
+def _completed_assembly_counts(
+    directory: Path, work: Path, signatures: set[str],
+) -> dict[str, int] | None:
+    """Verify completed files against their input and batch checkpoints."""
+    completion = directory / "_assembly_complete.json"
+    if not completion.is_file():
+        return None
+    completed = json.loads(completion.read_text("utf-8"))
+    signature = completed.get("signature")
+    index = work / "index.parquet"
+    marker = work / "index.json"
+    index_state = json.loads(marker.read_text("utf-8")) if marker.is_file() else {}
+    if (
+        signature not in signatures
+        or index_state.get("signature") != signature
+        or not index.is_file()
+        or index_state.get("output") != _file_identity(index)
+    ):
+        raise FileExistsError(f"unverified completed national output: {directory}")
+    expected = {}
+    totals = {
+        "features": 0, "unlocated_relations": 0, "unlocated_other": 0,
+        "skipped_geometry": 0,
+    }
+    for batch_marker in work.glob("batch_*.json"):
+        state = json.loads(batch_marker.read_text("utf-8"))
+        if state.get("signature") != signature:
+            continue
+        batch = batch_marker.stem.removeprefix("batch_")
+        for key in totals:
+            totals[key] += state["counts"].get(key, 0)
+        for fragment in state["files"]:
+            source = Path(fragment["path"])
+            if not source.is_file() or _file_identity(source) != fragment:
+                raise FileExistsError(f"unverified assembly fragment: {source}")
+            expected[
+                directory / source.parent.name / f"batch_{batch}_{source.name}"
+            ] = (fragment["size"], fragment["mtime"])
+    actual = {
+        path: (path.stat().st_size, path.stat().st_mtime_ns)
+        for path in directory.glob("dept=*/*.parquet")
+    }
+    if actual != expected or totals != completed.get("counts"):
+        raise FileExistsError(f"incomplete national output: {directory}")
+    return totals
 
 
 def _assembly_code_hash() -> str:
@@ -433,13 +484,13 @@ def assemble_partitioned(
     cells_per_degree: int,
     hash_buckets: int,
     resume_legacy_jobs: bool = False,
+    resume_completed: bool = False,
 ) -> dict[str, int]:
     """Assemble complete features one département at a time (sections 7.2–7.4)."""
     from landgrid.jobs import osm_public
 
     if family not in ("jobs", "nature"):
         raise ValueError(f"unknown OSM family: {family}")
-    connection.execute("LOAD spatial")
     work = checkpoint / "assembly"
     work.mkdir(parents=True, exist_ok=True)
     index = work / "index.parquet"
@@ -455,20 +506,40 @@ def assemble_partitioned(
     identity = hashlib.sha256(
         json.dumps(identity_inputs, sort_keys=True).encode()
     ).hexdigest()
+    signatures = {identity}
+    if resume_completed or (resume_legacy_jobs and family == "jobs"):
+        for code in (_PRE_RETRY_ASSEMBLY_HASH, _LEGACY_JOBS_ASSEMBLY_HASH):
+            signatures.add(hashlib.sha256(json.dumps(
+                {**identity_inputs, "code": code}, sort_keys=True,
+            ).encode()).hexdigest())
+    target = national_dir / name
+    pending = national_dir / f".{name}.pending"
+    for directory in (target, pending):
+        completed_counts = _completed_assembly_counts(directory, work, signatures)
+        if completed_counts is not None:
+            if directory == pending:
+                logger.warning("finishing completed national output rename: %s", name)
+                rename_with_retry(pending, target)
+            else:
+                logger.warning("reusing completed national output %s", target)
+            return completed_counts
+    connection.execute("LOAD spatial")
     index_state = (
         json.loads(index_marker.read_text("utf-8")) if index_marker.is_file() else {}
     )
     if resume_legacy_jobs and family == "jobs" and index.is_file():
-        legacy_inputs = {**identity_inputs, "code": _LEGACY_JOBS_ASSEMBLY_HASH}
-        legacy_identity = hashlib.sha256(
-            json.dumps(legacy_inputs, sort_keys=True).encode()
-        ).hexdigest()
-        if (
-            index_state.get("signature") == legacy_identity
-            and index_state.get("output") == _file_identity(index)
-        ):
-            identity = legacy_identity
-            logger.warning("resuming verified legacy jobs assembly: %s", name)
+        for code in (_LEGACY_JOBS_ASSEMBLY_HASH, _PRE_RETRY_ASSEMBLY_HASH):
+            legacy_inputs = {**identity_inputs, "code": code}
+            legacy_identity = hashlib.sha256(
+                json.dumps(legacy_inputs, sort_keys=True).encode()
+            ).hexdigest()
+            if (
+                index_state.get("signature") == legacy_identity
+                and index_state.get("output") == _file_identity(index)
+            ):
+                identity = legacy_identity
+                logger.warning("resuming verified legacy jobs assembly: %s", name)
+                break
     if (
         not index.is_file()
         or index_state.get("signature") != identity
@@ -486,7 +557,6 @@ def assemble_partitioned(
         extract._write_json(index_marker, {
             "signature": identity, "output": _file_identity(index),
         })
-    target = national_dir / name
     completion = target / "_assembly_complete.json"
     if target.exists():
         completed = (
@@ -589,7 +659,6 @@ def assemble_partitioned(
             name, batch, time.monotonic() - started, batch_counts["skipped_geometry"],
             _peak_memory_bytes() / 1e9,
         )
-    pending = national_dir / f".{name}.pending"
     progress = pending / "_assembly_in_progress.json"
     if pending.exists():
         if not progress.is_file() or json.loads(progress.read_text("utf-8")).get(
@@ -607,7 +676,7 @@ def assemble_partitioned(
     extract._write_json(pending / "_assembly_complete.json", {
         "signature": identity, "counts": totals,
     })
-    pending.rename(target)
+    rename_with_retry(pending, target)
     return totals
 
 

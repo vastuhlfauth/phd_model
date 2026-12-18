@@ -10,6 +10,7 @@ import numpy.typing as npt
 import pyarrow as pa
 import pyarrow.parquet as pq
 from common.config import load_pilot_config
+from common.fileio import replace_with_retry
 from common.grid import _CELL_ID_BASE
 from landgrid.destinations import (
     input_paths as destination_input_paths,
@@ -213,7 +214,7 @@ def build_cell_density(state: int, *, root: Path = Path(".")) -> Path:
     temporary = output.with_name(f".{output.name}.tmp")
     try:
         pq.write_table(result, temporary, compression="zstd")
-        temporary.replace(output)
+        replace_with_retry(temporary, output)
     finally:
         temporary.unlink(missing_ok=True)
     return output

@@ -12,6 +12,7 @@ from pathlib import Path
 
 import duckdb
 import pyarrow as pa
+from common.fileio import replace_with_retry
 
 from mobgrid.pt.calibrate import (
     load_all_network_patterns,
@@ -108,7 +109,7 @@ def _replace_checkpoint(temporary: Path, destination: Path) -> None:
     """Atomically publish a checkpoint despite transient Windows file locks."""
     for attempt in range(5):
         try:
-            temporary.replace(destination)
+            replace_with_retry(temporary, destination)
             return
         except PermissionError:
             if attempt == 4:

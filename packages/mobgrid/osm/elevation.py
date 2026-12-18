@@ -22,6 +22,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 from common.config import load_pilot_config
 from common.duckdb_io import open_connection, write_parquet
+from common.fileio import replace_with_retry
 from numba import njit
 
 from mobgrid.energy.rates import EnergyConfig, load_energy_config
@@ -275,7 +276,7 @@ def _write_json(path: Path, payload: dict[str, object]) -> None:
     temporary.write_text(
         json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8"
     )
-    temporary.replace(path)
+    replace_with_retry(temporary, path)
 
 
 def _sample_nodes_with_checkpoint(
@@ -326,7 +327,7 @@ def _sample_nodes_with_checkpoint(
                     elevations, mask=~np.isfinite(elevations), type=pa.float64()
                 ),
             }), temporary)
-            temporary.replace(data_path)
+            replace_with_retry(temporary, data_path)
         finally:
             temporary.unlink(missing_ok=True)
         _write_json(metadata_path, {
@@ -910,9 +911,9 @@ def enrich_edges_with_elevation(
             """,
             temporary,
         )
-        temporary_ways.replace(way_elevations)
-        temporary_nodes.replace(nodes)
-        temporary.replace(edges)
+        replace_with_retry(temporary_ways, way_elevations)
+        replace_with_retry(temporary_nodes, nodes)
+        replace_with_retry(temporary, edges)
         if cache_directory is not None:
             sample_metadata = cache_directory / "sampled_nodes.json"
             metadata = json.loads(sample_metadata.read_text(encoding="utf-8"))

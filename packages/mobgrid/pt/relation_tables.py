@@ -12,6 +12,7 @@ from pathlib import Path
 
 import duckdb
 import pyarrow as pa
+from common.fileio import replace_with_retry
 
 from mobgrid.pt.config import GtfsRebuildConfig
 from mobgrid.pt.route_relations import (
@@ -112,7 +113,7 @@ def _copy_atomic(
         f"COPY ({query}) TO '{_sql_path(temporary)}' "
         "(FORMAT PARQUET, COMPRESSION ZSTD)"
     )
-    temporary.replace(path)
+    replace_with_retry(temporary, path)
 
 
 def _register_pattern_input(

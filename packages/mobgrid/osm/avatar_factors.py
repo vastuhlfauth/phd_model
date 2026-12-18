@@ -23,6 +23,7 @@ import pyarrow.parquet as pq
 import shapely
 from common.config import load_pilot_config
 from common.duckdb_io import open_connection
+from common.fileio import replace_with_retry
 
 from mobgrid.energy.rates import load_energy_config
 from mobgrid.osm.avatar import (
@@ -3133,7 +3134,7 @@ def write_period_car_costs(
                 ) TO '{temporary_sql}' (FORMAT PARQUET)
                 """,
             )
-            temporary.replace(output)
+            replace_with_retry(temporary, output)
             outputs.append(output)
     con.unregister("_avatar_peak_factors")
     return outputs

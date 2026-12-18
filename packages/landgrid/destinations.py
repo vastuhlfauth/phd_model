@@ -14,6 +14,7 @@ import yaml
 from acquire.manifest import load_manifest
 from common.config import load_pilot_config
 from common.duckdb_io import open_connection
+from common.fileio import replace_with_retry
 from common.grid import _CELL_ID_BASE
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -362,7 +363,7 @@ def run_checkpointed_build(
             path.parent.mkdir(parents=True, exist_ok=True)
             temporary = path.with_suffix(".tmp.parquet")
             con.execute(f"COPY ({query}) TO ? (FORMAT PARQUET)", [str(temporary)])
-            temporary.replace(path)
+            replace_with_retry(temporary, path)
 
     _, reused = _run_stage(outputs, marker, signature, produce)
     return reused
@@ -472,7 +473,7 @@ def run_social_build(
             f"COPY (SELECT * FROM social_{res}) TO ? (FORMAT PARQUET)",
             [str(temporary)],
         )
-        temporary.replace(path)
+        replace_with_retry(temporary, path)
 
 
 def run_social_state(root: Path, year: int) -> None:
@@ -758,7 +759,7 @@ def write_report(root: Path) -> Path:
         target.parent.mkdir(parents=True, exist_ok=True)
         temporary = target.with_suffix(".tmp.md")
         temporary.write_text("\n".join(lines) + "\n", encoding="utf-8")
-        temporary.replace(target)
+        replace_with_retry(temporary, target)
         summary.outputs.append(str(target))
         return target
 

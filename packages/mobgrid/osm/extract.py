@@ -16,6 +16,7 @@ import pyarrow as pa
 from acquire.manifest import SourceFile, load_manifest
 from common.config import load_pilot_config
 from common.duckdb_io import open_connection, read_parquet, write_parquet
+from common.fileio import replace_with_retry
 
 from mobgrid.osm.config import NetworkConfig, load_network_config
 from mobgrid.pt.osm_route_extraction import (
@@ -146,7 +147,7 @@ def write_area_cache(
         write_parquet(connection, "SELECT * FROM _area_cache", temporary)
     finally:
         connection.unregister("_area_cache")
-    temporary.replace(destination)
+    replace_with_retry(temporary, destination)
 
 
 def read_area_cache(
@@ -180,7 +181,7 @@ def _write_json(path: Path, payload: dict[str, object]) -> None:
     temporary.write_text(
         json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8"
     )
-    temporary.replace(path)
+    replace_with_retry(temporary, path)
 
 
 def _area_signature(

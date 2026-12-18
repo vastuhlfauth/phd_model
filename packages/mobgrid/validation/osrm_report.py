@@ -13,6 +13,7 @@ import duckdb
 import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
+from common.fileio import replace_with_retry
 
 from mobgrid.graph.config import load_search_config
 from mobgrid.graph.csr import MODES, CSRGraph, load_graph
@@ -653,7 +654,7 @@ def _write_report(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(".tmp.md")
     temporary.write_text(text, encoding="utf-8")
-    temporary.replace(path)
+    replace_with_retry(temporary, path)
 
 
 def generate_report(settings: QuerySettings, date: str) -> None:

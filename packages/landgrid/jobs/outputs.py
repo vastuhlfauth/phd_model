@@ -12,6 +12,7 @@ from typing import Any, Literal
 
 import duckdb
 from acquire.manifest import load_manifest
+from common.fileio import replace_with_retry
 
 from landgrid.jobs.agriculture import _allocation_config
 from landgrid.jobs.allocate import _centres, _public_config, split_population
@@ -734,12 +735,12 @@ def build_jobs_outputs(year: int, root: Path = Path(".")) -> Path:
                     connection.sql(
                         f"SELECT * FROM {relation} ORDER BY cell_id"
                     ).write_parquet(str(temporary), compression="zstd")
-                    temporary.replace(output)
+                    replace_with_retry(temporary, output)
                 finally:
                     temporary.unlink(missing_ok=True)
             report_temp = report.with_suffix(".tmp.md")
             report_temp.write_text(report_text, encoding="utf-8")
-            report_temp.replace(report)
+            replace_with_retry(report_temp, report)
             checkpoint_temp = checkpoint.with_suffix(".tmp.json")
             checkpoint_temp.write_text(
                 json.dumps(
@@ -752,7 +753,7 @@ def build_jobs_outputs(year: int, root: Path = Path(".")) -> Path:
                 + "\n",
                 encoding="utf-8",
             )
-            checkpoint_temp.replace(checkpoint)
+            replace_with_retry(checkpoint_temp, checkpoint)
             job.outputs = [
                 str(path.relative_to(root)) for path in (*written, checkpoint)
             ]

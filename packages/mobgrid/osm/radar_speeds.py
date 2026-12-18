@@ -19,6 +19,7 @@ import shapely
 from acquire.manifest import load_manifest
 from common.config import load_pilot_config
 from common.duckdb_io import open_connection
+from common.fileio import replace_with_retry
 from shapely import STRtree
 
 from mobgrid.osm import speed_fit, speeds
@@ -351,7 +352,7 @@ def match_file(
     temporary = output.with_name(output.stem + ".tmp.parquet")
     try:
         pq.write_table(selected, temporary)
-        temporary.replace(output)
+        replace_with_retry(temporary, output)
     finally:
         temporary.unlink(missing_ok=True)
     if moved.any():
@@ -897,7 +898,7 @@ def write_report(
     temporary = output.with_suffix(".tmp.md")
     try:
         temporary.write_text("\n".join(lines) + "\n", encoding="utf-8")
-        temporary.replace(output)
+        replace_with_retry(temporary, output)
     finally:
         temporary.unlink(missing_ok=True)
 
@@ -1110,7 +1111,7 @@ def main(argv: list[str] | None = None) -> int:
         temporary = output.with_name(output.stem + ".tmp.parquet")
         try:
             pq.write_table(result, temporary)
-            temporary.replace(output)
+            replace_with_retry(temporary, output)
         finally:
             temporary.unlink(missing_ok=True)
         write_report(

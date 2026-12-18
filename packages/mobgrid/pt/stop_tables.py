@@ -10,6 +10,7 @@ from pathlib import Path, PurePosixPath
 
 import duckdb
 import pyarrow as pa
+from common.fileio import replace_with_retry
 
 from mobgrid.pt.gtfs_clean import select_active_services
 
@@ -46,7 +47,7 @@ def extract_gtfs_tables(zip_path: str | Path, destination: str | Path) -> None:
                 temporary_path.open("wb") as target,
             ):
                 shutil.copyfileobj(source, target)
-            temporary_path.replace(target_path)
+            replace_with_retry(temporary_path, target_path)
 
 
 def _filter_rows_by_column(
@@ -76,7 +77,7 @@ def _filter_rows_by_column(
             if row[index] in keep_values:
                 writer.writerow(row)
                 seen.add(row[collect_index])
-    filtered_path.replace(path)
+    replace_with_retry(filtered_path, path)
     return seen
 
 

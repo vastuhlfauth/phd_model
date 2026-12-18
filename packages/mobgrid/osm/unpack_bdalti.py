@@ -18,6 +18,7 @@ import duckdb
 from acquire.manifest import SourceFile, load_manifest
 from common.config import load_pilot_config
 from common.duckdb_io import open_connection
+from common.fileio import replace_with_retry
 
 from mobgrid.osm.config import load_network_config
 from mobgrid.osm.extract import build_area
@@ -248,7 +249,7 @@ def unpack_archive(archive_path: str | Path, destination: str | Path) -> UnpackR
         (temporary / _MARKER_NAME).write_text(
             json.dumps(signature, indent=2), encoding="utf-8"
         )
-        temporary.replace(target)
+        replace_with_retry(temporary, target)
     finally:
         if temporary.exists():
             _remove_staging_directory(temporary)

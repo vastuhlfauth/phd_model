@@ -17,6 +17,7 @@ import yaml
 from acquire.manifest import SourceFile, load_manifest
 from common.config import load_pilot_config
 from common.duckdb_io import open_connection
+from common.fileio import replace_with_retry
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from landgrid.origins.job import logged_job, open_restricted_connection
@@ -890,7 +891,7 @@ def _write_controls(
             f"SELECT {key}, 'NA5' AS classification, 'NA5:' || sector AS sector, jobs "
             f"FROM {level}_na5 ORDER BY ALL"
         ).write_parquet(str(temporary))
-        temporary.replace(destination)
+        replace_with_retry(temporary, destination)
     finally:
         temporary.unlink(missing_ok=True)
 
@@ -1217,7 +1218,7 @@ def build_controls(year: int, root: Path = Path(".")) -> dict[str, Any]:
                         json.dumps(summary, indent=2, allow_nan=False) + "\n",
                         encoding="utf-8",
                     )
-                    temporary.replace(summary_path)
+                    replace_with_retry(temporary, summary_path)
                 finally:
                     temporary.unlink(missing_ok=True)
                 job.counts = {

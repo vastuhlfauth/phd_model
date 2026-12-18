@@ -13,6 +13,7 @@ import duckdb
 import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
+from common.fileio import replace_with_retry
 
 Mode = Literal["car", "bike", "walk"]
 _UINT16_MAX = np.iinfo(np.uint16).max
@@ -213,7 +214,7 @@ class RawTileWriter:
             writer.close()
         outputs = tuple(self.directory / name for name in self.names)
         for staged, output in zip(self.staged, outputs, strict=True):
-            staged.replace(output)
+            replace_with_retry(staged, output)
         self.temporary.cleanup()
         self.closed = True
         return outputs
@@ -285,7 +286,7 @@ def write_checkpoint(
     marker.parent.mkdir(parents=True, exist_ok=True)
     temporary = marker.with_name(marker.name + ".tmp")
     temporary.write_text(json.dumps(metadata, sort_keys=True), encoding="utf-8")
-    temporary.replace(marker)
+    replace_with_retry(temporary, marker)
 
 
 @dataclass(frozen=True)
@@ -459,7 +460,7 @@ def _write_final_tile(
         destination = output_directory / name
         temporary = destination.with_name(destination.name + ".tmp")
         pq.write_table(table, temporary, compression="zstd")
-        temporary.replace(destination)
+        replace_with_retry(temporary, destination)
         row_counts[name] = table.num_rows
         byte_counts[name] = destination.stat().st_size
     return FinalizedTile(output_directory.name, row_counts, byte_counts)

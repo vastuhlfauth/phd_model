@@ -15,6 +15,7 @@ import numpy.typing as npt
 import pyarrow as pa
 import pyarrow.compute as pc
 from common.duckdb_io import write_parquet
+from common.fileio import replace_with_retry
 
 from mobgrid.energy.rates import (
     GRAVITY_M_S2,
@@ -834,7 +835,7 @@ def enrich_active_edge_costs(
             ORDER BY highway, bike_class, surface, cap_kmh
         """).fetchall())
         write_parquet(connection, "SELECT * FROM _active_cost_result", temporary)
-        temporary.replace(output)
+        replace_with_retry(temporary, output)
         timings["writing"] += time.perf_counter() - stage
     finally:
         reader_connection.close()
