@@ -3,6 +3,17 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### N2b network resource groundwork (2026-12-18)
+
+- Added separately validated network-stage memory settings; null overrides
+  inherit the existing runner default pending peak-memory measurements.
+- Existing road, elevation, nature and other stages keep their original resource
+  configuration and do not read `config/resources_network.yaml`.
+- New-stage reservation and subprocess environment use the same override and
+  existing runner budget. No new network stages are registered yet.
+- Per-area graph/point/grid/trunk work and items 3–6 remain pending; no pilot
+  or national computation was launched.
+
 ### N2b item 1: fractional atlas jobs (2026-12-18)
 
 - Fixed rejection and truncation of fractional job allocations: atlas searches

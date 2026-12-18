@@ -197,6 +197,73 @@ def test_network_and_elevation_stages_follow_clipping():
     assert steps[2].commands[1][-2:] == ("--ways-area", "national_roads")
 
 
+def test_network_stage_memory_is_separate_and_old_stages_do_not_read_it(repo):
+    resources = national.load_resources(repo / "config" / "resources.yaml")
+    network_path = repo / "config" / "resources_network.yaml"
+    network_path.write_text(
+        "stage_memory_gb:\n  graphs: 4\n  points: null\n", encoding="utf-8"
+    )
+    assert national._stage_limits(resources, repo, "graphs").memory_gb == 4
+    assert national._stage_limits(resources, repo, "points").memory_gb == 6
+    network_path.unlink()
+    assert national._stage_limits(resources, repo, "nature").memory_gb == 12
+    with pytest.raises(FileNotFoundError):
+        national._stage_limits(resources, repo, "graphs")
+
+
+def test_network_stage_rejects_memory_above_existing_runner_budget(repo):
+    resources = national.load_resources(repo / "config" / "resources.yaml")
+    (repo / "config" / "resources_network.yaml").write_text(
+        "stage_memory_gb:\n  graphs: 21\n", encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match="budget"):
+        national._stage_limits(resources, repo, "graphs")
+
+
+@pytest.mark.parametrize(
+    "content",
+    ["stage_memory_gb:\n  graphs: 0\n", "stage_memory_gb:\n  typo: 4\n"],
+)
+def test_network_stage_rejects_invalid_resource_settings(repo, content):
+    resources = national.load_resources(repo / "config" / "resources.yaml")
+    (repo / "config" / "resources_network.yaml").write_text(content, encoding="utf-8")
+    with pytest.raises(ValueError):
+        national._stage_limits(resources, repo, "graphs")
+
+
+def test_network_stage_uses_configured_memory_for_reservation_and_subprocess(
+    repo, monkeypatch
+):
+    (repo / "config" / "resources_network.yaml").write_text(
+        "stage_memory_gb:\n  graphs: 4\n", encoding="utf-8"
+    )
+    budget = national.StageMemoryBudget(20)
+    monkeypatch.setitem(national._DEPENDS, "graphs", ())
+    steps = [national.Step("graphs", 2021, (("command",),))]
+
+    def runner(command, cwd, log):
+        assert budget.used == 4
+        return 0
+
+    result = national.run_area(
+        resolve_area("pilot", repo), repo, steps, runner=runner, memory_budget=budget
+    )
+    assert result.steps["graphs_2021"].status == "done"
+    assert budget.used == 0
+    seen = {}
+
+    def run(command, **kwargs):
+        seen.update(kwargs["env"])
+        return type("Result", (), {"returncode": 0})()
+
+    monkeypatch.setattr(national.subprocess, "run", run)
+    assert national._run_command(
+        ("command",), repo, repo / "logs" / "test.log", stage="graphs"
+    ) == 0
+    assert seen["PHD_DUCKDB_MEMORY_GB"] == "4"
+    assert seen["PHD_DUCKDB_THREADS"] == "3"
+
+
 def test_radar_stage_uses_area_discovery(repo):
     steps = national.build_steps([2021], ["radar"], None)
     calls = []

@@ -152,7 +152,7 @@ decisions in `decisions.md`, and the step row, assumptions and open points below
 | 12 | `mobgrid/congestion` P4 | merged | `step/mobgrid-peak-factors` | Refit and apply with configured Duan smearing completed and reviewed on 2026-12-16: confirmed with the committed code. Reports committed; no pending runs. |
 | N1 | National landgrid runner (part 1) | in progress | `step/national-landgrid` | User reports origins, services and social complete for all areas and both states; jobs 2024 is running, jobs 2022 failed at batch 68. Polygon repair and verified legacy-batch resume are synthetic-tested; real resume pending. See `docs/progress/log_landgrid.md`. |
 | N2a | National road network and costs | in progress | `step/national-network` | User is running jobs/nature national passes and road/elevation/nature area reruns. Protected runtime files remain unchanged. Item 4 national AVATAR download, ownership/matching, local calendars, checkpointed peak fit and report are implemented with synthetic tests; no download or real fit started. Provisional Gironde selection interface prepared for future costs. Commands/estimates: `docs/data/step12_avatar_peak_model_national.md`. Items 3/5/6 real checks remain pending. |
-| N2b | National accessibility atlas | in progress | `step/national-network` | Item 1 accepts fractional jobs, accumulates them as float64, and stores rounded float32 totals; synthetic tests pass. Gironde comparison and atlas speed-up remain pending. Items 2–6 depend on active national inputs and/or changes to the protected runner and resource/network paths; see `docs/data/atlas_pilot_check.md` and the latest network log. |
+| N2b | National accessibility atlas | in progress | `step/national-network` | Item 1 accepts fractional jobs, accumulates them as float64, and stores rounded float32 totals; Gironde comparison and speed-up remain pending. Network-stage resource overrides are isolated from the active runner's configuration; stage implementation and items 2–6 remain pending. See `docs/data/atlas_pilot_check.md` and the latest network log. |
 
 Status values: not started, in progress, review, merged.
 
@@ -180,6 +180,9 @@ Status values: not started, in progress, review, merged.
   keys instead in a future change; no graph-format change in this closure.
 
 ## Assumptions to check
+
+- 2026-12-18, N2b: network-stage memory limits inherit the existing runner
+  default until per-stage peak memory is measured; see `config/resources_network.yaml`.
 
 - 2026-12-17, step 10 W1: walk self pair = 104.3 m (0.5214 x 200 m,
   `walk_intra_cell_mean_distance_m`, TODO(confirm)) times the origin's median

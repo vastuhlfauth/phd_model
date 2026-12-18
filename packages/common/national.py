@@ -27,6 +27,10 @@ from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
 from threading import Condition
+from typing import Annotated
+
+import yaml
+from pydantic import BaseModel, ConfigDict, Field
 
 from common.areas import (
     AreaSpec,
@@ -34,10 +38,19 @@ from common.areas import (
     prepare_area,
     resolve_area,
 )
-from common.resources import load_resources, resource_environment
+from common.resources import (
+    DuckDBLimits,
+    ResourceConfig,
+    load_resources,
+    resource_environment,
+)
 
 LANDGRID_STAGES = ("origins", "services", "nature", "social", "jobs", "destinations")
 STAGES = (*LANDGRID_STAGES, "road_clip", "road_edges", "elevation", "radar")
+NETWORK_STAGES = (
+    "graphs", "points", "grids", "trunk", "connectors",
+    "national_car_graph", "cap45", "atlas",
+)
 _DEPENDS = {
     "origins": (),
     "services": ("origins",),
@@ -58,6 +71,44 @@ NATIONAL_SUBDIR = Path("data") / "interim" / "landgrid" / "national"
 
 Command = list[str]
 logger = logging.getLogger(__name__)
+
+
+class NetworkStageResources(BaseModel):
+    """Network-stage memory overrides; null inherits the runner default."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    stage_memory_gb: dict[str, Annotated[int, Field(gt=0)] | None] = Field(
+        min_length=1
+    )
+
+
+def _stage_limits(
+    resources: ResourceConfig, root: Path, stage: str | None,
+) -> DuckDBLimits:
+    """Resolve network-stage memory without changing existing stage limits."""
+    if stage not in NETWORK_STAGES:
+        return resources.runner.for_stage(stage)
+    path = root / "config" / "resources_network.yaml"
+    network = NetworkStageResources.model_validate(
+        yaml.safe_load(path.read_text(encoding="utf-8"))
+    )
+    unknown = set(network.stage_memory_gb) - set(NETWORK_STAGES)
+    if unknown:
+        raise ValueError(f"unknown network resource stages: {sorted(unknown)}")
+    if any(
+        value is not None and value > resources.runner.budget_gb
+        for value in network.stage_memory_gb.values()
+    ):
+        raise ValueError("network stage memory exceeds runner budget")
+    if stage not in network.stage_memory_gb:
+        raise ValueError(f"missing network resource stage: {stage}")
+    memory = network.stage_memory_gb[stage]
+    if memory is None:
+        memory = resources.runner.memory_gb
+    if memory > resources.runner.budget_gb:
+        raise ValueError(f"{stage}: stage memory exceeds runner budget")
+    return DuckDBLimits(memory_gb=memory, threads=resources.runner.threads)
 
 
 class StageMemoryBudget:
@@ -252,7 +303,7 @@ def _run_command(
         stream.flush()
         env = os.environ.copy()
         env.update(resource_environment(
-            resources.runner.for_stage(stage), Path(directory),
+            _stage_limits(resources, cwd, stage), Path(directory),
         ))
         return subprocess.run(
             list(command), cwd=cwd, stdout=stream, stderr=subprocess.STDOUT, env=env
@@ -300,7 +351,7 @@ def run_area(
         status = "done"
         detail = ""
         with budget.reserve(
-            resources.runner.for_stage(step.stage).memory_gb, log,
+            _stage_limits(resources, repo_root, step.stage).memory_gb, log,
             f"{spec.name} {step.key}",
         ):
             for command in step.commands:
