@@ -3,6 +3,22 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### N2b item 4: cap45 pilot (2026-12-18)
+
+- Added isolated capped car costs, all six period costs, split costs and a
+  reconstructed car-local graph; the wrapper rebuilds and checks the pilot's
+  trunk, grid, connectors, bridges and combined graph.
+- Car atlas reads the scenario graph but reuses baseline opportunities.
+  Its origin batches resume from checkpoints; the comparator reports
+  15/30-minute count changes and grid-edge changes.
+- On the existing Gironde input, 10,000 sampled contracted arcs reproduced
+  their baseline times from 13,831 split-edge members. The 1,542 zero-length,
+  zero-time car split edges are accepted.
+- Focused scenario, atlas, grid and national runner tests: 176 passed; Ruff clean.
+- The full cap45 build and atlas exceed the two-minute command limit; their
+  measured cap, elapsed times and count drops remain pending. Commands and
+  prior baseline timings are in `docs/data/atlas_cap45_pilot.md`.
+
 ### Car atlas early stopping (2026-12-18)
 
 - Car atlas searches can stop after the final count threshold when all nearest

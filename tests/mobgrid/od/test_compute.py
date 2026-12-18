@@ -42,18 +42,24 @@ from mobgrid.od.compute import (
     _write_run_summary,
     build_product_inputs,
     resolve_run_paths,
+    run_od,
 )
 from mobgrid.od.config import load_od_config
 from mobgrid.od.products import AtlasProducts, SearchProducts
 from mobgrid.osm.config import load_network_config
 
 
-@pytest.mark.parametrize("mode", ["walk", "bike", "car"])
+@pytest.mark.parametrize(
+    ("mode", "scenario"),
+    [("walk", None), ("bike", None), ("car", None), ("car", "cap45")],
+)
 def test_atlas_writes_fractional_job_totals_as_rounded_float32(
-    tmp_path, monkeypatch, mode
+    tmp_path, monkeypatch, mode, scenario
 ):
     root = Path(__file__).resolve().parents[3]
     od = load_od_config(root / "config" / "od.yaml")
+    if scenario:
+        od = od.model_copy(update={"origin_batch_size": 1})
     destinations = load_config(root / "config" / "destinations.yaml")
     services = load_services_config(root / "config" / "services.yaml")
     energy = load_energy_config(root / "config" / "energy.yaml")
@@ -78,7 +84,8 @@ def test_atlas_writes_fractional_job_totals_as_rounded_float32(
             counts, sizes > 0, sizes, tuple(destinations.service_groups),
             np.ones(sizes.shape[1], dtype=np.int64), np.zeros(3, dtype=np.int8),
         ),
-        cells[:1], np.array([0], dtype=np.int32),
+        cells[:2] if scenario else cells[:1],
+        np.array([0, 1] if scenario else [0], dtype=np.int32),
     )
     polygon = tmp_path / "nature.parquet"
     polygon.touch()
@@ -89,7 +96,9 @@ def test_atlas_writes_fractional_job_totals_as_rounded_float32(
     )
     monkeypatch.setattr(
         "mobgrid.od.compute._atlas_origin_attributes",
-        lambda *args: (np.array([1.0]), [100.0]),
+        lambda *args: (
+            np.ones(2 if scenario else 1), [100.0] * (2 if scenario else 1)
+        ),
     )
 
     def checked_products(*args, **kwargs):
@@ -102,8 +111,11 @@ def test_atlas_writes_fractional_job_totals_as_rounded_float32(
             connection, inputs, paths, root=tmp_path, state=2021, area="pilot",
             mode=mode, resolution_m=200, od_config=od,
             destination_config=destinations, service_config=services,
-            energy_config=energy, period=None,
+            energy_config=energy, period=None, scenario=scenario,
+            atlas_fingerprint="fixture" if scenario else None,
         )
+    assert f"scenario={scenario or od.od_scenario}" in result["output"].parts
+    assert result["scenario"] == (scenario or od.od_scenario)
     table = pq.ParquetFile(result["output"]).read()
     assert table.schema.field("jobs_within_15min").type == pa.float32()
     assert table.schema.field("jobs_within_30min").type == pa.float32()
@@ -115,6 +127,43 @@ def test_atlas_writes_fractional_job_totals_as_rounded_float32(
         f"{destinations.service_groups[0]}_within_15min"
     ).type == pa.int64()
     assert table["nature_forest_sites_15min"][0].as_py() == 1
+    if scenario:
+        batch_directory = (
+            tmp_path / od.interim_directory / "state=2021" / "scenario=cap45"
+            / "mode=car" / "area=pilot" / f"period={od.atlas_car_period}" / "atlas"
+        )
+        (batch_directory / "batch_1_2.json").unlink()
+        calls = []
+
+        def count_searches(*args, **kwargs):
+            calls.append(1)
+            return search(*args, **kwargs)
+
+        monkeypatch.setattr("mobgrid.od.compute.search", count_searches)
+        with duckdb.connect() as connection:
+            resumed = _run_atlas(
+                connection, inputs, paths, root=tmp_path, state=2021, area="pilot",
+                mode=mode, resolution_m=200, od_config=od,
+                destination_config=destinations, service_config=services,
+                energy_config=energy, period=None, scenario=scenario,
+                atlas_fingerprint="fixture",
+            )
+        assert calls == [1]
+        assert pq.ParquetFile(resumed["output"]).read().equals(table)
+
+        def unexpected_search(*args, **kwargs):
+            raise AssertionError("completed batch should be resumed")
+
+        monkeypatch.setattr("mobgrid.od.compute.search", unexpected_search)
+        with duckdb.connect() as connection:
+            resumed = _run_atlas(
+                connection, inputs, paths, root=tmp_path, state=2021, area="pilot",
+                mode=mode, resolution_m=200, od_config=od,
+                destination_config=destinations, service_config=services,
+                energy_config=energy, period=None, scenario=scenario,
+                atlas_fingerprint="fixture",
+            )
+        assert pq.ParquetFile(resumed["output"]).read().equals(table)
 
 
 def test_density_classes_align_to_graph_cells_and_terminal_values_are_local(tmp_path):
@@ -536,8 +585,10 @@ def test_intra_bike_row_keeps_body_and_fixed_energy_components():
     assert rows[0]["energy_kj"] == 7.0
 
 
-@pytest.mark.parametrize("mode", ["bike", "car"])
-def test_run_paths_use_step5_resolution_names(tmp_path, mode):
+@pytest.mark.parametrize(
+    ("mode", "scenario"), [("bike", None), ("car", None), ("car", "cap45")]
+)
+def test_run_paths_use_step5_resolution_names(tmp_path, mode, scenario):
     """Section 10.1 reads the existing step 5 1 km products."""
     root = Path(__file__).resolve().parents[3]
     shutil.copytree(root / "config", tmp_path / "config")
@@ -563,14 +614,30 @@ def test_run_paths_use_step5_resolution_names(tmp_path, mode):
         tmp_path
         / od_config.cell_density_output_pattern.format(state=2021),
     ]
+    scenario_base = base.parent / "scenario=cap45"
+    if scenario:
+        files.extend([
+            scenario_base / settings.car_grid_edges_pattern,
+            scenario_base / "graph"
+            / settings.combined_car_graph_block5_transit_pattern,
+            scenario_base / settings.combined_car_nodes_block5_transit_pattern,
+        ])
     for path in files:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.touch()
 
-    paths = resolve_run_paths(tmp_path, 2021, "pilot", mode, 1000)
+    paths = resolve_run_paths(tmp_path, 2021, "pilot", mode, 1000, scenario=scenario)
 
     for kind in ("jobs", "origins", "services", "nature"):
         assert getattr(paths, kind) == sources[f"{kind}_1000"]
+    if scenario:
+        assert paths.car_graph.parent.parent == scenario_base
+        assert paths.car_nodes.parent == scenario_base
+        assert paths.car_grid_edges.parent == scenario_base
+        assert paths.points.parent == base
+        paths.car_graph.unlink()
+        with pytest.raises(FileNotFoundError, match="O-D input is missing"):
+            resolve_run_paths(tmp_path, 2021, "pilot", mode, 1000, scenario=scenario)
 
 
 @pytest.mark.parametrize("mode", ["bike", "car"])
@@ -858,6 +925,8 @@ def test_run_cli_accepts_atlas_products_and_keeps_full_as_default():
             "atlas",
             "--period",
             "free_flow",
+            "--scenario",
+            "cap45",
         ]
     )
     full = _parser().parse_args(
@@ -866,7 +935,23 @@ def test_run_cli_accepts_atlas_products_and_keeps_full_as_default():
 
     assert atlas.products == "atlas"
     assert atlas.period == "free_flow"
+    assert atlas.scenario == "cap45"
     assert full.products == "full"
+
+
+@pytest.mark.parametrize(
+    ("mode", "products", "scenario"),
+    [("bike", "atlas", "cap45"), ("car", "full", "cap45"),
+     ("car", "atlas", "unknown")],
+)
+def test_scenario_rejects_unsupported_products_before_loading_files(
+    tmp_path, mode, products, scenario
+):
+    with pytest.raises(ValueError, match="only for car atlas"):
+        run_od(
+            2021, "pilot", mode, output_products=products,
+            scenario=scenario, root=tmp_path,
+        )
 
 
 def test_time_only_terminal_values_do_not_evaluate_energy(monkeypatch):

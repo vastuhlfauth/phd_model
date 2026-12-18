@@ -356,6 +356,7 @@ def resolve_run_paths(
     resolution_m: int,
     *,
     include_nature_polygons: bool = False,
+    scenario: str | None = None,
 ) -> RunPaths:
     """Resolve and verify all section 10 source files from project config."""
     root = root.resolve()
@@ -372,15 +373,20 @@ def resolve_run_paths(
             root, nature_config.polygons_pattern.format(year=state)
         )
     base = _rooted(root, pilot.paths["base"]) / "network" / str(state) / area
+    if scenario is not None and (scenario != "cap45" or mode != "car"):
+        raise ValueError("the cap45 network is available for car only")
+    car_base = base.parent / f"scenario={scenario}" if scenario else base
     destination_directory = root / origins.report.output_directory
     walk = mode == "walk"
     paths = RunPaths(
         base=base,
         bike_edges=base / settings.bike_grid_edges_pattern,
         bike_graph=base / "graph" / "bike.npz",
-        car_graph=base / "graph" / settings.combined_car_graph_block5_transit_pattern,
-        car_grid_edges=base / settings.car_grid_edges_pattern,
-        car_nodes=base / settings.combined_car_nodes_block5_transit_pattern,
+        car_graph=(
+            car_base / "graph" / settings.combined_car_graph_block5_transit_pattern
+        ),
+        car_grid_edges=car_base / settings.car_grid_edges_pattern,
+        car_nodes=car_base / settings.combined_car_nodes_block5_transit_pattern,
         points=base
         / (settings.points_200m_pattern if walk else settings.points_1000m_pattern),
         boundary=root / settings.car_grid_gironde_boundary_path,
@@ -1097,6 +1103,9 @@ def _run_atlas(
     service_config: ServicesConfig,
     energy_config: EnergyConfig,
     period: str | None,
+    scenario: str | None = None,
+    atlas_fingerprint: str | None = None,
+    force: bool = False,
 ) -> dict[str, object]:
     if paths.nature_polygons is None:
         raise ValueError("atlas runs need the national nature polygon path")
@@ -1175,7 +1184,7 @@ def _run_atlas(
         root
         / od_config.atlas_results_directory
         / f"state={state}"
-        / f"scenario={od_config.od_scenario}"
+        / f"scenario={scenario or od_config.od_scenario}"
         / f"mode={mode}"
         / f"area={area}"
     )
@@ -1186,51 +1195,99 @@ def _run_atlas(
     temporary_path = output_path.with_suffix(".tmp.parquet")
     schema = _atlas_schema(service_groups, nature_classes, minutes)
     batch_size = od_config.origin_batch_size
-    buffered: list[dict[str, object]] = []
     elapsed_s = 0.0
     null_nearest = np.zeros(len(service_groups) + 1, dtype=np.int64)
     null_nature_nearest = np.zeros(len(nature_classes) + 1, dtype=np.int64)
+    batch_directory = (
+        root / od_config.interim_directory / f"state={state}"
+        / f"scenario={scenario}" / f"mode={mode}" / f"area={area}"
+        / f"period={period}" / "atlas"
+        if atlas_fingerprint is not None else None
+    )
     try:
         with pq.ParquetWriter(temporary_path, schema, compression="zstd") as writer:
-            for index, (cell, source) in enumerate(
-                zip(inputs.origin_cells, inputs.origin_nodes, strict=True)
-            ):
-                source_node = int(source)
-                products.set_origin(source_node)
-                started = time.perf_counter()
-                search(
-                    period_graph,
-                    workspace,
-                    np.asarray([source_node], dtype=np.int32),
-                    np.asarray(
-                        [terminal.source_time_s[source_node]], dtype=np.float64
-                    ),
-                    od_config.cutoff_s_by_mode[mode],
-                    products=products,
+            for start in range(0, len(inputs.origin_cells), batch_size):
+                end = min(start + batch_size, len(inputs.origin_cells))
+                part = (
+                    batch_directory / f"batch_{start}_{end}.parquet"
+                    if batch_directory is not None else None
                 )
-                elapsed_s += time.perf_counter() - started
-                null_nearest += ~np.isfinite(products.nearest_times_s)
-                null_nature_nearest += ~np.isfinite(
-                    products.nature_nearest_times_s
-                )
-                buffered.append(
-                    _atlas_rows(
-                        int(cell),
-                        float(attributes[0][index]),
-                        attributes[1][index],
-                        products,
-                        service_groups,
-                        nature_classes,
-                        minutes,
-                    )
-                )
-                if len(buffered) >= batch_size:
-                    writer.write_table(
-                        pa.Table.from_pylist(buffered, schema=schema)
-                    )
-                    buffered.clear()
-            if buffered:
-                writer.write_table(pa.Table.from_pylist(buffered, schema=schema))
+                marker = part.with_suffix(".json") if part is not None else None
+                if (
+                    part is not None and marker is not None
+                    and atlas_fingerprint is not None and not force
+                    and checkpoint_matches(marker, atlas_fingerprint, (part,))
+                ):
+                    metadata = read_checkpoint(marker)
+                    if metadata is None or not isinstance(metadata.get("stats"), dict):
+                        raise ValueError(
+                            f"atlas batch checkpoint lacks statistics: {marker}"
+                        )
+                    batch_elapsed = metadata["stats"].get("search_elapsed_s")
+                    if not isinstance(batch_elapsed, (int, float)):
+                        raise ValueError(
+                            f"atlas batch checkpoint lacks timing: {marker}"
+                        )
+                    table = pq.ParquetFile(part).read()
+                    if table.schema != schema or len(table) != end - start:
+                        raise ValueError(f"invalid atlas batch: {part}")
+                else:
+                    buffered: list[dict[str, object]] = []
+                    batch_elapsed = 0.0
+                    for index in range(start, end):
+                        source_node = int(inputs.origin_nodes[index])
+                        products.set_origin(source_node)
+                        started = time.perf_counter()
+                        search(
+                            period_graph,
+                            workspace,
+                            np.asarray([source_node], dtype=np.int32),
+                            np.asarray(
+                                [terminal.source_time_s[source_node]], dtype=np.float64
+                            ),
+                            od_config.cutoff_s_by_mode[mode],
+                            products=products,
+                        )
+                        batch_elapsed += time.perf_counter() - started
+                        buffered.append(
+                            _atlas_rows(
+                                int(inputs.origin_cells[index]),
+                                float(attributes[0][index]),
+                                attributes[1][index],
+                                products,
+                                service_groups,
+                                nature_classes,
+                                minutes,
+                            )
+                        )
+                    table = pa.Table.from_pylist(buffered, schema=schema)
+                    if (
+                        part is not None and marker is not None
+                        and atlas_fingerprint is not None
+                    ):
+                        from common.fileio import replace_with_retry
+
+                        part.parent.mkdir(parents=True, exist_ok=True)
+                        part_temporary = part.with_suffix(".tmp.parquet")
+                        try:
+                            pq.write_table(table, part_temporary, compression="zstd")
+                            replace_with_retry(part_temporary, part)
+                        finally:
+                            part_temporary.unlink(missing_ok=True)
+                        write_checkpoint(
+                            marker, atlas_fingerprint, (part,),
+                            stats={"search_elapsed_s": batch_elapsed},
+                        )
+                elapsed_s += batch_elapsed
+                for index, kind in enumerate(("jobs", *service_groups)):
+                    null_nearest[index] += table[
+                        f"{kind}_nearest_time_10s"
+                    ].null_count
+                for index, kind in enumerate((*nature_classes, "all")):
+                    null_nature_nearest[index] += table[
+                        f"nature_{kind}_nearest_time_10s"
+                    ].null_count
+                writer.write_table(table)
         from common.fileio import replace_with_retry
 
         replace_with_retry(temporary_path, output_path)
@@ -1241,6 +1298,7 @@ def _run_atlas(
     return {
         "status": "complete",
         "output": output_path,
+        "scenario": scenario or od_config.od_scenario,
         "origins": len(inputs.origin_cells),
         "period": period,
         "search_elapsed_s": elapsed_s,
@@ -1956,11 +2014,16 @@ def run_od(
     force: bool = False,
     output_products: Literal["full", "atlas"] = "full",
     period: str | None = None,
+    scenario: str | None = None,
     root: Path = Path("."),
 ) -> dict[str, object]:
     """Run exact heap searches and checkpoint long-form section 10 products."""
     if output_products not in ("full", "atlas"):
         raise ValueError(f"unknown O-D products option: {output_products}")
+    if scenario is not None and (
+        scenario != "cap45" or mode != "car" or output_products != "atlas"
+    ):
+        raise ValueError("cap45 is supported only for car atlas products")
     root = root.resolve()
     od_path = root / "config" / "od.yaml"
     search_path = root / "config" / "search.yaml"
@@ -2005,6 +2068,7 @@ def run_od(
         mode,
         resolution_m,
         include_nature_polygons=output_products == "atlas",
+        scenario=scenario,
     )
     config_values = tuple(
         path
@@ -2049,6 +2113,8 @@ def run_od(
     )
     day = date.today().isoformat()
     product_suffix = "_atlas" if output_products == "atlas" else ""
+    if scenario is not None:
+        product_suffix += f"_{scenario}"
     if period is not None:
         product_suffix += f"_{period}"
     log_path = (
@@ -2080,6 +2146,14 @@ def run_od(
                 time_only=output_products == "atlas",
             )
             if output_products == "atlas":
+                atlas_fingerprint = (
+                    _fingerprint(
+                        input_paths, state=state, area=f"{area}:{scenario}",
+                        mode=mode, period=period or od_config.atlas_car_period,
+                        cutoff_s=od_config.cutoff_s_by_mode[mode], config=od_config,
+                    )
+                    if scenario is not None else None
+                )
                 result = _run_atlas(
                     connection,
                     inputs,
@@ -2094,6 +2168,9 @@ def run_od(
                     service_config=service_config,
                     energy_config=energy_config,
                     period=period,
+                    scenario=scenario,
+                    atlas_fingerprint=atlas_fingerprint,
+                    force=force,
                 )
                 result["summary"] = summary_path
                 origin_count = int(result["origins"])
@@ -2111,6 +2188,7 @@ def run_od(
                         [
                             f"# Atlas O-D summary: {state} {area} {mode}",
                             "",
+                            f"- Scenario: {result['scenario']}",
                             f"- Origins: {origin_count:,}",
                             f"- Search time: {search_elapsed_s:.3f} s",
                             f"- Search time per origin: "
@@ -2519,6 +2597,11 @@ def _parser() -> argparse.ArgumentParser:
         help="optional car period, or free_flow for walk and bike",
     )
     run_parser.add_argument("--force", action="store_true")
+    run_parser.add_argument(
+        "--scenario",
+        choices=("cap45",),
+        help="use the cap45 car network for the atlas, with baseline opportunities",
+    )
     run_parser.add_argument("--root", type=Path, default=Path.cwd())
     validate_parser = commands.add_parser(
         "validate", help="validate stored products against plain searches"
@@ -2551,6 +2634,7 @@ def main(argv: list[str] | None = None) -> int:
             force=args.force,
             output_products=args.products,
             period=args.period,
+            scenario=args.scenario,
             root=args.root,
         )
         print(f"Completed O-D run. Summary: {result['summary']}")

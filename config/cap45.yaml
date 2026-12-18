@@ -1,0 +1,14 @@
+source_area: pilot
+scenario_area: scenario=cap45
+network_directory_template: "{base}/network/{state}/{area}"
+speed_kmh: 45.0
+files:
+  edges: edges.parquet
+  edge_costs: edge_costs.parquet
+  car_costs: car_costs.parquet
+  split_edges: _split/edges.parquet
+  split_edge_costs: _split/edge_costs.parquet
+  car_local_graph: graph/car_local.npz
+  checkpoint: .cap45_prepare_checkpoint.json
+log_directory: logs
+baseline_grid_logs_backup_directory: logs/cap45_baseline_grid_logs

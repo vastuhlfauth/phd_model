@@ -2287,13 +2287,16 @@ def test_bike_report_compares_same_pairs_and_reports_bike_distributions(
     assert "bike-report: " in capsys.readouterr().out
 
 
-def test_car_edges_cli_checkpoints_and_rebuilds_on_period_change(tmp_path, monkeypatch):
+@pytest.mark.parametrize("area", ["pilot", "scenario=cap45"])
+def test_car_edges_cli_checkpoints_and_rebuilds_on_period_change(
+    tmp_path, monkeypatch, area
+):
     root = tmp_path
     config_dir = root / "config"
     config_dir.mkdir()
     (config_dir / "pilot.yaml").write_text("synthetic: true", encoding="utf-8")
     (config_dir / "network.yaml").write_text("synthetic: true", encoding="utf-8")
-    base = root / "data" / "base" / "network" / "2021" / "pilot"
+    base = root / "data" / "base" / "network" / "2021" / area
     split = base / "_split"
     graph_dir = base / "graph"
     split.mkdir(parents=True)
@@ -2361,12 +2364,12 @@ def test_car_edges_cli_checkpoints_and_rebuilds_on_period_change(tmp_path, monke
     monkeypatch.setattr(gridgraph, "load_network_config", lambda _: SimpleNamespace(
         states={2021: "osm-2022"}, gridgraph=settings,
     ))
-    args = ["car-edges", "--state", "2021", "--area", "pilot"]
+    args = ["car-edges", "--state", "2021", "--area", area]
     assert main(args, root=root) == 0
     output = base / settings.car_grid_edges_pattern
     assert pq.read_table(output).column("time_am_school_term_weekday_s").to_pylist() \
         == [12.0, 24.0]
-    checkpoint = root / "data" / "interim" / "network" / "2021" / "pilot" / \
+    checkpoint = root / "data" / "interim" / "network" / "2021" / area / \
         settings.car_grid_checkpoint_pattern
     assert checkpoint.is_file()
     first = output.stat().st_mtime_ns
@@ -2388,7 +2391,8 @@ def test_car_edges_cli_checkpoints_and_rebuilds_on_period_change(tmp_path, monke
     monkeypatch.setattr(gridgraph, "write_car_grid_paths", count_write)
     assert main([*args, "--force"], root=root) == 0
     assert len(writes) == 2
-    assert list((root / "logs").glob("*_grid_car_edges_summary.md"))
+    suffix = "_2021_scenario=cap45" if area == "scenario=cap45" else ""
+    assert list((root / "logs").glob(f"*_grid_car_edges{suffix}_summary.md"))
 
 
 def test_car_grid_batches_resume_only_completed_parts(tmp_path, monkeypatch):

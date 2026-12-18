@@ -4410,8 +4410,9 @@ def run_car_edges(
     marker = interim / settings.car_grid_checkpoint_pattern
     log_dir = _rooted_path(root, settings.car_grid_log_directory)
     run_date = date.today().isoformat()
-    log_path = log_dir / f"{run_date}_grid_car_edges.log"
-    summary_path = log_dir / f"{run_date}_grid_car_edges_summary.md"
+    suffix = f"_{state}_{area}" if area.startswith("scenario=") else ""
+    log_path = log_dir / f"{run_date}_grid_car_edges{suffix}.log"
+    summary_path = log_dir / f"{run_date}_grid_car_edges{suffix}_summary.md"
     inputs = [
         pilot_config, network_config, graph_path, points_path, split_edges,
         split_costs, source_edges, original_costs, *periods.values(),
