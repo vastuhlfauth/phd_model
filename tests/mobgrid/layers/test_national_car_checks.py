@@ -1,7 +1,14 @@
+import subprocess
+import sys
+
 import numpy as np
 import pyarrow as pa
 from mobgrid.graph.csr import csr_from_indexed_edges
-from mobgrid.layers.national_car_checks import compare_pairs, component_membership
+from mobgrid.layers.national_car_checks import (
+    compare_pairs,
+    component_membership,
+    sample_pairs,
+)
 
 
 def _graph(sources, targets, times):
@@ -43,3 +50,21 @@ def test_pair_comparison_flags_slower_and_missing_paths():
     assert result["pilot_time_s"] == [10, 10, 10, None]
     assert result["national_time_s"] == [9, 11, None, None]
     assert result["status"] == ["ok", "slower", "unreachable", "pilot_unreachable"]
+
+
+def test_sample_pairs_are_reproducible_unique_and_restricted_to_shared_cells():
+    pilot = _nodes()
+    candidate = _nodes().slice(1)
+    pairs = sample_pairs(pilot, candidate, origins=2, destinations=3).to_pydict()
+    assert pairs["origin_cell"] == [12, 12, 12, 14, 14, 14]
+    assert pairs["destination_cell"] == [12, 13, 14, 12, 13, 14]
+
+
+def test_sample_pairs_runs_in_fresh_process():
+    code = (
+        "import pyarrow as pa; "
+        "from mobgrid.layers.national_car_checks import sample_pairs; "
+        "n=pa.table({'kind':['cell'],'cell_id':pa.array([1],type=pa.int64())}); "
+        "assert len(sample_pairs(n,n,origins=1,destinations=1)) == 1"
+    )
+    subprocess.run([sys.executable, "-c", code], check=True)

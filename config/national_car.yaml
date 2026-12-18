@@ -1,0 +1,10 @@
+trunk_links_file: trunk_links.parquet
+trunk_nodes_file: trunk_nodes.parquet
+trunk_checkpoint: .national_car_trunk.checkpoint.json
+graph_file: combined_car.npz
+graph_nodes_file: combined_car_nodes.parquet
+components_file: combined_car_components.parquet
+graph_checkpoint: .national_car_graph.checkpoint.json
+pilot_directory: national_car_pilot
+pilot_origins: 4
+pilot_destinations: 16

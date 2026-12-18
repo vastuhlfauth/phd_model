@@ -2,10 +2,108 @@
 
 from __future__ import annotations
 
+import argparse
+import inspect
+import tempfile
+import time
+from datetime import date
+from pathlib import Path
+
 import numpy as np
 import pyarrow as pa
+import pyarrow.parquet as pq
+from common.areas import area_root, metropolitan_departments, resolve_area
+from common.config import load_pilot_config
+from common.duckdb_io import open_connection
+from common.fileio import replace_with_retry
+from common.grid import _CELL_ID_BASE
 
-from mobgrid.graph.csr import CSRGraph, csr_from_indexed_edges
+from mobgrid.energy.rates import load_energy_config
+from mobgrid.graph.csr import CSRGraph, csr_from_indexed_edges, save_graph
+from mobgrid.layers.gridgraph import (
+    checkpoint_matches,
+    point_fingerprint,
+    write_point_checkpoint,
+)
+from mobgrid.layers.national_car_checks import component_membership
+from mobgrid.layers.national_car_trunk import load_config
+from mobgrid.layers.national_transit import _check_marker, load_files
+from mobgrid.osm.config import load_network_config
+
+
+def validate_unique_keys(table: pa.Table, names: tuple[str, ...]) -> None:
+    """Reject duplicate or null directed layer keys."""
+    for name in names:
+        if name not in table.column_names or table[name].null_count:
+            raise ValueError(f"missing or null key: {name}")
+    with open_connection() as connection:
+        connection.register("layer", table.select(names))
+        keys = ", ".join(f'"{name}"' for name in names)
+        duplicates = connection.execute(
+            f"SELECT count(*) FROM (SELECT {keys} FROM layer "
+            f"GROUP BY {keys} HAVING count(*) > 1)"
+        ).fetchone()[0]
+        if duplicates:
+            raise ValueError(f"{duplicates} duplicate directed layer keys")
+
+
+def filter_pilot_core(
+    grid: pa.Table, connectors: pa.Table, bridges: pa.Table, nodes: pa.Table,
+    boundary: Path, resolution_m: int,
+) -> tuple[pa.Table, pa.Table, pa.Table]:
+    """Keep grid origins and ramp-owned layers inside the Gironde core."""
+    with open_connection() as connection:
+        connection.execute("LOAD spatial")
+        for name, table in (
+            ("pilot_grid", grid), ("pilot_connectors", connectors),
+            ("pilot_bridges", bridges), ("pilot_trunk_nodes", nodes),
+        ):
+            connection.register(name, table)
+        connection.execute("""
+            CREATE TEMP TABLE boundary AS
+            SELECT ST_Union_Agg(ST_GeomFromWKB(geometry_wkb)) AS geom
+            FROM read_parquet(?)
+        """, [str(boundary)])
+        if not connection.execute(
+            "SELECT count(*) FROM boundary "
+            "WHERE geom IS NOT NULL AND NOT ST_IsEmpty(geom)"
+        ).fetchone()[0]:
+            raise ValueError("pilot core boundary is missing or empty")
+        missing = connection.execute("""
+            SELECT count(*) FROM (
+                SELECT node_id FROM pilot_connectors
+                UNION SELECT from_node_id AS node_id FROM pilot_bridges
+            ) e LEFT JOIN pilot_trunk_nodes n USING (node_id)
+            WHERE n.node_id IS NULL OR n.x IS NULL OR n.y IS NULL
+        """).fetchone()[0]
+        if missing:
+            raise ValueError(f"{missing} connector or bridge ramps lack coordinates")
+        connection.execute(f"""
+            CREATE TEMP TABLE core_cells AS
+            SELECT g.from_cell FROM (SELECT DISTINCT from_cell FROM pilot_grid) g
+            CROSS JOIN boundary b
+            WHERE ST_Covers(b.geom, ST_Point(
+                ((g.from_cell % {_CELL_ID_BASE}) + 0.5) * {resolution_m},
+                ((g.from_cell // {_CELL_ID_BASE}) + 0.5) * {resolution_m}
+            ))
+        """)
+        connection.execute("""
+            CREATE TEMP TABLE core_ramps AS
+            SELECT n.node_id FROM pilot_trunk_nodes n CROSS JOIN boundary b
+            WHERE ST_Covers(b.geom, ST_Point(n.x, n.y))
+        """)
+        core_grid = connection.execute("""
+            SELECT g.* FROM pilot_grid g JOIN core_cells c USING (from_cell)
+        """).to_arrow_table()
+        core_connectors = connection.execute("""
+            SELECT c.* FROM pilot_connectors c
+            JOIN core_ramps n USING (node_id)
+        """).to_arrow_table()
+        core_bridges = connection.execute("""
+            SELECT g.* FROM pilot_bridges g
+            JOIN core_ramps n ON n.node_id = g.from_node_id
+        """).to_arrow_table()
+    return core_grid, core_connectors, core_bridges
 
 
 def _integer_column(table: pa.Table, name: str) -> np.ndarray:
@@ -110,3 +208,205 @@ def build_national_car_graph(
         ]),
     })
     return graph, nodes
+
+
+def assemble(
+    state: int, *, root: Path = Path("."), pilot_only: bool = False
+) -> dict[str, object]:
+    """Assemble checkpointed national directed car layers (seconds, section 8.5)."""
+    root = root.resolve()
+    pilot = load_pilot_config(root / "config" / "pilot.yaml")
+    network = load_network_config(root / "config" / "network.yaml")
+    config = load_config(root)
+    files = load_files(root)
+    if state not in pilot.years or state not in network.states:
+        raise ValueError(f"unsupported state: {state}")
+    settings = network.gridgraph
+    periods = tuple(sorted(settings.car_grid_period_files))
+    national = root / pilot.paths["base"] / "national" / str(state)
+    work = root / pilot.paths["interim"] / config.pilot_directory / str(state)
+    target = work if pilot_only else national
+    trunk_links, trunk_nodes = (
+        target / config.trunk_links_file, target / config.trunk_nodes_file
+    )
+    trunk_marker = target / config.trunk_checkpoint
+    outputs = [
+        target / config.graph_file, target / config.graph_nodes_file,
+        target / config.components_file,
+    ]
+    marker = target / config.graph_checkpoint
+    logs = root / settings.car_grid_log_directory
+    logs.mkdir(parents=True, exist_ok=True)
+    label = "pilot" if pilot_only else "national"
+    prefix = f"{date.today()}_car_graph_{label}_{state}"
+    log, summary = logs / f"{prefix}.log", logs / f"{prefix}_summary.md"
+    status, warning, detail = "failed", "", ""
+    started = time.perf_counter()
+    inputs: list[Path] = []
+    try:
+        _check_marker(trunk_marker, [trunk_links, trunk_nodes])
+        areas = ("pilot",) if pilot_only else metropolitan_departments()
+        grids, connectors, markers = [], [], []
+        for area in areas:
+            area_path = (
+                root if pilot_only else area_root(resolve_area(f"d{area}", root), root)
+            )
+            area_name = "pilot" if pilot_only else "national"
+            base = area_path / pilot.paths["base"] / "network" / str(state) / area_name
+            interim = (
+                area_path / pilot.paths["interim"] / "network" / str(state) / area_name
+            )
+            grid = base / settings.car_grid_edges_pattern
+            connector = base / settings.trunk_connectors_block5_transit_pattern
+            if not pilot_only:
+                grid_marker = interim / settings.car_grid_checkpoint_pattern
+                connector_marker = (
+                    interim / settings.trunk_connector_checkpoint_block5_transit_pattern
+                )
+                _check_marker(grid_marker, [
+                    grid, base / settings.car_grid_splits_pattern,
+                    base / settings.car_grid_unreached_pattern,
+                ])
+                _check_marker(connector_marker, [
+                    connector,
+                    base / settings.trunk_connector_unreached_block5_transit_pattern,
+                ])
+                markers.extend((grid_marker, connector_marker))
+            grids.append(grid)
+            connectors.append(connector)
+        if pilot_only:
+            base = root / pilot.paths["base"] / "network" / str(state) / "pilot"
+            points = base / settings.points_1000m_pattern
+            transit = None
+            bridges = base / settings.trunk_bridges_pattern
+            markers.append(root / settings.car_grid_gironde_boundary_path)
+        else:
+            points = national / settings.points_1000m_pattern
+            point_outputs = [
+                national / settings.points_200m_pattern,
+                points,
+                national / settings.points_200m_dropped_pattern,
+                national / settings.points_1000m_dropped_pattern,
+            ]
+            point_marker = national / ".national_points.checkpoint.json"
+            _check_marker(point_marker, point_outputs)
+            transit = national / files.transit_points_file
+            transit_marker = national / files.national_transit_checkpoint
+            _check_marker(transit_marker, [transit])
+            bridges = national / files.national_bridges_file
+            bridge_marker = national / files.national_bridges_checkpoint
+            _check_marker(bridge_marker, [bridges])
+            markers.extend((point_marker, transit_marker, bridge_marker))
+        inputs = [
+            points, *(() if transit is None else (transit,)), bridges,
+            trunk_links, trunk_nodes, trunk_marker, *grids, *connectors, *markers,
+            root / "config" / "pilot.yaml", root / "config" / "network.yaml",
+            root / "config" / "energy.yaml", root / "config" / "national_car.yaml",
+            Path(__file__), Path(inspect.getfile(component_membership)),
+        ]
+        missing = [path for path in inputs if not path.is_file()]
+        if missing:
+            raise FileNotFoundError(f"national car graph input missing: {missing[0]}")
+        signature = f"national-car:{label}:{state}".encode()
+        fingerprint = point_fingerprint(inputs, signature)
+        if checkpoint_matches(marker, fingerprint, outputs):
+            status = "skipped"
+        else:
+            point_table = pq.ParquetFile(points).read(columns=["cell_id", "node_id"])
+            point_table = point_table.filter(point_table["node_id"].is_valid()).select(
+                ["cell_id"]
+            )
+            if transit is None:
+                transit_table = point_table.slice(0, 0)
+            else:
+                transit_table = pq.ParquetFile(transit).read(
+                    columns=["cell_id", "node_id"]
+                )
+                transit_table = transit_table.filter(
+                    transit_table["node_id"].is_valid()
+                ).select(["cell_id"])
+            weights = ["time_ff_s", "distance_m", *(f"time_{p}_s" for p in periods)]
+
+            def read_layers(paths: list[Path], keys: list[str]) -> pa.Table:
+                return pa.concat_tables([
+                    pq.ParquetFile(path).read(columns=[*keys, *weights])
+                    for path in paths
+                ])
+
+            grid = read_layers(grids, ["from_cell", "to_cell"])
+            connector = read_layers(connectors, ["cell_id", "node_id", "direction"])
+            bridge = read_layers([bridges], ["from_node_id", "to_node_id"])
+            links = read_layers([trunk_links], ["from_node_id", "to_node_id"])
+            trunk_node_table = pq.ParquetFile(trunk_nodes).read()
+            if pilot_only:
+                grid, connector, bridge = filter_pilot_core(
+                    grid, connector, bridge, trunk_node_table,
+                    root / settings.car_grid_gironde_boundary_path,
+                    settings.car_grid_resolution_m,
+                )
+            validate_unique_keys(grid, ("from_cell", "to_cell"))
+            validate_unique_keys(connector, ("cell_id", "node_id", "direction"))
+            validate_unique_keys(bridge, ("from_node_id", "to_node_id"))
+            energy = load_energy_config(root / "config" / "energy.yaml")
+            graph, graph_nodes = build_national_car_graph(
+                point_table, transit_table,
+                trunk_node_table.select(["node_id"]),
+                grid, links, connector, bridge, periods=periods,
+                reference_mass_kg=energy.reference_mass_kg,
+                bike_mass_kg=energy.bike.bike_mass_kg,
+            )
+            components = component_membership(graph, graph_nodes)
+            if point_fingerprint(inputs, signature) != fingerprint:
+                raise ValueError("car graph inputs changed during assembly")
+            target.mkdir(parents=True, exist_ok=True)
+            with tempfile.TemporaryDirectory(prefix=".car-graph-", dir=target) as tmp:
+                temporary = [Path(tmp) / path.name for path in outputs]
+                save_graph(graph, temporary[0])
+                pq.write_table(graph_nodes, temporary[1], compression="zstd")
+                pq.write_table(components, temporary[2], compression="zstd")
+                for source, destination in zip(temporary, outputs, strict=True):
+                    replace_with_retry(source, destination)
+            write_point_checkpoint(marker, fingerprint, outputs)
+            status = "written"
+        component_table = pq.ParquetFile(outputs[2]).read(
+            columns=["component", "component_size"]
+        )
+        sizes = np.asarray(component_table["component_size"].to_numpy(), dtype=np.int64)
+        labels = np.asarray(component_table["component"].to_numpy(), dtype=np.int64)
+        detail = (
+            f"- Nodes: {len(labels)}\n- Strong components: {len(np.unique(labels))}\n"
+            f"- Nodes outside largest component: {len(labels) - int(sizes.max())}\n"
+            "- Component membership is reported; geographic islands are not "
+            "automatically classified.\n"
+        )
+        return {"status": status, "graph": outputs[0], "nodes": outputs[1],
+                "components": outputs[2], "marker": marker, "summary": summary}
+    except Exception as exc:
+        warning = f"{type(exc).__name__}: {exc}"
+        raise
+    finally:
+        elapsed = time.perf_counter() - started
+        with log.open("a", encoding="utf-8") as stream:
+            stream.write(f"{status}; {elapsed:.3f}s; {warning}\n")
+        summary.write_text(
+            f"# {label} car graph {state}\n\n- Status: {status}\n{detail}"
+            f"- Seconds: {elapsed:.3f}\n- Warning: {warning or 'none'}\n"
+            f"- Inputs: {', '.join(map(str, inputs))}\n"
+            f"- Outputs: {', '.join(map(str, outputs))}\n",
+            encoding="utf-8",
+        )
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--state", required=True, type=int)
+    parser.add_argument("--root", type=Path, default=Path.cwd())
+    parser.add_argument("--pilot", action="store_true")
+    args = parser.parse_args(argv)
+    result = assemble(args.state, root=args.root, pilot_only=args.pilot)
+    print(f"car graph: {result['status']}; {result['summary']}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

@@ -3,6 +3,20 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### N2b item 3: national car assembly (2026-12-18)
+
+- Added checkpointed costed trunk extraction, national overlap validation and
+  contraction, and combined-car graph assembly with SCC membership.
+- Area model provenance must agree; provisional peak costs are recorded.
+- Gironde pilot: 2,010 trunk links match; d33-only sampled graph has 5/64
+  slower free-flow pairs (up to 179.297 s) and 10/64 slower AM peak pairs
+  (up to 489.323 s), with no reachability differences. A differing pilot
+  path leaves and re-enters the core; the full-halo reconstruction matched.
+- National coverage, real overlap consistency, island classification and
+  national SCC and Gironde checks remain open. Commands, timings and
+  limitations: `docs/data/step09_points_national.md`.
+- Focused synthetic tests: 12 passed; national runner: 27 passed; Ruff clean.
+
 ### N2b item 4: cap45 pilot (2026-12-18)
 
 - Added isolated capped car costs, all six period costs, split costs and a

@@ -1,8 +1,20 @@
+import shutil
+from pathlib import Path
+
 import numpy as np
 import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
+from mobgrid.graph.csr import load_graph
 from mobgrid.graph.dijkstra import SearchWorkspace, search
-from mobgrid.layers.national_car_graph import build_national_car_graph
+from mobgrid.layers import national_car_graph
+from mobgrid.layers.gridgraph import write_point_checkpoint
+from mobgrid.layers.national_car_graph import (
+    build_national_car_graph,
+    filter_pilot_core,
+    validate_unique_keys,
+)
+from shapely.geometry import box
 
 
 def _costs(table, times):
@@ -51,3 +63,130 @@ def test_combines_grid_transit_trunk_connectors_and_bridges():
             periods=("am_school_term_weekday",),
             reference_mass_kg=74, bike_mass_kg=11,
         )
+
+
+def test_assembly_rejects_duplicate_core_edges_and_connectors():
+    with pytest.raises(ValueError, match="duplicate"):
+        validate_unique_keys(
+            pa.table({"from_cell": [1, 1], "to_cell": [2, 2]}),
+            ("from_cell", "to_cell"),
+        )
+    with pytest.raises(ValueError, match="null"):
+        validate_unique_keys(
+            pa.table({"cell_id": [1], "node_id": [None], "direction": ["entry"]}),
+            ("cell_id", "node_id", "direction"),
+        )
+
+
+def test_pilot_core_filters_grid_by_cell_and_connectors_by_ramp(tmp_path):
+    boundary = tmp_path / "boundary.parquet"
+    pq.write_table(pa.table({"geometry_wkb": [box(0, 0, 2000, 2000).wkb]}), boundary)
+    grid = pa.table({"from_cell": [0, 2], "to_cell": [2, 0]})
+    connectors = pa.table({"node_id": [10, 20], "cell_id": [2, 0]})
+    bridges = pa.table({"from_node_id": [10, 20], "to_node_id": [20, 10]})
+    nodes = pa.table({
+        "node_id": [10, 20], "x": [500.0, 2500.0], "y": [500.0, 500.0]
+    })
+    filtered = filter_pilot_core(grid, connectors, bridges, nodes, boundary, 1000)
+    assert filtered[0]["from_cell"].to_pylist() == [0]
+    assert filtered[1]["node_id"].to_pylist() == [10]
+    assert filtered[2]["from_node_id"].to_pylist() == [10]
+
+def test_national_assembly_reads_core_layers_and_resumes(tmp_path, monkeypatch):
+    repo = Path(__file__).resolve().parents[3]
+    configs = tmp_path / "config"
+    configs.mkdir()
+    for name in (
+        "pilot.yaml", "network.yaml", "energy.yaml", "national_car.yaml",
+        "national_network.yaml",
+    ):
+        shutil.copyfile(repo / "config" / name, configs / name)
+    monkeypatch.setattr(national_car_graph, "metropolitan_departments", lambda: ("33",))
+    monkeypatch.setattr(national_car_graph, "resolve_area", lambda *args: None)
+    monkeypatch.setattr(
+        national_car_graph, "area_root", lambda *args: tmp_path / "area"
+    )
+    settings = national_car_graph.load_network_config(
+        configs / "network.yaml"
+    ).gridgraph
+    files = national_car_graph.load_files(tmp_path)
+    config = national_car_graph.load_config(tmp_path)
+    national = tmp_path / "data" / "base" / "national" / "2021"
+    base = tmp_path / "area" / "data" / "base" / "network" / "2021" / "national"
+    interim = tmp_path / "area" / "data" / "interim" / "network" / "2021" / "national"
+    national.mkdir(parents=True)
+    base.mkdir(parents=True)
+    interim.mkdir(parents=True)
+    periods = tuple(sorted(settings.car_grid_period_files))
+
+    def layer(table, values):
+        table = table.append_column("distance_m", pa.array(values, type=pa.float32()))
+        table = table.append_column("time_ff_s", pa.array(values, type=pa.float32()))
+        for period in periods:
+            table = table.append_column(
+                f"time_{period}_s", pa.array(values, type=pa.float32())
+            )
+        return table
+
+    def write(path, table):
+        pq.write_table(table, path)
+        return path
+
+    point_paths = [
+        national / settings.points_200m_pattern,
+        national / settings.points_1000m_pattern,
+        national / settings.points_200m_dropped_pattern,
+        national / settings.points_1000m_dropped_pattern,
+    ]
+    for path in point_paths:
+        write(path, pa.table({"cell_id": [10], "node_id": [1]}))
+    write_point_checkpoint(
+        national / ".national_points.checkpoint.json", "p", point_paths
+    )
+    transit = write(national / files.transit_points_file, pa.table({
+        "cell_id": [20], "node_id": [2],
+    }))
+    write_point_checkpoint(national / files.national_transit_checkpoint, "t", [transit])
+    bridges = write(national / files.national_bridges_file, layer(pa.table({
+        "from_node_id": pa.array([], type=pa.int64()),
+        "to_node_id": pa.array([], type=pa.int64()),
+    }), []))
+    write_point_checkpoint(national / files.national_bridges_checkpoint, "b", [bridges])
+    links = write(national / config.trunk_links_file, layer(pa.table({
+        "from_node_id": [100], "to_node_id": [101],
+    }), [3.0]))
+    trunk_nodes = write(national / config.trunk_nodes_file, pa.table({
+        "node_id": [100, 101],
+    }))
+    write_point_checkpoint(
+        national / config.trunk_checkpoint, "r", [links, trunk_nodes]
+    )
+    grid = write(base / settings.car_grid_edges_pattern, layer(pa.table({
+        "from_cell": [10], "to_cell": [20],
+    }), [2.0]))
+    grid_outputs = [grid]
+    for name in (settings.car_grid_splits_pattern, settings.car_grid_unreached_pattern):
+        grid_outputs.append(write(base / name, pa.table({"dummy": [1]})))
+    write_point_checkpoint(
+        interim / settings.car_grid_checkpoint_pattern, "g", grid_outputs
+    )
+    connector = write(base / settings.trunk_connectors_block5_transit_pattern, layer(
+        pa.table({"cell_id": [20, 10], "node_id": [100, 101],
+                  "direction": ["entry", "exit"]}), [1.0, 4.0],
+    ))
+    unreachable = write(
+        base / settings.trunk_connector_unreached_block5_transit_pattern,
+        pa.table({"dummy": [1]}),
+    )
+    write_point_checkpoint(
+        interim / settings.trunk_connector_checkpoint_block5_transit_pattern,
+        "c", [connector, unreachable],
+    )
+    result = national_car_graph.assemble(2021, root=tmp_path)
+    assert result["status"] == "written"
+    graph = load_graph(result["graph"])
+    workspace = SearchWorkspace(graph, ())
+    found = search(graph, workspace, np.array([0], dtype=np.int32),
+                   np.array([0.0]), 100)
+    assert found.time_s[1] == 2.0
+    assert national_car_graph.assemble(2021, root=tmp_path)["status"] == "skipped"
