@@ -167,6 +167,26 @@ def test_download_rejects_truncated_or_malformed_files(tmp_path):
             )
 
 
+def test_download_resumes_when_sidecar_is_incomplete(tmp_path, caplog):
+    cfg = _config()
+    calls = []
+    fake = _FakeClock()
+    limiter = avatar.RateLimiter(
+        5, monotonic=fake.monotonic, sleep=fake.sleep,
+    )
+    with _mock_client(calls, CSV_FIXTURE.read_bytes()) as client:
+        avatar.download_measures(
+            client, cfg, [3696], tmp_path, months=["2024-03"], limiter=limiter,
+        )
+        sidecar = next(tmp_path.glob("2024-03/*.json"))
+        sidecar.write_text("{", encoding="utf-8")
+        result = avatar.download_measures(
+            client, cfg, [3696], tmp_path, months=["2024-03"], limiter=limiter,
+        )
+    assert result["downloaded"] == 1 and len(calls) == 2
+    assert "incomplete download metadata" in caplog.text
+
+
 def _stage_raw(raw_dir: Path, name: str, source: Path) -> Path:
     target = raw_dir / "2024-03" / name
     target.parent.mkdir(parents=True, exist_ok=True)

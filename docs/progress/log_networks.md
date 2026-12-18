@@ -3,6 +3,30 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### N2a item 4: national AVATAR (2026-12-18)
+
+- Added an executable national download with one cached all-operator catalogue,
+  shared five/minute limiter, stable monthly chunks and atomic CSV sidecars.
+  Interrupted requests resume without repeating completed months.
+- Point ownership uses the shared metropolitan 2026 cores; each owner matches
+  against its full halo with pilot rules. Operator-prefixed site names avoid
+  collisions. Calendars use zones A/B/C and Corse, preserving pilot defaults.
+- Monthly cleaning, references, period factors, station-edge features, pooling
+  and the national fit are checkpointed. N1 activity subsets include neighbours
+  and the full 2 km-shifted 4 km inbound kernel.
+- The estimator, candidate features, site folds and Duan smearing are reused.
+  Report generation compares national OOF, national-on-Gironde and pilot levels.
+  Missing national models select explicitly provisional Gironde for future costs.
+- Download command: `python -m mobgrid.osm.national_avatar download`.
+  Pacing estimate for the documented 9,787 points: 2,940 requests, 10.2 h;
+  allow 12-24 h with transfers/retries. Actual count is logged before downloading.
+- No download or real compute started. Runner, resources, edges, elevation,
+  BD ALTI, landgrid OSM and nature were not edited while user reruns continue.
+- Commands, prerequisites and pending numerical results are documented in
+  `docs/data/step12_avatar_peak_model_national.md`.
+- Validation: 58 synthetic tests passed in the three touched AVATAR modules;
+  Ruff passed, and Pylance reported no diagnostics or syntax errors.
+
 ### Overnight stage resumption verified (2026-12-18)
 
 - Synthetic runner tests prove completed stages/states are reused and only

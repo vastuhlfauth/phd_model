@@ -96,6 +96,14 @@ present in this session, so the generated report and figure remain pending.
 
 ## Operators and Gironde inventory
 
+National N2a item 4 is implemented separately by
+`python -m mobgrid.osm.national_avatar download`; see
+[national peak model](step12_avatar_peak_model_national.md). It discovers all
+operators through the public `/operators` catalogue with `limit=0` and
+`include_count_points=true`, retaining one resumable snapshot. The pilot CLI,
+operator and output paths are unchanged. National matching uses unique point
+ownership and each owner's halo; school calendars are local to each zone.
+
 Of the public points returned by `countpoints/?limit=0`, those inside the
 2018 simplified [Nouvelle-Aquitaine region outline](https://raw.githubusercontent.com/gregoiredavid/france-geojson/master/regions/nouvelle-aquitaine/region-nouvelle-aquitaine.geojson)
 belong to DIR Atlantique (405 points) and Bordeaux Métropole (492).

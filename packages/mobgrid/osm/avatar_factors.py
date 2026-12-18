@@ -228,19 +228,21 @@ def parse_public_holiday_json(path: Path) -> set[date]:
     return {date.fromisoformat(str(value)[:10]) for value in values}
 
 
-def parse_school_holiday_csv(path: Path) -> set[date]:
-    """Read zone-A Bordeaux school periods from the public CSV export."""
+def parse_school_holiday_csv(
+    path: Path, *, zone: str = "Zone A", location: str | None = "Bordeaux",
+) -> set[date]:
+    """Read school periods; default to the pilot's zone-A Bordeaux calendar."""
     text = path.read_text(encoding="utf-8-sig")
     dialect = csv.Sniffer().sniff(text[:4096], delimiters=";,")
     reader = csv.DictReader(text.splitlines(), dialect=dialect)
     result: set[date] = set()
     for row in reader:
         zones = str(row.get("zones") or "").strip()
-        location = str(row.get("location") or "").strip()
+        row_location = str(row.get("location") or "").strip()
         population = str(row.get("population") or "").strip()
-        if zones != "Zone A":
+        if zones != zone:
             continue
-        if location != "Bordeaux":
+        if location is not None and row_location != location:
             continue
         if population not in {"-", "Élèves"}:
             continue

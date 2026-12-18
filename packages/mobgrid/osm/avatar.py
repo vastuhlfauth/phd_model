@@ -159,7 +159,11 @@ def _download_complete(target: Path, params: dict) -> bool:
     sidecar = target.with_suffix(".json")
     if not target.is_file() or not sidecar.is_file():
         return False
-    meta = json.loads(sidecar.read_text(encoding="utf-8"))
+    try:
+        meta = json.loads(sidecar.read_text(encoding="utf-8"))
+    except json.JSONDecodeError:
+        logger.warning("incomplete download metadata, retrying %s", target)
+        return False
     return meta.get("params") == params and meta.get("bytes") == target.stat().st_size
 
 
@@ -254,9 +258,12 @@ def fetch_csv(
         "sha256": digest.hexdigest(),
         "downloaded_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
     }
-    target.with_suffix(".json").write_text(
+    sidecar = target.with_suffix(".json")
+    sidecar_temporary = sidecar.with_name(sidecar.name + ".part")
+    sidecar_temporary.write_text(
         json.dumps(meta, indent=2) + "\n", encoding="utf-8"
     )
+    replace_with_retry(sidecar_temporary, sidecar)
     return rows
 
 

@@ -36,6 +36,19 @@ def test_day_type_keeps_holiday_bridge_days_apart():
     )
 
 
+def test_school_holiday_parser_can_select_non_pilot_zone(tmp_path):
+    path = tmp_path / "school.csv"
+    path.write_text(
+        "zones;location;population;start_date;end_date\n"
+        "Zone A;Bordeaux;-;2024-02-10;2024-02-12\n"
+        "Zone B;Rennes;-;2024-02-17;2024-02-19\n",
+        encoding="utf-8",
+    )
+    assert avatar_factors.parse_school_holiday_csv(
+        path, zone="Zone B", location=None,
+    ) == {date(2024, 2, 17), date(2024, 2, 18)}
+
+
 def test_calendar_covers_period_and_public_holiday_takes_precedence():
     table = avatar_factors.build_calendar(
         date(2024, 5, 6),
