@@ -137,6 +137,18 @@ def test_graph_stage_uses_national_point_preparation(repo):
     assert national._DEPENDS["grids"] == ("graphs",)
 
 
+def test_trunk_stages_run_core_ramps_and_bridges():
+    steps = national.build_steps([2021], ["trunk", "connectors"], None)
+    assert _names(steps) == ["trunk_2021", "connectors_2021"]
+    assert steps[0].commands[0][3] == "links"
+    commands = steps[1].commands
+    assert len(commands) == 2
+    assert all("--core-only" in command for command in commands)
+    assert [command[command.index("--variant") + 1] for command in commands] == [
+        "own_cell", "block5"
+    ]
+
+
 def test_non_osm_stages_do_not_require_national_tables(repo, monkeypatch):
     seen = []
 

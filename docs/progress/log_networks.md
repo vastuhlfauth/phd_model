@@ -3,6 +3,18 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### N2b item 2: area trunk and connectors (2026-12-18)
+
+- Added checkpointed trunk and connector runner stages, using the separate
+  network resources. Connectors search from core ramps; bridges retain halo
+  ramp targets. Areas with no trunk or no core ramps produce empty layers.
+- Synthetic trunk and runner tests: 51 passed; Ruff clean.
+- The isolated d33 pilot-input comparison remains unimplemented. Transit
+  points selected independently in overlapping halos may differ physically
+  for the same cell; resolve and validate before national assembly.
+- No real-data computation was run. Commands and prerequisites are in
+  `docs/data/step09_points_national.md`.
+
 ### N2b item 2: core points (2026-12-18)
 
 - Added the `points` runner stage and a separate core-only point output.

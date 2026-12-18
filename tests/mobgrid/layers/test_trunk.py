@@ -33,6 +33,23 @@ _CAPACITIES = {
 _PERIODS = tuple(sorted(_REQUIRED_PERIODS))
 
 
+def test_core_ramps_use_node_coordinates_not_cell_membership():
+    nodes = pa.table({
+        "node_id": [1, 2, 3], "x": [500.0, 1000.0, 1200.0],
+        "y": [500.0, 500.0, 500.0], "is_boundary": [True, True, True],
+    })
+    with duckdb.connect() as connection:
+        connection.execute("LOAD spatial")
+        connection.execute("""
+            CREATE TEMP TABLE department_boundary AS
+            SELECT ST_GeomFromText(
+                'POLYGON ((0 0, 1000 0, 1000 1000, 0 1000, 0 0))'
+            ) AS geom
+        """)
+        selected = trunk._core_boundary_nodes(connection, nodes)
+    assert selected.column("node_id").to_pylist() == [1, 2]
+
+
 def test_bridge_links_cover_motorroad_gap_and_service_loop():
     graph = csr_from_indexed_edges(
         "car_local", np.array([1, 2, 3, 4, 5, 6, 7], dtype=np.int64),
@@ -325,6 +342,37 @@ def test_connector_run_keeps_one_way_nodes_and_resumes(tmp_path, monkeypatch):
     assert bridges[0]["classes"] == ["service"]
     status, _ = trunk.run_trunk_connectors(2021, "pilot", root=tmp_path)
     assert status == "skipped"
+
+    nodes = pq.read_table(inputs.trunk_nodes)
+    nodes = nodes.append_column("x", pa.array([1.0, 2.0, 3.0, 4.0]))
+    nodes = nodes.append_column("y", pa.array([1.0, 2.0, 3.0, 4.0]))
+    pq.write_table(nodes, inputs.trunk_nodes)
+    for name in ("sources.yaml", "nature.yaml"):
+        (config / name).write_text("{}", encoding="utf-8")
+    (tmp_path / "contours.parquet").touch()
+    monkeypatch.setattr(trunk, "load_pilot_config", lambda *args: SimpleNamespace(
+        paths={"interim": "interim"}, department="33"
+    ))
+    monkeypatch.setattr(trunk, "load_manifest", lambda *args: None)
+    monkeypatch.setattr(trunk, "load_nature_config", lambda *args: SimpleNamespace(
+        contours_source="contours"
+    ))
+    monkeypatch.setattr(trunk, "_find_source", lambda *args: SimpleNamespace(
+        local_path="contours.parquet"
+    ))
+    monkeypatch.setattr(trunk, "_create_boundary", lambda *args: None)
+    monkeypatch.setattr(trunk, "_core_boundary_nodes", lambda _, n: n.slice(2, 1))
+    trunk.run_trunk_connectors(2021, "pilot", root=tmp_path, core_only=True)
+    assert pq.read_table(tmp_path / "connectors.parquet").num_rows == 0
+    bridges = pq.read_table(tmp_path / "bridges.parquet").to_pylist()
+    assert [(row["from_node_id"], row["to_node_id"]) for row in bridges] == [(14, 16)]
+
+    monkeypatch.setattr(trunk, "_core_boundary_nodes", lambda _, n: n.slice(0, 0))
+    trunk.run_trunk_connectors(
+        2021, "pilot", root=tmp_path, core_only=True, force=True
+    )
+    assert pq.read_table(tmp_path / "connectors.parquet").num_rows == 0
+    assert pq.read_table(tmp_path / "bridges.parquet").num_rows == 0
 
 
 def test_combined_car_uses_ramps_and_round_trips_csr(tmp_path):
@@ -1289,7 +1337,7 @@ def _write_inputs(tmp_path, rows):
     )
 
 
-def _build(inputs, resolution_m=1000):
+def _build(inputs, resolution_m=1000, *, allow_empty=False):
     with duckdb.connect() as connection:
         stats, edges, nodes = _prepare_car_edges(
             connection,
@@ -1297,6 +1345,7 @@ def _build(inputs, resolution_m=1000):
             period_names=_PERIODS,
             capacities=_CAPACITIES,
             resolution_m=resolution_m,
+            allow_empty=allow_empty,
         )
     links, kept_nodes = _make_links(
         edges,
@@ -1330,6 +1379,15 @@ def _edge(
         "length_m": length,
         "time_ff_s": time,
     }
+
+
+def test_area_without_trunk_produces_empty_typed_layers(tmp_path):
+    inputs = _write_inputs(tmp_path, [_edge(1, 1, 2, "residential")])
+    stats, _, _, links, nodes = _build(inputs, allow_empty=True)
+    assert stats[4] == 0
+    assert links.num_rows == 0
+    assert nodes.num_rows == 0
+    assert links.schema.field("from_node_id").type == pa.int64()
 
 
 def test_car_local_and_trunk_partition_every_car_edge_and_kilometre(tmp_path):

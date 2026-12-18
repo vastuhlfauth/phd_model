@@ -17,9 +17,13 @@ import numpy as np
 import numpy.typing as npt
 import pyarrow as pa
 import pyarrow.parquet as pq
+from acquire.manifest import load_manifest
 from common.config import load_pilot_config
 from common.fileio import replace_with_retry
 from common.grid import _CELL_ID_BASE
+from landgrid.destinations import _create_boundary
+from landgrid.nature.config import load_nature_config
+from landgrid.nature.pipeline import _find_source
 from landgrid.origins.fichiers_fonciers import load_origins_config
 from numba import njit
 
@@ -702,6 +706,7 @@ def _prepare_car_edges(
     period_names: tuple[str, ...],
     capacities: Mapping[str, Mapping[str, float]],
     resolution_m: int,
+    allow_empty: bool = False,
 ) -> tuple[tuple[int, float, int, float, int, float], pa.Table, pa.Table]:
     """Select the section 8.5 complement and attach SI edge costs and capacities."""
     missing_capacities = set(_TRUNK_CAPACITY_CLASSES) - set(capacities)
@@ -754,7 +759,7 @@ def _prepare_car_edges(
         car_length, local_length + trunk_length, rtol=1e-10, atol=1e-6
     ):
         raise ValueError("car-local and trunk lengths do not partition car")
-    if not trunk_count:
+    if not trunk_count and not allow_empty:
         raise ValueError("no directed trunk edges selected for this state and area")
 
     invalid_lanes = connection.execute(f"""
@@ -1306,11 +1311,31 @@ def _write_summary(
     path.write_text("\n".join(lines), encoding="utf-8")
 
 
+def _core_boundary_nodes(
+    connection: duckdb.DuckDBPyConnection, nodes: pa.Table,
+) -> pa.Table:
+    """Select ramp nodes covered by the department boundary in EPSG:3035."""
+    connection.register("_core_ramp_candidates", nodes)
+    try:
+        return connection.execute("""
+            SELECT n.*
+            FROM _core_ramp_candidates n
+            WHERE n.is_boundary AND EXISTS (
+                SELECT 1 FROM department_boundary d
+                WHERE ST_Covers(d.geom, ST_Point(n.x, n.y))
+            )
+            ORDER BY n.node_id
+        """).to_arrow_table()
+    finally:
+        connection.unregister("_core_ramp_candidates")
+
+
 def run_trunk_connectors(
     state: int,
     area: str,
     *,
     variant: ConnectorVariant | None = None,
+    core_only: bool = False,
     force: bool = False,
     root: Path = Path("."),
 ) -> tuple[str, Path]:
@@ -1342,17 +1367,25 @@ def run_trunk_connectors(
         root / "config" / "network.yaml", root / "config" / "energy.yaml",
         root / "config" / "pilot.yaml",
     ]
+    contours = None
+    if core_only:
+        manifest_path = root / "config" / "sources.yaml"
+        nature_path = root / "config" / "nature.yaml"
+        manifest = load_manifest(manifest_path)
+        nature = load_nature_config(nature_path)
+        contours = root / _find_source(manifest, nature.contours_source).local_path
+        source_paths.extend((manifest_path, nature_path, contours))
     missing = [path for path in source_paths if not path.is_file()]
     if missing:
         raise FileNotFoundError(f"connector input is missing: {missing[0]}")
     fingerprint = point_fingerprint(
         [*source_paths, Path(__file__), Path(inspect.getfile(search)),
          Path(inspect.getfile(build_csr_graph))],
-        (
+        ((
             f"connectors:{state}:{area}"
             if variant == "own_cell"
             else f"connectors:{state}:{area}:{variant}"
-        ).encode(),
+        ) + (":core" if core_only else "")).encode(),
     )
     log_dir = root / settings.car_grid_log_directory
     log_dir.mkdir(parents=True, exist_ok=True)
@@ -1399,22 +1432,32 @@ def run_trunk_connectors(
                     else None
                 )
             points = pq.read_table(points_path, columns=["cell_id", "node_id"])
-            nodes = pq.read_table(
-                inputs.trunk_nodes,
-                columns=["node_id", "kind", "is_boundary", "cell_1km_id"],
-            )
+            columns = ["node_id", "kind", "is_boundary", "cell_1km_id"]
+            if core_only:
+                columns.extend(("x", "y"))
+            nodes = pq.read_table(inputs.trunk_nodes, columns=columns)
             if any(nodes.column(name).null_count for name in (
                 "node_id", "is_boundary", "cell_1km_id"
             )):
                 raise ValueError("trunk boundary metadata contains nulls")
             nodes = nodes.filter(nodes.column("is_boundary"))
-            if not len(nodes):
+            if not len(nodes) and not core_only:
                 raise ValueError("no trunk boundary nodes")
+            search_nodes = nodes
+            if core_only:
+                if contours is None:
+                    raise ValueError("core boundary input is missing")
+                with duckdb.connect() as connection:
+                    connection.execute("LOAD spatial")
+                    _create_boundary(connection, contours, pilot.department)
+                    search_nodes = _core_boundary_nodes(connection, nodes)
             parts_dir = interim / settings.trunk_connector_parts_directory / fingerprint
             parts_dir.mkdir(parents=True, exist_ok=True)
             connector_parts: list[pa.Table] = []
             missing_parts: list[pa.Table] = []
-            for start in range(0, len(nodes), settings.trunk_connector_batch_size):
+            for start in range(
+                0, max(1, len(search_nodes)), settings.trunk_connector_batch_size
+            ):
                 part = (
                     parts_dir / f"{start}_connectors.parquet",
                     parts_dir / f"{start}_unreached.parquet",
@@ -1424,7 +1467,7 @@ def run_trunk_connectors(
                 if force or not checkpoint_matches(part_marker, part_fingerprint, part):
                     built = _make_connectors(
                         graph, points,
-                        nodes.slice(start, settings.trunk_connector_batch_size),
+                        search_nodes.slice(start, settings.trunk_connector_batch_size),
                         periods, settings.trunk_connector_cutoff_s,
                         neighbourhood=variant,
                     )
@@ -1688,6 +1731,7 @@ def run_trunk_links(
     area: str,
     *,
     force: bool = False,
+    core_only: bool = False,
     root: Path = Path("."),
 ) -> TrunkBuildResult:
     """Write checkpointed directed trunk links and kept nodes (sections 8.5, 12)."""
@@ -1730,6 +1774,7 @@ def run_trunk_links(
             "periods": period_names,
             "capacity_per_lane_vph": settings.capacity_per_lane_vph,
             "energy_kj_per_s": car_rate,
+            **({"core_only": True} if core_only else {}),
         },
         sort_keys=True,
     ).encode("utf-8")
@@ -1794,6 +1839,7 @@ def run_trunk_links(
             period_names=period_names,
             capacities=settings.capacity_per_lane_vph,
             resolution_m=settings.car_grid_resolution_m,
+            allow_empty=core_only,
         )
         timings.append(("filter and inputs", time.perf_counter() - stage_started))
         stage_started = time.perf_counter()
@@ -2526,6 +2572,7 @@ def main(argv: list[str] | None = None, *, root: Path | None = None) -> int:
     links.add_argument("--state", type=int, required=True)
     links.add_argument("--area", required=True)
     links.add_argument("--force", action="store_true")
+    links.add_argument("--core-only", action="store_true")
     connectors = commands.add_parser("connectors", help="build local ramp connectors")
     connectors.add_argument("--state", type=int, required=True)
     connectors.add_argument("--area", required=True)
@@ -2533,6 +2580,7 @@ def main(argv: list[str] | None = None, *, root: Path | None = None) -> int:
         "--variant", choices=("own_cell", "block5", "block5_transit")
     )
     connectors.add_argument("--force", action="store_true")
+    connectors.add_argument("--core-only", action="store_true")
     combined = commands.add_parser("combined", help="build the combined car graph")
     combined.add_argument("--state", type=int, required=True)
     combined.add_argument("--area", required=True)
@@ -2559,7 +2607,8 @@ def main(argv: list[str] | None = None, *, root: Path | None = None) -> int:
     workspace = root or Path.cwd()
     if args.command == "links":
         result = run_trunk_links(
-            args.state, args.area, force=args.force, root=workspace
+            args.state, args.area, force=args.force, core_only=args.core_only,
+            root=workspace
         )
         if result.status == "skipped":
             print(
@@ -2577,9 +2626,10 @@ def main(argv: list[str] | None = None, *, root: Path | None = None) -> int:
             print(f"{name}: {seconds:.3f} s")
         print(f"summary: {result.summary_path}")
     elif args.command == "connectors":
+        options = {"core_only": True} if args.core_only else {}
         status, summary = run_trunk_connectors(
             args.state, args.area, variant=args.variant,
-            force=args.force, root=workspace
+            force=args.force, root=workspace, **options
         )
         print(f"trunk connectors: {status}; summary: {summary}")
     elif args.command == "combined":

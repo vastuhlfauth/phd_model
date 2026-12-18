@@ -48,7 +48,7 @@ from common.resources import (
 LANDGRID_STAGES = ("origins", "services", "nature", "social", "jobs", "destinations")
 STAGES = (
     *LANDGRID_STAGES, "road_clip", "road_edges", "elevation", "radar", "costs",
-    "points", "graphs", "grids",
+    "points", "graphs", "grids", "trunk", "connectors",
 )
 NETWORK_STAGES = (
     "costs", "graphs", "points", "grids", "trunk", "connectors",
@@ -69,6 +69,8 @@ _DEPENDS = {
     "points": ("destinations", "road_edges"),
     "graphs": ("costs", "points"),
     "grids": ("graphs",),
+    "trunk": ("graphs",),
+    "connectors": ("trunk",),
 }
 _JOBS_GROUPS = ("BE,FZ,GZ,HZ,IZ,JZ-NZ,RZ-UZ", "OZ,PZ,QA,QB", "AZ")
 # State -> OSM snapshot year and Fichiers fonciers vintage (config/jobs.yaml).
@@ -318,6 +320,19 @@ def build_steps(
                 )
                 for mode in ("car-edges", "bike-edges")
             )))
+        if "trunk" in wanted:
+            steps.append(Step("trunk", state, (_module(
+                "mobgrid.layers.trunk", "links", "--state", state,
+                "--area", "national", "--core-only",
+            ),)))
+        if "connectors" in wanted:
+            steps.append(Step("connectors", state, tuple(
+                _module(
+                    "mobgrid.layers.trunk", "connectors", "--state", state,
+                    "--area", "national", "--variant", variant, "--core-only",
+                )
+                for variant in ("own_cell", "block5")
+            )))
     return steps
 
 
@@ -370,18 +385,20 @@ def run_area(
             dep for dep in _DEPENDS[step.stage] if (dep, step.state) in failed
         ]
         if blockers:
-            if step.stage in ("costs", "points", "graphs", "grids"):
+            if step.stage in (
+                "costs", "points", "graphs", "grids", "trunk", "connectors"
+            ):
                 _marker(root, step).unlink(missing_ok=True)
             result.steps[step.key] = StepResult("skipped", detail=f"after {blockers}")
             failed.add((step.stage, step.state))
             continue
         marker = _marker(root, step)
         if marker.exists() and not force and step.stage not in (
-            "costs", "points", "graphs", "grids"
+            "costs", "points", "graphs", "grids", "trunk", "connectors"
         ):
             result.steps[step.key] = StepResult("reused")
             continue
-        if step.stage in ("costs", "points", "graphs", "grids"):
+        if step.stage in ("costs", "points", "graphs", "grids", "trunk", "connectors"):
             marker.unlink(missing_ok=True)
         started = time.perf_counter()
         status = "done"
