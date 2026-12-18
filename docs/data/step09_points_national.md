@@ -31,6 +31,8 @@ core-origin grids, trunk links and core-ramp connectors can be built with:
 
 ```powershell
 python -m common.national run --states 2021 2023 --stages graphs,grids,trunk,connectors --workers 3
+python -m mobgrid.layers.national_bridges --state 2021
+python -m mobgrid.layers.national_bridges --state 2023
 ```
 
 Each graph stage clips national activity and transit points to the halo and
@@ -39,5 +41,7 @@ halo destinations. Trunk links use the area network; connectors search from
 core ramps, while bridge targets include halo ramps. Areas with no trunk or no
 core ramps produce empty layers.
 
-National bridge assembly and the Gironde pilot-input comparison are not yet
-implemented. None of these commands has yet been run on real data.
+Bridge assembly checks all area connector checkpoints and retains the fastest
+free-flow path for each directed node pair, with deterministic tie-breaking.
+The Gironde pilot-input comparison is not yet implemented. None of these
+commands has yet been run on real data.

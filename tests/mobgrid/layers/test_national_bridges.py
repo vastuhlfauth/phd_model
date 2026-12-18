@@ -1,0 +1,78 @@
+import shutil
+from pathlib import Path
+
+import pyarrow as pa
+import pyarrow.parquet as pq
+import pytest
+from mobgrid.layers import national_bridges
+from mobgrid.layers.gridgraph import write_point_checkpoint
+
+
+def _area(root: Path, code: str, rows: list[dict]) -> None:
+    root = root / "data" / "areas" / f"d{code}"
+    base = root / "data" / "base" / "network" / "2021" / "national"
+    base.mkdir(parents=True)
+    paths = [
+        base / "trunk_connectors.parquet",
+        base / "trunk_connector_unreached.parquet",
+        base / "trunk_bridges.parquet",
+    ]
+    pq.write_table(pa.table({"node_id": [1]}), paths[0])
+    pq.write_table(
+        pa.table({"node_id": []}, schema=pa.schema([("node_id", pa.int64())])), paths[1]
+    )
+    schema = pa.schema(
+        [
+            ("from_node_id", pa.int64()),
+            ("to_node_id", pa.int64()),
+            ("time_ff_s", pa.float32()),
+            ("distance_m", pa.float32()),
+            ("energy_kj", pa.float32()),
+            ("capacity_vph", pa.float32()),
+            ("classes", pa.list_(pa.string())),
+        ]
+    )
+    pq.write_table(pa.Table.from_pylist(rows, schema=schema), paths[2])
+    marker = root / "data" / "interim" / "network" / "2021" / "national"
+    write_point_checkpoint(marker / ".trunk_connectors.checkpoint.json", "x", paths)
+
+
+def _bridge(source: int, target: int, time: float) -> dict:
+    return {
+        "from_node_id": source,
+        "to_node_id": target,
+        "time_ff_s": time,
+        "distance_m": time * 10,
+        "energy_kj": time,
+        "capacity_vph": 1000,
+        "classes": ["service"],
+    }
+
+
+def test_bridge_union_deduplicates_by_directed_key(tmp_path):
+    config = tmp_path / "config"
+    config.mkdir()
+    for name in ("pilot.yaml", "network.yaml", "national_network.yaml"):
+        shutil.copyfile(Path("config") / name, config / name)
+    _area(tmp_path, "01", [_bridge(1, 2, 20), _bridge(3, 4, 10)])
+    _area(tmp_path, "02", [_bridge(1, 2, 15), _bridge(2, 1, 5)])
+    result = national_bridges.assemble(2021, root=tmp_path, departments=("01", "02"))
+    assert result["count"] == 3
+    assert result["duplicates"] == 1
+    output = tmp_path / "data" / "base" / "national" / "2021" / "trunk_bridges.parquet"
+    rows = pq.read_table(output).to_pylist()
+    assert [(r["from_node_id"], r["to_node_id"], r["time_ff_s"]) for r in rows] == [
+        (1, 2, 15),
+        (2, 1, 5),
+        (3, 4, 10),
+    ]
+    assert (
+        national_bridges.assemble(2021, root=tmp_path, departments=("01", "02"))[
+            "status"
+        ]
+        == "skipped"
+    )
+    marker = tmp_path / "data" / "areas" / "d02" / "data" / "interim" / "network"
+    (marker / "2021" / "national" / ".trunk_connectors.checkpoint.json").unlink()
+    with pytest.raises(FileNotFoundError, match="checkpoint"):
+        national_bridges.assemble(2021, root=tmp_path, departments=("01", "02"))

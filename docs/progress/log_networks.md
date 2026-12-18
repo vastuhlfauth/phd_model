@@ -10,8 +10,10 @@ Newest entry first. Add yours at the top.
 - Area graphs clip the national transit union rather than place halo transit
   independently. The grid stages consume those graph points.
 - Synthetic tests cover core ownership, exclusion, union and graph clipping.
-- National bridge assembly and the d33 comparison remain pending; no real-data
-  computation was run. See `docs/data/step09_points_national.md`.
+- National bridge assembly validates area connector checkpoints and retains
+  the fastest free-flow path per directed node pair, reporting duplicates.
+- The d33 comparison remains pending; no real-data computation was run.
+  See `docs/data/step09_points_national.md`.
 
 ### N2b item 2: area trunk and connectors (2026-12-18)
 
