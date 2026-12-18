@@ -14,6 +14,10 @@ def repo(tmp_path: Path) -> Path:
     (tmp_path / "config" / "resources.yaml").write_text(
         Path("config/resources.yaml").read_text(encoding="utf-8"), encoding="utf-8"
     )
+    (tmp_path / "config" / "resources_network.yaml").write_text(
+        Path("config/resources_network.yaml").read_text(encoding="utf-8"),
+        encoding="utf-8",
+    )
     (tmp_path / "config" / "pilot.yaml").write_text(
         yaml.safe_dump(
             {
@@ -49,6 +53,41 @@ def test_build_steps_order_and_social_stage():
     assert jobs.commands[0][jobs.commands[0].index("--year") + 1] == "2024"
     with pytest.raises(ValueError):
         national.build_steps([2021], ["bogus"], None)
+
+
+def test_costs_stage_follows_radar_and_rechecks_its_checkpoint(repo):
+    steps = national.build_steps([2021], ["elevation", "radar", "costs"], None)
+    assert _names(steps) == ["elevation_2021", "radar_2021", "costs_2021"]
+    assert steps[-1].commands[0][2] == "mobgrid.osm.costs"
+    assert national._DEPENDS["costs"] == ("radar",)
+
+    spec = resolve_area("d90", repo)
+    calls = []
+
+    def run(command, cwd, log):
+        calls.append(command[2])
+        return 0
+
+    national.run_area(spec, repo, steps, runner=run)
+    calls.clear()
+    result = national.run_area(spec, repo, steps, runner=run)
+    assert result.steps["elevation_2021"].status == "reused"
+    assert result.steps["radar_2021"].status == "reused"
+    assert calls == ["mobgrid.osm.costs"]
+    result = national.run_area(
+        spec, repo, steps,
+        runner=lambda command, cwd, log: int(command[2] == "mobgrid.osm.costs"),
+    )
+    assert result.steps["costs_2021"].status == "failed"
+    assert not national._marker(national.prepare_area(spec, repo), steps[-1]).exists()
+    result = national.run_area(
+        spec, repo, steps, force=True,
+        runner=lambda command, cwd, log: int(
+            command[2] == "mobgrid.osm.national_radar_area"
+        ),
+    )
+    assert result.steps["radar_2021"].status == "failed"
+    assert result.steps["costs_2021"].status == "skipped"
 
 
 def test_non_osm_stages_do_not_require_national_tables(repo, monkeypatch):

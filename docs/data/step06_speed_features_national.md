@@ -23,4 +23,5 @@ The command fails without replacing the existing feature file if any key,
 column or value differs. It also checks matched radar features and writes its
 normal dated log and summary. The real d33 equality check and runtime, including
 the under-20-minute target, remain unmeasured; no real-data job was run.
-Network-stage integration into `common.national` remains frozen.
+The N2a `costs` stage builds checkpointed per-area features from these
+helpers and national activity cells; its real-data runtime remains unmeasured.

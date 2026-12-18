@@ -1,0 +1,4 @@
+speed_fit_models:
+  2021: data/interim/speeds/national/2021/speed_fit.json
+  2023: data/interim/speeds/national/2023/speed_fit.json
+peak_model: data/interim/avatar/national/peak_model.json

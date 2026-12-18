@@ -4,10 +4,13 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import inspect
 import json
 import logging
 import sys
+import tempfile
 import time
+from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 from statistics import mean, median
@@ -15,10 +18,15 @@ from typing import TYPE_CHECKING, TypedDict
 
 import duckdb
 import numpy as np
+import pyarrow as pa
+import pyarrow.compute as pc
 import pyarrow.parquet as pq
+import shapely
+import yaml
 from common.config import load_pilot_config
 from common.duckdb_io import open_connection, write_parquet
 from common.fileio import replace_with_retry
+from pydantic import BaseModel, ConfigDict
 
 from mobgrid.energy.rates import (
     EnergyConfig,
@@ -36,6 +44,75 @@ logger = logging.getLogger(__name__)
 _BUILD_VERSION = 4
 _CAR_BUILD_VERSION = 4
 _REPORT_HEADING = "## Edge costs"
+
+
+class NationalCostsConfig(BaseModel):
+    """Configured national speed and peak models for per-area costs (8.1, 12)."""
+
+    model_config = ConfigDict(extra="forbid")
+    speed_fit_models: dict[int, Path]
+    peak_model: Path
+
+
+@dataclass(frozen=True)
+class NationalCostPaths:
+    """Area network and national activity inputs for section 8.1 costs."""
+
+    edges: Path
+    nodes: Path
+    origins: Path
+    jobs: Path
+    output: Path
+    cache: Path
+    unfitted: Path
+
+
+def _national_models(
+    root: Path, state: int, network: NetworkConfig, settings: NationalCostsConfig,
+) -> tuple[Path, Path, bool]:
+    """Resolve the required state fit and national or provisional peak model."""
+    from mobgrid.osm.national_avatar import select_peak_model
+
+    if state not in settings.speed_fit_models:
+        raise ValueError(f"no national speed-fit model configured for state {state}")
+    fit = root / settings.speed_fit_models[state]
+    if not fit.is_file():
+        raise FileNotFoundError(
+            f"national speed fit missing: {fit}; run "
+            f"python -m mobgrid.osm.national_speed_fit --state {state} "
+            "(see docs/data/step06_speed_fit_national.md for required inputs)"
+        )
+    if network.avatar is None or network.avatar.peak_factors is None:
+        raise ValueError("avatar.peak_factors configuration is required")
+    peak, provisional = select_peak_model(
+        root / settings.peak_model,
+        root / network.avatar.peak_factors.peak_model_path,
+    )
+    return fit, peak, provisional
+
+
+def _validate_national_fit(fit: Path, state: int, network: NetworkConfig) -> None:
+    """Reject missing, stale or wrong-state national fit provenance (8.1)."""
+    checkpoint = fit.with_suffix(".checkpoint.json")
+    if not checkpoint.is_file():
+        raise ValueError(f"national speed-fit checkpoint missing: {checkpoint}")
+    metadata = json.loads(checkpoint.read_text(encoding="utf-8"))
+    signature = metadata.get("signature")
+    if not isinstance(signature, dict) or not _checkpoint_matches(
+        checkpoint, signature, fit
+    ) or signature.get("state") != state:
+        raise ValueError(f"national speed fit is stale or for another state: {fit}")
+    source = signature.get("network")
+    if not isinstance(source, dict) or not isinstance(source.get("path"), str):
+        raise ValueError(f"national speed fit lacks network provenance: {fit}")
+    config = Path(source["path"])
+    if (
+        not config.is_file()
+        or _file_signature(config) != source
+        or load_network_config(config).model_dump(mode="json")
+        != network.model_dump(mode="json")
+    ):
+        raise ValueError(f"national speed fit uses a different network config: {fit}")
 
 
 class _RouteResult(TypedDict):
@@ -820,11 +897,463 @@ def _write_speed_fit_report(
         temporary.unlink(missing_ok=True)
 
 
+def _national_activity_and_features(
+    connection: duckdb.DuckDBPyConnection,
+    *,
+    paths: NationalCostPaths,
+    unfitted: Path,
+    network: NetworkConfig,
+    margin_m: int,
+) -> tuple[Path, Path, Path]:
+    """Build halo-aware 200 m activity subsets and all-edge features (8.1, 12)."""
+    from mobgrid.osm import national_speed_fit, radar_speeds, speed_features, speed_fit
+
+    radius = network.radar_speeds.fit.activity_density_radii_m[1]
+    if margin_m < radius:
+        raise ValueError("national activity margin is smaller than the fit radius")
+    signature = {
+        "inputs": [_file_signature(path) for path in (
+            paths.edges, paths.nodes, unfitted, paths.origins, paths.jobs,
+        )],
+        "network": network.model_dump(mode="json"),
+        "margin_m": margin_m,
+        "logic": {
+            module.__name__: hashlib.sha256(
+                Path(module.__file__).read_bytes()
+            ).hexdigest()
+            for module in (national_speed_fit, radar_speeds, speed_features, speed_fit)
+        },
+        "orchestration": hashlib.sha256(
+            inspect.getsource(_national_activity_and_features).encode("utf-8")
+        ).hexdigest(),
+    }
+    origins = paths.cache / "activity_origins.parquet"
+    jobs = paths.cache / "activity_jobs.parquet"
+    output = paths.cache / "edge_features.parquet"
+    segments: pa.Table | None = None
+    geometries: np.ndarray | None = None
+
+    def load_segments() -> tuple[pa.Table, np.ndarray]:
+        nonlocal segments, geometries
+        if segments is None or geometries is None:
+            segments, geometries = radar_speeds.load_segments(
+                connection, paths.edges, unfitted, network
+            )
+            if not len(segments):
+                raise ValueError(f"area has no car segments: {paths.edges}")
+        return segments, geometries
+
+    if not all(
+        _checkpoint_matches(path.with_suffix(".json"), signature, path)
+        for path in (origins, jobs)
+    ):
+        _, lines = load_segments()
+        bounds = tuple(float(value) for value in shapely.total_bounds(lines))
+        with tempfile.TemporaryDirectory(prefix="activity_", dir=paths.cache) as temp:
+            subset = national_speed_fit.write_activity_subset(
+                connection, paths.origins, paths.jobs, Path(temp), bounds=bounds,
+                radius_m=margin_m,
+                cell_resolution_m=network.radar_speeds.fit.activity_grid_cell_m,
+            )
+            for source, target in zip(subset, (origins, jobs), strict=True):
+                replace_with_retry(source, target)
+                _save_checkpoint(target.with_suffix(".json"), signature, target)
+    if _checkpoint_matches(output.with_suffix(".json"), signature, output):
+        return origins, jobs, output
+
+    table, _ = load_segments()
+    speed_fit._create_activity_cells(
+        connection, origins_path=origins, jobs_path=jobs, network=network,
+        table_name="_national_cost_activity",
+    )
+    parts = paths.cache / "feature_parts"
+    parts.mkdir(parents=True, exist_ok=True)
+    size = network.speed_features.batch_segments
+    part_paths: list[str] = []
+    for start in range(0, len(table), size):
+        part = parts / f"{start:012d}.parquet"
+        part_signature = {
+            **signature, "start": start, "count": min(size, len(table) - start),
+        }
+        if not _checkpoint_matches(part.with_suffix(".json"), part_signature, part):
+            batch = speed_features.compute_batch(
+                connection, paths.edges, paths.nodes, origins, jobs, table, network,
+                parts / f"{start:012d}.targets.tmp.parquet",
+                table.slice(start, size), activity_table="_national_cost_activity",
+            )
+            temporary = part.with_suffix(".tmp.parquet")
+            try:
+                pq.write_table(batch, temporary)
+                replace_with_retry(temporary, part)
+            finally:
+                temporary.unlink(missing_ok=True)
+            _save_checkpoint(part.with_suffix(".json"), part_signature, part)
+        part_paths.append(str(part))
+    connection.register("_national_cost_segments", table.select(
+        ["segment", "edge_keys", "untagged"]
+    ))
+    temporary = output.with_suffix(".tmp.parquet")
+    try:
+        connection.execute(
+            f"""COPY (
+                SELECT unnest(s.edge_keys) AS edge_key, s.untagged,
+                       f.* EXCLUDE (segment),
+                       exp(f.activity_density_400m_log) - 1 AS activity_density_400m,
+                       exp(f.activity_density_4km_log) - 1 AS activity_density_4km
+                FROM read_parquet(?) f
+                JOIN _national_cost_segments s USING (segment)
+            ) TO '{_sql_path(temporary)}' (FORMAT PARQUET, COMPRESSION ZSTD)""",
+            [part_paths],
+        )
+        expected = pc.sum(pc.list_value_length(table["edge_keys"])).as_py()
+        actual, unique = connection.execute(
+            "SELECT count(*), count(DISTINCT edge_key) FROM read_parquet(?)",
+            [str(temporary)],
+        ).fetchone()
+        if actual != expected or unique != expected:
+            raise ValueError("area features have missing or duplicate directed edges")
+        replace_with_retry(temporary, output)
+    finally:
+        connection.unregister("_national_cost_segments")
+        temporary.unlink(missing_ok=True)
+    _save_checkpoint(output.with_suffix(".json"), signature, output)
+    return origins, jobs, output
+
+
+def _write_national_peak_metadata(
+    metadata: Path, fit: Path, peak: Path, provisional: bool, *, complete: bool,
+) -> None:
+    """Atomically mark the selected area models and their completion status."""
+    temporary = metadata.with_suffix(".tmp.json")
+    try:
+        temporary.write_text(
+            json.dumps({
+                "speed_fit": _file_signature(fit),
+                "peak_model": _file_signature(peak),
+                "provisional": provisional,
+                "status": "complete" if complete else "incomplete",
+            }, indent=2) + "\n", encoding="utf-8",
+        )
+        replace_with_retry(temporary, metadata)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _national_peak_costs(
+    connection: duckdb.DuckDBPyConnection,
+    *,
+    paths: NationalCostPaths,
+    features: Path,
+    origins: Path,
+    jobs: Path,
+    fit: Path,
+    peak: Path,
+    provisional: bool,
+    network: NetworkConfig,
+) -> None:
+    """Apply the selected peak model to area car edges, in seconds (section 12)."""
+    from mobgrid.osm import avatar_factors, speed_fit
+
+    if network.avatar is None or network.avatar.peak_factors is None:
+        raise ValueError("avatar.peak_factors configuration is required")
+    cfg = network.avatar.peak_factors
+    model = json.loads(peak.read_text(encoding="utf-8"))
+    models = model.get("models")
+    if not isinstance(models, dict) or any(
+        not isinstance(models.get(f"{period}|{day}"), dict)
+        for period in avatar_factors._APPLIED_PERIODS
+        for day in avatar_factors._APPLIED_DAY_TYPES
+    ):
+        raise ValueError(f"peak model is missing period models: {peak}")
+    avatar_factors._validate_apply_smearing(model, enabled=cfg.apply_duan_smearing)
+    car = paths.output / "car_costs.parquet"
+    factors = paths.output / "car_peak_factors.parquet"
+    metadata = paths.output / "car_peak_model.json"
+    signature = {
+        "inputs": [_file_signature(path) for path in (
+            paths.edges, features, origins, jobs, peak,
+        )],
+        "network": network.model_dump(mode="json"),
+        "provisional": provisional,
+        "logic": hashlib.sha256(Path(avatar_factors.__file__).read_bytes()).hexdigest(),
+        "orchestration": hashlib.sha256(
+            inspect.getsource(_national_peak_costs).encode("utf-8")
+        ).hexdigest(),
+    }
+    factors_checkpoint = paths.cache / "peak_factors.json"
+    if not _checkpoint_matches(factors_checkpoint, signature, factors):
+        edges, edge_features = avatar_factors._read_application_inputs(
+            connection, edges_path=paths.edges, edge_features_path=features,
+        )
+        edges = edges.sort_by([("edge_key", "ascending")])
+        edge_features = edge_features.sort_by([("edge_key", "ascending")])
+        if not edges["edge_key"].equals(edge_features["edge_key"]):
+            raise ValueError("peak edges and features do not match")
+        activity = speed_fit.build_activity_cells(
+            connection, origins_path=origins, jobs_path=jobs, network=network,
+            table_name="_national_peak_activity",
+        )
+        parts = paths.cache / "peak_parts"
+        parts.mkdir(parents=True, exist_ok=True)
+        size = network.speed_features.batch_segments
+        part_paths: list[str] = []
+        for start in range(0, len(edges), size):
+            part = parts / f"{start:012d}.parquet"
+            part_signature = {
+                **signature, "start": start, "count": min(size, len(edges) - start),
+            }
+            if not _checkpoint_matches(part.with_suffix(".json"), part_signature, part):
+                result, _ = avatar_factors.build_applied_peak_factors(
+                    edges=edges.slice(start, size),
+                    edge_features=edge_features.slice(start, size),
+                    activity_cells=activity, peak_model=model, network=network,
+                    cfg=cfg, boundary=None,
+                )
+                temporary = part.with_suffix(".tmp.parquet")
+                try:
+                    pq.write_table(result, temporary)
+                    replace_with_retry(temporary, part)
+                finally:
+                    temporary.unlink(missing_ok=True)
+                _save_checkpoint(part.with_suffix(".json"), part_signature, part)
+            part_paths.append(str(part))
+        temporary = factors.with_suffix(".tmp.parquet")
+        try:
+            if part_paths:
+                connection.execute(
+                    f"COPY (SELECT * FROM read_parquet(?)) "
+                    f"TO '{_sql_path(temporary)}' (FORMAT PARQUET, COMPRESSION ZSTD)",
+                    [part_paths],
+                )
+            else:
+                result, _ = avatar_factors.build_applied_peak_factors(
+                    edges=edges, edge_features=edge_features, activity_cells=activity,
+                    peak_model=model, network=network, cfg=cfg, boundary=None,
+                )
+                pq.write_table(result, temporary)
+            actual, unique = connection.execute(
+                """SELECT count(*), count(DISTINCT (edge_key, period, day_type))
+                   FROM read_parquet(?)""",
+                [str(temporary)],
+            ).fetchone()
+            expected = len(edges) * len(avatar_factors._APPLIED_PERIODS) * len(
+                avatar_factors._APPLIED_DAY_TYPES
+            )
+            if actual != expected or unique != expected:
+                raise ValueError("peak factors have missing or duplicate edges")
+            replace_with_retry(temporary, factors)
+        finally:
+            temporary.unlink(missing_ok=True)
+        _save_checkpoint(factors_checkpoint, signature, factors)
+    period_signature = {
+        "factors": _file_signature(factors), "car": _file_signature(car),
+        "logic": hashlib.sha256(Path(avatar_factors.__file__).read_bytes()).hexdigest(),
+    }
+    for period, slug in zip(
+        avatar_factors._APPLIED_PERIODS, ("am", "pm", "interpeak"), strict=True,
+    ):
+        for day in avatar_factors._APPLIED_DAY_TYPES:
+            output = paths.output / f"car_costs_{slug}_{day}.parquet"
+            checkpoint = paths.cache / f"peak_{slug}_{day}.json"
+            if not _checkpoint_matches(checkpoint, period_signature, output):
+                written = avatar_factors.write_period_car_costs(
+                    con=connection, car_costs=car, factors=factors,
+                    output_directory=paths.output, periods=[(period, day)],
+                )
+                if written != [output]:
+                    raise ValueError(f"peak application did not write {output}")
+                _save_checkpoint(checkpoint, period_signature, output)
+    metadata_checkpoint = paths.cache / "peak_model.json"
+    metadata_signature = {**signature, "fit": _file_signature(fit)}
+    if not _checkpoint_matches(metadata_checkpoint, metadata_signature, metadata):
+        _write_national_peak_metadata(metadata, fit, peak, provisional, complete=True)
+        _save_checkpoint(metadata_checkpoint, metadata_signature, metadata)
+
+
+def _run_national_area(
+    *,
+    root: Path,
+    area: str,
+    state: int,
+    network: NetworkConfig,
+    energy: EnergyConfig,
+) -> int:
+    """Build checkpointed costs for a department and its halo (8.1, 12)."""
+    from common.areas import area_root, resolve_area
+
+    from mobgrid.osm import national_avatar, national_radar_area
+
+    spec = resolve_area(area, root)
+    if spec.is_pilot:
+        raise ValueError("national area costs cannot replace the Gironde pilot")
+    if state not in network.states:
+        raise ValueError(f"unsupported state {state}")
+    settings = NationalCostsConfig.model_validate(
+        yaml.safe_load((root / "config" / "national_costs.yaml").read_text("utf-8"))
+    )
+    avatar_settings = national_avatar.NationalAvatarConfig.model_validate(
+        yaml.safe_load((root / "config" / "avatar_national.yaml").read_text("utf-8"))
+    )
+    pilot = load_pilot_config(root / "config" / "pilot.yaml")
+    inputs = national_radar_area.discover_area_inputs(
+        root, spec, state=state, base_path=Path(pilot.paths["base"]),
+        radar_output=Path(network.radar_speeds.output_directory),
+    )
+    area_dir = area_root(spec, root)
+    output = inputs["edges"].parent
+    cache = (
+        area_dir / pilot.paths["interim"] / "osm" / str(state) / "national" / "costs"
+    )
+    paths = NationalCostPaths(
+        edges=inputs["edges"], nodes=inputs["nodes"], origins=inputs["origins"],
+        jobs=inputs["jobs"], output=output, cache=cache,
+        unfitted=inputs["output"] / "unfitted",
+    )
+    log_dir = area_dir / network.radar_speeds.log_directory
+    log_dir.mkdir(parents=True, exist_ok=True)
+    task = f"national_costs_{state}_{spec.name}"
+    log = log_dir / f"{date.today()}_{task}.log"
+    summary = log_dir / f"{date.today()}_{task}_summary.md"
+    handler = logging.FileHandler(log, encoding="utf-8")
+    handler.setFormatter(logging.Formatter("%(asctime)s %(levelname)s %(message)s"))
+    for target in (logger, speeds.logger, active_costs.logger):
+        target.addHandler(handler)
+        target.setLevel(logging.INFO)
+    started = time.monotonic()
+    try:
+        fit, peak, provisional = _national_models(root, state, network, settings)
+        _validate_national_fit(fit, state, network)
+        if provisional:
+            logger.warning("using provisional Gironde peak model: %s", peak)
+        for path in (paths.edges, paths.nodes, paths.origins, paths.jobs):
+            if not path.is_file():
+                raise FileNotFoundError(path)
+        _write_national_peak_metadata(
+            output / "car_peak_model.json", fit, peak, provisional, complete=False,
+        )
+        paths.cache.mkdir(parents=True, exist_ok=True)
+        with open_connection() as connection:
+            connection.execute("LOAD spatial")
+            unfitted = _prepare_unfitted_costs(
+                connection, edges=paths.edges, config=network, cache=paths.unfitted,
+            )
+            origins, jobs, features = _national_activity_and_features(
+                connection, paths=paths, unfitted=unfitted, network=network,
+                margin_m=avatar_settings.activity_subset_margin_m,
+            )
+            fitted = network.model_copy(update={
+                "car_speed": network.car_speed.model_copy(update={
+                    "fit_file": fit.resolve(), "edge_features_file": features.resolve(),
+                    "fit_report_path": None,
+                })
+            })
+            car = output / "car_costs.parquet"
+            active = output / "active_costs.parquet"
+            combined = output / "edge_costs.parquet"
+            car_signature = {
+                "edges": _file_signature(paths.edges), "fit": _file_signature(fit),
+                "features": _file_signature(features),
+                "config": fitted.car_speed.model_dump(mode="json"),
+                "logic": hashlib.sha256(Path(speeds.__file__).read_bytes()).hexdigest(),
+            }
+            if not _checkpoint_matches(cache / "car.json", car_signature, car):
+                speeds.build_car_costs(
+                    connection, paths.edges, car, config=fitted,
+                    cache_directory=cache / "speeds",
+                )
+                _save_checkpoint(cache / "car.json", car_signature, car)
+            active_signature = {
+                "edges": _file_signature(paths.edges),
+                "nodes": _file_signature(paths.nodes),
+                "network": network.model_dump(mode="json"),
+                "energy": energy.model_dump(mode="json"),
+                "logic": hashlib.sha256(
+                    Path(active_costs.__file__).read_bytes()
+                ).hexdigest(),
+            }
+            if not _checkpoint_matches(cache / "active.json", active_signature, active):
+                active_summary = enrich_active_edge_costs(
+                    connection, paths.edges, paths.nodes, active,
+                    energy=energy, network=network,
+                )
+                logger.info(
+                    "%s incomplete profiles, %s unknown surfaces, "
+                    "%s zero-speed bike segments",
+                    active_summary.incomplete_profile_count,
+                    active_summary.unknown_surface_count,
+                    active_summary.zero_speed_segment_count,
+                )
+                if active_summary.zero_speed_segment_count:
+                    logger.warning(
+                        "%s zero-speed bike segments have null costs",
+                        active_summary.zero_speed_segment_count,
+                    )
+                _save_checkpoint(cache / "active.json", active_signature, active)
+            combined_signature = {
+                "edges": _file_signature(paths.edges), "car": _file_signature(car),
+                "active": _file_signature(active),
+                "logic": hashlib.sha256(
+                    inspect.getsource(_write_costs).encode("utf-8")
+                ).hexdigest(),
+            }
+            if not _checkpoint_matches(
+                cache / "completed.json", combined_signature, combined
+            ):
+                _write_costs(connection, paths.edges, car, active, combined)
+                _save_checkpoint(cache / "completed.json", combined_signature, combined)
+            _national_peak_costs(
+                connection, paths=paths, features=features, origins=origins, jobs=jobs,
+                fit=fit, peak=peak, provisional=provisional, network=network,
+            )
+            count = connection.execute(
+                "SELECT count(*) FROM read_parquet(?)", [str(combined)]
+            ).fetchone()[0]
+            incomplete, zero_speed = connection.execute(
+                """SELECT count(*) FILTER (WHERE climb_m IS NULL),
+                          coalesce(sum(bike_zero_speed_segments), 0)
+                   FROM read_parquet(?)""",
+                [str(active)],
+            ).fetchone()
+        period_outputs = [
+            output / f"car_costs_{slug}_{day}.parquet"
+            for slug in ("am", "pm", "interpeak")
+            for day in ("school-term-weekday", "school-holiday-weekday")
+        ]
+        summary.write_text(
+            f"# National area costs: {spec.name}, {state}\n\n"
+            f"- Inputs: {paths.edges}, {paths.nodes}, {paths.origins}, {paths.jobs}\n"
+            f"- Speed fit: {fit}\n- Peak model: {peak}\n"
+            f"- Provisional peak: {provisional}\n- Directed edges: {count}\n"
+            f"- Elapsed: {time.monotonic() - started:.1f} s\n"
+            f"- Warnings: {'provisional Gironde peak model; ' if provisional else ''}"
+            f"{incomplete} incomplete profiles, {zero_speed} zero-speed bike "
+            f"segments; see {log} for active-cost diagnostics.\n"
+            f"- Outputs: {combined}, {car}, {active}, {features}, "
+            f"{output / 'car_peak_factors.parquet'}, "
+            f"{', '.join(str(path) for path in period_outputs)}, "
+            f"{output / 'car_peak_model.json'}\n",
+            encoding="utf-8",
+        )
+        return 0
+    except Exception:
+        logger.exception("national area costs failed")
+        summary.write_text(
+            f"# National area costs\n\nFailed; see {log}.\n", encoding="utf-8"
+        )
+        raise
+    finally:
+        for target in (logger, speeds.logger, active_costs.logger):
+            target.removeHandler(handler)
+        handler.close()
+
+
 def main(argv: list[str] | None = None) -> int:
     """Run elevation and B1 costs, with resumable outputs and timing (8.1)."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--state", type=int, required=True)
     parser.add_argument("--area", choices=("pilot", "national"), default="pilot")
+    parser.add_argument("--department-area")
+    parser.add_argument("--repo-root", type=Path)
     parser.add_argument(
         "--network-config", type=Path, default=Path("config/network.yaml")
     )
@@ -844,6 +1373,15 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     network = load_network_config(args.network_config)
     energy = load_energy_config(args.energy_config)
+    if args.department_area is not None or args.repo_root is not None:
+        if args.department_area is None or args.repo_root is None:
+            parser.error("--department-area and --repo-root must be supplied together")
+        if args.prepare_fit_baseline:
+            parser.error("--prepare-fit-baseline is only available for the pilot")
+        return _run_national_area(
+            root=args.repo_root.resolve(), area=args.department_area, state=args.state,
+            network=network, energy=energy,
+        )
     pilot = load_pilot_config(args.pilot_config)
     if args.state not in network.states:
         raise ValueError(f"unsupported state {args.state}")

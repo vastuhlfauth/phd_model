@@ -3,6 +3,19 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### N2a item 5: per-area costs (2026-12-18)
+
+- Added the runner `costs` stage after `radar`, with isolated network resource
+  settings; existing stages and `config/resources.yaml` are unchanged.
+- Each area uses its state's configured national fit, N1 activity cells and
+  the national peak model. An absent fit fails; an absent peak model uses the
+  Gironde model and marks `car_peak_model.json` provisional.
+- Activity, all-edge features, peak-factor batches and individual periods are
+  checkpointed. Runner rechecks costs when models change, without `--force`.
+- Synthetic area/runner tests cover model selection, missing or stale fits,
+  period resumption and provisional-to-national refresh. No real run made.
+- Validation: 67 tests passed, including runner tests; Ruff passed.
+
 ### N2b cap45 scenario decision (2026-12-18)
 
 - The user approved an exception to section 11.4: cap underlying car edges,

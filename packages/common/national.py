@@ -46,9 +46,9 @@ from common.resources import (
 )
 
 LANDGRID_STAGES = ("origins", "services", "nature", "social", "jobs", "destinations")
-STAGES = (*LANDGRID_STAGES, "road_clip", "road_edges", "elevation", "radar")
+STAGES = (*LANDGRID_STAGES, "road_clip", "road_edges", "elevation", "radar", "costs")
 NETWORK_STAGES = (
-    "graphs", "points", "grids", "trunk", "connectors",
+    "costs", "graphs", "points", "grids", "trunk", "connectors",
     "national_car_graph", "cap45", "atlas",
 )
 _DEPENDS = {
@@ -62,6 +62,7 @@ _DEPENDS = {
     "road_edges": ("road_clip",),
     "elevation": ("road_edges",),
     "radar": ("elevation",),
+    "costs": ("radar",),
 }
 _JOBS_GROUPS = ("BE,FZ,GZ,HZ,IZ,JZ-NZ,RZ-UZ", "OZ,PZ,QA,QB", "AZ")
 # State -> OSM snapshot year and Fichiers fonciers vintage (config/jobs.yaml).
@@ -288,6 +289,11 @@ def build_steps(
                 "mobgrid.osm.national_radar_area", "--state", state,
                 "--area", "{area}", "--repo-root", "{repo_root}",
             ),)))
+        if "costs" in wanted:
+            steps.append(Step("costs", state, (_module(
+                "mobgrid.osm.costs", "--state", state,
+                "--department-area", "{area}", "--repo-root", "{repo_root}",
+            ),)))
     return steps
 
 
@@ -340,13 +346,17 @@ def run_area(
             dep for dep in _DEPENDS[step.stage] if (dep, step.state) in failed
         ]
         if blockers:
+            if step.stage == "costs":
+                _marker(root, step).unlink(missing_ok=True)
             result.steps[step.key] = StepResult("skipped", detail=f"after {blockers}")
             failed.add((step.stage, step.state))
             continue
         marker = _marker(root, step)
-        if marker.exists() and not force:
+        if marker.exists() and not force and step.stage != "costs":
             result.steps[step.key] = StepResult("reused")
             continue
+        if step.stage == "costs":
+            marker.unlink(missing_ok=True)
         started = time.perf_counter()
         status = "done"
         detail = ""

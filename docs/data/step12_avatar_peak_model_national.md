@@ -86,7 +86,8 @@ raw snapshots/series under `data/raw/avatar/national`, with dated
 
 `select_peak_model` returns the Gironde model with `provisional=True` and a
 warning when the national fit is absent. An invalid national model fails
-explicitly rather than silently falling back. This is the selection interface
-for N2a costs; costs and runner integration are deliberately not changed in
-item 4. An incomplete download prevents a partial national fit, not provisional
-Gironde costs.
+explicitly rather than silently falling back. The N2a `costs` runner stage uses
+this selection, marks each area's peak outputs in `car_peak_model.json`, and
+rechecks them when a national model becomes available. An incomplete download
+prevents a partial national fit, not provisional Gironde costs. See
+`step06_speed_fit_national.md` for cost prerequisites and the runner command.

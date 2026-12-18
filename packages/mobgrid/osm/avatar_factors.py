@@ -19,6 +19,7 @@ import duckdb
 import httpx
 import numpy as np
 import pyarrow as pa
+import pyarrow.dataset as pads
 import pyarrow.parquet as pq
 import shapely
 from common.config import load_pilot_config
@@ -3094,25 +3095,37 @@ def write_period_car_costs(
     *,
     con: duckdb.DuckDBPyConnection,
     car_costs: Path,
-    factors: pa.Table,
+    factors: pa.Table | Path,
     output_directory: Path,
+    periods: Sequence[tuple[str, str]] | None = None,
 ) -> list[Path]:
-    """Write one period-factor copy of the free-flow car-cost schema."""
+    """Write selected period-factor copies of the free-flow car costs (section 12)."""
     factor_directory = output_directory
     factor_directory.mkdir(parents=True, exist_ok=True)
-    con.register("_avatar_peak_factors", factors)
+    all_periods = [
+        (period, day_type)
+        for period in _APPLIED_PERIODS
+        for day_type in _APPLIED_DAY_TYPES
+    ]
+    selected = list(periods) if periods is not None else all_periods
+    if not selected or len(selected) != len(set(selected)) or any(
+        pair not in all_periods for pair in selected
+    ):
+        raise ValueError("invalid or duplicate peak cost periods")
+    factor_data = (
+        pads.dataset(factors, format="parquet")
+        if isinstance(factors, Path) else factors
+    )
+    con.register("_avatar_peak_factors", factor_data)
     outputs: list[Path] = []
     source = str(car_costs.resolve()).replace("\\", "/").replace("'", "''")
-    for period in ("AM peak", "PM peak", "interpeak"):
-        period_slug = {
-            "AM peak": "am",
-            "PM peak": "pm",
-            "interpeak": "interpeak",
-        }[period]
-        for day_type in (
-            "school-term-weekday",
-            "school-holiday-weekday",
-        ):
+    try:
+        for period, day_type in selected:
+            period_slug = {
+                "AM peak": "am",
+                "PM peak": "pm",
+                "interpeak": "interpeak",
+            }[period]
             output = factor_directory / (
                 f"car_costs_{period_slug}_{day_type}.parquet"
             )
@@ -3120,25 +3133,29 @@ def write_period_car_costs(
             temporary_sql = str(temporary.resolve()).replace("\\", "/").replace(
                 "'", "''"
             )
-            con.execute(
-                f"""
-                COPY (
-                    SELECT c.edge_key,
-                           CAST(c.time_s * coalesce(f.F, 1.0) AS DOUBLE) AS time_s,
-                           c.is_urban,
-                           c.road_class,
-                           c.speed_limit_bucket
-                    FROM read_parquet('{source}') c
-                    LEFT JOIN _avatar_peak_factors f
-                      ON c.edge_key = f.edge_key
-                     AND f.period = '{period}'
-                     AND f.day_type = '{day_type}'
-                ) TO '{temporary_sql}' (FORMAT PARQUET)
-                """,
-            )
-            replace_with_retry(temporary, output)
+            try:
+                con.execute(
+                    f"""
+                    COPY (
+                        SELECT c.edge_key,
+                               CAST(c.time_s * coalesce(f.F, 1.0) AS DOUBLE) AS time_s,
+                               c.is_urban,
+                               c.road_class,
+                               c.speed_limit_bucket
+                        FROM read_parquet('{source}') c
+                        LEFT JOIN _avatar_peak_factors f
+                          ON c.edge_key = f.edge_key
+                         AND f.period = '{period}'
+                         AND f.day_type = '{day_type}'
+                    ) TO '{temporary_sql}' (FORMAT PARQUET)
+                    """,
+                )
+                replace_with_retry(temporary, output)
+            finally:
+                temporary.unlink(missing_ok=True)
             outputs.append(output)
-    con.unregister("_avatar_peak_factors")
+    finally:
+        con.unregister("_avatar_peak_factors")
     return outputs
 
 

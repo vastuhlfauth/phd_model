@@ -63,6 +63,32 @@ unfitted costs if needed and reads the N1 `origins_200m.parquet` and
 preparation, area elevation and complete national landgrid assembly. No national
 fit or numeric report has been produced; runtimes are unmeasured.
 
+## Area costs
+
+After both national fits and their checkpoints exist, run:
+
+```powershell
+python -m common.national run --states 2021 2023 --stages costs
+```
+
+The `costs` stage follows `radar` when both are selected. It reads state-specific
+fits and the national peak model from `config/national_costs.yaml`, and the
+Gironde peak model from `config/network.yaml` when the national peak is absent.
+The speed fit is required; a missing or stale fit fails rather than falling back.
+The national origins and jobs tables and elevated core-plus-halo networks must
+already be complete. The separate Gironde pilot retains its own models.
+
+Each area's `data/base/network/{state}/national/` contains free-flow car,
+active and combined edge costs, six weekday peak-period car costs, peak factors,
+and `car_peak_model.json`. The JSON records both model fingerprints, whether
+the peak costs are provisional, and whether the area run is complete. Consumers
+must reject incomplete outputs. Activity subsets, feature batches, peak-factor
+batches and period outputs have individual checkpoints. A costs stage is
+rechecked even when its runner success marker exists, so a newly available
+national peak model replaces provisional products without `--force`.
+Logs and summaries are under each area's `logs/`. Synthetic checks passed; no
+area runtime or real-data output has been measured.
+
 ## Execution order
 
 National-pass locks are per family and year. Area stages reserve a shared 20 GB

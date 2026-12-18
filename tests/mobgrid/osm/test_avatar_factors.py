@@ -474,6 +474,17 @@ def test_apply_costs_match_slow_reference_on_synthetic_network(tmp_path):
                 "trunk-link-1": 30.0,
                 "primary-1": 30.0,
             }
+        factor_file = tmp_path / "factors.parquet"
+        pq.write_table(factors, factor_file)
+        selected = avatar_factors.write_period_car_costs(
+            con=con, car_costs=costs_path, factors=factor_file,
+            output_directory=tmp_path / "selected",
+            periods=[("AM peak", "school-term-weekday")],
+        )
+        assert len(selected) == 1
+        assert pq.read_table(selected[0]).to_pylist() == (
+            pq.read_table(outputs[0]).to_pylist()
+        )
     finally:
         con.close()
 

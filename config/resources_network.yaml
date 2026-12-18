@@ -1,6 +1,7 @@
 # Null inherits the existing runner's default memory and threads.
 # TODO(confirm): measure each stage's peak memory on synthetic and pilot inputs.
 stage_memory_gb:
+  costs: null
   graphs: null
   points: null
   grids: null

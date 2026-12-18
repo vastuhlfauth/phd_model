@@ -1,6 +1,7 @@
 """Integration tests for the resumable section 8.1 cost stage."""
 
 import json
+import math
 from pathlib import Path
 from shutil import copyfile
 
@@ -14,6 +15,305 @@ from mobgrid.osm.config import load_network_config
 from mobgrid.osm.edges import build_directed_edges
 
 ROOT = Path(__file__).resolve().parents[3]
+
+
+def test_national_models_require_fit_and_record_peak_fallback(tmp_path):
+    from mobgrid.osm import costs
+
+    network = load_network_config(ROOT / "config" / "network.yaml")
+    settings = costs.NationalCostsConfig(
+        speed_fit_models={2021: Path("fit.json"), 2023: Path("fit_2023.json")},
+        peak_model=Path("national_peak.json"),
+    )
+    with pytest.raises(
+        FileNotFoundError, match=r"python -m mobgrid\.osm\.national_speed_fit"
+    ):
+        costs._national_models(tmp_path, 2021, network, settings)
+    (tmp_path / "fit.json").write_text("{}", encoding="utf-8")
+    with pytest.raises(FileNotFoundError, match=r"national_speed_fit --state 2023"):
+        costs._national_models(tmp_path, 2023, network, settings)
+    assert network.avatar is not None
+    assert network.avatar.peak_factors is not None
+    pilot = tmp_path / network.avatar.peak_factors.peak_model_path
+    pilot.parent.mkdir(parents=True)
+    pilot.write_text('{"status":"fitted","models":{}}', encoding="utf-8")
+    fit, peak, provisional = costs._national_models(tmp_path, 2021, network, settings)
+    assert (fit, peak, provisional) == (tmp_path / "fit.json", pilot, True)
+    national = tmp_path / "national_peak.json"
+    national.write_text('{"status":"invalid"}', encoding="utf-8")
+    with pytest.raises(ValueError, match="invalid peak model"):
+        costs._national_models(tmp_path, 2021, network, settings)
+    national.write_text('{"status":"fitted","models":{}}', encoding="utf-8")
+    assert costs._national_models(tmp_path, 2021, network, settings) == (
+        fit, national, False
+    )
+
+
+def test_national_peak_allows_areas_without_national_class_edges(tmp_path):
+    import shapely
+    from mobgrid.osm import costs
+
+    network = load_network_config(ROOT / "config" / "network.yaml")
+    output = tmp_path / "output"
+    cache = tmp_path / "cache"
+    output.mkdir()
+    cache.mkdir()
+    edges = tmp_path / "edges.parquet"
+    nodes = tmp_path / "nodes.parquet"
+    origins = tmp_path / "origins.parquet"
+    jobs = tmp_path / "jobs.parquet"
+    features = tmp_path / "features.parquet"
+    fit = tmp_path / "fit.json"
+    peak = tmp_path / "peak.json"
+    pq.write_table(pa.Table.from_pylist([{
+        "edge_key": "road", "mode": "car", "highway": "primary", "length_m": 100.0,
+        "geometry_wkb": shapely.to_wkb(shapely.LineString([(0, 0), (100, 0)])),
+    }]), edges)
+    pq.write_table(pa.Table.from_pylist([{
+        "edge_key": "road", "road_class": "primary", "link_indicator": 0.0,
+        "lanes_value": 2.0, "lanes_missing": 0.0, "intersection_spacing_m": 500.0,
+        "intersection_density_400m": 1.0, "activity_density_400m_log": 1.0,
+        "activity_density_4km_log": 1.0,
+    }]), features)
+    pq.write_table(pa.table({"cell_id": [1], "ind": [3.0]}), origins)
+    pq.write_table(pa.table({"cell_id": [1], "jobs": [2.0]}), jobs)
+    pq.write_table(pa.table({
+        "edge_key": ["road"], "time_s": [10.0], "is_urban": [False],
+        "road_class": ["primary"], "speed_limit_bucket": ["primary"],
+    }), output / "car_costs.parquet")
+    fit.write_text("{}", encoding="utf-8")
+    peak.write_text(json.dumps({
+        "models": {
+            f"{period}|{day}": {
+                "intercept": 0.0, "coefficients": [], "coefficient_values": [],
+                "duan_smearing_factor": 1.0,
+            }
+            for period in ("AM peak", "PM peak", "interpeak")
+            for day in ("school-term-weekday", "school-holiday-weekday")
+        },
+    }), encoding="utf-8")
+    paths = costs.NationalCostPaths(
+        edges=edges, nodes=nodes, origins=origins, jobs=jobs, output=output,
+        cache=cache, unfitted=tmp_path / "unfitted",
+    )
+    with duckdb.connect() as con:
+        costs._national_peak_costs(
+            con, paths=paths, features=features, origins=origins, jobs=jobs, fit=fit,
+            peak=peak, provisional=True, network=network,
+        )
+    assert pq.read_table(output / "car_peak_factors.parquet").num_rows == 0
+    periods = list(output.glob("car_costs_*_school-*-weekday.parquet"))
+    assert len(periods) == 6
+    assert all(pq.read_table(path)["time_s"].to_pylist() == [10.0] for path in periods)
+
+
+def test_national_area_costs_use_models_and_refresh_provisional_peak(
+    tmp_path, monkeypatch,
+):
+    from common import national as runner
+    from common.areas import resolve_area
+    from mobgrid.osm import avatar_factors, costs, elevation
+
+    root = tmp_path
+    area = root / "data" / "areas" / "d90"
+    for config in (root / "config", area / "config"):
+        config.mkdir(parents=True)
+        for name in ("pilot.yaml", "network.yaml", "energy.yaml",
+                     "avatar_national.yaml", "national_costs.yaml"):
+            copyfile(ROOT / "config" / name, config / name)
+        network_data = yaml.safe_load(
+            (config / "network.yaml").read_text(encoding="utf-8")
+        )
+        network_data["speed_features"]["batch_segments"] = 1
+        (config / "network.yaml").write_text(
+            yaml.safe_dump(network_data), encoding="utf-8"
+        )
+    interim = area / "data" / "interim" / "osm" / "2021" / "national_roads"
+    interim.mkdir(parents=True)
+    base = area / "data" / "base" / "network" / "2021" / "national"
+    grids = area / "data" / "interim" / "bdalti"
+    grids.mkdir(parents=True)
+    (grids / "synthetic.asc").write_text("synthetic", encoding="ascii")
+    with duckdb.connect() as con:
+        con.execute("""
+            COPY (SELECT * FROM (VALUES
+              (1::BIGINT, map {'highway': 'motorway', 'oneway': 'no'},
+               [1,2]::BIGINT[]),
+              (2::BIGINT, map {'highway': 'residential'}, [2,3]::BIGINT[])
+            ) t(way_id, tags, refs)) TO ? (FORMAT PARQUET)
+        """, [str(interim / "ways.parquet")])
+        con.execute("""
+            COPY (SELECT i::BIGINT AS node_id, map()::MAP(VARCHAR, VARCHAR) AS tags,
+                         44.0 AS lat, 0.01 + i * 0.001 AS lon
+                  FROM range(1, 4) t(i)) TO ? (FORMAT PARQUET)
+        """, [str(interim / "nodes.parquet")])
+        build_directed_edges(
+            con, interim / "ways.parquet", interim / "nodes.parquet", base,
+            config=load_network_config(area / "config" / "network.yaml"),
+        )
+    monkeypatch.setattr(
+        elevation, "sample_elevations", lambda paths, x, y: np.zeros(len(x))
+    )
+    monkeypatch.setattr(elevation, "nodes_without_tile", lambda paths, x, y: 0)
+    common_args = [
+        "--state", "2021", "--pilot-config", str(area / "config" / "pilot.yaml"),
+        "--network-config", str(area / "config" / "network.yaml"),
+        "--energy-config", str(area / "config" / "energy.yaml"),
+    ]
+    assert elevation.main(common_args + [
+        "--area", "national", "--ways-area", "national_roads"
+    ]) == 0
+    coords = pq.read_table(base / "nodes.parquet").to_pylist()[0]
+    cell = (int(coords["y"]) // 200) * 100000 + int(coords["x"]) // 200
+    national = root / "data" / "base" / "national" / "2021"
+    national.mkdir(parents=True)
+    pq.write_table(pa.table({"cell_id": [cell], "ind": [1000000.0]}),
+                   national / "origins_200m.parquet")
+    pq.write_table(pa.table({"cell_id": [cell], "jobs": [1000.5]}),
+                   national / "jobs_200m.parquet")
+    network = load_network_config(area / "config" / "network.yaml")
+    fit = root / "data" / "interim" / "speeds" / "national" / "2021" / "speed_fit.json"
+    fit.parent.mkdir(parents=True)
+    args = common_args + ["--department-area", "d90", "--repo-root", str(root)]
+    with pytest.raises(FileNotFoundError, match=r"national_speed_fit --state 2021"):
+        costs.main(args)
+    fit.write_text(json.dumps({
+        "group_b_regime_boundary_kmh": (
+            network.radar_speeds.fit.group_b_regime_boundary_kmh
+        ),
+        "groups": {
+            "A": {"status": "fitted", "intercept": math.log(0.8), "coefficients": []},
+            "B50": {"status": "factor_one"}, "B70+": {"status": "factor_one"},
+        },
+    }), encoding="utf-8")
+    fit_signature = {
+        "state": 2021,
+        "network": costs._file_signature(root / "config" / "network.yaml"),
+    }
+    costs._save_checkpoint(fit.with_suffix(".checkpoint.json"), fit_signature, fit)
+    assert network.avatar is not None and network.avatar.peak_factors is not None
+    pilot = root / network.avatar.peak_factors.peak_model_path
+    pilot.parent.mkdir(parents=True)
+
+    def peak_model(factor):
+        return {
+            "status": "fitted",
+            "models": {
+                f"{period}|{day}": {
+                    "intercept": math.log(factor), "coefficients": [],
+                    "coefficient_values": [], "duan_smearing_factor": 1.0,
+                }
+                for period in ("AM peak", "PM peak", "interpeak")
+                for day in ("school-term-weekday", "school-holiday-weekday")
+            },
+        }
+
+    pilot.write_text(json.dumps(peak_model(1.5)), encoding="utf-8")
+    assert costs.main(args) == 0
+    for name in ("resources.yaml", "resources_network.yaml"):
+        copyfile(ROOT / "config" / name, root / "config" / name)
+    (root / "data" / "raw").mkdir()
+    monkeypatch.setenv("PYTHONPATH", str(ROOT / "packages"))
+    spec = resolve_area("d90", root)
+    steps = runner.build_steps([2021], ["costs"], None)
+    assert runner.run_area(spec, root, steps).steps["costs_2021"].status == "done"
+    metadata = base / "car_peak_model.json"
+    assert json.loads(metadata.read_text(encoding="utf-8"))["provisional"] is True
+    car = pq.read_table(base / "car_costs.parquet").to_pylist()
+    unfitted = pq.read_table(
+        root / "data" / "interim" / "speeds" / "national" / "2021" / "d90"
+        / "unfitted" / "car_costs.parquet"
+    ).to_pylist()
+    unfitted_times = {row["edge_key"]: row["time_s"] for row in unfitted}
+    assert any(row["time_s"] > unfitted_times[row["edge_key"]] for row in car)
+    cache = area / "data" / "interim" / "osm" / "2021" / "national" / "costs"
+    assert len(list((cache / "feature_parts").glob("*.parquet"))) == 2
+    am = base / "car_costs_am_school-term-weekday.parquet"
+    baseline = pq.read_table(am).to_pylist()
+    car_times = {row["edge_key"]: row["time_s"] for row in car}
+    assert any(row["time_s"] > car_times[row["edge_key"]] for row in baseline)
+    active = base / "active_costs.parquet"
+    active_time = active.stat().st_mtime_ns
+    am_time = am.stat().st_mtime_ns
+    assert costs.main(args) == 0
+    assert am.stat().st_mtime_ns == am_time
+    peak_parts = list((cache / "peak_parts").glob("*.parquet"))
+    peak_part_times = [path.stat().st_mtime_ns for path in peak_parts]
+    assert peak_parts
+    (base / "car_peak_factors.parquet").unlink()
+    assert costs.main(args) == 0
+    assert [path.stat().st_mtime_ns for path in peak_parts] == peak_part_times
+    assert len(peak_parts) >= 2
+    factors = base / "car_peak_factors.parquet"
+    original_factors = pq.read_table(factors).sort_by(
+        [("edge_key", "ascending"), ("period", "ascending"), ("day_type", "ascending")]
+    ).to_pylist()
+    factors.unlink()
+    peak_parts[0].unlink()
+    read_inputs = avatar_factors._read_application_inputs
+
+    def reverse_inputs(*args, **kwargs):
+        edges, features = read_inputs(*args, **kwargs)
+        order = pa.array(list(reversed(range(len(edges)))), type=pa.int64())
+        return edges.take(order), features.take(order)
+
+    monkeypatch.setattr(avatar_factors, "_read_application_inputs", reverse_inputs)
+    assert costs.main(args) == 0
+    monkeypatch.setattr(avatar_factors, "_read_application_inputs", read_inputs)
+    assert pq.read_table(factors).sort_by(
+        [("edge_key", "ascending"), ("period", "ascending"), ("day_type", "ascending")]
+    ).to_pylist() == original_factors
+    pm = base / "car_costs_pm_school-term-weekday.parquet"
+    pm_time = pm.stat().st_mtime_ns
+    am.unlink()
+    assert costs.main(args) == 0
+    assert am.is_file()
+    assert pm.stat().st_mtime_ns == pm_time
+    national_peak = (
+        root / "data" / "interim" / "avatar" / "national" / "peak_model.json"
+    )
+    national_peak.parent.mkdir(parents=True)
+    national_peak.write_text(json.dumps(peak_model(2.0)), encoding="utf-8")
+    assert runner.run_area(spec, root, steps).steps["costs_2021"].status == "done"
+    assert json.loads(metadata.read_text(encoding="utf-8"))["provisional"] is False
+    assert json.loads(metadata.read_text(encoding="utf-8"))["status"] == "complete"
+    assert active.stat().st_mtime_ns == active_time
+    updated = {row["edge_key"]: row["time_s"] for row in pq.read_table(am).to_pylist()}
+    assert any(updated[row["edge_key"]] > row["time_s"] for row in baseline)
+    national_peak.unlink()
+    write_periods = avatar_factors.write_period_car_costs
+
+    def fail_periods(**kwargs):
+        raise RuntimeError("interrupted peak output")
+
+    monkeypatch.setattr(avatar_factors, "write_period_car_costs", fail_periods)
+    with pytest.raises(RuntimeError, match="interrupted peak output"):
+        costs.main(args)
+    interrupted = json.loads(metadata.read_text(encoding="utf-8"))
+    assert interrupted["provisional"] is True
+    assert interrupted["status"] == "incomplete"
+    monkeypatch.setattr(avatar_factors, "write_period_car_costs", write_periods)
+    national_peak.write_text(json.dumps(peak_model(2.0)), encoding="utf-8")
+    assert costs.main(args) == 0
+    costs._save_checkpoint(
+        fit.with_suffix(".checkpoint.json"), {**fit_signature, "state": 2023}, fit,
+    )
+    with pytest.raises(ValueError, match="stale or for another state"):
+        costs.main(args)
+    costs._save_checkpoint(fit.with_suffix(".checkpoint.json"), fit_signature, fit)
+    fit_model = json.loads(fit.read_text(encoding="utf-8"))
+    fit_model["groups"]["A"]["intercept"] = math.log(0.6)
+    fit.write_text(json.dumps(fit_model), encoding="utf-8")
+    with pytest.raises(ValueError, match="stale or for another state"):
+        costs.main(args)
+    costs._save_checkpoint(fit.with_suffix(".checkpoint.json"), fit_signature, fit)
+    assert costs.main(args) == 0
+    fitted_again = {
+        row["edge_key"]: row["time_s"]
+        for row in pq.read_table(base / "car_costs.parquet").to_pylist()
+    }
+    assert any(fitted_again[row["edge_key"]] > row["time_s"] for row in car)
+    assert active.stat().st_mtime_ns == active_time
 
 
 def test_cost_stage_recomputes_after_speed_change_without_rebuilding_edges(
