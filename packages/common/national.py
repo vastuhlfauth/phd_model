@@ -272,7 +272,11 @@ def run_area(
     force: bool = False,
     memory_budget: StageMemoryBudget | None = None,
 ) -> AreaResult:
-    """Run the steps of one area in order; failures skip dependent stages."""
+    """Reuse success markers unless forced; retry unmarked steps in order.
+
+    Nonzero exits (including native crashes) never create success markers.
+    Failures skip dependent stages only within the current invocation.
+    """
     result = AreaResult(spec.name)
     root = prepare_area(spec, repo_root)
     resources = load_resources(repo_root / "config" / "resources.yaml")

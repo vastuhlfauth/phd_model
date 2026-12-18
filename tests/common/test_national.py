@@ -80,10 +80,73 @@ def test_run_area_resumes_and_isolates_failures(repo):
         "origins_2021": "done", "services_2021": "failed", "nature_2021": "done",
     }
     calls.clear()
-    second = national.run_area(spec, repo, steps, runner=lambda *a: 0)
+
+    def successful(command, cwd, log):
+        calls.append((cwd.name, command[2]))
+        return 0
+
+    second = national.run_area(spec, repo, steps, runner=successful)
     assert second.steps["origins_2021"].status == "reused"
     assert second.steps["services_2021"].status == "done"
+    assert second.steps["nature_2021"].status == "reused"
+    assert calls == [("d90", "landgrid.services")]
+    calls.clear()
+    third = national.run_area(spec, repo, steps, runner=successful)
+    assert all(step.status == "reused" for step in third.steps.values())
     assert not calls
+
+
+@pytest.mark.parametrize("failure_code", [1, 3221225477, 3221226505])
+def test_road_chain_reruns_failed_and_unstarted_stages(repo, failure_code):
+    steps = national.build_steps(
+        [2021, 2023], ["road_clip", "road_edges", "elevation"], None,
+    )
+    spec = resolve_area("d90", repo)
+
+    def failing(command, cwd, log):
+        if (
+            command[2] == "mobgrid.osm.edges"
+            and command[command.index("--state") + 1] == "2021"
+        ):
+            return failure_code
+        return 0
+
+    first = national.run_area(spec, repo, steps, runner=failing)
+    assert first.steps["road_edges_2021"].status == "failed"
+    assert first.steps["elevation_2021"].status == "skipped"
+    assert first.steps["elevation_2023"].status == "done"
+    calls = []
+    second = national.run_area(
+        spec, repo, steps,
+        runner=lambda command, cwd, log: calls.append(command[2]) or 0,
+    )
+    assert calls == [
+        "mobgrid.osm.edges", "mobgrid.osm.unpack_bdalti", "mobgrid.osm.elevation",
+    ]
+    assert second.steps["road_clip_2021"].status == "reused"
+    assert second.steps["road_edges_2021"].status == "done"
+    assert second.steps["elevation_2021"].status == "done"
+    assert all(
+        second.steps[f"{stage}_2023"].status == "reused"
+        for stage in ("road_clip", "road_edges", "elevation")
+    )
+
+
+def test_missing_nature_marker_runs_only_missing_state(repo):
+    steps = national.build_steps([2021, 2023], ["nature"], None)
+    spec = resolve_area("d48", repo)
+    national.run_area(spec, repo, steps, runner=lambda *args: 0)
+    root = national.prepare_area(spec, repo)
+    national._marker(root, steps[0]).unlink()
+    calls = []
+    result = national.run_area(
+        spec, repo, steps,
+        runner=lambda command, cwd, log: calls.append(command) or 0,
+    )
+    assert len(calls) == 1
+    assert calls[0][calls[0].index("--year") + 1] == "2021"
+    assert result.steps["nature_2021"].status == "done"
+    assert result.steps["nature_2023"].status == "reused"
 
 
 def test_failed_origins_skip_dependents(repo):

@@ -65,10 +65,10 @@ fit or numeric report has been produced; runtimes are unmeasured.
 
 ## Execution order
 
-Wait for the running jobs 2024 pass to finish before starting these commands;
-the jobs national lock is global and the area runner does not reserve memory
-against concurrent national passes. Resume jobs 2022 and prepare nature 2023
-if it is not already complete:
+National-pass locks are per family and year. Area stages reserve a shared 20 GB
+budget (road_edges 14 GB, nature 12 GB, others 6 GB); national OSM retains its
+separate 12 GB profile. Wait for the jobs 2024 output before downstream activity
+assembly. Resume jobs 2022 and prepare nature 2023 if needed:
 
 ```powershell
 python -m landgrid.osm.national jobs --year 2022 --resume-candidates
@@ -106,4 +106,32 @@ The d33 2021 clip **including directed-edge construction and comparison** took
 2,087.9 s (34.8 min), with 6.21 GB peak process memory. That is not a clip-only
 or an average-area time. Other area stages, fit times and peak memory remain
 unmeasured; use runner summaries to estimate national totals after sample areas.
-Start with `--workers 1` until per-worker process memory is measured.
+Configured memory is reserved per stage; actual per-worker peak memory remains
+to be measured.
+
+## Overnight failure reruns (2026-12-18)
+
+Run these in order, without `--force`:
+
+```powershell
+python -m landgrid.osm.national nature --year 2023 --resume-candidates
+python -m common.national run --states 2021 2023 --stages road_clip,road_edges,elevation
+python -m common.national run --states 2021 --stages nature
+```
+
+The first command verifies the complete pending output and only promotes it;
+it does not reindex, reassemble or copy batches. Verification includes the
+pre-retry input identity, batch files, staged files and totals.
+
+The area runner reuses existing success markers under each area's
+`logs/_runner/`; failed/native-crashed or unstarted stages have no marker and
+are retried. Dependencies skipped after a failure are retried on the next
+invocation, after their prerequisite succeeds or is reused. This is stage
+resumption, not verification of output files deleted after a successful stage.
+Do not remove markers or use `--force` for these overnight failures.
+
+Default three workers obey the shared budget: two road_edges stages or two
+nature stages cannot overlap. Waiting is recorded in area logs.
+Use the dated runner summaries for actual rerun times; no reliable national
+road/elevation/nature timing has been measured. Stop before radar matching and
+the next N2a item until the user confirms these reruns pass.

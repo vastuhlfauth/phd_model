@@ -3,6 +3,24 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Overnight stage resumption verified (2026-12-18)
+
+- Synthetic runner tests prove completed stages/states are reused and only
+  failed or unmarked stages execute. Both reported native crash codes are
+  tested; dependent elevation runs after failed edges recover.
+- A missing nature marker reruns only that state. Success-marker reuse is
+  stage-level, not validation of files removed after successful execution.
+- Run, without `--force`, in this order:
+  `python -m landgrid.osm.national nature --year 2023 --resume-candidates`
+  `python -m common.national run --states 2021 2023 --stages road_clip,road_edges,elevation`
+  `python -m common.national run --states 2021 --stages nature`.
+- Commands and memory scheduling are documented in
+  `docs/data/step06_speed_fit_national.md`. No real reruns were launched;
+  reliable national times still require the resulting summaries.
+- Next N2a item remains paused until the user confirms reruns pass.
+- Final validation: 66 synthetic tests passed across the five touched modules;
+  Ruff passed for all changed Python files. No background jobs were started.
+
 ### Windows stage promotions (2026-12-18)
 
 - Every file/directory rename or replace in landgrid and mobgrid uses
