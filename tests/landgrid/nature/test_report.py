@@ -81,7 +81,8 @@ def test_destination_report_reconciles_scopes_and_checks_checkpoint(
         )
         con.executemany(
             "INSERT INTO cells VALUES (?, ?)",
-            [(cell_id(200, 200, 200), name) for name in config.class_tags]
+            [(cell_id(200, 200, 200), name) for name in config.class_tags
+             if name != "sea_beach"]
             + [(cell_id(1200, 1200, 200), "forest")],
         )
         con.execute("COPY cells TO ? (FORMAT PARQUET)", [str(child)])
@@ -90,7 +91,8 @@ def test_destination_report_reconciles_scopes_and_checks_checkpoint(
         )
         con.executemany(
             "INSERT INTO cells1 VALUES (?, ?)",
-            [(cell_id(200, 200, 1000), name) for name in config.class_tags]
+            [(cell_id(200, 200, 1000), name) for name in config.class_tags
+             if name != "sea_beach"]
             + [(cell_id(1200, 1200, 1000), "forest")],
         )
         con.execute("COPY cells1 TO ? (FORMAT PARQUET)", [str(parent)])
@@ -109,6 +111,8 @@ def test_destination_report_reconciles_scopes_and_checks_checkpoint(
     assert "| 2021 | 200 | core | forest | 1 |" in section
     assert "| 2021 | 200 | halo | forest | 2 |" in section
     assert "| 2023 | forest | 100.0% | 0 |" in section
+    assert "| 2021 | 200 | halo | sea_beach | 0 |" in section
+    assert "| 2023 | sea_beach | 0.0% | n/a | n/a | n/a |" in section
     assert "| 2021 | forest | 2 |" in section
     child.write_bytes(b"stale")
     with pytest.raises(ValueError, match="checkpoint is stale"):

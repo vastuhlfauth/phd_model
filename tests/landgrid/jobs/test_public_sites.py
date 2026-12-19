@@ -463,7 +463,8 @@ def test_public_locations_use_nearest_and_report_distance_bands(tmp_path: Path) 
     """)
     with logged_job(tmp_path, "locations", [], 1) as summary:
         public_sites._stage_public_locations(
-            con, load_jobs_config().public_sites.location, summary
+            con, load_jobs_config().public_sites.location, summary,
+            enforce_drop_limit=True,
         )
     assert con.sql("""
         SELECT site_id, commune FROM public_site_locations
@@ -522,13 +523,39 @@ def test_public_locations_drop_fraction_threshold(total: int, fails: bool) -> No
     if fails:
         with pytest.raises(ValueError, match="dropped.*exceeds"):
             public_sites._stage_public_locations(
-                con, load_jobs_config().public_sites.location, summary
+                con, load_jobs_config().public_sites.location, summary,
+                enforce_drop_limit=True,
             )
     else:
         public_sites._stage_public_locations(
-            con, load_jobs_config().public_sites.location, summary
+            con, load_jobs_config().public_sites.location, summary,
+            enforce_drop_limit=True,
         )
     assert summary.counts["location_dropped"] == 1
+
+
+def test_area_public_locations_allow_foreign_halo_sites() -> None:
+    con = duckdb.connect()
+    con.execute("LOAD spatial")
+    con.execute("""
+        CREATE TABLE site_contours AS
+        SELECT '01001' AS commune, 'E' AS epci,
+               ST_MakeEnvelope(0, 0, 10, 10) AS geom;
+        CREATE TABLE public_sites AS
+        SELECT 'node' AS site_kind, i AS site_id,
+               ST_Point(CASE WHEN i = 1 THEN 2000 ELSE 5 END, 5) AS geom,
+               'PZ' AS job_group FROM generate_series(1, 10) t(i);
+        CREATE TABLE public_tagged AS
+        SELECT site_kind AS osm_kind, site_id AS osm_id, 'PZ' AS amenity_group,
+               NULL::VARCHAR AS office_group, map {'amenity': 'school'} AS tags
+        FROM public_sites
+    """)
+    summary = JobSummary()
+    public_sites._stage_public_locations(
+        con, load_jobs_config().public_sites.location, summary
+    )
+    assert summary.counts["location_dropped"] == 1
+    assert con.sql("SELECT count(*) FROM public_site_locations").fetchone()[0] == 9
 
 
 def test_national_medians_use_summed_shared_footprints() -> None:
@@ -678,11 +705,11 @@ def test_national_median_cache_build_and_early_validation(
         match_calls.append(True)
         match(*args)
 
-    def interrupted_location(*args):
+    def interrupted_location(*args, **kwargs):
         location_calls.append(True)
         if len(location_calls) == 1:
             raise ValueError("simulated location failure")
-        locate(*args)
+        locate(*args, **kwargs)
 
     monkeypatch.setattr(public_sites, "match_public_buildings", tracked_match)
     monkeypatch.setattr(public_sites, "_stage_public_locations", interrupted_location)

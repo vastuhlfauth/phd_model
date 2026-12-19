@@ -381,6 +381,8 @@ def _stage_public_locations(
     connection: duckdb.DuckDBPyConnection,
     settings: PublicSiteLocationConfig,
     job: JobSummary | None = None,
+    *,
+    enforce_drop_limit: bool = False,
 ) -> None:
     """Assign public points to 2026 communes using distances in metres."""
     connection.execute("""
@@ -500,7 +502,10 @@ def _stage_public_locations(
     )
     if job is not None:
         job.counts.update(counts)
-    if total and counts["location_dropped"] / total > settings.max_dropped_fraction:
+    if (
+        enforce_drop_limit and total
+        and counts["location_dropped"] / total > settings.max_dropped_fraction
+    ):
         raise ValueError(
             f"public sites dropped: {counts['location_dropped']} of {total} "
             f"exceeds {settings.max_dropped_fraction:.2%}"
@@ -983,7 +988,10 @@ def build_national_medians(year: int, root: Path, national_dir: Path) -> Path:
                     FROM {source}
                     WHERE departement NOT LIKE '97%' AND departement NOT LIKE '98%'
                 """)
-                _stage_public_locations(connection, config.public_sites.location, job)
+                _stage_public_locations(
+                    connection, config.public_sites.location, job,
+                    enforce_drop_limit=True,
+                )
                 _materialize_national_footprints(connection)
                 _publish_national_cache(
                     connection, "national_public_footprints", footprints, identity

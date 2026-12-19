@@ -68,7 +68,10 @@ def _population_statistics(
     if connection.execute(
         "SELECT count(*) FROM _nature_destinations"
     ).fetchone()[0] == 0:
-        raise ValueError(f"no destination cells for class {class_name!r}")
+        return {
+            "own": 0.0, "median_m": None, "p75_m": None, "p90_m": None,
+            "within": [0.0 for _ in distance_bands_m],
+        }
     connection.execute("""
         CREATE OR REPLACE TEMP TABLE _nature_distances (
             cell_id BIGINT, ind DOUBLE, distance_m DOUBLE
@@ -244,7 +247,8 @@ def _destination_section(root: Path, config: NatureConfig) -> list[str]:
     bands = config.population_distance_bands_m
     lines.extend([
         "", "### Population check", "",
-        "Core population is weighted by `ind`; distances are between cell centres.",
+        "Core population is weighted by `ind`; distances are between cell centres. "
+        "Distances are n/a where the class has no destinations in the halo.",
         "", "| State | Class | Own cell | Median (m) | P75 (m) | P90 (m) | "
         + " | ".join(f"Within {band:g} m" for band in bands) + " |",
         "|---:|---|---:|---:|---:|---:|"
@@ -252,10 +256,13 @@ def _destination_section(root: Path, config: NatureConfig) -> list[str]:
     ])
     for year, class_name, stats in population:
         shares = " | ".join(f"{value:.1%}" for value in stats["within"])
+        distances = [
+            "n/a" if stats[key] is None else f"{stats[key]:.0f}"
+            for key in ("median_m", "p75_m", "p90_m")
+        ]
         lines.append(
             f"| {year} | {class_name} | {stats['own']:.1%} | "
-            f"{stats['median_m']:.0f} | {stats['p75_m']:.0f} | "
-            f"{stats['p90_m']:.0f} | {shares} |"
+            f"{' | '.join(distances)} | {shares} |"
         )
     lines.extend([
         "", "### Halo edge", "",

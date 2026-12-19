@@ -1,5 +1,22 @@
 # Landgrid origins
 
+## 2026-12-19 - Area public sites and inland nature reports
+
+- Enforce the public-site drop-fraction guard only when building national
+  medians; area jobs still record the kept and dropped counts.
+- Empty nature destination classes now report zero cells and population shares,
+  with unavailable nearest-distance quantiles shown as n/a.
+- Changing the location function invalidates both national median caches, but
+  both matching checkpoints remain valid. Rebuild the medians before area jobs.
+- Jobs remain blocked: area setup seeds the pilot choice without the scores or
+  comparison checkpoints needed by allocation. Pilot scores match the choice
+  hashes, but public and farm source checkpoints are stale; copying files or
+  bypassing provenance validation would not fix this safely.
+- d01 nature had 121,461/152,337 features versus d02's 36,179/41,879. Only
+  total timings were logged, so the 855/1,716 s versus 58/159 s disparity
+  cannot be attributed to a particular phase from these logs.
+- Synthetic public-site and nature-report tests: 56 passed; real smoke pending.
+
 ## 2026-12-19 - Border exclusion for OSM jobs keys
 
 - Replace the 1 km public-site fallback by 100 m; report outside-contour kept
