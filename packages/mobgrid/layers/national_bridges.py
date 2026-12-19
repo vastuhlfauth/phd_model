@@ -26,6 +26,7 @@ def assemble(
     *,
     root: Path = Path("."),
     departments: Sequence[str] | None = None,
+    scenario: str = "baseline",
 ) -> dict[str, object]:
     """Union directed bridges; retain the fastest path per key, in seconds."""
     root = root.resolve()
@@ -34,17 +35,22 @@ def assemble(
     files = load_files(root)
     if state not in pilot.years or state not in network.states:
         raise ValueError(f"unsupported state: {state}")
+    if scenario not in ("baseline", "cap45"):
+        raise ValueError("bridge scenario must be baseline or cap45")
     codes = tuple(metropolitan_departments() if departments is None else departments)
     if not codes or len(codes) != len(set(codes)):
         raise ValueError("departments must be nonempty and unique")
     settings = network.gridgraph
     national = root / pilot.paths["base"] / "national" / str(state)
+    if scenario == "cap45":
+        national = national / "scenario=cap45"
     output = national / files.national_bridges_file
     marker = national / files.national_bridges_checkpoint
     logs = root / settings.car_grid_log_directory
     logs.mkdir(parents=True, exist_ok=True)
-    log = logs / f"{date.today()}_national_bridges_{state}.log"
-    summary = logs / f"{date.today()}_national_bridges_{state}_summary.md"
+    label = "" if scenario == "baseline" else "_cap45"
+    log = logs / f"{date.today()}_national_bridges{label}_{state}.log"
+    summary = logs / f"{date.today()}_national_bridges{label}_{state}_summary.md"
     status, detail, count, duplicates = "failed", "", 0, 0
     started = time.perf_counter()
     inputs: list[Path] = []
@@ -52,21 +58,37 @@ def assemble(
         paths, markers, checkpoint_outputs = [], [], []
         for code in codes:
             area = area_root(resolve_area(f"d{code}", root), root)
-            base = area / pilot.paths["base"] / "network" / str(state) / "national"
+            area_name = "national" if scenario == "baseline" else "scenario=cap45"
+            base = area / pilot.paths["base"] / "network" / str(state) / area_name
             outputs = [
                 base / settings.trunk_connectors_pattern,
                 base / settings.trunk_connector_unreached_pattern,
                 base / settings.trunk_bridges_pattern,
             ]
-            area_marker = (
-                area
-                / pilot.paths["interim"]
-                / "network"
-                / str(state)
-                / "national"
-                / settings.trunk_connector_checkpoint_pattern
-            )
-            _check_marker(area_marker, outputs)
+            if scenario == "baseline":
+                area_marker = (
+                    area
+                    / pilot.paths["interim"]
+                    / "network"
+                    / str(state)
+                    / "national"
+                    / settings.trunk_connector_checkpoint_pattern
+                )
+                _check_marker(area_marker, outputs)
+            else:
+                from mobgrid.layers.cap45_pipeline import (
+                    validate_cap45_layers,
+                )
+
+                validate_cap45_layers(area, state, "national")
+                area_marker = (
+                    area
+                    / pilot.paths["interim"]
+                    / "network"
+                    / str(state)
+                    / "scenario=cap45"
+                    / ".cap45_layers.checkpoint.json"
+                )
             paths.append(outputs[2])
             markers.append(area_marker)
             checkpoint_outputs.extend(outputs)
@@ -77,7 +99,7 @@ def assemble(
             root / "config" / "national_network.yaml",
             Path(inspect.getfile(assemble)),
         ]
-        signature = f"national-bridges:{state}".encode()
+        signature = f"national-bridges:{scenario}:{state}".encode()
         fingerprint = gridgraph.point_fingerprint(inputs, signature)
         total = sum(pq.ParquetFile(path).metadata.num_rows for path in paths)
         if gridgraph.checkpoint_matches(marker, fingerprint, [output]):
@@ -153,7 +175,8 @@ def assemble(
         with log.open("a", encoding="utf-8") as stream:
             stream.write(f"{status}; {count} bridges; {elapsed:.3f} s; {detail}\n")
         summary.write_text(
-            f"# National bridges {state}\n\n- Status: {status}\n- Areas: {len(codes)}\n"
+            f"# National bridges {scenario} {state}\n\n"
+            f"- Status: {status}\n- Areas: {len(codes)}\n"
             f"- Bridges: {count}\n- Duplicate keys: {duplicates}\n"
             f"- Seconds: {elapsed:.3f}\n- Warnings: {detail or 'none'}\n"
             f"- Inputs: {', '.join(map(str, inputs))}\n- Output: {output}\n",
@@ -165,8 +188,11 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--state", type=int, required=True)
     parser.add_argument("--root", type=Path, default=Path.cwd())
+    parser.add_argument(
+        "--scenario", choices=("baseline", "cap45"), default="baseline"
+    )
     args = parser.parse_args(argv)
-    result = assemble(args.state, root=args.root)
+    result = assemble(args.state, root=args.root, scenario=args.scenario)
     print(f"national bridges: {result['status']}; summary: {result['summary']}")
     return 0
 

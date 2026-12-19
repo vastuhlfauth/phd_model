@@ -442,7 +442,7 @@ def run_national(
     scenario: Literal["baseline", "cap45"] = "baseline",
     force: bool = False,
 ) -> dict[str, object]:
-    """Run baseline national car metrics, including long-distance nature."""
+    """Run national car metrics, including long-distance baseline nature."""
     root = root.resolve()
     pilot = load_pilot_config(root / "config" / "pilot.yaml")
     od = load_od_config(root / "config" / "od.yaml")
@@ -456,21 +456,36 @@ def run_national(
         or state not in network.states
     ):
         raise ValueError(f"unsupported national atlas state: {state}")
-    if scenario != "baseline":
-        raise ValueError(
-            "national cap45 atlas is not available until its national graph is built"
-        )
+    if scenario not in ("baseline", "cap45") or (
+        scenario == "cap45" and mode != "car"
+    ):
+        raise ValueError("cap45 national atlas supports only car metrics")
     national = _national_base(root, state)
     density, sites = _validate_prepared(root, state, 1000)
     settings = network.gridgraph
     points = national / settings.points_1000m_pattern
+    car_base = (
+        national if scenario == "baseline" else national / "scenario=cap45"
+    )
+    if scenario == "cap45":
+        from mobgrid.layers.cap45_pipeline import validate_cap45_layers
+        from mobgrid.layers.national_car_graph import (
+            validate_cap45_national_graph,
+        )
+
+        for department in metropolitan_departments():
+            area_root_path = area_root(
+                resolve_area(f"d{department}", root), root
+            )
+            validate_cap45_layers(area_root_path, state, "national")
+        validate_cap45_national_graph(root, state)
     car_config = load_car_config(root)
-    graph_path = national / car_config.graph_file
-    nodes_path = national / car_config.graph_nodes_file
-    graph_marker = national / car_config.graph_checkpoint
+    graph_path = car_base / car_config.graph_file
+    nodes_path = car_base / car_config.graph_nodes_file
+    graph_marker = car_base / car_config.graph_checkpoint
     _check_marker(
         graph_marker,
-        [graph_path, nodes_path, national / car_config.components_file],
+        [graph_path, nodes_path, car_base / car_config.components_file],
     )
     files = load_files(root)
     transit = national / files.transit_points_file
@@ -487,11 +502,11 @@ def run_national(
     nature = load_nature_config(root / "config" / "nature.yaml")
     polygon_path = root / nature.polygons_pattern.format(year=state)
     paths = RunPaths(
-        base=national,
-        bike_edges=national / settings.bike_grid_edges_pattern,
-        bike_graph=national / "graph" / "bike.npz",
+        base=car_base,
+        bike_edges=car_base / settings.bike_grid_edges_pattern,
+        bike_graph=car_base / "graph" / "bike.npz",
         car_graph=graph_path,
-        car_grid_edges=national / settings.car_grid_edges_pattern,
+        car_grid_edges=car_base / settings.car_grid_edges_pattern,
         car_nodes=nodes_path,
         points=points,
         boundary=national / "destinations.parquet",
@@ -558,7 +573,7 @@ def run_national(
         )
         output = (
             root / od.atlas_results_directory
-            / f"state={state}" / f"scenario={od.od_scenario}"
+            / f"state={state}" / f"scenario={scenario}"
             / f"mode={output_mode}"
         )
         result = _run_atlas(
@@ -575,6 +590,7 @@ def run_national(
             service_config=services,
             energy_config=energy,
             period=period,
+            scenario=scenario,
             atlas_fingerprint=fingerprint,
             output_directory=output,
             output_mode=output_mode,
@@ -743,6 +759,9 @@ def main(argv: list[str] | None = None) -> int:
     national_parser = commands.add_parser("national")
     national_parser.add_argument("--state", type=int, required=True)
     national_parser.add_argument("--mode", choices=("car", "car_nature"), required=True)
+    national_parser.add_argument(
+        "--scenario", choices=("baseline", "cap45"), default="baseline"
+    )
     national_parser.add_argument("--root", type=Path, default=Path.cwd())
     national_parser.add_argument("--force", action="store_true")
     assemble_parser = commands.add_parser("assemble")
@@ -762,7 +781,11 @@ def main(argv: list[str] | None = None) -> int:
         print(f"Completed {args.mode} atlas: {result['output']}")
     elif args.command == "national":
         result = run_national(
-            args.state, args.mode, root=args.root, force=args.force
+            args.state,
+            args.mode,
+            root=args.root,
+            scenario=args.scenario,
+            force=args.force,
         )
         print(f"Completed {args.mode} atlas: {result['output']}")
     else:

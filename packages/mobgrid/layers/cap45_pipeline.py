@@ -1,4 +1,4 @@
-"""Rebuild the pilot cap45 car layers from prepared underlying costs."""
+"""Rebuild cap45 car layers from prepared underlying costs."""
 
 from __future__ import annotations
 
@@ -129,8 +129,8 @@ def _layer_snapshot(
 
 def validate_cap45_layers(root: Path, state: int, area: str) -> None:
     """Reject cap45 atlas inputs unless the complete layer build still matches."""
-    if area != "pilot":
-        raise ValueError("cap45 atlas currently requires the pilot area")
+    if area not in ("pilot", "national"):
+        raise ValueError("cap45 layer checks require pilot or national area")
     root = root.resolve()
     pilot = load_pilot_config(root / "config" / "pilot.yaml")
     settings = load_network_config(root / "config" / "network.yaml").gridgraph
@@ -156,25 +156,36 @@ def validate_cap45_layers(root: Path, state: int, area: str) -> None:
     except (OSError, KeyError, TypeError, ValueError) as exc:
         raise ValueError(
             "cap45 layers are incomplete or stale; run "
-            f"python -m mobgrid.layers.cap45_pipeline --state {state}"
+            f"python -m mobgrid.layers.cap45_pipeline --state {state} "
+            f"--area {area}"
         ) from exc
 
 
 def run_pilot_layers(
-    state: int, *, root: Path, scenario: str, speed_kmh: float
+    state: int,
+    *,
+    root: Path,
+    scenario: str,
+    speed_kmh: float,
+    area: str = "pilot",
 ) -> dict[str, object]:
-    """Rebuild and verify pilot car layers using seconds and metres (8.4–8.5)."""
-    if scenario != "cap45" or not math.isfinite(speed_kmh) or speed_kmh <= 0:
-        raise ValueError("pilot layer rebuilding requires a valid cap45 scenario")
+    """Rebuild and verify cap45 car layers using seconds and metres (8.4–8.5)."""
+    if (
+        scenario != "cap45"
+        or area not in ("pilot", "national")
+        or not math.isfinite(speed_kmh)
+        or speed_kmh <= 0
+    ):
+        raise ValueError("layer rebuilding requires a valid cap45 scenario")
     root = root.resolve()
     pilot = load_pilot_config(root / "config" / "pilot.yaml")
     network = load_network_config(root / "config" / "network.yaml")
     if state not in pilot.years or state not in network.states:
         raise ValueError(f"unsupported network state: {state}")
     settings = network.gridgraph
-    area = f"scenario={scenario}"
-    base = root / pilot.paths["base"] / "network" / str(state) / area
-    interim = root / pilot.paths["interim"] / "network" / str(state) / area
+    scenario_area = f"scenario={scenario}"
+    base = root / pilot.paths["base"] / "network" / str(state) / scenario_area
+    interim = root / pilot.paths["interim"] / "network" / str(state) / scenario_area
     log_dir = root / settings.car_grid_log_directory
     log_dir.mkdir(parents=True, exist_ok=True)
     prefix = f"{date.today().isoformat()}_cap45_layers_{state}"
@@ -252,7 +263,9 @@ def run_pilot_layers(
         with log.open("a", encoding="utf-8") as stream:
             stream.write(f"Started {scenario} layers for {state}\n")
         stage = time.perf_counter()
-        links = run_trunk_links(state, area, root=root)
+        links = run_trunk_links(
+            state, scenario_area, core_only=area == "national", root=root
+        )
         link_paths = (
             base / settings.trunk_links_pattern,
             base / settings.trunk_nodes_pattern,
@@ -268,7 +281,9 @@ def run_pilot_layers(
         )
 
         stage = time.perf_counter()
-        grid = run_car_edges(state, area, root=root)
+        grid = run_car_edges(
+            state, scenario_area, core_only=area == "national", root=root
+        )
         grid_paths = (
             base / settings.car_grid_edges_pattern,
             base / settings.car_grid_splits_pattern,
@@ -285,7 +300,13 @@ def run_pilot_layers(
         )
 
         stage = time.perf_counter()
-        own_status, _ = run_trunk_connectors(state, area, variant="own_cell", root=root)
+        own_status, _ = run_trunk_connectors(
+            state,
+            scenario_area,
+            variant="own_cell",
+            core_only=area == "national",
+            root=root,
+        )
         own_paths = (
             base / settings.trunk_connectors_pattern,
             base / settings.trunk_connector_unreached_pattern,
@@ -303,7 +324,11 @@ def run_pilot_layers(
 
         stage = time.perf_counter()
         transit_status, _ = run_trunk_connectors(
-            state, area, variant="block5_transit", root=root
+            state,
+            scenario_area,
+            variant="block5_transit",
+            core_only=area == "national",
+            root=root,
         )
         transit_paths = (
             base / settings.trunk_connectors_block5_transit_pattern,
@@ -348,7 +373,7 @@ def run_pilot_layers(
         summary.write_text(
             "\n".join(
                 [
-                    f"# {scenario} pilot layers: {state}",
+                    f"# {scenario} layers ({area}): {state}",
                     "",
                     f"- Status: {status}",
                     f"- Input and output directory: `{base}`",
@@ -391,17 +416,26 @@ def run_pilot_layers(
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--state", type=int, required=True)
+    parser.add_argument("--area", choices=("pilot", "national"), default="pilot")
     parser.add_argument("--root", type=Path, default=Path.cwd())
     args = parser.parse_args(argv)
     root = args.root.resolve()
     config = _load_cap45_config(root / "config" / "cap45.yaml")
     if config.scenario_area != "scenario=cap45":
-        raise ValueError("pilot pipeline requires scenario_area=scenario=cap45")
-    prepare_cap45(args.state, root=root)
-    result = run_pilot_layers(
-        args.state, root=root, scenario="cap45", speed_kmh=config.speed_kmh
+        raise ValueError("cap45 pipeline requires scenario_area=scenario=cap45")
+    prepare_cap45(
+        args.state,
+        root=root,
+        source_area="national" if args.area == "national" else None,
     )
-    print(f"cap45 pilot layers {result['status']}: {result['summary']}")
+    result = run_pilot_layers(
+        args.state,
+        root=root,
+        scenario="cap45",
+        speed_kmh=config.speed_kmh,
+        area=args.area,
+    )
+    print(f"cap45 {args.area} layers {result['status']}: {result['summary']}")
     return 0
 
 

@@ -49,6 +49,7 @@ LANDGRID_STAGES = ("origins", "services", "nature", "social", "jobs", "destinati
 STAGES = (
     *LANDGRID_STAGES, "road_clip", "road_edges", "elevation", "radar", "costs",
     "points", "transit_points", "graphs", "grids", "trunk", "connectors",
+    "cap45",
 )
 NETWORK_STAGES = (
     "costs", "graphs", "points", "transit_points", "grids", "trunk", "connectors",
@@ -73,6 +74,7 @@ _DEPENDS = {
     "trunk": ("graphs",),
     "connectors": ("trunk",),
     "atlas": ("graphs", "grids"),
+    "cap45": ("costs", "graphs", "grids", "trunk", "connectors"),
 }
 _JOBS_GROUPS = ("BE,FZ,GZ,HZ,IZ,JZ-NZ,RZ-UZ", "OZ,PZ,QA,QB", "AZ")
 # State -> OSM snapshot year and Fichiers fonciers vintage (config/jobs.yaml).
@@ -348,6 +350,12 @@ def build_steps(
                 )
                 for mode in ("walk", "bike")
             )))
+        if "cap45" in wanted:
+            steps.append(Step("cap45", state, (_module(
+                "mobgrid.layers.cap45_pipeline",
+                "--state", state,
+                "--area", "national",
+            ),)))
     return steps
 
 
@@ -418,7 +426,7 @@ def run_area(
         if blockers:
             if step.stage in (
                 "costs", "points", "transit_points", "graphs", "grids",
-                "trunk", "connectors", "atlas"
+                "trunk", "connectors", "atlas", "cap45"
             ):
                 _marker(root, step).unlink(missing_ok=True)
             result.steps[step.key] = StepResult("skipped", detail=f"after {blockers}")
@@ -427,13 +435,13 @@ def run_area(
         marker = _marker(root, step)
         if marker.exists() and not force and step.stage not in (
             "costs", "points", "transit_points", "graphs", "grids", "trunk",
-            "connectors", "atlas"
+            "connectors", "atlas", "cap45"
         ):
             result.steps[step.key] = StepResult("reused")
             continue
         if step.stage in (
             "costs", "points", "transit_points", "graphs", "grids", "trunk",
-            "connectors", "atlas"
+            "connectors", "atlas", "cap45"
         ):
             marker.unlink(missing_ok=True)
         if force:

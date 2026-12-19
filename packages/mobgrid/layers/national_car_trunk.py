@@ -196,7 +196,11 @@ def _validate_area_graph(base: Path, settings: GridGraphConfig) -> Path:
 
 
 def produce(
-    state: int, *, root: Path = Path("."), pilot_only: bool = False
+    state: int,
+    *,
+    root: Path = Path("."),
+    pilot_only: bool = False,
+    scenario: str = "baseline",
 ) -> dict[str, object]:
     """Build a checkpointed national trunk from costed area inputs (8.5)."""
     root = root.resolve()
@@ -205,18 +209,27 @@ def produce(
     config = load_config(root)
     if state not in pilot.years or state not in network.states:
         raise ValueError(f"unsupported state: {state}")
+    if scenario not in ("baseline", "cap45") or (
+        pilot_only and scenario != "baseline"
+    ):
+        raise ValueError("national trunk scenario must be baseline or cap45")
     settings = network.gridgraph
     periods = tuple(sorted(settings.car_grid_period_files))
     national = root / pilot.paths["base"] / "national" / str(state)
     work = root / pilot.paths["interim"] / config.pilot_directory / str(state)
     if not pilot_only:
         work = root / pilot.paths["interim"] / "national" / str(state)
+    if scenario == "cap45":
+        national = national / "scenario=cap45"
+        work = work / "scenario=cap45"
     target = work if pilot_only else national
     output = [target / config.trunk_links_file, target / config.trunk_nodes_file]
     marker = target / config.trunk_checkpoint
     logs = root / settings.car_grid_log_directory
     logs.mkdir(parents=True, exist_ok=True)
-    label = "pilot" if pilot_only else "national"
+    label = "pilot" if pilot_only else (
+        "national" if scenario == "baseline" else "national_cap45"
+    )
     prefix = f"{date.today()}_car_trunk_{label}_{state}"
     log, summary = logs / f"{prefix}.log", logs / f"{prefix}_summary.md"
     started = time.perf_counter()
@@ -231,7 +244,11 @@ def produce(
             area_root_path = (
                 root if pilot_only else area_root(resolve_area(f"d{area}", root), root)
             )
-            area_name = "pilot" if pilot_only else "national"
+            area_name = (
+                "pilot" if pilot_only
+                else "national" if scenario == "baseline"
+                else "scenario=cap45"
+            )
             source, area_network = _inputs(area_root_path, state, area_name)
             area_settings = area_network.gridgraph
             if (
@@ -240,8 +257,25 @@ def produce(
                 or area_settings.car_grid_resolution_m != settings.car_grid_resolution_m
             ):
                 raise ValueError(f"area {area} has incompatible trunk settings")
+            cap45_marker = None
+            if scenario == "cap45":
+                from mobgrid.layers.cap45_pipeline import (
+                    validate_cap45_layers,
+                )
+
+                validate_cap45_layers(area_root_path, state, "national")
+                cap45_marker = (
+                    area_root_path
+                    / pilot.paths["interim"]
+                    / "network"
+                    / str(state)
+                    / "scenario=cap45"
+                    / ".cap45_layers.checkpoint.json"
+                )
             graph_marker = (
-                None if pilot_only else _validate_area_graph(source.base, settings)
+                None
+                if pilot_only or scenario == "cap45"
+                else _validate_area_graph(source.base, settings)
             )
             metadata = source.base / "car_peak_model.json"
             if not pilot_only:
@@ -268,6 +302,7 @@ def produce(
                 root / "config" / "national_car.yaml",
                 Path(inspect.getfile(_prepare_car_edges)), Path(__file__),
                 *(() if graph_marker is None else (graph_marker,)),
+                *(() if cap45_marker is None else (cap45_marker,)),
                 *(() if pilot_only else (metadata,)),
             ]
             missing = [path for path in inputs if not path.is_file()]
@@ -356,8 +391,16 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--state", required=True, type=int)
     parser.add_argument("--root", type=Path, default=Path.cwd())
     parser.add_argument("--pilot", action="store_true")
+    parser.add_argument(
+        "--scenario", choices=("baseline", "cap45"), default="baseline"
+    )
     args = parser.parse_args(argv)
-    result = produce(args.state, root=args.root, pilot_only=args.pilot)
+    result = produce(
+        args.state,
+        root=args.root,
+        pilot_only=args.pilot,
+        scenario=args.scenario,
+    )
     print(f"car trunk: {result['status']}; {result['summary']}")
     return 0
 

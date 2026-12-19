@@ -93,3 +93,26 @@ National car products require the matching national car graph checkpoint;
 The report writes `docs/data/atlas_national_check.md` and rejects missing,
 duplicate, or unmapped atlas origins. Runtime estimates and all national
 quantiles/null counts remain pending real runs.
+
+The national `cap45` stage is registered after baseline costs, graphs, grids,
+trunk and connectors. It reuses the pilot cost cap, float32 roundoff correction,
+checkpoint reuse and completion/provenance checks. Once each area's cap45 layer
+summary is complete, build the national cap45 trunk and bridges, then the
+scenario graph:
+
+```powershell
+python -m common.national run --states 2021 2023 --stages cap45 --workers 3
+python -m mobgrid.layers.national_car_trunk --state 2021 --scenario cap45
+python -m mobgrid.layers.national_bridges --state 2021 --scenario cap45
+python -m mobgrid.layers.national_car_graph --state 2021 --scenario cap45
+python -m mobgrid.layers.national_car_trunk --state 2023 --scenario cap45
+python -m mobgrid.layers.national_bridges --state 2023 --scenario cap45
+python -m mobgrid.layers.national_car_graph --state 2023 --scenario cap45
+python -m mobgrid.od.national_atlas national --state 2021 --mode car --scenario cap45
+python -m mobgrid.od.national_atlas national --state 2023 --mode car --scenario cap45
+python -m mobgrid.od.national_atlas_report --states 2021 2023 --scenarios baseline cap45
+```
+
+The cap45 atlas refuses to proceed unless each area's layer snapshot and
+combined-graph checkpoint are current and the national graph provenance still
+matches its inputs. These are command examples, not completed national runs.

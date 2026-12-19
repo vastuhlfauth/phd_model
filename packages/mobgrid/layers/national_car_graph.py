@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import inspect
+import json
 import tempfile
 import time
 from datetime import date
@@ -211,7 +212,11 @@ def build_national_car_graph(
 
 
 def assemble(
-    state: int, *, root: Path = Path("."), pilot_only: bool = False
+    state: int,
+    *,
+    root: Path = Path("."),
+    pilot_only: bool = False,
+    scenario: str = "baseline",
 ) -> dict[str, object]:
     """Assemble checkpointed national directed car layers (seconds, section 8.5)."""
     root = root.resolve()
@@ -221,11 +226,17 @@ def assemble(
     files = load_files(root)
     if state not in pilot.years or state not in network.states:
         raise ValueError(f"unsupported state: {state}")
+    if scenario not in ("baseline", "cap45") or (
+        pilot_only and scenario != "baseline"
+    ):
+        raise ValueError("national graph scenario must be baseline or cap45")
     settings = network.gridgraph
     periods = tuple(sorted(settings.car_grid_period_files))
     national = root / pilot.paths["base"] / "national" / str(state)
     work = root / pilot.paths["interim"] / config.pilot_directory / str(state)
     target = work if pilot_only else national
+    if scenario == "cap45":
+        target = national / "scenario=cap45"
     trunk_links, trunk_nodes = (
         target / config.trunk_links_file, target / config.trunk_nodes_file
     )
@@ -234,10 +245,13 @@ def assemble(
         target / config.graph_file, target / config.graph_nodes_file,
         target / config.components_file,
     ]
+    provenance_file = target / ".national_car_graph_provenance.json"
     marker = target / config.graph_checkpoint
     logs = root / settings.car_grid_log_directory
     logs.mkdir(parents=True, exist_ok=True)
-    label = "pilot" if pilot_only else "national"
+    label = "pilot" if pilot_only else (
+        "national" if scenario == "baseline" else "national_cap45"
+    )
     prefix = f"{date.today()}_car_graph_{label}_{state}"
     log, summary = logs / f"{prefix}.log", logs / f"{prefix}_summary.md"
     status, warning, detail = "failed", "", ""
@@ -251,14 +265,18 @@ def assemble(
             area_path = (
                 root if pilot_only else area_root(resolve_area(f"d{area}", root), root)
             )
-            area_name = "pilot" if pilot_only else "national"
+            area_name = (
+                "pilot" if pilot_only
+                else "national" if scenario == "baseline"
+                else "scenario=cap45"
+            )
             base = area_path / pilot.paths["base"] / "network" / str(state) / area_name
             interim = (
                 area_path / pilot.paths["interim"] / "network" / str(state) / area_name
             )
             grid = base / settings.car_grid_edges_pattern
             connector = base / settings.trunk_connectors_block5_transit_pattern
-            if not pilot_only:
+            if not pilot_only and scenario == "baseline":
                 grid_marker = interim / settings.car_grid_checkpoint_pattern
                 connector_marker = (
                     interim / settings.trunk_connector_checkpoint_block5_transit_pattern
@@ -272,6 +290,15 @@ def assemble(
                     base / settings.trunk_connector_unreached_block5_transit_pattern,
                 ])
                 markers.extend((grid_marker, connector_marker))
+            elif scenario == "cap45":
+                from mobgrid.layers.cap45_pipeline import (
+                    validate_cap45_layers,
+                )
+
+                validate_cap45_layers(area_path, state, "national")
+                markers.append(
+                    interim / ".cap45_layers.checkpoint.json"
+                )
             grids.append(grid)
             connectors.append(connector)
         if pilot_only:
@@ -293,8 +320,9 @@ def assemble(
             transit = national / files.transit_points_file
             transit_marker = national / files.national_transit_checkpoint
             _check_marker(transit_marker, [transit])
-            bridges = national / files.national_bridges_file
-            bridge_marker = national / files.national_bridges_checkpoint
+            bridge_base = target if scenario == "cap45" else national
+            bridges = bridge_base / files.national_bridges_file
+            bridge_marker = bridge_base / files.national_bridges_checkpoint
             _check_marker(bridge_marker, [bridges])
             markers.extend((point_marker, transit_marker, bridge_marker))
         inputs = [
@@ -309,7 +337,21 @@ def assemble(
             raise FileNotFoundError(f"national car graph input missing: {missing[0]}")
         signature = f"national-car:{label}:{state}".encode()
         fingerprint = point_fingerprint(inputs, signature)
-        if checkpoint_matches(marker, fingerprint, outputs):
+        expected_inputs = [str(path.resolve()) for path in inputs]
+        provenance_matches = False
+        if provenance_file.is_file():
+            saved = json.loads(provenance_file.read_text(encoding="utf-8"))
+            provenance_matches = (
+                saved.get("state") == state
+                and saved.get("scenario") == scenario
+                and saved.get("fingerprint") == fingerprint
+                and saved.get("signature") == signature.decode()
+                and saved.get("inputs") == expected_inputs
+            )
+        if (
+            checkpoint_matches(marker, fingerprint, outputs)
+            and provenance_matches
+        ):
             status = "skipped"
         else:
             point_table = pq.ParquetFile(points).read(columns=["cell_id", "node_id"])
@@ -361,11 +403,29 @@ def assemble(
             target.mkdir(parents=True, exist_ok=True)
             with tempfile.TemporaryDirectory(prefix=".car-graph-", dir=target) as tmp:
                 temporary = [Path(tmp) / path.name for path in outputs]
+                temporary_provenance = (
+                    Path(tmp) / ".national_car_graph_provenance.json"
+                )
                 save_graph(graph, temporary[0])
                 pq.write_table(graph_nodes, temporary[1], compression="zstd")
                 pq.write_table(components, temporary[2], compression="zstd")
+                temporary_provenance.write_text(
+                    json.dumps(
+                        {
+                            "state": state,
+                            "scenario": scenario,
+                            "fingerprint": fingerprint,
+                            "signature": signature.decode(),
+                            "inputs": [str(path.resolve()) for path in inputs],
+                        },
+                        sort_keys=True,
+                    )
+                    + "\n",
+                    encoding="utf-8",
+                )
                 for source, destination in zip(temporary, outputs, strict=True):
                     replace_with_retry(source, destination)
+                replace_with_retry(temporary_provenance, provenance_file)
             write_point_checkpoint(marker, fingerprint, outputs)
             status = "written"
         component_table = pq.ParquetFile(outputs[2]).read(
@@ -397,13 +457,59 @@ def assemble(
         )
 
 
+def validate_cap45_national_graph(root: Path, state: int) -> None:
+    """Require a current national cap45 graph built from verified area layers."""
+    root = root.resolve()
+    pilot = load_pilot_config(root / "config" / "pilot.yaml")
+    config = load_config(root)
+    target = (
+        root / pilot.paths["base"] / "national" / str(state) / "scenario=cap45"
+    )
+    graph_marker = target / config.graph_checkpoint
+    outputs = [
+        target / config.graph_file,
+        target / config.graph_nodes_file,
+        target / config.components_file,
+    ]
+    _check_marker(graph_marker, outputs)
+    provenance_file = target / ".national_car_graph_provenance.json"
+    if not provenance_file.is_file():
+        raise ValueError(
+            "national cap45 graph provenance is missing; rerun national "
+            f"graph assembly with --state {state} --scenario cap45"
+        )
+    provenance = json.loads(provenance_file.read_text(encoding="utf-8"))
+    if (
+        provenance.get("state") != state
+        or provenance.get("scenario") != "cap45"
+        or not isinstance(provenance.get("signature"), str)
+        or not isinstance(provenance.get("inputs"), list)
+    ):
+        raise ValueError("national cap45 graph provenance is invalid")
+    inputs = [Path(path) for path in provenance["inputs"]]
+    if any(not path.is_file() for path in inputs) or point_fingerprint(
+        inputs, provenance["signature"].encode()
+    ) != provenance.get("fingerprint"):
+        raise ValueError(
+            "national cap45 graph is stale; rerun national car graph assembly"
+        )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--state", required=True, type=int)
     parser.add_argument("--root", type=Path, default=Path.cwd())
     parser.add_argument("--pilot", action="store_true")
+    parser.add_argument(
+        "--scenario", choices=("baseline", "cap45"), default="baseline"
+    )
     args = parser.parse_args(argv)
-    result = assemble(args.state, root=args.root, pilot_only=args.pilot)
+    result = assemble(
+        args.state,
+        root=args.root,
+        pilot_only=args.pilot,
+        scenario=args.scenario,
+    )
     print(f"car graph: {result['status']}; {result['summary']}")
     return 0
 

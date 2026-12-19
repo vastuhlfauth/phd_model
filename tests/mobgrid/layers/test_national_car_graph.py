@@ -92,7 +92,10 @@ def test_pilot_core_filters_grid_by_cell_and_connectors_by_ramp(tmp_path):
     assert filtered[1]["node_id"].to_pylist() == [10]
     assert filtered[2]["from_node_id"].to_pylist() == [10]
 
-def test_national_assembly_reads_core_layers_and_resumes(tmp_path, monkeypatch):
+@pytest.mark.parametrize("scenario", ["baseline", "cap45"])
+def test_national_assembly_reads_core_layers_and_resumes(
+    tmp_path, monkeypatch, scenario
+):
     repo = Path(__file__).resolve().parents[3]
     configs = tmp_path / "config"
     configs.mkdir()
@@ -112,9 +115,14 @@ def test_national_assembly_reads_core_layers_and_resumes(tmp_path, monkeypatch):
     files = national_car_graph.load_files(tmp_path)
     config = national_car_graph.load_config(tmp_path)
     national = tmp_path / "data" / "base" / "national" / "2021"
-    base = tmp_path / "area" / "data" / "base" / "network" / "2021" / "national"
-    interim = tmp_path / "area" / "data" / "interim" / "network" / "2021" / "national"
-    national.mkdir(parents=True)
+    target = national if scenario == "baseline" else national / "scenario=cap45"
+    area_name = "national" if scenario == "baseline" else "scenario=cap45"
+    base = tmp_path / "area" / "data" / "base" / "network" / "2021" / area_name
+    interim = (
+        tmp_path / "area" / "data" / "interim" / "network" / "2021" / area_name
+    )
+    national.mkdir(parents=True, exist_ok=True)
+    target.mkdir(parents=True, exist_ok=True)
     base.mkdir(parents=True)
     interim.mkdir(parents=True)
     periods = tuple(sorted(settings.car_grid_period_files))
@@ -147,19 +155,19 @@ def test_national_assembly_reads_core_layers_and_resumes(tmp_path, monkeypatch):
         "cell_id": [20], "node_id": [2],
     }))
     write_point_checkpoint(national / files.national_transit_checkpoint, "t", [transit])
-    bridges = write(national / files.national_bridges_file, layer(pa.table({
+    bridges = write(target / files.national_bridges_file, layer(pa.table({
         "from_node_id": pa.array([], type=pa.int64()),
         "to_node_id": pa.array([], type=pa.int64()),
     }), []))
-    write_point_checkpoint(national / files.national_bridges_checkpoint, "b", [bridges])
-    links = write(national / config.trunk_links_file, layer(pa.table({
+    write_point_checkpoint(target / files.national_bridges_checkpoint, "b", [bridges])
+    links = write(target / config.trunk_links_file, layer(pa.table({
         "from_node_id": [100], "to_node_id": [101],
     }), [3.0]))
-    trunk_nodes = write(national / config.trunk_nodes_file, pa.table({
+    trunk_nodes = write(target / config.trunk_nodes_file, pa.table({
         "node_id": [100, 101],
     }))
     write_point_checkpoint(
-        national / config.trunk_checkpoint, "r", [links, trunk_nodes]
+        target / config.trunk_checkpoint, "r", [links, trunk_nodes]
     )
     grid = write(base / settings.car_grid_edges_pattern, layer(pa.table({
         "from_cell": [10], "to_cell": [20],
@@ -182,11 +190,28 @@ def test_national_assembly_reads_core_layers_and_resumes(tmp_path, monkeypatch):
         interim / settings.trunk_connector_checkpoint_block5_transit_pattern,
         "c", [connector, unreachable],
     )
-    result = national_car_graph.assemble(2021, root=tmp_path)
+    if scenario == "cap45":
+        from mobgrid.layers import cap45_pipeline
+
+        marker = interim / ".cap45_layers.checkpoint.json"
+        marker.write_text("complete", encoding="utf-8")
+        monkeypatch.setattr(
+            cap45_pipeline, "validate_cap45_layers", lambda *args: None
+        )
+    result = national_car_graph.assemble(
+        2021, root=tmp_path, scenario=scenario
+    )
     assert result["status"] == "written"
     graph = load_graph(result["graph"])
     workspace = SearchWorkspace(graph, ())
     found = search(graph, workspace, np.array([0], dtype=np.int32),
                    np.array([0.0]), 100)
     assert found.time_s[1] == 2.0
-    assert national_car_graph.assemble(2021, root=tmp_path)["status"] == "skipped"
+    assert national_car_graph.assemble(
+        2021, root=tmp_path, scenario=scenario
+    )["status"] == "skipped"
+    if scenario == "cap45":
+        national_car_graph.validate_cap45_national_graph(tmp_path, 2021)
+        grid.write_bytes(b"changed")
+        with pytest.raises(ValueError, match="stale"):
+            national_car_graph.validate_cap45_national_graph(tmp_path, 2021)

@@ -8,9 +8,11 @@ from mobgrid.layers import national_bridges
 from mobgrid.layers.gridgraph import write_point_checkpoint
 
 
-def _area(root: Path, code: str, rows: list[dict]) -> None:
+def _area(
+    root: Path, code: str, rows: list[dict], area_name: str = "national"
+) -> None:
     root = root / "data" / "areas" / f"d{code}"
-    base = root / "data" / "base" / "network" / "2021" / "national"
+    base = root / "data" / "base" / "network" / "2021" / area_name
     base.mkdir(parents=True)
     paths = [
         base / "trunk_connectors.parquet",
@@ -33,8 +35,14 @@ def _area(root: Path, code: str, rows: list[dict]) -> None:
         ]
     )
     pq.write_table(pa.Table.from_pylist(rows, schema=schema), paths[2])
-    marker = root / "data" / "interim" / "network" / "2021" / "national"
-    write_point_checkpoint(marker / ".trunk_connectors.checkpoint.json", "x", paths)
+    marker = root / "data" / "interim" / "network" / "2021" / area_name
+    if area_name == "national":
+        write_point_checkpoint(marker / ".trunk_connectors.checkpoint.json", "x", paths)
+    else:
+        marker.mkdir(parents=True, exist_ok=True)
+        (marker / ".cap45_layers.checkpoint.json").write_text(
+            "complete", encoding="utf-8"
+        )
 
 
 def _bridge(source: int, target: int, time: float) -> dict:
@@ -49,17 +57,30 @@ def _bridge(source: int, target: int, time: float) -> dict:
     }
 
 
-def test_bridge_union_deduplicates_by_directed_key(tmp_path):
+@pytest.mark.parametrize("scenario", ["baseline", "cap45"])
+def test_bridge_union_deduplicates_by_directed_key(tmp_path, monkeypatch, scenario):
     config = tmp_path / "config"
     config.mkdir()
     for name in ("pilot.yaml", "network.yaml", "national_network.yaml"):
         shutil.copyfile(Path("config") / name, config / name)
-    _area(tmp_path, "01", [_bridge(1, 2, 20), _bridge(3, 4, 10)])
-    _area(tmp_path, "02", [_bridge(1, 2, 15), _bridge(2, 1, 5)])
-    result = national_bridges.assemble(2021, root=tmp_path, departments=("01", "02"))
+    area_name = "national" if scenario == "baseline" else "scenario=cap45"
+    _area(tmp_path, "01", [_bridge(1, 2, 20), _bridge(3, 4, 10)], area_name)
+    _area(tmp_path, "02", [_bridge(1, 2, 15), _bridge(2, 1, 5)], area_name)
+    if scenario == "cap45":
+        from mobgrid.layers import cap45_pipeline
+
+        monkeypatch.setattr(
+            cap45_pipeline, "validate_cap45_layers", lambda *args: None
+        )
+    result = national_bridges.assemble(
+        2021, root=tmp_path, departments=("01", "02"), scenario=scenario
+    )
     assert result["count"] == 3
     assert result["duplicates"] == 1
-    output = tmp_path / "data" / "base" / "national" / "2021" / "trunk_bridges.parquet"
+    target = tmp_path / "data" / "base" / "national" / "2021"
+    if scenario == "cap45":
+        target = target / "scenario=cap45"
+    output = target / "trunk_bridges.parquet"
     rows = pq.read_table(output).to_pylist()
     assert [(r["from_node_id"], r["to_node_id"], r["time_ff_s"]) for r in rows] == [
         (1, 2, 15),
@@ -67,11 +88,13 @@ def test_bridge_union_deduplicates_by_directed_key(tmp_path):
         (3, 4, 10),
     ]
     assert (
-        national_bridges.assemble(2021, root=tmp_path, departments=("01", "02"))[
-            "status"
-        ]
+        national_bridges.assemble(
+            2021, root=tmp_path, departments=("01", "02"), scenario=scenario
+        )["status"]
         == "skipped"
     )
+    if scenario == "cap45":
+        return
     marker = tmp_path / "data" / "areas" / "d02" / "data" / "interim" / "network"
     (marker / "2021" / "national" / ".trunk_connectors.checkpoint.json").unlink()
     with pytest.raises(FileNotFoundError, match="checkpoint"):

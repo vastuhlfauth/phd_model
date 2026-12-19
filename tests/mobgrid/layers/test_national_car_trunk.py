@@ -58,7 +58,10 @@ def test_boundary_from_either_area_is_preserved():
     assert links.num_rows == 2
 
 
-def test_national_trunk_producer_checkpoints_area_parts(tmp_path, monkeypatch):
+@pytest.mark.parametrize("scenario", ["baseline", "cap45"])
+def test_national_trunk_producer_checkpoints_area_parts(
+    tmp_path, monkeypatch, scenario
+):
     repo = Path(__file__).resolve().parents[3]
     configs = tmp_path / "config"
     configs.mkdir()
@@ -106,10 +109,27 @@ def test_national_trunk_producer_checkpoints_area_parts(tmp_path, monkeypatch):
         national_car_trunk, "_inputs",
         lambda root, state, area: (sources[root], network),
     )
-    first = national_car_trunk.produce(2021, root=tmp_path)
+    if scenario == "cap45":
+        from mobgrid.layers import cap45_pipeline
+
+        for area in ("d33", "d34"):
+            marker = (
+                tmp_path / area / "data" / "interim" / "network" / "2021"
+                / "scenario=cap45" / ".cap45_layers.checkpoint.json"
+            )
+            marker.parent.mkdir(parents=True, exist_ok=True)
+            marker.write_text("complete", encoding="utf-8")
+        monkeypatch.setattr(
+            cap45_pipeline, "validate_cap45_layers", lambda *args: None
+        )
+    first = national_car_trunk.produce(
+        2021, root=tmp_path, scenario=scenario
+    )
     assert first["status"] == "written"
     assert pq.ParquetFile(first["links"]).read()["time_ff_s"].to_pylist() == [5.0]
-    assert national_car_trunk.produce(2021, root=tmp_path)["status"] == "skipped"
+    assert national_car_trunk.produce(
+        2021, root=tmp_path, scenario=scenario
+    )["status"] == "skipped"
     metadata = tmp_path / "d34" / "data" / "base" / "car_peak_model.json"
     changed = json.loads(metadata.read_text(encoding="utf-8"))
     changed["provisional"] = False

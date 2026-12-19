@@ -712,13 +712,28 @@ def _preserve_baseline_grid_logs(
     return copied
 
 
-def prepare_cap45(state: int, *, root: Path = Path(".")) -> dict[str, object]:
-    """Create or safely resume the capped pilot network scenario (seconds)."""
+def prepare_cap45(
+    state: int,
+    *,
+    root: Path = Path("."),
+    source_area: str | None = None,
+    scenario_area: str | None = None,
+) -> dict[str, object]:
+    """Create or safely resume capped network costs and local graph (seconds)."""
     root = root.resolve()
     config_path = root / "config" / "cap45.yaml"
     pilot_path = root / "config" / "pilot.yaml"
     network_path = root / "config" / "network.yaml"
     config = _load_cap45_config(config_path)
+    if source_area is not None or scenario_area is not None:
+        config = Cap45Config.model_validate({
+            **config.model_dump(mode="json"),
+            **({"source_area": source_area} if source_area is not None else {}),
+            **(
+                {"scenario_area": scenario_area}
+                if scenario_area is not None else {}
+            ),
+        })
     pilot = load_pilot_config(pilot_path)
     network = load_network_config(network_path)
     if state not in pilot.years or state not in network.states:

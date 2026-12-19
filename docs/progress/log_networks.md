@@ -3,6 +3,19 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### N2b items 5–6: national cap45 and run plan (2026-12-19)
+
+- Added the additive runner `cap45` stage for both states, rebuilding core-owned
+  grid, trunk, connectors, bridges and local combined graph from capped costs.
+- Added scenario-aware national trunk, bridge and car graph assembly. The cap45
+  atlas requires complete area layer snapshots and a current national graph
+  provenance fingerprint.
+- Added the full ordered PowerShell command chain and measured-versus-
+  extrapolated estimates to `docs/data/step09_points_national.md`.
+- Focused synthetic atlas, cap45 and runner tests: 100 passed; Ruff clean.
+- No Gironde or national real-data runs were started; national outputs and
+  checks remain pending.
+
 ### N2b item 5: national atlas implementation (2026-12-19)
 
 - Added checkpointed national density and nature boundary-cell maps, core-only

@@ -335,6 +335,24 @@ def test_network_and_elevation_stages_follow_clipping():
     assert steps[2].commands[1][-2:] == ("--ways-area", "national_roads")
 
 
+def test_cap45_runner_stage_follows_all_baseline_network_layers():
+    steps = national.build_steps(
+        [2021],
+        ["costs", "graphs", "grids", "trunk", "connectors", "cap45"],
+        None,
+    )
+    assert _names(steps) == [
+        "costs_2021", "graphs_2021", "grids_2021", "trunk_2021",
+        "connectors_2021", "cap45_2021",
+    ]
+    command = steps[-1].commands[0]
+    assert command[2] == "mobgrid.layers.cap45_pipeline"
+    assert command[command.index("--area") + 1] == "national"
+    assert set(national._DEPENDS["cap45"]) == {
+        "costs", "graphs", "grids", "trunk", "connectors",
+    }
+
+
 def test_network_stage_memory_is_separate_and_old_stages_do_not_read_it(repo):
     resources = national.load_resources(repo / "config" / "resources.yaml")
     network_path = repo / "config" / "resources_network.yaml"

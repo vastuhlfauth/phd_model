@@ -32,8 +32,12 @@ def _settings():
     )
 
 
+@pytest.mark.parametrize(
+    ("area", "core_only"),
+    [("pilot", False), ("national", True)],
+)
 def test_scenario_layers_run_in_order_and_validate_each_checkpoint(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, area, core_only
 ):
     settings = _settings()
     monkeypatch.setattr(
@@ -52,17 +56,23 @@ def test_scenario_layers_run_in_order_and_validate_each_checkpoint(
     monkeypatch.setattr(
         cap45_pipeline,
         "run_trunk_links",
-        lambda *a, **k: events.append("links") or SimpleNamespace(status="written"),
+        lambda *a, **k: events.append(
+            ("links", k.get("core_only", False))
+        ) or SimpleNamespace(status="written"),
     )
     monkeypatch.setattr(
         cap45_pipeline,
         "run_car_edges",
-        lambda *a, **k: events.append("grid") or {"status": "skipped"},
+        lambda *a, **k: events.append(
+            ("grid", k.get("core_only", False))
+        ) or {"status": "skipped"},
     )
     monkeypatch.setattr(
         cap45_pipeline,
         "run_trunk_connectors",
-        lambda *a, **k: events.append(k["variant"]) or ("written", tmp_path),
+        lambda *a, **k: events.append(
+            (k["variant"], k.get("core_only", False))
+        ) or ("written", tmp_path),
     )
     monkeypatch.setattr(
         cap45_pipeline,
@@ -77,16 +87,16 @@ def test_scenario_layers_run_in_order_and_validate_each_checkpoint(
     monkeypatch.setattr(cap45_pipeline, "check_reduced_speeds", lambda *a, **k: 1)
     monkeypatch.setattr(cap45_pipeline, "_layer_snapshot", lambda *a: "snapshot")
     result = cap45_pipeline.run_pilot_layers(
-        2021, root=tmp_path, scenario="cap45", speed_kmh=45.0
+        2021, root=tmp_path, scenario="cap45", speed_kmh=45.0, area=area
     )
     assert events == [
-        "links",
+        ("links", core_only),
         ".trunk.json",
-        "grid",
+        ("grid", core_only),
         ".grid.json",
-        "own_cell",
+        ("own_cell", core_only),
         ".own.json",
-        "block5_transit",
+        ("block5_transit", core_only),
         ".transit.json",
         "combined",
         ".combined.json",
@@ -232,7 +242,7 @@ def test_pipeline_command_prepares_costs_before_rebuilding(tmp_path, monkeypatch
     monkeypatch.setattr(
         cap45_pipeline,
         "prepare_cap45",
-        lambda state, root: events.append(("prepare", state, root)),
+        lambda state, **kwargs: events.append(("prepare", state, kwargs)),
     )
     monkeypatch.setattr(
         cap45_pipeline,
@@ -248,9 +258,48 @@ def test_pipeline_command_prepares_costs_before_rebuilding(tmp_path, monkeypatch
         ),
     )
     assert cap45_pipeline.main(["--state", "2021", "--root", str(tmp_path)]) == 0
-    assert events[0] == ("prepare", 2021, tmp_path.resolve())
+    assert events[0] == (
+        "prepare", 2021, {"root": tmp_path.resolve(), "source_area": None}
+    )
     assert events[1] == (
         "layers",
         2021,
-        {"root": tmp_path.resolve(), "scenario": "cap45", "speed_kmh": 45.0},
+        {
+            "root": tmp_path.resolve(),
+            "scenario": "cap45",
+            "speed_kmh": 45.0,
+            "area": "pilot",
+        },
     )
+
+
+def test_pipeline_command_uses_national_area_inputs(tmp_path, monkeypatch):
+    events = []
+    monkeypatch.setattr(
+        cap45_pipeline,
+        "prepare_cap45",
+        lambda state, **kwargs: events.append(("prepare", state, kwargs)),
+    )
+    monkeypatch.setattr(
+        cap45_pipeline,
+        "_load_cap45_config",
+        lambda path: SimpleNamespace(scenario_area="scenario=cap45", speed_kmh=45.0),
+    )
+    monkeypatch.setattr(
+        cap45_pipeline,
+        "run_pilot_layers",
+        lambda state, **kwargs: (
+            events.append(("layers", state, kwargs))
+            or {"status": "complete", "summary": tmp_path / "summary.md"}
+        ),
+    )
+    assert cap45_pipeline.main([
+        "--state", "2021", "--area", "national", "--root", str(tmp_path)
+    ]) == 0
+    assert events[0] == (
+        "prepare",
+        2021,
+        {"root": tmp_path.resolve(), "source_area": "national"},
+    )
+    assert events[1][0:2] == ("layers", 2021)
+    assert events[1][2]["area"] == "national"
