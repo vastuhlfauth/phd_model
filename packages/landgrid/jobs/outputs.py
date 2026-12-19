@@ -20,6 +20,7 @@ from landgrid.jobs.controls import (
     JobsConfig,
     _data_outputs_match,
     _file_signatures,
+    _insert_mapping_rows,
     _read_passage,
     _source_path,
     _stage_config_signature,
@@ -693,9 +694,7 @@ def build_jobs_outputs(year: int, root: Path = Path(".")) -> Path:
             connection.execute(
                 "CREATE TEMP TABLE passage(native VARCHAR, commune VARCHAR)"
             )
-            connection.executemany(
-                "INSERT INTO passage VALUES (?, ?)", list(passage.items())
-            )
+            _insert_mapping_rows(connection, "passage", list(passage.items()))
             _centres(
                 connection,
                 contours_path,

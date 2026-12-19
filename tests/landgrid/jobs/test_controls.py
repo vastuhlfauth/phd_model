@@ -60,6 +60,25 @@ def test_epci_aggregate_keeps_member_outside_department() -> None:
     assert result == [("EPCI-A", 100.0)]
 
 
+def test_control_mappings_load_in_bulk() -> None:
+    from landgrid.jobs.controls import _register_config
+
+    con = duckdb.connect()
+
+    class BulkOnly:
+        def __getattr__(self, name: str):
+            return getattr(con, name)
+
+        def executemany(self, *_args, **_kwargs):
+            pytest.fail("control mappings must not use row-by-row insertion")
+
+    _register_config(
+        BulkOnly(), load_jobs_config(), {"old": "new"}, {"new": "epci"}
+    )
+    assert con.sql("SELECT * FROM passage").fetchall() == [("old", "new")]
+    assert con.sql("SELECT * FROM members").fetchall() == [("new", "epci")]
+
+
 def _workbook_archive(path: Path, sheet: str, rows: list[list[str]]) -> None:
     """Create a small COG-shaped workbook with its machine header on row 6."""
     worksheet_rows = []
@@ -463,11 +482,17 @@ def test_section_7_2_na5_sector_disagreement_is_reported(tmp_path: Path) -> None
 def test_section_7_2_checkpoint_skips_complete_but_not_changed_inputs(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     import landgrid.jobs.controls as controls
 
     _controls_fixture(tmp_path)
     first = build_controls(2023, tmp_path)
+    assert "Read COG workbooks in" in caplog.text
+    assert "Prepared census and code comparison in" in caplog.text
+    assert "Scoped census observations in" in caplog.text
+    assert "Aggregated and checked controls in" in caplog.text
+    assert "Wrote control tables in" in caplog.text
     calls = []
     loader = controls._load_census
 

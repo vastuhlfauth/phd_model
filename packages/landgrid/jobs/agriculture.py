@@ -5,6 +5,8 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import logging
+import time
 from dataclasses import dataclass
 from itertools import combinations
 from pathlib import Path
@@ -22,6 +24,7 @@ from landgrid.jobs.controls import (
     JobsConfig,
     _data_outputs_match,
     _file_signatures,
+    _insert_mapping_rows,
     _read_epci_members,
     _source_path,
     _stage_config_signature,
@@ -30,6 +33,8 @@ from landgrid.jobs.controls import (
 from landgrid.jobs.public_sites import _stage_contours
 from landgrid.origins.fichiers_fonciers import load_origins_config
 from landgrid.origins.job import logged_job, open_restricted_connection
+
+logger = logging.getLogger(__name__)
 
 _LAND_KINDS = ("horticulture", "orchard", "vineyard", "farmland", "meadow")
 FARM_METHODS = (
@@ -496,6 +501,7 @@ def _stage_farm_features(
     config: JobsConfig,
 ) -> None:
     """Clip agricultural OSM polygons to 2026 commune-cell pieces in m² (7.2)."""
+    started = time.monotonic()
     connection.read_parquet(str(osm_path)).create_view("farm_osm_source")
     columns = {
         row[0]
@@ -545,6 +551,10 @@ def _stage_farm_features(
               )
         ) WHERE NOT ST_IsEmpty(geom)
     """)
+    logger.warning(
+        "Staged farm OSM features in %.2f seconds", time.monotonic() - started
+    )
+    started = time.monotonic()
     connection.execute("""
         CREATE TEMP TABLE farm_commune_clips AS
         SELECT f.osm_kind, f.osm_id, f.tags, c.commune,
@@ -553,6 +563,10 @@ def _stage_farm_features(
         JOIN site_contours c ON ST_Intersects(f.geom, c.geom)
         WHERE c.epci IS NOT NULL
     """)
+    logger.warning(
+        "Clipped farms to communes in %.2f seconds", time.monotonic() - started
+    )
+    started = time.monotonic()
     connection.execute("""
         CREATE TEMP TABLE farm_cell_pieces AS
         WITH indexed AS (
@@ -582,12 +596,18 @@ def _stage_farm_features(
         FROM clipped
         WHERE NOT ST_IsEmpty(geom) AND ST_Area(geom) > 0
     """, [resolution_m] * 8)
+    logger.warning(
+        "Clipped farms to cells in %.2f seconds", time.monotonic() - started
+    )
+    started = time.monotonic()
     connection.execute("""
         CREATE TEMP TABLE farm_input_pieces AS
         SELECT cell_id, commune, tags, geom FROM farm_cell_pieces
     """)
     classify_farm_pieces(connection, mapped_tags)
     merge_farm_pieces(connection)
+    logger.warning("Merged farm pieces in %.2f seconds", time.monotonic() - started)
+    started = time.monotonic()
     farmyard = config.agriculture.farmyard_tag.replace("'", "''")
     buildings = ", ".join(
         "'" + value.replace("'", "''") + "'"
@@ -641,6 +661,7 @@ def _stage_farm_features(
                coalesce(o.farm_building_m2, 0)::DOUBLE AS farm_building_m2
         FROM land l FULL OUTER JOIN other o USING (cell_id, commune)
     """)
+    logger.warning("Aggregated farm cells in %.2f seconds", time.monotonic() - started)
 
 
 def _farm_report(
@@ -809,11 +830,15 @@ def build_farm_land(year: int, root: Path = Path(".")) -> Path:
             })
             temporary = output.with_suffix(".tmp.parquet")
             try:
+                started = time.monotonic()
                 connection.sql("""
                     SELECT * FROM farm_land_cells
                     ORDER BY cell_id, commune
                 """).write_parquet(str(temporary), compression="zstd")
                 replace_with_retry(temporary, output)
+                logger.warning(
+                    "Wrote farm cells in %.2f seconds", time.monotonic() - started
+                )
             finally:
                 temporary.unlink(missing_ok=True)
             report_temp = report.with_suffix(".tmp.md")
@@ -1261,9 +1286,7 @@ def build_farm_allocation(
             connection.execute(
                 "CREATE TEMP TABLE passage(native VARCHAR, commune VARCHAR)"
             )
-            connection.executemany(
-                "INSERT INTO passage VALUES (?, ?)", list(passage.items())
-            )
+            _insert_mapping_rows(connection, "passage", list(passage.items()))
             _centres(connection, contours, origins.downscale.cell_resolution_m)
             split_population(connection, config.report.conservation_relative_tolerance)
             connection.execute("""

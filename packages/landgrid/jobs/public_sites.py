@@ -587,19 +587,24 @@ def _stage_contours(
     connection: duckdb.DuckDBPyConnection, path: Path
 ) -> None:
     """Load 2026 departmental commune contours in EPSG:3035."""
-    connection.execute("""
+    started = time.monotonic()
+    source = contours_table(connection, path)
+    connection.execute(f"""
         CREATE TEMP TABLE site_contours AS
         SELECT c.code AS commune, m.epci, c.departement AS department,
                ST_Transform(ST_MakeValid(c.geom), 'EPSG:4326', 'EPSG:3035', true)
                    AS geom
-        FROM ST_Read(?) c LEFT JOIN members m ON c.code = m.commune
+        FROM {source} c LEFT JOIN members m ON c.code = m.commune
         WHERE c.departement IN (SELECT DISTINCT left(commune, 2) FROM members)
-    """, [str(path)])
+    """)
     missing = connection.sql("""
         SELECT count(*) FROM members m ANTI JOIN site_contours c USING (commune)
     """).fetchone()[0]
     if missing:
         raise ValueError("selected EPCI members are missing 2026 contours")
+    logger.warning(
+        "Staged shared commune contours in %.2f seconds", time.monotonic() - started
+    )
 
 
 def _check_department_coverage(
@@ -911,6 +916,7 @@ def build_public_sites(
                     "outputs"
                 ) == _file_signatures([ff_checkpoint], root)
             if ff_valid:
+                started = time.monotonic()
                 connection.read_parquet(str(ff_checkpoint)).create_view("premises_scoped")
                 connection.execute(
                     "CREATE TEMP TABLE members(commune VARCHAR, epci VARCHAR)"
@@ -919,6 +925,7 @@ def build_public_sites(
                     "INSERT INTO members VALUES (?, ?)", list(members.items())
                 )
             else:
+                started = time.monotonic()
                 stage_premises(
                     connection, paths, passage, members, config.premises,
                     origins.downscale.cell_resolution_m, osm_path,
@@ -935,6 +942,11 @@ def build_public_sites(
                     "signature": ff_signature,
                     "outputs": _file_signatures([ff_checkpoint], root),
                 })
+            logger.warning(
+                "Prepared public FF premises in %.2f seconds",
+                time.monotonic() - started,
+            )
+            started = time.monotonic()
             connection.read_parquet(str(osm_path)).create_view("public_osm_source")
             connection.execute("""
                 CREATE TEMP TABLE osm_features AS
@@ -943,10 +955,18 @@ def build_public_sites(
                 FROM public_osm_source
                 WHERE is_building OR is_public_amenity OR is_public_office
             """)
+            logger.warning(
+                "Read public OSM features in %.2f seconds", time.monotonic() - started
+            )
             _stage_contours(connection, contours)
+            started = time.monotonic()
             stage_public_cells(
                 connection, settings, origins.downscale.cell_resolution_m,
                 national_medians=national_medians is not None,
+            )
+            logger.warning(
+                "Matched and aggregated public sites in %.2f seconds",
+                time.monotonic() - started,
             )
             if national_medians is None:
                 _check_department_coverage(connection, pilot.halo_km)
@@ -962,10 +982,15 @@ def build_public_sites(
             })
             temporary = output.with_suffix(".tmp.parquet")
             try:
+                started = time.monotonic()
                 connection.sql(
                     "SELECT * FROM public_cells ORDER BY cell_id, commune, job_group"
                 ).write_parquet(str(temporary))
                 replace_with_retry(temporary, output)
+                logger.warning(
+                    "Wrote public-site cells in %.2f seconds",
+                    time.monotonic() - started,
+                )
             finally:
                 temporary.unlink(missing_ok=True)
             report_temp = report.with_suffix(".tmp.md")

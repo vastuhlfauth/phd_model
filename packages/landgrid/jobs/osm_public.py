@@ -19,6 +19,7 @@ from common.config import load_pilot_config
 from common.duckdb_io import has_resource_environment, open_connection
 from common.fileio import replace_with_retry
 
+from landgrid.contours import contours_table
 from landgrid.osm import extract, national
 
 logger = logging.getLogger(__name__)
@@ -156,12 +157,13 @@ def build_pilot_area(
         raise ValueError("halo_km must be positive")
 
     connection.execute("LOAD spatial")
-    contours = _sql_path(contours_path)
+    started = time.monotonic()
+    contours = contours_table(connection, Path(contours_path))
     row = connection.execute(
         f"""
         WITH communes AS MATERIALIZED (
             SELECT departement, epci, ST_MakeValid(geom) AS geom
-            FROM ST_Read('{contours}')
+            FROM {contours}
             WHERE epci IS NOT NULL
         ),
         pilot_epcis AS (
@@ -193,6 +195,7 @@ def build_pilot_area(
         raise ValueError(
             f"no 2026 EPCI contours found for department {department!r}"
         )
+    logger.warning("Built jobs area in %.2f seconds", time.monotonic() - started)
     return AreaGeometry(bytes(row[0]), int(row[1]))
 
 
@@ -376,6 +379,7 @@ def clip_national_jobs(
     Same columns as ``_write_features``; geometries are re-clipped to the area.
     Relations without assembled geometry are not located and are dropped.
     """
+    started = time.monotonic()
     files = national.area_partition_glob(
         connection, national_dir, f"osm_jobs_{year}", area.geometry_wkb
     )
@@ -400,18 +404,60 @@ def clip_national_jobs(
                ST_AsWKB(geom) AS geometry_wkb
         FROM clipped
     """
+    signature = hashlib.sha256(json.dumps({
+        "year": year,
+        "area": hashlib.sha256(area.geometry_wkb).hexdigest(),
+        "inputs": [_file_signature(path) for path in files],
+        "query": query,
+        "duckdb": duckdb.__version__,
+    }, sort_keys=True).encode("utf-8")).hexdigest()
+    marker = output.with_suffix(".clip.json")
+    if marker.is_file() and output.is_file():
+        metadata = json.loads(marker.read_text(encoding="utf-8"))
+        count = metadata.get("feature_count")
+        if (
+            metadata.get("signature") == signature
+            and metadata.get("output") == _file_signature(output)
+            and isinstance(count, int)
+            and count >= 0
+        ):
+            logger.warning(
+                "Reused verified national OSM clip in %.2f seconds",
+                time.monotonic() - started,
+            )
+            return count
     try:
         connection.execute(
             f"COPY ({query}) TO '{_sql_path(temporary)}' "
             "(FORMAT PARQUET, COMPRESSION ZSTD)"
         )
+        logger.warning(
+            "Clipped national OSM jobs partitions in %.2f seconds",
+            time.monotonic() - started,
+        )
+        started = time.monotonic()
         if output.is_file() and _same_clip(connection, output, temporary):
             logger.info("reusing unchanged national jobs clip %s", output)
         else:
             replace_with_retry(temporary, output)
+        logger.warning(
+            "Compared and published OSM jobs clip in %.2f seconds",
+            time.monotonic() - started,
+        )
     finally:
         temporary.unlink(missing_ok=True)
-    return _feature_counts(connection, output)[0]
+    count = _feature_counts(connection, output)[0]
+    temporary_marker = marker.with_suffix(".tmp.json")
+    try:
+        temporary_marker.write_text(json.dumps({
+            "signature": signature,
+            "output": _file_signature(output),
+            "feature_count": count,
+        }, indent=2) + "\n", encoding="utf-8")
+        replace_with_retry(temporary_marker, marker)
+    finally:
+        temporary_marker.unlink(missing_ok=True)
+    return count
 
 
 def run_national(

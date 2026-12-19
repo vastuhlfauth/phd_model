@@ -36,7 +36,9 @@ def test_footprint_fallback_contains_nearest_and_shared() -> None:
     """).fetchall() == [(1, 100 / 3), (2, 100 / 3), (3, 100 / 3), (4, 0), (5, 9)]
 
 
-def test_staging_includes_fallback_in_group_and_typeact(tmp_path: Path) -> None:
+def test_staging_includes_fallback_in_group_and_typeact(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
     con = duckdb.connect()
     con.execute("LOAD spatial")
     wkb = con.sql("""
@@ -59,8 +61,19 @@ def test_staging_includes_fallback_in_group_and_typeact(tmp_path: Path) -> None:
         }
         for x, code in ((1005.0, "0510Z"), (1006.0, None))
     ]), source)
-    stage_premises(con, [source], {"33001": "33001"}, {"33001": "E"},
+    class BulkOnly:
+        def __getattr__(self, name: str):
+            return getattr(con, name)
+
+        def executemany(self, *_args, **_kwargs):
+            pytest.fail("premises mappings must not use row-by-row insertion")
+
+    stage_premises(BulkOnly(), [source], {"33001": "33001"}, {"33001": "E"},
                    load_jobs_config().premises, 200, osm)
+    assert "Staged FF premises in" in caplog.text
+    assert "Staged OSM buildings in" in caplog.text
+    assert "Matched footprint fallback in" in caplog.text
+    assert "Aggregated FF premises in" in caplog.text
     assert con.sql(
         "SELECT weight, footprint_weight FROM premises_aggregated"
     ).fetchone() == (0, 50)
@@ -278,6 +291,19 @@ def test_build_and_resume_premises_with_synthetic_inputs(
         ),
     )
     result = ff_premises.build_premises(2021, tmp_path)
+    public_checkpoint = result.with_name(
+        config.public_sites.ff_checkpoint_pattern.format(year=2021)
+    )
+    public_metadata = result.with_name(
+        config.public_sites.ff_checkpoint_meta_pattern.format(year=2021)
+    )
+    assert public_checkpoint.is_file()
+    public_state = json.loads(public_metadata.read_text(encoding="utf-8"))
+    assert public_state["outputs"] == _file_signatures([public_checkpoint], tmp_path)
+    assert public_state["signature"]["version"] == 2
+    assert duckdb.connect().execute(
+        "SELECT count(*) FROM read_parquet(?)", [str(public_checkpoint)]
+    ).fetchone() == (2,)
     assert duckdb.connect().execute(
         "SELECT sum(weight), count(*) FROM read_parquet(?)", [str(result)]
     ).fetchone() == (20.0, 2)

@@ -19,7 +19,9 @@ from landgrid.jobs.controls import (
 )
 
 
-def test_farm_collection_retains_only_polygon_area(tmp_path: Path) -> None:
+def test_farm_collection_retains_only_polygon_area(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
     con = duckdb.connect()
     con.execute("LOAD spatial")
     con.execute("""
@@ -43,6 +45,11 @@ def test_farm_collection_retains_only_polygon_area(tmp_path: Path) -> None:
 
     agriculture._stage_farm_features(con, osm, 200, load_jobs_config())
 
+    assert "Staged farm OSM features in" in caplog.text
+    assert "Clipped farms to communes in" in caplog.text
+    assert "Clipped farms to cells in" in caplog.text
+    assert "Merged farm pieces in" in caplog.text
+    assert "Aggregated farm cells in" in caplog.text
     assert con.sql(
         "SELECT sum(farmland_m2) FROM farm_land_cells"
     ).fetchone()[0] == 10000

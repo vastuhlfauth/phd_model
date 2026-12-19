@@ -368,7 +368,7 @@ def test_filters_keep_public_building_nodes_and_construction_landuse() -> None:
 
 
 def test_pilot_area_includes_full_pilot_epcis_and_margin(
-    tmp_path: Path,
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     contours = tmp_path / "communes.geojson"
     contours.write_text(
@@ -390,10 +390,20 @@ def test_pilot_area_includes_full_pilot_epcis_and_margin(
         """,
         encoding="utf-8",
     )
+    from landgrid.contours import contours_table
+
+    calls = []
+
+    def shared(connection: duckdb.DuckDBPyConnection, path: Path) -> str:
+        calls.append(path)
+        return contours_table(connection, path, tmp_path / "shared")
+
+    monkeypatch.setattr(osm_public, "contours_table", shared, raising=False)
     connection = duckdb.connect()
     area = build_pilot_area(
         connection, contours, department="33", halo_km=0.1
     )
+    assert calls == [contours]
     connection.execute(
         "CREATE TEMP TABLE area AS SELECT ST_GeomFromWKB(?) AS geom",
         [area.geometry_wkb],

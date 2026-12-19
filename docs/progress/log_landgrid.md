@@ -1,5 +1,27 @@
 # Landgrid origins
 
+## 2026-12-19 - National jobs profiling and repeated-work reduction
+
+- Bulk-load COG mappings via Arrow instead of row-wise DuckDB inserts; reuse
+  shared commune contours and publish the existing public FF checkpoint from
+  a newly built premises stage. Add timings for jobs processing phases.
+- Cache OSM area clips only after input, geometry, query and output signatures
+  have been verified; old clips are compared once before receiving a marker.
+- d90 2021 isolated timings: controls 9.01 s, FF stage 9.97 s, farm stage
+  15.42 s, public build with local medians 34.41 s. Controls, FF, farm and
+  public matched reference outputs within 1e-9 relative tolerance (maximum
+  absolute differences respectively 0, 1.46e-11, 0 and 3.64e-12).
+- d33 2021 controls 13.34 s and FF stage 24.42 s matched pilot checkpoints
+  within 1e-9, maximum absolute difference 2.91e-11.
+- d03 isolated controls, FF, farm and public spatial phases total about 286 s
+  for both states; 96 areas at two workers extrapolates to 3.8 h for only
+  these phases. This is not a national runtime estimate: it excludes initial
+  OSM clipping, setup, public aggregation, allocation, output and median work.
+- First OSM clipping remains slow: d90 took 41.70 s; d03 exceeded 105 s.
+  d03 farm cell clipping took 50.02 s for 2023. National-median public builds
+  and complete area runtimes remain unmeasured; the builds are user-run.
+- Synthetic affected-module tests: 124 passed, 1 pilot deselected; Ruff clean.
+
 ## 2026-12-19 - National public-site medians and restart checkpoints
 
 - Compute unmultiplied type, group and all-site footprint medians once per

@@ -1,8 +1,10 @@
+import os
 from pathlib import Path
 
 import duckdb
 import pytest
 from common.duckdb_io import open_connection
+from landgrid.jobs import osm_public
 from landgrid.jobs.osm_public import AreaGeometry, clip_national_jobs
 from landgrid.osm import national
 
@@ -70,7 +72,9 @@ def test_partition_assigns_centroid_department_or_nearest(national_dir):
     assert rows == [(1, "A"), (2, "B"), (3, "C"), (4, "B")]
 
 
-def test_clip_reads_nearby_departments_and_clips_geometry(national_dir, tmp_path):
+def test_clip_reads_nearby_departments_and_clips_geometry(
+    national_dir, tmp_path, caplog, monkeypatch
+):
     connection = open_connection()
     connection.execute("LOAD spatial")
     area = connection.execute(
@@ -85,13 +89,48 @@ def test_clip_reads_nearby_departments_and_clips_geometry(national_dir, tmp_path
         f"FROM read_parquet('{output.as_posix()}')"
     ).fetchall()
     assert count == 1
+    assert "Clipped national OSM jobs partitions in" in caplog.text
+    assert "Compared and published OSM jobs clip in" in caplog.text
     assert rows == [(1, "POLYGON", 5000.0 * 10000.0)]
 
     before = output.stat().st_mtime_ns
-    clip_national_jobs(
-        connection, national_dir, output, AreaGeometry(bytes(area), 1), year=2022
-    )
+    with monkeypatch.context() as patch:
+        def unexpected(*_args, **_kwargs):
+            pytest.fail("valid clipped output should be reused without comparison")
+
+        patch.setattr(osm_public, "_same_clip", unexpected)
+        assert clip_national_jobs(
+            connection, national_dir, output, AreaGeometry(bytes(area), 1), year=2022
+        ) == 1
     assert output.stat().st_mtime_ns == before
+
+    source = next((national_dir / "osm_jobs_2022" / "dept=A").glob("*.parquet"))
+    stat = source.stat()
+    os.utime(source, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000_000))
+    compared = []
+    same = osm_public._same_clip
+
+    def tracked(*args):
+        compared.append(True)
+        return same(*args)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(osm_public, "_same_clip", tracked)
+        clip_national_jobs(
+            connection, national_dir, output, AreaGeometry(bytes(area), 1), year=2022
+        )
+    assert compared
+    assert output.stat().st_mtime_ns == before
+
+    stat = output.stat()
+    os.utime(output, ns=(stat.st_atime_ns, stat.st_mtime_ns + 1_000_000_000))
+    compared.clear()
+    with monkeypatch.context() as patch:
+        patch.setattr(osm_public, "_same_clip", tracked)
+        clip_national_jobs(
+            connection, national_dir, output, AreaGeometry(bytes(area), 1), year=2022
+        )
+    assert compared
 
     bigger = connection.execute(
         f"SELECT ST_AsWKB({_square(0, 0, 18000, 100000)})"

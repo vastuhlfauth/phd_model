@@ -513,7 +513,18 @@ def test_population_unmapped_residences_are_an_error() -> None:
         split_population(con, 1e-9)
 
 
-def test_centre_fallback_uses_2026_geometry(tmp_path: Path) -> None:
+def test_centre_fallback_uses_2026_geometry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from landgrid.contours import contours_table
+
+    calls = []
+
+    def shared(connection: duckdb.DuckDBPyConnection, path: Path) -> str:
+        calls.append(path)
+        return contours_table(connection, path, tmp_path / "shared")
+
+    monkeypatch.setattr(allocate, "contours_table", shared, raising=False)
     con = duckdb.connect()
     con.execute("LOAD spatial")
     cell = 10 * 100000 + 5
@@ -540,6 +551,7 @@ def test_centre_fallback_uses_2026_geometry(tmp_path: Path) -> None:
         "CREATE TABLE residences(cell_id BIGINT, idcom VARCHAR, main_residences DOUBLE)"
     )
     allocate._centres(con, path, 200)
+    assert calls == [path]
     assert con.sql("SELECT cell_id, commune FROM centres").fetchall() == [(cell, "A")]
 
 

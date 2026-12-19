@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import argparse
 import json
+import logging
+import time
 from pathlib import Path
 
 import duckdb
@@ -15,6 +17,7 @@ from landgrid.jobs.controls import (
     PremisesConfig,
     _data_outputs_match,
     _file_signatures,
+    _insert_mapping_rows,
     _read_epci_members,
     _read_passage,
     _source_path,
@@ -23,6 +26,8 @@ from landgrid.jobs.controls import (
 )
 from landgrid.origins.fichiers_fonciers import load_origins_config
 from landgrid.origins.job import logged_job, open_restricted_connection
+
+logger = logging.getLogger(__name__)
 
 
 def _apply_footprint_fallback(
@@ -77,6 +82,7 @@ def stage_premises(
     osm_path: Path | None = None,
 ) -> None:
     """Stage selected premises and aggregate cell-commune-sector weights in m²."""
+    started = time.monotonic()
     for name, columns, rows in (
         ("passage", "native VARCHAR, commune VARCHAR", list(passage.items())),
         ("members", "commune VARCHAR, epci VARCHAR", list(members.items())),
@@ -92,9 +98,7 @@ def stage_premises(
         ("public_owners", "code VARCHAR", [(code,) for code in config.public_owners]),
     ):
         connection.execute(f"CREATE TEMP TABLE {name} ({columns})")
-        connection.executemany(
-            f"INSERT INTO {name} VALUES ({', '.join('?' for _ in rows[0])})", rows
-        )
+        _insert_mapping_rows(connection, name, rows)
     connection.read_parquet([str(path) for path in paths]).create_view("ff_source")
     connection.execute("""
         CREATE TEMP TABLE premises_native AS
@@ -142,7 +146,9 @@ def stage_premises(
             ON d.division = try_cast(regexp_extract(trim(n.cconac), '^(\\d{2})', 1)
                                      AS INTEGER)
     """)
+    logger.warning("Staged FF premises in %.2f seconds", time.monotonic() - started)
     if osm_path is not None:
+        started = time.monotonic()
         connection.execute("LOAD spatial")
         connection.read_parquet(str(osm_path)).create_view("osm_buildings_source")
         connection.execute("""
@@ -155,12 +161,19 @@ def stage_premises(
                 WHERE is_building AND geometry_wkb IS NOT NULL
             ) WHERE NOT ST_IsEmpty(geom)
         """)
+        logger.warning(
+            "Staged OSM buildings in %.2f seconds", time.monotonic() - started
+        )
+        started = time.monotonic()
         _apply_footprint_fallback(connection, config.footprint_max_distance_m)
+        logger.warning("Matched footprint fallback in %.2f seconds",
+                       time.monotonic() - started)
     else:
         connection.execute(
             "ALTER TABLE premises_scoped ADD COLUMN footprint_weight DOUBLE"
         )
         connection.execute("UPDATE premises_scoped SET footprint_weight = weight")
+    started = time.monotonic()
     connection.execute(
         """
         CREATE TEMP TABLE premises_aggregated AS
@@ -223,6 +236,7 @@ def stage_premises(
         SELECT scope, scope_code, typeact, job_group, sum(premises)::BIGINT AS premises
         FROM samples GROUP BY ALL
     """)
+    logger.warning("Aggregated FF premises in %.2f seconds", time.monotonic() - started)
 
 
 def _report(connection: duckdb.DuckDBPyConnection, threshold: int) -> str:
@@ -375,7 +389,53 @@ def build_premises(year: int, root: Path = Path(".")) -> Path:
                 origins.downscale.cell_resolution_m,
                 osm_path,
             )
+            public_checkpoint = directory / (
+                config.public_sites.ff_checkpoint_pattern.format(year=year)
+            )
+            public_metadata = directory / (
+                config.public_sites.ff_checkpoint_meta_pattern.format(year=year)
+            )
+            public_signature = {
+                "version": 2,
+                "inputs": _file_signatures(
+                    [epci, passage_path, osm_path, *paths], root
+                ),
+                "config": _stage_config_signature(root, config, "premises", year),
+            }
+            public_valid = False
+            if public_checkpoint.is_file() and public_metadata.is_file():
+                saved = json.loads(public_metadata.read_text(encoding="utf-8"))
+                public_valid = saved.get("signature") == public_signature and saved.get(
+                    "outputs"
+                ) == _file_signatures([public_checkpoint], root)
+            if not public_valid:
+                started = time.monotonic()
+                temporary = public_checkpoint.with_suffix(".tmp.parquet")
+                try:
+                    connection.sql("SELECT * FROM premises_scoped").write_parquet(
+                        str(temporary)
+                    )
+                    replace_with_retry(temporary, public_checkpoint)
+                finally:
+                    temporary.unlink(missing_ok=True)
+                temporary = public_metadata.with_suffix(".tmp.json")
+                try:
+                    temporary.write_text(
+                        json.dumps({
+                            "signature": public_signature,
+                            "outputs": _file_signatures([public_checkpoint], root),
+                        }, indent=2) + "\n",
+                        encoding="utf-8",
+                    )
+                    replace_with_retry(temporary, public_metadata)
+                finally:
+                    temporary.unlink(missing_ok=True)
+                logger.warning(
+                    "Wrote reusable public FF checkpoint in %.2f seconds",
+                    time.monotonic() - started,
+                )
             temporary = output.with_suffix(".tmp.parquet")
+            started = time.monotonic()
             try:
                 connection.sql(
                     "SELECT * FROM premises_aggregated "
@@ -397,6 +457,9 @@ def build_premises(year: int, root: Path = Path(".")) -> Path:
                     replace_with_retry(temporary, destination)
                 finally:
                     temporary.unlink(missing_ok=True)
+            logger.warning(
+                "Wrote FF premises tables in %.2f seconds", time.monotonic() - started
+            )
             report_temp = report.with_suffix(".tmp.md")
             report_temp.write_text(
                 _report(connection, config.report.small_count_threshold),
@@ -425,7 +488,8 @@ def build_premises(year: int, root: Path = Path(".")) -> Path:
             job.outputs = [
                 str(p.relative_to(root))
                 for p in (
-                    output, all_output, typeact_output, typeact_samples, report, summary
+                    output, all_output, typeact_output, typeact_samples, report,
+                    summary, public_checkpoint, public_metadata,
                 )
             ]
         finally:

@@ -5,14 +5,17 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import logging
 import math
 import shutil
 import tempfile
+import time
 import zipfile
 from pathlib import Path
 from typing import Any, Literal
 
 import duckdb
+import pyarrow as pa
 import yaml
 from acquire.manifest import SourceFile, load_manifest
 from common.config import load_pilot_config
@@ -21,6 +24,8 @@ from common.fileio import replace_with_retry
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from landgrid.origins.job import logged_job, open_restricted_connection
+
+logger = logging.getLogger(__name__)
 
 
 class SizeClass(BaseModel):
@@ -727,6 +732,29 @@ def _load_census(
     return result_name
 
 
+def _insert_mapping_rows(
+    connection: duckdb.DuckDBPyConnection,
+    table: str,
+    rows: list[tuple[Any, ...]],
+) -> None:
+    """Insert a small code mapping in one Arrow batch."""
+    if not rows:
+        raise ValueError(f"{table} mapping is empty")
+    started = time.monotonic()
+    columns = list(zip(*rows, strict=True))
+    data = pa.table({
+        f"column_{index}": pa.array(values) for index, values in enumerate(columns)
+    })
+    connection.register("_jobs_mapping_batch", data)
+    try:
+        connection.execute(f"INSERT INTO {table} SELECT * FROM _jobs_mapping_batch")
+    finally:
+        connection.unregister("_jobs_mapping_batch")
+    logger.warning(
+        "Loaded %s mapping in %.2f seconds", table, time.monotonic() - started
+    )
+
+
 def _register_config(
     connection: duckdb.DuckDBPyConnection,
     config: JobsConfig,
@@ -758,8 +786,7 @@ def _register_config(
     }
     for name, (columns, rows) in tables.items():
         connection.execute(f"CREATE TEMP TABLE {name} ({columns})")
-        placeholders = ", ".join("?" for _ in rows[0])
-        connection.executemany(f"INSERT INTO {name} VALUES ({placeholders})", rows)
+        _insert_mapping_rows(connection, name, rows)
 
 
 def _scope_observations(
@@ -1115,6 +1142,7 @@ def build_controls(year: int, root: Path = Path(".")) -> dict[str, Any]:
                 ]
                 job.warnings = previous["warnings"].copy()
                 return previous
+        started = time.monotonic()
         members = _read_epci_members(
             root / _source_path(sources, geo.epci_source),
             pilot.department,
@@ -1126,12 +1154,16 @@ def build_controls(year: int, root: Path = Path(".")) -> dict[str, Any]:
             geo,
             selected_communes=set(members),
         )
+        logger.warning(
+            "Read COG workbooks in %.2f seconds", time.monotonic() - started
+        )
         connection, spill = open_restricted_connection(directory)
         try:
             with tempfile.TemporaryDirectory(
                 prefix="jobs_census_", dir=directory
             ) as temp:
                 _register_config(connection, config, passage, members)
+                started = time.monotonic()
                 raw = {
                     classification: _load_census(
                         connection,
@@ -1154,7 +1186,12 @@ def build_controls(year: int, root: Path = Path(".")) -> dict[str, Any]:
                     config,
                     job.warnings,
                 )
+                logger.warning(
+                    "Prepared census and code comparison in %.2f seconds",
+                    time.monotonic() - started,
+                )
 
+                started = time.monotonic()
                 unmapped = [
                     row[0]
                     for row in connection.execute(
@@ -1179,6 +1216,11 @@ def build_controls(year: int, root: Path = Path(".")) -> dict[str, Any]:
                         raw[classification],
                         f"scoped_{classification}",
                     )
+                logger.warning(
+                    "Scoped census observations in %.2f seconds",
+                    time.monotonic() - started,
+                )
+                started = time.monotonic()
                 unknown_na5 = connection.sql(
                     "SELECT DISTINCT s.sector FROM scoped_na5 s "
                     "ANTI JOIN na5_sectors n USING (sector)"
@@ -1193,6 +1235,10 @@ def build_controls(year: int, root: Path = Path(".")) -> dict[str, Any]:
                     pilot.department,
                     raw["na5"],
                     job.warnings,
+                )
+                logger.warning(
+                    "Aggregated and checked controls in %.2f seconds",
+                    time.monotonic() - started,
                 )
                 summary = {
                     "year": year,
@@ -1209,8 +1255,12 @@ def build_controls(year: int, root: Path = Path(".")) -> dict[str, Any]:
                     "summary": str(summary_path.relative_to(root)),
                     "signature": signature,
                 }
+                started = time.monotonic()
                 for level, output in zip(("commune", "epci"), outputs, strict=True):
                     _write_controls(connection, level, output)
+                logger.warning(
+                    "Wrote control tables in %.2f seconds", time.monotonic() - started
+                )
                 summary["output_signatures"] = _file_signatures(outputs, root)
                 temporary = summary_path.with_suffix(".tmp.json")
                 try:

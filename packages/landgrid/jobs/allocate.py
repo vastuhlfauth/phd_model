@@ -5,7 +5,9 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import logging
 import math
+import time
 from pathlib import Path
 
 import duckdb
@@ -16,6 +18,7 @@ from common.fileio import replace_with_retry
 from numpy.typing import NDArray
 from pydantic import BaseModel, ConfigDict, model_validator
 
+from landgrid.contours import contours_table
 from landgrid.jobs.construction import (
     construction_features,
     materialize_fitted_key,
@@ -25,6 +28,7 @@ from landgrid.jobs.controls import (
     JobsConfig,
     _data_outputs_match,
     _file_signatures,
+    _insert_mapping_rows,
     _read_passage,
     _source_path,
     _stage_config_signature,
@@ -32,6 +36,8 @@ from landgrid.jobs.controls import (
 )
 from landgrid.origins.fichiers_fonciers import load_origins_config
 from landgrid.origins.job import logged_job, open_restricted_connection
+
+logger = logging.getLogger(__name__)
 
 CHOICE_METHODS = (
     "market",
@@ -935,9 +941,11 @@ def _centres(
     """).fetchone()[0]
     if not count:
         return
+    started = time.monotonic()
     connection.execute("LOAD spatial")
+    source = contours_table(connection, contours)
     connection.execute(
-        """
+        f"""
         INSERT INTO centres
         WITH missing AS (
             SELECT o.cell_id,
@@ -951,12 +959,15 @@ def _centres(
         ), polygons AS (
             SELECT code AS commune,
                    ST_Transform(geom, 'EPSG:4326', 'EPSG:3035', true) AS geom
-            FROM ST_Read(?)
+            FROM {source}
         )
         SELECT m.cell_id, p.commune FROM missing m JOIN polygons p
           ON ST_Covers(p.geom, m.point)
     """,
-        [resolution, resolution, resolution, resolution, str(contours)],
+        [resolution, resolution, resolution, resolution],
+    )
+    logger.warning(
+        "Assigned contour centres in %.2f seconds", time.monotonic() - started
     )
 
 
@@ -1710,9 +1721,7 @@ def build_market(
             connection.execute(
                 "CREATE TEMP TABLE passage(native VARCHAR, commune VARCHAR)"
             )
-            connection.executemany(
-                "INSERT INTO passage VALUES (?, ?)", list(passage.items())
-            )
+            _insert_mapping_rows(connection, "passage", list(passage.items()))
             _centres(connection, contours, origin_config.downscale.cell_resolution_m)
             split_population(connection, config.report.conservation_relative_tolerance)
             connection.execute("""
@@ -2217,9 +2226,7 @@ def build_public(
             connection.execute(
                 "CREATE TEMP TABLE passage(native VARCHAR, commune VARCHAR)"
             )
-            connection.executemany(
-                "INSERT INTO passage VALUES (?, ?)", list(passage.items())
-            )
+            _insert_mapping_rows(connection, "passage", list(passage.items()))
             _centres(connection, contours, origin_config.downscale.cell_resolution_m)
             split_population(connection, config.report.conservation_relative_tolerance)
             connection.execute("""

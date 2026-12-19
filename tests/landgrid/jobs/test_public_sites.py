@@ -23,6 +23,36 @@ from landgrid.jobs.public_sites import (
 )
 
 
+def test_site_contours_reuses_shared_national_table(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    con = duckdb.connect()
+    con.execute("LOAD spatial")
+    con.execute("""
+        CREATE TABLE members AS SELECT '90001' AS commune, 'E1' AS epci;
+        CREATE TABLE shared_contours AS
+        SELECT '90001' AS code, '90' AS departement,
+               ST_MakeEnvelope(6, 47, 6.01, 47.01) AS geom
+        UNION ALL
+        SELECT '90002', '90', ST_MakeEnvelope(6.01, 47, 6.02, 47.01)
+    """)
+    called = []
+
+    def shared(connection: duckdb.DuckDBPyConnection, path: Path) -> str:
+        called.append(path)
+        return "shared_contours"
+
+    monkeypatch.setattr(public_sites, "contours_table", shared)
+    source = tmp_path / "contours.geojson"
+    public_sites._stage_contours(con, source)
+
+    assert called == [source]
+    assert "Staged shared commune contours in" in caplog.text
+    assert con.sql(
+        "SELECT commune, epci, department FROM site_contours ORDER BY commune"
+    ).fetchall() == [("90001", "E1", "90"), ("90002", None, "90")]
+
+
 @pytest.mark.parametrize(
     ("key", "value", "group"),
     [
@@ -451,6 +481,12 @@ def test_national_median_cache_build_and_early_validation(
 def test_public_build_from_files_and_resume(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    from landgrid.contours import contours_table
+
+    monkeypatch.setattr(
+        public_sites, "contours_table",
+        lambda connection, path: contours_table(connection, path, tmp_path / "shared"),
+    )
     config = load_jobs_config()
     directory = tmp_path / config.report.output_directory
     directory.mkdir(parents=True)
@@ -533,6 +569,20 @@ def test_public_build_from_files_and_resume(
     monkeypatch.setattr(
         public_sites, "_read_passage", lambda *_, **__: {"33001": "33001"}
     )
+    from landgrid.jobs import ff_premises
+
+    for name in (
+        "load_jobs_config", "load_origins_config", "load_pilot_config",
+        "load_manifest", "_stage_config_signature", "_source_path",
+        "_read_epci_members", "_read_passage",
+    ):
+        monkeypatch.setattr(ff_premises, name, getattr(public_sites, name))
+    ff_premises.build_premises(2021, tmp_path)
+
+    def unexpected_rebuild(*_args: object, **_kwargs: object) -> None:
+        pytest.fail("the completed FF checkpoint should be reused")
+
+    monkeypatch.setattr(public_sites, "stage_premises", unexpected_rebuild)
     output = public_sites.build_public_sites(2021, tmp_path)
     rows = duckdb.connect().execute("""
         SELECT job_group, osm_surface, ff_surface, sites, premises
@@ -559,10 +609,6 @@ def test_public_build_from_files_and_resume(
     saved["signature"]["version"] = 1
     checkpoint.write_text(json.dumps(saved), encoding="utf-8")
 
-    def unexpected_rebuild(*args: object, **kwargs: object) -> None:
-        pytest.fail("the completed FF checkpoint should be reused")
-
-    monkeypatch.setattr(public_sites, "stage_premises", unexpected_rebuild)
     assert public_sites.build_public_sites(2021, tmp_path) == output
     assert output.is_file()
     rebuilt = json.loads(checkpoint.read_text(encoding="utf-8"))
