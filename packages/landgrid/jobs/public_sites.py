@@ -266,7 +266,10 @@ def exclude_covered_premises(connection: duckdb.DuckDBPyConnection) -> None:
         CREATE TEMP TABLE public_covered_premises AS
         SELECT DISTINCT p.premise_id
         FROM public_valid_premises p
-        JOIN (SELECT DISTINCT geom FROM public_building_shares) b
+        JOIN (
+            SELECT DISTINCT b.geom FROM public_building_shares b
+            SEMI JOIN public_site_locations l USING (site_kind, site_id)
+        ) b
           ON ST_Covers(b.geom, p.point)
     """)
     connection.execute("""
@@ -288,8 +291,8 @@ def stage_public_cells(
     """Build public OSM and FF cell-commune weights in m² (section 7.2)."""
     classify_public_features(connection, config)
     match_public_buildings(connection, config)
-    exclude_covered_premises(connection)
     _stage_public_locations(connection, config.location, job)
+    exclude_covered_premises(connection)
     if national_medians:
         medians = """
             type_medians AS (
@@ -416,15 +419,10 @@ def _stage_public_locations(
         SELECT (SELECT count(*) FROM public_site_missing),
                (SELECT count(*) FROM public_site_points)
     """).fetchone()
-    short_label = f"location_0_{settings.short_distance_m:g}m"
-    long_label = (
-        f"location_{settings.short_distance_m:g}_{settings.max_distance_m:g}m"
-    )
     counts = {
         "location_ambiguous": int(ambiguous),
         "location_sites": int(total),
-        short_label: 0,
-        long_label: 0,
+        "location_outside_kept": 0,
         "location_dropped": 0,
     }
     if missing:
@@ -463,17 +461,12 @@ def _stage_public_locations(
                 PARTITION BY p.site_kind, p.site_id ORDER BY distance, c.commune
             ) = 1
         """)
-        short, long, far, located = connection.execute("""
+        kept, far, located = connection.execute("""
             SELECT count(*) FILTER (WHERE distance <= ?),
-                   count(*) FILTER (WHERE distance > ? AND distance <= ?),
                    count(*) FILTER (WHERE distance > ?), count(*)
             FROM public_nearest_communes
-        """, [
-            settings.short_distance_m, settings.short_distance_m,
-            settings.max_distance_m, settings.max_distance_m,
-        ]).fetchone()
-        counts[short_label] = int(short)
-        counts[long_label] = int(long)
+        """, [settings.max_distance_m, settings.max_distance_m]).fetchone()
+        counts["location_outside_kept"] = int(kept)
         counts["location_dropped"] = int(far + missing - located)
         if missing > located:
             counts["location_dropped_unattributed"] = int(missing - located)
@@ -485,19 +478,14 @@ def _stage_public_locations(
         for department, count in affected:
             counts[f"location_affected_nearest_dept_{department}"] = int(count)
         departments = connection.execute("""
-            SELECT department,
-                   CASE WHEN distance <= ? THEN ?
-                        WHEN distance <= ? THEN ?
-                        ELSE 'location_dropped' END AS band,
-                   count(*) AS sites
-            FROM public_nearest_communes GROUP BY ALL
-            ORDER BY sites DESC, department, band
-        """, [
-            settings.short_distance_m, short_label,
-            settings.max_distance_m, long_label,
-        ]).fetchall()
-        for department, band, count in departments:
-            counts[f"{band}_nearest_dept_{department}"] = int(count)
+            SELECT department, count(*) FILTER (WHERE distance <= ?) AS kept,
+                   count(*) FILTER (WHERE distance > ?) AS dropped
+            FROM public_nearest_communes GROUP BY department
+            ORDER BY count(*) DESC, department
+        """, [settings.max_distance_m, settings.max_distance_m]).fetchall()
+        for department, kept, dropped in departments:
+            counts[f"location_kept_nearest_dept_{department}"] = int(kept)
+            counts[f"location_dropped_nearest_dept_{department}"] = int(dropped)
         connection.execute("""
             INSERT INTO public_site_candidates
             SELECT p.* EXCLUDE (x, y), n.commune, n.epci, n.department, false
@@ -506,8 +494,8 @@ def _stage_public_locations(
             WHERE n.distance <= ?
         """, [settings.max_distance_m])
     logger.warning(
-        "Public site location counts: %s=%d, %s=%d, dropped=%d of %d",
-        short_label, counts[short_label], long_label, counts[long_label],
+        "Public sites outside contours: kept=%d, dropped=%d of %d",
+        counts["location_outside_kept"],
         counts["location_dropped"], total,
     )
     if job is not None:
@@ -1073,7 +1061,9 @@ def build_public_sites(
     input_signatures = _file_signatures(inputs, root)
     ff_signature = {
         "version": 2,
-        "inputs": _file_signatures([epci, passage_path, osm_path, *paths], root),
+        "inputs": _file_signatures(
+            [epci, passage_path, contours, osm_path, *paths], root
+        ),
         "config": _stage_config_signature(root, config, "premises", year),
     }
     signature = {
@@ -1134,6 +1124,9 @@ def build_public_sites(
                 stage_premises(
                     connection, paths, passage, members, config.premises,
                     origins.downscale.cell_resolution_m, osm_path,
+                    contours_path=contours,
+                    border_distance_m=config.public_sites.location.max_distance_m,
+                    job=job,
                 )
                 temporary = ff_checkpoint.with_suffix(".tmp.parquet")
                 try:

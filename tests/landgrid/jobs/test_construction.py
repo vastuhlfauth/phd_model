@@ -77,6 +77,28 @@ def test_population_threshold_uses_whole_cell_before_commune_split() -> None:
     assert [float(weight) for _, _, weight in rows] == pytest.approx([100.005] * 2)
 
 
+def test_construction_key_excludes_land_outside_french_contours(tmp_path: Path) -> None:
+    con = duckdb.connect()
+    con.execute("LOAD spatial")
+    con.execute("""
+        CREATE TABLE site_contours AS
+        SELECT '01001' AS commune, 'E' AS epci,
+               ST_MakeEnvelope(0, 0, 200, 200) AS geom;
+        CREATE TABLE source AS
+        SELECT map {'landuse': 'construction'} AS tags, 'POLYGON' AS geometry_type,
+               ST_AsWKB(geom) AS geometry_wkb FROM (VALUES
+            (ST_MakeEnvelope(180, 20, 250, 80)),
+            (ST_MakeEnvelope(500, 20, 600, 80))
+        ) v(geom)
+    """)
+    osm = tmp_path / "construction.parquet"
+    con.table("source").write_parquet(str(osm))
+    stage_construction_sites(con, osm, 200, [("landuse", "construction")])
+    assert con.sql(
+        "SELECT cell_id, commune, area_m2 FROM construction_sites"
+    ).fetchall() == [(0, "01001", 1200.0)]
+
+
 def test_nonnegative_fit_and_leave_one_epci_out() -> None:
     features = np.array([
         [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0],

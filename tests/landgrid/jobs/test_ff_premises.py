@@ -1,6 +1,7 @@
 import json
 from pathlib import Path
 from types import SimpleNamespace
+from typing import cast
 
 import duckdb
 import pyarrow as pa
@@ -20,24 +21,53 @@ def test_footprint_fallback_contains_nearest_and_shared() -> None:
     con.execute("LOAD spatial")
     con.execute("""
         CREATE TABLE premises_scoped AS
-        SELECT * FROM (VALUES
+        SELECT '33001' AS commune, * FROM (VALUES
             (1, 5.0, 5.0, 0.0), (2, 6.0, 5.0, 0.0),
             (3, 25.0, 5.0, 0.0), (4, 100.0, 5.0, 0.0),
             (5, 5.0, 5.0, 9.0)
-        ) t(premise_id, x, y, weight)
+        ) t(premise_id, x, y, weight);
+        CREATE TABLE footprint_contours AS
+        SELECT ST_MakeEnvelope(-10, -10, 20, 20) AS geom
     """)
     con.execute("""
         CREATE TABLE buildings AS SELECT 'way' AS osm_kind, 1 AS osm_id,
             ST_GeomFromText('POLYGON ((0 0, 10 0, 10 10, 0 10, 0 0))') AS geom
     """)
-    ff_premises._apply_footprint_fallback(con, 20.0)
+    ff_premises._apply_footprint_fallback(con, 20.0, 100.0)
     assert con.sql("""
         SELECT premise_id, footprint_weight FROM premises_scoped ORDER BY premise_id
     """).fetchall() == [(1, 100 / 3), (2, 100 / 3), (3, 100 / 3), (4, 0), (5, 9)]
 
 
+def test_footprint_fallback_drops_foreign_building_point() -> None:
+    con = duckdb.connect()
+    con.execute("LOAD spatial")
+    con.execute("""
+        CREATE TABLE premises_scoped AS
+        SELECT '01001' AS commune, * FROM (VALUES
+            (1, 195.0, 5.0, 0.0), (2, 195.0, 25.0, 0.0),
+            (3, 315.0, 45.0, 0.0)
+        ) t(premise_id, x, y, weight);
+        CREATE TABLE buildings AS
+        SELECT 'way' AS osm_kind, 1 AS osm_id, ST_MakeEnvelope(210, 0, 500, 10) geom
+        UNION ALL SELECT 'way', 2, ST_MakeEnvelope(210, 20, 220, 30)
+        UNION ALL SELECT 'way', 3, ST_MakeEnvelope(290, 40, 310, 50);
+        CREATE TABLE footprint_contours AS
+        SELECT ST_MakeEnvelope(0, 0, 200, 200) AS geom
+    """)
+    from landgrid.origins.job import JobSummary
+
+    job = JobSummary()
+    ff_premises._apply_footprint_fallback(con, 20.0, 100.0, job)
+    assert con.sql("""
+        SELECT premise_id, footprint_weight FROM premises_scoped ORDER BY premise_id
+    """).fetchall() == [(1, 0.0), (2, 100.0), (3, 0.0)]
+    assert job.counts["footprint_kept_source_dept_01"] == 1
+    assert job.counts["footprint_dropped_source_dept_01"] == 2
+
+
 def test_staging_includes_fallback_in_group_and_typeact(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     con = duckdb.connect()
     con.execute("LOAD spatial")
@@ -68,8 +98,19 @@ def test_staging_includes_fallback_in_group_and_typeact(
         def executemany(self, *_args, **_kwargs):
             pytest.fail("premises mappings must not use row-by-row insertion")
 
-    stage_premises(BulkOnly(), [source], {"33001": "33001"}, {"33001": "E"},
-                   load_jobs_config().premises, 200, osm)
+    monkeypatch.setattr(
+        ff_premises, "_stage_footprint_contours",
+        lambda connection, _: connection.execute(
+            "CREATE TEMP TABLE footprint_contours AS "
+            "SELECT ST_MakeEnvelope(900, 1900, 1200, 2200) AS geom"
+        ),
+    )
+    stage_premises(
+        cast(duckdb.DuckDBPyConnection, BulkOnly()),
+        [source], {"33001": "33001"}, {"33001": "E"},
+        load_jobs_config().premises, 200, osm,
+        contours_path=tmp_path / "contours", border_distance_m=100,
+    )
     assert "Staged FF premises in" in caplog.text
     assert "Staged OSM buildings in" in caplog.text
     assert "Matched footprint fallback in" in caplog.text
@@ -267,6 +308,13 @@ def test_build_and_resume_premises_with_synthetic_inputs(
         ff_premises, "load_pilot_config", lambda _: SimpleNamespace(department="33")
     )
     monkeypatch.setattr(ff_premises, "load_manifest", lambda _: [])
+    monkeypatch.setattr(
+        ff_premises, "_stage_footprint_contours",
+        lambda connection, _: connection.execute(
+            "CREATE TEMP TABLE footprint_contours AS "
+            "SELECT ST_MakeEnvelope(900, 1900, 1200, 2200) AS geom"
+        ),
+    )
     monkeypatch.setattr(
         ff_premises,
         "_source_path",

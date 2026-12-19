@@ -1,5 +1,25 @@
 # Landgrid origins
 
+## 2026-12-19 - Border exclusion for OSM jobs keys
+
+- Replace the 1 km public-site fallback by 100 m; report outside-contour kept
+  and dropped points by nearest département. Dropped public sites no longer
+  exclude FF premises from the combined key. The 0.5% drop guard remains.
+- Screen FF footprint candidates and their FF anchor points against French
+  contours within 100 m; count kept and dropped candidate matches by FF source
+  département. FF and public-FF checkpoints now include contours and the limit.
+- Farm and construction polygon keys already clip to selected French commune
+  interiors, including boundary-crossing polygons. Synthetic border tests
+  confirm foreign polygon area contributes nothing; polygon-level dropped
+  counts by département are not produced.
+- The previous 2021 summary recorded 87 outside-contour sites within 100 m
+  and 491 outside in total, implying 404 dropped under the new rule before
+  rerunning. The 2021 matching checkpoint is reusable; the interrupted 2023
+  match did not publish a checkpoint and must match again.
+- Completed runner jobs markers require `--force`; inner unchanged checkpoints
+  still resume. Full-area and national reruns remain user-run.
+- Synthetic jobs tests: 99 passed; Ruff clean.
+
 ## 2026-12-19 - Public-site nearest-commune fallback
 
 - For points outside all contours, use the geometrically nearest metropolitan

@@ -106,8 +106,7 @@ public_sites:
   levels_min: 1
   levels_max: 60
   location:
-    short_distance_m: 100
-    max_distance_m: 1000
+    max_distance_m: 100
     max_dropped_fraction: 0.005
   military_sites:
     - {name: "Base aérienne 106", commune: "33281"}

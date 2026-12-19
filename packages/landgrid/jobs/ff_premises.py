@@ -13,6 +13,7 @@ from acquire.manifest import load_manifest
 from common.config import load_pilot_config
 from common.fileio import replace_with_retry
 
+from landgrid.contours import contours_table
 from landgrid.jobs.controls import (
     PremisesConfig,
     _data_outputs_match,
@@ -25,39 +26,104 @@ from landgrid.jobs.controls import (
     load_jobs_config,
 )
 from landgrid.origins.fichiers_fonciers import load_origins_config
-from landgrid.origins.job import logged_job, open_restricted_connection
+from landgrid.origins.job import JobSummary, logged_job, open_restricted_connection
 
 logger = logging.getLogger(__name__)
 
 
-def _apply_footprint_fallback(
-    connection: duckdb.DuckDBPyConnection, max_distance_m: float
+def _stage_footprint_contours(
+    connection: duckdb.DuckDBPyConnection, path: Path
 ) -> None:
-    """Share each matched building's square metres among zero-surface premises."""
+    """Load metropolitan commune contours in EPSG:3035 for footprint screening."""
+    source = contours_table(connection, path)
+    connection.execute(f"""
+        CREATE TEMP TABLE footprint_contours AS
+        SELECT ST_Transform(ST_MakeValid(geom), 'EPSG:4326', 'EPSG:3035', true) AS geom
+        FROM {source}
+        WHERE departement NOT LIKE '97%' AND departement NOT LIKE '98%'
+          AND geom IS NOT NULL AND NOT ST_IsEmpty(geom)
+    """)
+    if not connection.sql("SELECT count(*) FROM footprint_contours").fetchone()[0]:
+        raise ValueError("no metropolitan contours for OSM footprint screening")
+
+
+def _apply_footprint_fallback(
+    connection: duckdb.DuckDBPyConnection,
+    max_distance_m: float,
+    border_distance_m: float,
+    job: JobSummary | None = None,
+) -> None:
+    """Share eligible building footprints in m² among zero-surface premises."""
     connection.execute("""
-        CREATE TEMP TABLE footprint_matches AS
+        CREATE TEMP TABLE footprint_candidates AS
         WITH points AS (
-            SELECT premise_id, ST_Point(x, y) AS geom FROM premises_scoped
+            SELECT premise_id, commune, ST_Point(x, y) AS geom FROM premises_scoped
             WHERE weight = 0 AND x IS NOT NULL AND y IS NOT NULL
               AND isfinite(x) AND isfinite(y) AND x >= 0 AND y >= 0
-        ), candidates AS (
-            SELECT p.premise_id, b.osm_kind, b.osm_id, ST_Area(b.geom) AS area,
-                   row_number() OVER (
-                       PARTITION BY p.premise_id
-                       ORDER BY ST_Distance(p.geom, b.geom), b.osm_kind, b.osm_id
-                   ) AS rank
-            FROM points p JOIN buildings b
-              ON ST_Intersects(ST_Envelope(b.geom),
-                   ST_MakeEnvelope(ST_X(p.geom) - ?, ST_Y(p.geom) - ?,
-                                   ST_X(p.geom) + ?, ST_Y(p.geom) + ?))
-            WHERE ST_Distance(p.geom, b.geom) <= ? AND ST_Area(b.geom) > 0
-        ), matched AS (
-            SELECT * FROM candidates WHERE rank = 1
+        )
+        SELECT p.premise_id, p.commune, b.osm_kind, b.osm_id,
+               ST_Area(b.geom) AS area, ST_PointOnSurface(b.geom) AS point,
+               p.geom AS premise_point,
+               ST_Distance(p.geom, b.geom) AS distance
+        FROM points p JOIN buildings b
+          ON ST_Intersects(ST_Envelope(b.geom),
+               ST_MakeEnvelope(ST_X(p.geom) - ?, ST_Y(p.geom) - ?,
+                               ST_X(p.geom) + ?, ST_Y(p.geom) + ?))
+        WHERE ST_Distance(p.geom, b.geom) <= ? AND ST_Area(b.geom) > 0
+    """, [max_distance_m] * 5)
+    connection.execute("""
+        CREATE TEMP TABLE footprint_eligible AS
+        SELECT DISTINCT b.osm_kind, b.osm_id
+        FROM (SELECT DISTINCT osm_kind, osm_id, point FROM footprint_candidates) b
+        JOIN footprint_contours c ON ST_Intersects(
+            ST_Envelope(c.geom),
+            ST_MakeEnvelope(ST_X(b.point) - ?, ST_Y(b.point) - ?,
+                            ST_X(b.point) + ?, ST_Y(b.point) + ?)
+        )
+        WHERE ST_Distance(b.point, c.geom) <= ?
+    """, [border_distance_m] * 5)
+    connection.execute("""
+        CREATE TEMP TABLE footprint_eligible_premises AS
+        SELECT DISTINCT p.premise_id
+        FROM (SELECT DISTINCT premise_id, premise_point FROM footprint_candidates) p
+        JOIN footprint_contours c ON ST_Intersects(
+            ST_Envelope(c.geom),
+            ST_MakeEnvelope(ST_X(p.premise_point) - ?, ST_Y(p.premise_point) - ?,
+                            ST_X(p.premise_point) + ?, ST_Y(p.premise_point) + ?)
+        )
+        WHERE ST_Distance(p.premise_point, c.geom) <= ?
+    """, [border_distance_m] * 5)
+    counts = connection.sql("""
+        SELECT left(c.commune, 2) AS department,
+               count(DISTINCT (c.premise_id, c.osm_kind, c.osm_id))
+                   FILTER (WHERE e.osm_id IS NOT NULL
+                           AND p.premise_id IS NOT NULL) AS kept,
+               count(DISTINCT (c.premise_id, c.osm_kind, c.osm_id))
+                   FILTER (WHERE e.osm_id IS NULL
+                           OR p.premise_id IS NULL) AS dropped
+        FROM footprint_candidates c LEFT JOIN footprint_eligible e
+          USING (osm_kind, osm_id)
+        LEFT JOIN footprint_eligible_premises p USING (premise_id)
+        GROUP BY department ORDER BY department
+    """).fetchall()
+    if job is not None:
+        for department, kept, dropped in counts:
+            job.counts[f"footprint_kept_source_dept_{department}"] = int(kept)
+            job.counts[f"footprint_dropped_source_dept_{department}"] = int(dropped)
+    connection.execute("""
+        CREATE TEMP TABLE footprint_matches AS
+        WITH matched AS (
+            SELECT c.* FROM footprint_candidates c
+            SEMI JOIN footprint_eligible e USING (osm_kind, osm_id)
+            SEMI JOIN footprint_eligible_premises p USING (premise_id)
+            QUALIFY row_number() OVER (
+                PARTITION BY premise_id ORDER BY distance, osm_kind, osm_id
+            ) = 1
         )
         SELECT premise_id, area / count(*) OVER (
             PARTITION BY osm_kind, osm_id
         ) AS footprint FROM matched
-    """, [max_distance_m] * 5)
+    """)
     connection.execute("""
         ALTER TABLE premises_scoped ADD COLUMN footprint_weight DOUBLE
     """)
@@ -80,6 +146,10 @@ def stage_premises(
     config: PremisesConfig,
     resolution: int,
     osm_path: Path | None = None,
+    *,
+    contours_path: Path | None = None,
+    border_distance_m: float | None = None,
+    job: JobSummary | None = None,
 ) -> None:
     """Stage selected premises and aggregate cell-commune-sector weights in m²."""
     started = time.monotonic()
@@ -148,8 +218,11 @@ def stage_premises(
     """)
     logger.warning("Staged FF premises in %.2f seconds", time.monotonic() - started)
     if osm_path is not None:
+        if contours_path is None or border_distance_m is None:
+            raise ValueError("OSM footprints require contours and a border distance")
         started = time.monotonic()
         connection.execute("LOAD spatial")
+        _stage_footprint_contours(connection, contours_path)
         connection.read_parquet(str(osm_path)).create_view("osm_buildings_source")
         connection.execute("""
             CREATE TEMP TABLE buildings AS
@@ -165,7 +238,9 @@ def stage_premises(
             "Staged OSM buildings in %.2f seconds", time.monotonic() - started
         )
         started = time.monotonic()
-        _apply_footprint_fallback(connection, config.footprint_max_distance_m)
+        _apply_footprint_fallback(
+            connection, config.footprint_max_distance_m, border_distance_m, job
+        )
         logger.warning("Matched footprint fallback in %.2f seconds",
                        time.monotonic() - started)
     else:
@@ -338,6 +413,8 @@ def build_premises(year: int, root: Path = Path(".")) -> Path:
         / config.premises.osm_pattern.format(vintage=vintage)
     )
     inputs.append(osm_path)
+    contours = root / _source_path(sources, config.market.contours_source)
+    inputs.append(contours)
     for path in inputs:
         if not path.is_file():
             raise FileNotFoundError(path)
@@ -388,6 +465,9 @@ def build_premises(year: int, root: Path = Path(".")) -> Path:
                 config.premises,
                 origins.downscale.cell_resolution_m,
                 osm_path,
+                contours_path=contours,
+                border_distance_m=config.public_sites.location.max_distance_m,
+                job=job,
             )
             public_checkpoint = directory / (
                 config.public_sites.ff_checkpoint_pattern.format(year=year)
@@ -398,7 +478,7 @@ def build_premises(year: int, root: Path = Path(".")) -> Path:
             public_signature = {
                 "version": 2,
                 "inputs": _file_signatures(
-                    [epci, passage_path, osm_path, *paths], root
+                    [epci, passage_path, contours, osm_path, *paths], root
                 ),
                 "config": _stage_config_signature(root, config, "premises", year),
             }

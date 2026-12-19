@@ -56,6 +56,30 @@ def test_farm_collection_retains_only_polygon_area(
     assert con.sql("SELECT count(*) FROM farm_osm_features").fetchone()[0] == 1
 
 
+def test_farm_key_excludes_land_outside_french_contours(tmp_path: Path) -> None:
+    con = duckdb.connect()
+    con.execute("LOAD spatial")
+    con.execute("""
+        CREATE TABLE site_contours AS
+        SELECT '01001' AS commune, '01' AS department, 'E' AS epci,
+               ST_MakeEnvelope(0, 0, 200, 200) AS geom;
+        CREATE TABLE source AS
+        SELECT 'way' AS osm_kind, id AS osm_id, map {'landuse': 'farmland'} AS tags,
+               true AS is_agricultural_land, false AS is_farm_building,
+               'POLYGON' AS geometry_type, ST_AsWKB(geom) AS geometry_wkb
+        FROM (VALUES
+            (1, ST_MakeEnvelope(180, 20, 250, 80)),
+            (2, ST_MakeEnvelope(500, 20, 600, 80))
+        ) v(id, geom)
+    """)
+    osm = tmp_path / "farm.parquet"
+    con.table("source").write_parquet(str(osm))
+    agriculture._stage_farm_features(con, osm, 200, load_jobs_config())
+    assert con.sql(
+        "SELECT cell_id, commune, farmland_m2 FROM farm_land_cells"
+    ).fetchall() == [(0, "01001", 1200.0)]
+
+
 def test_farm_change_report_compares_nested_cells(tmp_path: Path) -> None:
     from landgrid.jobs.agriculture_audit import compare_year
 

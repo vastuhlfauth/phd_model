@@ -189,15 +189,8 @@ class PublicSiteLocationConfig(BaseModel):
     """Public-site commune fallback distances in metres and maximum drop share."""
 
     model_config = ConfigDict(extra="forbid")
-    short_distance_m: float = Field(gt=0, allow_inf_nan=False)
     max_distance_m: float = Field(gt=0, allow_inf_nan=False)
     max_dropped_fraction: float = Field(ge=0, le=1, allow_inf_nan=False)
-
-    @model_validator(mode="after")
-    def validate_distances(self) -> PublicSiteLocationConfig:
-        if self.short_distance_m >= self.max_distance_m:
-            raise ValueError("short location distance must be below maximum")
-        return self
 
 
 class PublicSitesConfig(BaseModel):
@@ -433,6 +426,8 @@ def _jobs_config_signature(config: JobsConfig, stage: JobsStage) -> str:
         payload = {
             "premises": config.premises.model_dump(mode="json"),
             "geography": config.geography.model_dump(mode="json"),
+            "contours_source": config.market.contours_source,
+            "footprint_border_distance_m": config.public_sites.location.max_distance_m,
             "report": config.report.model_dump(mode="json", include=report_fields),
         }
     elif stage == "market":
@@ -543,8 +538,7 @@ def _stage_config_signature(
         source_ids = [config.geography.epci_source]
         if stage != "farm_land":
             source_ids.append(config.geography.passage_source)
-        if stage != "premises":
-            source_ids.append(config.market.contours_source)
+        source_ids.append(config.market.contours_source)
     else:
         origin_values.update({
             "output_pattern": origin["downscale"]["output_pattern"],

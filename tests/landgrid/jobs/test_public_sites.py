@@ -201,7 +201,10 @@ def test_covered_ff_premises_are_excluded_from_combined_key() -> None:
     con.execute("LOAD spatial")
     con.execute("""
         CREATE TABLE public_building_shares AS
-        SELECT ST_GeomFromText('POLYGON ((0 0,10 0,10 10,0 10,0 0))') AS geom
+        SELECT 'node' AS site_kind, 1 AS site_id,
+               ST_GeomFromText('POLYGON ((0 0,10 0,10 10,0 10,0 0))') AS geom;
+        CREATE TABLE public_site_locations AS
+        SELECT 'node' AS site_kind, 1 AS site_id
     """)
     con.execute("""
         CREATE TABLE premises_scoped AS
@@ -212,6 +215,25 @@ def test_covered_ff_premises_are_excluded_from_combined_key() -> None:
     assert con.sql("""
         SELECT premise_id, footprint_weight FROM public_uncovered_premises
     """).fetchall() == [(2, 30.0)]
+
+
+def test_dropped_public_sites_do_not_exclude_ff_premises() -> None:
+    con = duckdb.connect()
+    con.execute("LOAD spatial")
+    con.execute("""
+        CREATE TABLE public_building_shares AS
+        SELECT 'node' AS site_kind, 1 AS site_id, ST_MakeEnvelope(0, 0, 10, 10) geom
+        UNION ALL SELECT 'node', 2, ST_MakeEnvelope(20, 0, 30, 10);
+        CREATE TABLE public_site_locations AS
+        SELECT 'node' AS site_kind, 1 AS site_id;
+        CREATE TABLE premises_scoped AS
+        SELECT * FROM (VALUES (1, 5.0, 5.0, 20.0), (2, 25.0, 5.0, 30.0))
+        p(premise_id, x, y, footprint_weight)
+    """)
+    exclude_covered_premises(con)
+    assert con.sql("""
+        SELECT premise_id FROM public_uncovered_premises ORDER BY premise_id
+    """).fetchall() == [(2,)]
 
 
 def test_levels_parsing_and_untagged_fallback() -> None:
@@ -428,10 +450,10 @@ def test_public_locations_use_nearest_and_report_distance_bands(tmp_path: Path) 
         CREATE TABLE public_sites AS
         SELECT 'node' AS site_kind, id AS site_id, ST_Point(x, 5) AS geom,
                'PZ' AS job_group FROM (
-            SELECT i AS id, 5.0 AS x FROM generate_series(1, 600) t(i)
+            SELECT i AS id, 5.0 AS x FROM generate_series(1, 1000) t(i)
             UNION ALL SELECT * FROM (VALUES
-                (601, 110.0), (602, 110.1), (603, 1010.0),
-                (604, 1010.1), (605, 3990.0), (606, 2005.0)
+                (1001, 110.0), (1002, 110.1), (1003, 1010.0),
+                (1004, 1010.1), (1005, 3990.0), (1006, 2005.0)
             )
         );
         CREATE TABLE public_tagged AS
@@ -445,19 +467,17 @@ def test_public_locations_use_nearest_and_report_distance_bands(tmp_path: Path) 
         )
     assert con.sql("""
         SELECT site_id, commune FROM public_site_locations
-        WHERE site_id > 600 ORDER BY site_id
-    """).fetchall() == [
-        (601, "33001"), (602, "33001"), (603, "33001"), (605, "24001")
-    ]
-    assert summary.counts["location_0_100m"] == 2
-    assert summary.counts["location_100_1000m"] == 2
-    assert summary.counts["location_dropped"] == 2
+        WHERE site_id > 1000 ORDER BY site_id
+    """).fetchall() == [(1001, "33001"), (1005, "24001")]
+    assert summary.counts["location_outside_kept"] == 2
+    assert summary.counts["location_dropped"] == 4
+    assert summary.counts["location_kept_nearest_dept_24"] == 1
+    assert summary.counts["location_kept_nearest_dept_33"] == 1
     assert summary.counts["location_dropped_nearest_dept_24"] == 1
-    assert summary.counts["location_dropped_nearest_dept_33"] == 1
+    assert summary.counts["location_dropped_nearest_dept_33"] == 3
     report = next(tmp_path.glob("*_locations_summary.md")).read_text(encoding="utf-8")
-    assert "- location_0_100m: 2" in report
-    assert "- location_100_1000m: 2" in report
-    assert "- location_dropped: 2" in report
+    assert "- location_outside_kept: 2" in report
+    assert "- location_dropped: 4" in report
     assert "- location_affected_nearest_dept_33: 4" in report
 
 
@@ -680,7 +700,7 @@ def test_national_median_cache_build_and_early_validation(
     stamp = output.stat().st_mtime_ns
     assert public_sites.build_national_medians(2021, tmp_path, national_dir) == output
     assert output.stat().st_mtime_ns == stamp
-    config.public_sites.location.short_distance_m += 1
+    config.public_sites.location.max_distance_m += 1
     with pytest.raises(ValueError, match="missing or stale"):
         public_sites._validate_national_medians(
             config, national_config, 2021, national_dir, contours
@@ -789,6 +809,10 @@ def test_public_build_from_files_and_resume(
     )
     from landgrid.jobs import ff_premises
 
+    monkeypatch.setattr(
+        ff_premises, "contours_table",
+        lambda connection, path: contours_table(connection, path, tmp_path / "shared"),
+    )
     for name in (
         "load_jobs_config", "load_origins_config", "load_pilot_config",
         "load_manifest", "_stage_config_signature", "_source_path",
