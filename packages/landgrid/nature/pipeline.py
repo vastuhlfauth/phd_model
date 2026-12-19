@@ -287,6 +287,26 @@ def _clip_national_features(
     extract._write_parquet_stage(connection, query, output_path)
 
 
+def _national_coast_intersects(
+    connection: duckdb.DuckDBPyConnection, national_dir: Path, year: int
+) -> bool:
+    """Check same-year national coastline ways against the area's halo."""
+    area = bytes(connection.execute(
+        "SELECT ST_AsWKB(geom) FROM pilot_halo"
+    ).fetchone()[0])
+    files = national.area_partition_glob(
+        connection, national_dir, f"nature_features_{year}", area
+    )
+    result = connection.execute("""
+        SELECT EXISTS (
+            SELECT 1 FROM read_parquet(?) n CROSS JOIN pilot_halo h
+            WHERE n.osm_kind = 'way' AND n.tags['natural'] = 'coastline'
+              AND ST_Intersects(n.geom, h.geom)
+        )
+    """, [files]).fetchone()
+    return bool(result[0])
+
+
 def run_national(
     root: Path, year: int, pbf_override: Path | None, output_dir: Path | None,
     *, resume_candidates: bool = False,
@@ -412,6 +432,7 @@ def _build_outputs(
     report_data_path: Path,
     config: NatureConfig,
     year: int,
+    national_dir: Path | None = None,
 ) -> None:
     connection.execute(
         "CREATE OR REPLACE TEMP TABLE nature_features AS "
@@ -419,6 +440,15 @@ def _build_outputs(
         "FROM read_parquet(?)",
         [str(features_path)],
     )
+    has_coast = connection.execute("""
+        SELECT EXISTS (
+            SELECT 1 FROM nature_features
+            WHERE osm_kind = 'way' AND tags['natural'] = 'coastline'
+        )
+    """).fetchone()[0]
+    national_coast = None
+    if not has_coast and national_dir is not None:
+        national_coast = _national_coast_intersects(connection, national_dir, year)
     build_polygons(
         connection,
         class_tags=config.class_tags,
@@ -426,6 +456,7 @@ def _build_outputs(
         forest_min_area_m2=config.forest_min_area_m2,
         beach_distance_m=config.beach_distance_m,
         beach_audit_distance_m=config.beach_distance_bands_m[-1],
+        national_coast_intersects=national_coast,
     )
     data = report_aggregates(
         connection,
@@ -452,6 +483,7 @@ def _build_stage(
     report_data_path: Path,
     config: NatureConfig,
     year: int,
+    national_dir: Path | None = None,
 ) -> None:
     _build_outputs(
         connection,
@@ -460,6 +492,7 @@ def _build_stage(
         report_data_path=report_data_path,
         config=config,
         year=year,
+        national_dir=national_dir,
     )
 
 
@@ -661,6 +694,7 @@ def run_polygons(
                     _fingerprint,
                     _run_stage,
                     _build_outputs,
+                    _national_coast_intersects,
                     polygon_logic._sql_literal,
                     polygon_logic._tag_rule,
                     polygon_logic._class_expressions,
@@ -701,6 +735,7 @@ def run_polygons(
                     report_data_path=report_data_path,
                     config=config,
                     year=year,
+                    national_dir=national_dir,
                 ),
                 force=force,
             )

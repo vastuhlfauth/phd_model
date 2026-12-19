@@ -387,6 +387,31 @@ def test_build_stage_writes_polygon_parquet_and_report_aggregates(
     assert len(data["beach_bands"]) == 8
 
 
+def test_missing_local_coast_checks_national_geometry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from landgrid.nature.pipeline import _national_coast_intersects
+    from landgrid.osm import national
+
+    connection = duckdb.connect()
+    connection.execute("LOAD spatial")
+    connection.execute("""
+        CREATE TABLE pilot_halo AS SELECT ST_MakeEnvelope(0, 0, 10, 10) AS geom;
+        CREATE TABLE coast AS
+        SELECT 'way' AS osm_kind, map {'natural':'coastline'} AS tags,
+               ST_GeomFromText('LINESTRING (20 20, 30 30)') AS geom
+    """)
+    path = tmp_path / "coast.parquet"
+    connection.execute("COPY coast TO ? (FORMAT PARQUET)", [str(path)])
+    monkeypatch.setattr(national, "area_partition_glob", lambda *args: [str(path)])
+    assert not _national_coast_intersects(connection, tmp_path, 2021)
+    connection.execute(
+        "UPDATE coast SET geom = ST_GeomFromText('LINESTRING (0 5, 5 5)')"
+    )
+    connection.execute("COPY coast TO ? (FORMAT PARQUET)", [str(path)])
+    assert _national_coast_intersects(connection, tmp_path, 2021)
+
+
 def _signature(path: Path) -> dict[str, int | str]:
     stat = path.stat()
     return {

@@ -51,6 +51,7 @@ def build_polygons(
     forest_min_area_m2: float,
     beach_distance_m: float,
     beach_audit_distance_m: float,
+    national_coast_intersects: bool | None = None,
 ) -> None:
     """Build dissolved nature polygons in EPSG:3035 metres (section 7.4)."""
     if min(park_min_area_m2, forest_min_area_m2, beach_distance_m) <= 0:
@@ -77,7 +78,10 @@ def build_polygons(
         FROM nature_features
         WHERE osm_kind = 'way' AND tags['natural'] = 'coastline'
     """)
-    if not connection.execute("SELECT count(*) FROM nature_coast").fetchone()[0]:
+    if (
+        not connection.execute("SELECT count(*) FROM nature_coast").fetchone()[0]
+        and national_coast_intersects is not False
+    ):
         raise ValueError("no coastline ways found in the extraction area")
     _step(connection, "beach distances", """
         CREATE OR REPLACE TEMP TABLE beach_audit AS

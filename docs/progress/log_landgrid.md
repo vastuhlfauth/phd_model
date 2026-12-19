@@ -1,5 +1,12 @@
 # Landgrid origins
 
+## 2026-12-19 - Inland nature coastline check
+
+- When an area has no extracted coastline, test same-year national coastline
+  ways against its halo. An intersection remains an error; otherwise beach
+  polygons are empty and other nature classes continue. No new data source.
+- Synthetic coastline and polygon tests pass; real national rerun pending.
+
 ## 2026-12-18 - Windows promotions and national nature completion
 
 - Landgrid file/directory promotions use common.fileio retries, as do mobgrid

@@ -3,6 +3,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import duckdb
+import pytest
 from landgrid.nature.polygons import build_polygons, report_aggregates
 from landgrid.osm.extract import assemble_features
 
@@ -30,6 +31,33 @@ def _connection() -> duckdb.DuckDBPyConnection:
             -50 500, -50 -50))') AS geom
     """)
     return connection
+
+
+@pytest.mark.parametrize("national_coast_intersects", [False, True])
+def test_missing_local_coastline_requires_national_coast_check(
+    national_coast_intersects: bool,
+) -> None:
+    connection = _connection()
+    connection.execute("""
+        INSERT INTO nature_features VALUES
+        ('way', 1, map {'natural':'beach'},
+         ST_MakeEnvelope(0, 0, 10, 10)),
+        ('way', 2, map {'natural':'wood'},
+         ST_MakeEnvelope(20, 20, 120, 120))
+    """)
+    kwargs = dict(
+        class_tags=_CLASS_TAGS, park_min_area_m2=2500, forest_min_area_m2=5000,
+        beach_distance_m=200, beach_audit_distance_m=2000,
+        national_coast_intersects=national_coast_intersects,
+    )
+    if national_coast_intersects:
+        with pytest.raises(ValueError, match="no coastline"):
+            build_polygons(connection, **kwargs)
+    else:
+        build_polygons(connection, **kwargs)
+        assert connection.sql(
+            "SELECT class FROM nature_polygons ORDER BY class"
+        ).fetchall() == [("forest",)]
 
 
 def test_classes_dissolve_parks_and_beaches() -> None:
