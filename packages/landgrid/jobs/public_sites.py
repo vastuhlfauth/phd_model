@@ -3,14 +3,24 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
+import inspect
 import json
+import logging
+import time
 from pathlib import Path
 
 import duckdb
+import yaml
 from acquire.manifest import load_manifest
+from common.areas import metropolitan_departments
 from common.config import load_pilot_config
+from common.duckdb_io import open_connection
 from common.fileio import replace_with_retry
+from common.resources import load_resources, national_resources
+from pydantic import BaseModel, ConfigDict, model_validator
 
+from landgrid.contours import SHARED_DIRECTORY, contours_table
 from landgrid.jobs.controls import (
     JobsConfig,
     PublicSitesConfig,
@@ -25,6 +35,37 @@ from landgrid.jobs.controls import (
 from landgrid.jobs.ff_premises import stage_premises
 from landgrid.origins.fichiers_fonciers import load_origins_config
 from landgrid.origins.job import logged_job, open_restricted_connection
+
+logger = logging.getLogger(__name__)
+
+
+class NationalPublicSitesConfig(BaseModel):
+    """Names of the shared national footprint and median checkpoints."""
+
+    model_config = ConfigDict(extra="forbid")
+    medians_pattern: str
+    footprints_pattern: str
+
+    @model_validator(mode="after")
+    def validate_patterns(self) -> NationalPublicSitesConfig:
+        for pattern in (self.medians_pattern, self.footprints_pattern):
+            if Path(pattern).name != pattern or "{year}" not in pattern:
+                raise ValueError(
+                    "national public-site patterns must be year-specific names"
+                )
+        if self.medians_pattern == self.footprints_pattern:
+            raise ValueError("national public-site output names must differ")
+        return self
+
+
+def _load_national_config(root: Path) -> NationalPublicSitesConfig:
+    return NationalPublicSitesConfig.model_validate(
+        yaml.safe_load(
+            (root / "config" / "public_sites_national.yaml").read_text(
+                encoding="utf-8"
+            )
+        )
+    )
 
 
 def classify_public_features(
@@ -234,37 +275,44 @@ def exclude_covered_premises(connection: duckdb.DuckDBPyConnection) -> None:
 
 
 def stage_public_cells(
-    connection: duckdb.DuckDBPyConnection, config: PublicSitesConfig, resolution: int
+    connection: duckdb.DuckDBPyConnection,
+    config: PublicSitesConfig,
+    resolution: int,
+    *,
+    national_medians: bool = False,
 ) -> None:
     """Build public OSM and FF cell-commune weights in m² (section 7.2)."""
     classify_public_features(connection, config)
     match_public_buildings(connection, config)
     exclude_covered_premises(connection)
-    connection.execute("""
-        CREATE TEMP TABLE public_site_locations AS
-        WITH points AS (
-            SELECT s.*, ST_PointOnSurface(s.geom) AS point,
-                   CASE WHEN t.amenity_group IS NOT NULL
-                        THEN 'amenity=' || t.tags['amenity']
-                        WHEN t.office_group IS NOT NULL
-                        THEN 'office=' || t.tags['office']
-                        ELSE 'building=' || t.tags['building'] END AS site_type
-            FROM public_sites s JOIN public_tagged t
-              ON s.site_kind = t.osm_kind AND s.site_id = t.osm_id
-            WHERE s.geom IS NOT NULL AND NOT ST_IsEmpty(s.geom)
-        )
-        SELECT p.*, c.commune, c.epci, left(c.commune, 2) AS department
-        FROM points p JOIN site_contours c ON ST_Covers(c.geom, p.point)
-    """)
-    ambiguous = connection.sql("""
-        SELECT count(*) FROM (
-            SELECT site_kind, site_id FROM public_site_locations
-            GROUP BY ALL HAVING count(*) > 1
-        )
-    """).fetchone()[0]
-    if ambiguous:
-        raise ValueError("public site point lies in multiple commune contours")
-    connection.execute("""
+    _stage_public_locations(connection)
+    if national_medians:
+        medians = """
+            type_medians AS (
+                SELECT department, job_group, site_type, area
+                FROM national_public_medians WHERE median_level = 'type'
+            ), group_medians AS (
+                SELECT department, job_group, area
+                FROM national_public_medians WHERE median_level = 'group'
+            ), all_medians AS (
+                SELECT department, area
+                FROM national_public_medians WHERE median_level = 'all'
+            )
+        """
+    else:
+        medians = """
+            type_medians AS (
+                SELECT department, job_group, site_type, median(area_m2) AS area
+                FROM sites WHERE area_m2 > 0 GROUP BY ALL
+            ), group_medians AS (
+                SELECT department, job_group, median(area_m2) AS area
+                FROM sites WHERE area_m2 > 0 GROUP BY ALL
+            ), all_medians AS (
+                SELECT department, median(area_m2) AS area
+                FROM sites WHERE area_m2 > 0 GROUP BY department
+            )
+        """
+    connection.execute(f"""
         CREATE TEMP TABLE public_site_values AS
         WITH matched AS (
             SELECT site_kind, site_id, sum(area_m2) AS area_m2,
@@ -275,16 +323,7 @@ def stage_public_cells(
             SELECT l.*, m.area_m2, m.floor_area_m2, coalesce(m.has_levels, false)
                 AS has_levels
             FROM public_site_locations l LEFT JOIN matched m USING (site_kind, site_id)
-        ), type_medians AS (
-            SELECT department, job_group, site_type, median(area_m2) AS area
-            FROM sites WHERE area_m2 > 0 GROUP BY ALL
-        ), group_medians AS (
-            SELECT department, job_group, median(area_m2) AS area
-            FROM sites WHERE area_m2 > 0 GROUP BY ALL
-        ), all_medians AS (
-            SELECT department, median(area_m2) AS area
-            FROM sites WHERE area_m2 > 0 GROUP BY department
-        )
+        ), {medians}
         SELECT s.*,
                coalesce(s.floor_area_m2, t.area, g.area, a.area) AS surface,
                CASE WHEN s.area_m2 IS NOT NULL THEN 'none'
@@ -329,6 +368,64 @@ def stage_public_cells(
                coalesce(f.premises, 0)::BIGINT AS premises
         FROM osm o FULL OUTER JOIN ff f USING (cell_id, commune, job_group)
     """, [resolution] * 4)
+
+
+def _stage_public_locations(connection: duckdb.DuckDBPyConnection) -> None:
+    """Assign each public site's point to its 2026 commune."""
+    connection.execute("""
+        CREATE TEMP TABLE public_site_locations AS
+        WITH points AS (
+            SELECT s.*, ST_PointOnSurface(s.geom) AS point,
+                   CASE WHEN t.amenity_group IS NOT NULL
+                        THEN 'amenity=' || t.tags['amenity']
+                        WHEN t.office_group IS NOT NULL
+                        THEN 'office=' || t.tags['office']
+                        ELSE 'building=' || t.tags['building'] END AS site_type
+            FROM public_sites s JOIN public_tagged t
+              ON s.site_kind = t.osm_kind AND s.site_id = t.osm_id
+            WHERE s.geom IS NOT NULL AND NOT ST_IsEmpty(s.geom)
+        )
+        SELECT p.*, c.commune, c.epci, left(c.commune, 2) AS department
+        FROM points p JOIN site_contours c ON ST_Covers(c.geom, p.point)
+    """)
+    ambiguous = connection.sql("""
+        SELECT count(*) FROM (
+            SELECT site_kind, site_id FROM public_site_locations
+            GROUP BY ALL HAVING count(*) > 1
+        )
+    """).fetchone()[0]
+    if ambiguous:
+        raise ValueError("public site point lies in multiple commune contours")
+
+
+def _materialize_national_footprints(connection: duckdb.DuckDBPyConnection) -> None:
+    """Collect summed, unmultiplied matched site footprints in square metres."""
+    connection.execute("""
+        CREATE TEMP TABLE national_public_footprints AS
+        WITH matched AS (
+            SELECT site_kind, site_id, sum(area_m2) AS area_m2
+            FROM public_building_shares GROUP BY site_kind, site_id
+        )
+        SELECT l.department, l.job_group, l.site_type, m.area_m2
+        FROM public_site_locations l JOIN matched m USING (site_kind, site_id)
+        WHERE m.area_m2 > 0
+    """)
+
+
+def _materialize_national_medians(connection: duckdb.DuckDBPyConnection) -> None:
+    """Compute unmultiplied footprint medians by department (section 7.2)."""
+    connection.execute("""
+        CREATE TEMP TABLE national_public_medians AS
+        SELECT department, job_group, site_type, 'type' AS median_level,
+               median(area_m2)::DOUBLE AS area
+        FROM national_public_footprints GROUP BY department, job_group, site_type
+        UNION ALL
+        SELECT department, job_group, NULL, 'group', median(area_m2)::DOUBLE
+        FROM national_public_footprints GROUP BY department, job_group
+        UNION ALL
+        SELECT department, NULL, NULL, 'all', median(area_m2)::DOUBLE
+        FROM national_public_footprints GROUP BY department
+    """)
 
 
 def _public_report(
@@ -539,7 +636,196 @@ def _write_json(path: Path, payload: dict) -> None:
         temporary.unlink(missing_ok=True)
 
 
-def build_public_sites(year: int, root: Path = Path(".")) -> Path:
+def _national_median_inputs(
+    config: JobsConfig, year: int, national_dir: Path, contours: Path
+) -> tuple[dict, list[Path]]:
+    vintage = config.premises.vintages[year]
+    name = Path(config.premises.osm_pattern.format(vintage=vintage)).stem
+    directory = national_dir / name
+    complete = directory / "_assembly_complete.json"
+    if not complete.is_file():
+        raise FileNotFoundError(f"national jobs pass is incomplete: {complete}")
+    missing = [
+        code for code in metropolitan_departments()
+        if not any((directory / f"dept={code}").glob("*.parquet"))
+    ]
+    if missing:
+        raise ValueError(
+            f"national jobs partitions missing departments: {', '.join(missing)}"
+        )
+    files = sorted(directory.glob("dept=*/*.parquet"))
+    if not contours.is_file():
+        raise FileNotFoundError(contours)
+    functions = (
+        classify_public_features, match_public_buildings, _stage_public_locations,
+        _materialize_national_footprints, _materialize_national_medians,
+    )
+    code = hashlib.sha256(
+        "\n".join(inspect.getsource(function) for function in functions).encode()
+    ).hexdigest()
+    signatures = [
+        [str(path.resolve()), path.stat().st_size, path.stat().st_mtime_ns]
+        for path in [complete, contours, *files]
+    ]
+    identity = {
+        "year": year,
+        "config": config.public_sites.model_dump(mode="json"),
+        "inputs": signatures,
+        "code": code,
+    }
+    return identity, files
+
+
+def _national_cache_valid(path: Path, identity: dict) -> bool:
+    marker = path.with_suffix(".json")
+    if not path.is_file() or not marker.is_file():
+        return False
+    state = json.loads(marker.read_text(encoding="utf-8"))
+    stat = path.stat()
+    return state == {
+        "identity": identity,
+        "output": [stat.st_size, stat.st_mtime_ns],
+    }
+
+
+def _publish_national_cache(
+    connection: duckdb.DuckDBPyConnection, table: str, path: Path, identity: dict
+) -> None:
+    temporary = path.with_suffix(".tmp.parquet")
+    try:
+        connection.sql(f"SELECT * FROM {table}").write_parquet(str(temporary))
+        replace_with_retry(temporary, path)
+    finally:
+        temporary.unlink(missing_ok=True)
+    stat = path.stat()
+    _write_json(path.with_suffix(".json"), {
+        "identity": identity, "output": [stat.st_size, stat.st_mtime_ns],
+    })
+
+
+def _validate_national_medians(
+    config: JobsConfig,
+    national_config: NationalPublicSitesConfig,
+    year: int,
+    national_dir: Path,
+    contours: Path,
+) -> Path:
+    """Check national source and complete median cache before expensive work."""
+    identity, _ = _national_median_inputs(config, year, national_dir, contours)
+    path = national_dir / national_config.medians_pattern.format(year=year)
+    if not _national_cache_valid(path, identity):
+        raise ValueError(
+            f"missing or stale national public-site medians: {path}; run "
+            f"python -m landgrid.jobs.public_sites --year {year} "
+            f"--national-dir {national_dir} --build-national-medians"
+        )
+    with duckdb.connect() as connection:
+        rows = connection.execute("""
+            SELECT department FROM read_parquet(?)
+            WHERE median_level = 'all' AND isfinite(area) AND area > 0
+        """, [str(path)]).fetchall()
+    actual = [row[0] for row in rows]
+    if len(actual) != len(set(actual)) or set(actual) != set(
+        metropolitan_departments()
+    ):
+        raise ValueError(
+            f"national public-site medians have incomplete coverage: {path}"
+        )
+    return path
+
+
+def build_national_medians(year: int, root: Path, national_dir: Path) -> Path:
+    """Compute one national set of departmental medians for the given state."""
+    root = root.resolve()
+    national_dir = national_dir.resolve()
+    config = load_jobs_config(root / "config" / "jobs.yaml")
+    national_config = _load_national_config(root)
+    if year not in config.premises.vintages:
+        raise ValueError(f"unsupported year {year}")
+    sources = load_manifest(root / "config" / "sources.yaml")
+    contours = root / _source_path(sources, config.market.contours_source)
+    identity, files = _national_median_inputs(config, year, national_dir, contours)
+    medians = national_dir / national_config.medians_pattern.format(year=year)
+    footprints = national_dir / national_config.footprints_pattern.format(year=year)
+    if _national_cache_valid(medians, identity):
+        return _validate_national_medians(
+            config, national_config, year, national_dir, contours
+        )
+    resources = load_resources(root / "config" / "resources.yaml")
+    with national_resources(resources, root), logged_job(
+        root / config.report.logs_directory, f"national_public_medians_{year}",
+        [str(contours), str(national_dir)], config.report.small_count_threshold,
+    ) as job:
+        connection = open_connection()
+        try:
+            connection.execute("LOAD spatial")
+            if not _national_cache_valid(footprints, identity):
+                started = time.monotonic()
+                connection.execute("""
+                    CREATE TEMP TABLE osm_features AS
+                    SELECT osm_kind, osm_id, tags,
+                           ST_GeomFromWKB(geometry_wkb) AS geom
+                    FROM read_parquet(?, hive_partitioning = true)
+                    WHERE is_building OR is_public_amenity OR is_public_office
+                """, [[str(path) for path in files]])
+                logger.warning(
+                    "loaded national OSM in %.1f s", time.monotonic() - started
+                )
+                started = time.monotonic()
+                classify_public_features(connection, config.public_sites)
+                match_public_buildings(connection, config.public_sites)
+                logger.warning(
+                    "matched national public footprints in %.1f s",
+                    time.monotonic() - started,
+                )
+                source = contours_table(connection, contours, root / SHARED_DIRECTORY)
+                connection.execute(f"""
+                    CREATE TEMP TABLE site_contours AS
+                    SELECT code AS commune, NULL::VARCHAR AS epci,
+                           ST_Transform(ST_MakeValid(geom), 'EPSG:4326',
+                                        'EPSG:3035', true) AS geom
+                    FROM {source}
+                    WHERE departement NOT LIKE '97%' AND departement NOT LIKE '98%'
+                """)
+                _stage_public_locations(connection)
+                _materialize_national_footprints(connection)
+                _publish_national_cache(
+                    connection, "national_public_footprints", footprints, identity
+                )
+            else:
+                connection.execute("""
+                    CREATE TEMP TABLE national_public_footprints AS
+                    SELECT * FROM read_parquet(?)
+                """, [str(footprints)])
+                job.warnings.append("Reused national public footprint checkpoint.")
+            _materialize_national_medians(connection)
+            expected = set(metropolitan_departments())
+            actual = {
+                row[0] for row in connection.execute("""
+                    SELECT department FROM national_public_medians
+                    WHERE median_level = 'all'
+                """).fetchall()
+            }
+            if expected != actual:
+                raise ValueError(
+                    "national public footprints lack departments: "
+                    + ", ".join(sorted(expected - actual))
+                )
+            _publish_national_cache(
+                connection, "national_public_medians", medians, identity
+            )
+            job.counts["departments"] = len(actual)
+            job.outputs.extend([str(footprints), str(medians)])
+        finally:
+            connection.close()
+    return _validate_national_medians(
+        config, national_config, year, national_dir, contours
+    )
+
+
+def build_public_sites(
+    year: int, root: Path = Path("."), *, national_dir: Path | None = None
+) -> Path:
     """Build checkpointed restricted public site and FF cell weights in m²."""
     root = root.resolve()
     config = load_jobs_config(root / "config" / "jobs.yaml")
@@ -552,6 +838,12 @@ def build_public_sites(year: int, root: Path = Path(".")) -> Path:
     epci = root / _source_path(sources, config.geography.epci_source)
     passage_path = root / _source_path(sources, config.geography.passage_source)
     contours = root / _source_path(sources, config.market.contours_source)
+    national_medians = (
+        _validate_national_medians(
+            config, _load_national_config(root), year, national_dir, contours
+        )
+        if national_dir is not None else None
+    )
     members = _read_epci_members(epci, pilot.department, config.geography)
     passage = _read_passage(
         passage_path, vintage, config.geography, selected_communes=set(members)
@@ -579,6 +871,9 @@ def build_public_sites(year: int, root: Path = Path(".")) -> Path:
         "inputs": input_signatures,
         "config": _stage_config_signature(root, config, "public_sites", year),
     }
+    if national_medians is not None:
+        stat = national_medians.stat()
+        signature["national_medians"] = [stat.st_size, stat.st_mtime_ns]
     settings = config.public_sites
     output = directory / settings.output_pattern.format(year=year)
     report = directory / settings.report_pattern.format(year=year)
@@ -604,6 +899,11 @@ def build_public_sites(year: int, root: Path = Path(".")) -> Path:
         connection, spill = open_restricted_connection(directory)
         try:
             connection.execute("LOAD spatial")
+            if national_medians is not None:
+                connection.execute("""
+                    CREATE TEMP TABLE national_public_medians AS
+                    SELECT * FROM read_parquet(?)
+                """, [str(national_medians)])
             ff_valid = False
             if ff_checkpoint.is_file() and ff_metadata.is_file():
                 saved = json.loads(ff_metadata.read_text(encoding="utf-8"))
@@ -645,9 +945,11 @@ def build_public_sites(year: int, root: Path = Path(".")) -> Path:
             """)
             _stage_contours(connection, contours)
             stage_public_cells(
-                connection, settings, origins.downscale.cell_resolution_m
+                connection, settings, origins.downscale.cell_resolution_m,
+                national_medians=national_medians is not None,
             )
-            _check_department_coverage(connection, pilot.halo_km)
+            if national_medians is None:
+                _check_department_coverage(connection, pilot.halo_km)
             report_text = _public_report(connection, config, members)
             cells, sites, premises = connection.sql("""
                 SELECT count(*), coalesce(sum(sites), 0), coalesce(sum(premises), 0)
@@ -691,8 +993,18 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Build public jobs site keys")
     parser.add_argument("--year", type=int, required=True)
     parser.add_argument("--root", type=Path, default=Path("."))
+    parser.add_argument("--national-dir", type=Path)
+    parser.add_argument("--build-national-medians", action="store_true")
     args = parser.parse_args(argv)
-    print(f"Output: {build_public_sites(args.year, args.root)}")
+    if args.build_national_medians:
+        if args.national_dir is None:
+            parser.error("--build-national-medians requires --national-dir")
+        output = build_national_medians(args.year, args.root, args.national_dir)
+    else:
+        output = build_public_sites(
+            args.year, args.root, national_dir=args.national_dir
+        )
+    print(f"Output: {output}")
     return 0
 
 

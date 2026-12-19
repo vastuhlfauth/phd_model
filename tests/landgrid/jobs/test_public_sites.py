@@ -1,4 +1,5 @@
 import json
+from contextlib import nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -310,6 +311,141 @@ def test_public_cells_end_to_end() -> None:
     assert "| List or range | <1 |" in report
     assert "| R+n | <1 |" in report
     assert "| Untagged | <1 |" in report
+
+
+def test_public_defaults_use_national_department_medians() -> None:
+    con = duckdb.connect()
+    con.execute("LOAD spatial")
+    con.execute("""
+        CREATE TABLE osm_features AS
+        SELECT 'way' AS osm_kind, id AS osm_id, tags, ST_GeomFromText(wkt) AS geom
+        FROM (VALUES
+            (1, map {'building':'school'},
+             'POLYGON ((1000 2000,1010 2000,1010 2010,1000 2010,1000 2000))'),
+            (2, map {'amenity':'school'}, 'POINT (1050 2050)'),
+            (3, map {'amenity':'clinic'}, 'POINT (1060 2060)')
+        ) v(id, tags, wkt);
+        CREATE TABLE site_contours AS
+        SELECT '33001' AS commune, 'E' AS epci,
+               ST_MakeEnvelope(900, 1900, 1200, 2200) AS geom;
+        CREATE TABLE premises_scoped (
+            premise_id INTEGER, commune VARCHAR, epci VARCHAR, x DOUBLE, y DOUBLE,
+            job_group VARCHAR, footprint_weight DOUBLE
+        );
+        CREATE TABLE national_public_medians AS
+        SELECT * FROM (VALUES
+            ('33', 'PZ', 'amenity=school', 'type', 250.0),
+            ('33', 'QA', NULL, 'group', 300.0),
+            ('33', NULL, NULL, 'all', 400.0)
+        ) v(department, job_group, site_type, median_level, area)
+    """)
+    stage_public_cells(con, load_jobs_config().public_sites, 200, national_medians=True)
+    assert con.sql("""
+        SELECT site_id, surface, default_level
+        FROM public_site_values ORDER BY site_id
+    """).fetchall() == [(1, 100.0, "none"), (2, 250.0, "type"), (3, 300.0, "group")]
+
+
+def test_national_medians_use_summed_shared_footprints() -> None:
+    con = duckdb.connect()
+    con.execute("""
+        CREATE TABLE public_site_locations AS
+        SELECT * FROM (VALUES
+            ('way', 1, '33', 'PZ', 'amenity=school'),
+            ('way', 2, '33', 'PZ', 'amenity=school'),
+            ('way', 3, '33', 'OZ', 'amenity=townhall'),
+            ('way', 4, '33', 'QA', 'amenity=clinic')
+        ) v(site_kind, site_id, department, job_group, site_type);
+        CREATE TABLE public_building_shares AS
+        SELECT * FROM (VALUES
+            ('way', 1, 10.0), ('way', 1, 30.0), ('way', 2, 100.0),
+            ('way', 3, 20.0)
+        ) v(site_kind, site_id, area_m2)
+    """)
+    public_sites._materialize_national_footprints(con)
+    public_sites._materialize_national_medians(con)
+    assert con.sql("""
+        SELECT median_level, job_group, site_type, area
+        FROM national_public_medians ORDER BY median_level, job_group, site_type
+    """).fetchall() == [
+        ("all", None, None, 40.0),
+        ("group", "OZ", None, 20.0),
+        ("group", "PZ", None, 70.0),
+        ("type", "OZ", "amenity=townhall", 20.0),
+        ("type", "PZ", "amenity=school", 70.0),
+    ]
+
+
+def test_national_median_cache_build_and_early_validation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config = load_jobs_config()
+    national_dir = tmp_path / "national"
+    jobs = national_dir / "osm_jobs_2022"
+    jobs.mkdir(parents=True)
+    (jobs / "_assembly_complete.json").write_text("{}", encoding="utf-8")
+    contours = tmp_path / "contours.parquet"
+    con = duckdb.connect()
+    con.execute("LOAD spatial")
+    con.execute("""
+        COPY (
+            SELECT code, departement, ST_MakeEnvelope(lon, 44, lon + 0.1, 44.1) geom
+            FROM (VALUES ('33001','33', -0.5), ('24001','24', 0.5))
+            v(code, departement, lon)
+        ) TO ? (FORMAT PARQUET)
+    """, [str(contours)])
+    for code, lon in (("33", -0.5), ("24", 0.5)):
+        directory = jobs / f"dept={code}"
+        directory.mkdir()
+        con.execute("""
+            CREATE OR REPLACE TEMP TABLE fixture_features AS
+            SELECT 'way' osm_kind, ?::BIGINT osm_id,
+                       map {'building':'school'} tags,
+                       ST_AsWKB(ST_Transform(
+                           ST_MakeEnvelope(? + 0.01, 44.01, ? + 0.02, 44.02),
+                           'EPSG:4326', 'EPSG:3035', true)) geometry_wkb,
+                       true is_building, false is_public_amenity,
+                       false is_public_office
+        """, [int(code), lon, lon])
+        con.execute(
+            "COPY fixture_features TO ? (FORMAT PARQUET)",
+            [str(directory / "part.parquet")],
+        )
+    monkeypatch.setattr(public_sites, "metropolitan_departments", lambda: ("24", "33"))
+    monkeypatch.setattr(public_sites, "load_jobs_config", lambda _: config)
+    monkeypatch.setattr(public_sites, "load_manifest", lambda _: [])
+    monkeypatch.setattr(public_sites, "_source_path", lambda *_: contours)
+    monkeypatch.setattr(public_sites, "load_resources", lambda _: None)
+    national_config = public_sites.NationalPublicSitesConfig(
+        medians_pattern="medians_{year}.parquet",
+        footprints_pattern="footprints_{year}.parquet",
+    )
+    monkeypatch.setattr(
+        public_sites, "_load_national_config", lambda _: national_config
+    )
+    monkeypatch.setattr(public_sites, "national_resources", lambda *_: nullcontext())
+    monkeypatch.setattr(
+        public_sites, "contours_table",
+        lambda *_: f"read_parquet('{contours.as_posix()}')",
+    )
+    with pytest.raises(ValueError, match="missing or stale"):
+        public_sites._validate_national_medians(
+            config, national_config, 2021, national_dir, contours
+        )
+    output = public_sites.build_national_medians(2021, tmp_path, national_dir)
+    assert {
+        row[0] for row in con.execute("""
+            SELECT department FROM read_parquet(?) WHERE median_level = 'all'
+        """, [str(output)]).fetchall()
+    } == {"24", "33"}
+    stamp = output.stat().st_mtime_ns
+    assert public_sites.build_national_medians(2021, tmp_path, national_dir) == output
+    assert output.stat().st_mtime_ns == stamp
+    (jobs / "_assembly_complete.json").write_text('{"changed": true}', encoding="utf-8")
+    with pytest.raises(ValueError, match="missing or stale"):
+        public_sites._validate_national_medians(
+            config, national_config, 2021, national_dir, contours
+        )
 
 
 def test_public_build_from_files_and_resume(

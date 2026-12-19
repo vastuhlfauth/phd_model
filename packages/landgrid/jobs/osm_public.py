@@ -337,6 +337,32 @@ def _write_features(
         temporary.unlink(missing_ok=True)
 
 
+def _same_clip(
+    connection: duckdb.DuckDBPyConnection, left: Path, right: Path
+) -> bool:
+    """Compare unordered clipped-feature multisets before replacing a checkpoint."""
+    schemas = [
+        connection.execute(
+            "DESCRIBE SELECT * FROM read_parquet(?)", [str(path)]
+        ).fetchall()
+        for path in (left, right)
+    ]
+    if [(row[0], row[1]) for row in schemas[0]] != [
+        (row[0], row[1]) for row in schemas[1]
+    ]:
+        return False
+    result = connection.execute("""
+        SELECT EXISTS (
+            SELECT * FROM read_parquet(?) EXCEPT ALL
+            SELECT * FROM read_parquet(?)
+        ) OR EXISTS (
+            SELECT * FROM read_parquet(?) EXCEPT ALL
+            SELECT * FROM read_parquet(?)
+        )
+    """, [str(left), str(right), str(right), str(left)]).fetchone()
+    return not bool(result[0])
+
+
 def clip_national_jobs(
     connection: duckdb.DuckDBPyConnection,
     national_dir: Path,
@@ -379,7 +405,10 @@ def clip_national_jobs(
             f"COPY ({query}) TO '{_sql_path(temporary)}' "
             "(FORMAT PARQUET, COMPRESSION ZSTD)"
         )
-        replace_with_retry(temporary, output)
+        if output.is_file() and _same_clip(connection, output, temporary):
+            logger.info("reusing unchanged national jobs clip %s", output)
+        else:
+            replace_with_retry(temporary, output)
     finally:
         temporary.unlink(missing_ok=True)
     return _feature_counts(connection, output)[0]

@@ -51,6 +51,9 @@ def test_build_steps_order_and_social_stage():
     jobs = next(step for step in steps if step.key == "jobs_2023")
     assert "--national-dir" in jobs.commands[0]
     assert jobs.commands[0][jobs.commands[0].index("--year") + 1] == "2024"
+    public = next(c for c in jobs.commands if "landgrid.jobs.public_sites" in c)
+    assert "--national-dir" in public
+    assert public[public.index("--national-dir") + 1] == str(Path("/n"))
     with pytest.raises(ValueError):
         national.build_steps([2021], ["bogus"], None)
 

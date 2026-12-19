@@ -86,3 +86,20 @@ def test_clip_reads_nearby_departments_and_clips_geometry(national_dir, tmp_path
     ).fetchall()
     assert count == 1
     assert rows == [(1, "POLYGON", 5000.0 * 10000.0)]
+
+    before = output.stat().st_mtime_ns
+    clip_national_jobs(
+        connection, national_dir, output, AreaGeometry(bytes(area), 1), year=2022
+    )
+    assert output.stat().st_mtime_ns == before
+
+    bigger = connection.execute(
+        f"SELECT ST_AsWKB({_square(0, 0, 18000, 100000)})"
+    ).fetchone()[0]
+    clip_national_jobs(
+        connection, national_dir, output, AreaGeometry(bytes(bigger), 1), year=2022
+    )
+    assert connection.execute(
+        "SELECT ST_Area(ST_GeomFromWKB(geometry_wkb)) FROM read_parquet(?)",
+        [str(output)],
+    ).fetchone()[0] == 8000.0 * 10000.0

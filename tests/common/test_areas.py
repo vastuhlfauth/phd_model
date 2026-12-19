@@ -73,7 +73,10 @@ def test_prepare_area_generates_config_and_links_raw(tmp_path):
     seed.write_text("{}", encoding="utf-8")
 
     root = prepare_area(resolve_area("d90", tmp_path), tmp_path)
+    pilot_file = root / "config" / "pilot.yaml"
+    before = pilot_file.stat().st_mtime_ns
     prepare_area(resolve_area("d90", tmp_path), tmp_path)
+    assert pilot_file.stat().st_mtime_ns == before
 
     generated = yaml.safe_load((root / "config" / "pilot.yaml").read_text("utf-8"))
     assert generated["department"] == "90"

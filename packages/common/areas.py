@@ -129,14 +129,21 @@ def prepare_area(spec: AreaSpec, repo_root: Path) -> Path:
     config_dir = root / "config"
     config_dir.mkdir(parents=True, exist_ok=True)
     for item in (repo_root / "config").iterdir():
-        if item.is_file() and item.suffix in _CONFIG_SUFFIXES:
+        if (
+            item.is_file() and item.suffix in _CONFIG_SUFFIXES
+            and item.name != "pilot.yaml"
+        ):
             shutil.copy2(item, config_dir / item.name)
     pilot = yaml.safe_load((repo_root / "config" / "pilot.yaml").read_text("utf-8"))
     pilot["department"] = spec.department
     pilot["halo_km"] = spec.halo_km
-    (config_dir / "pilot.yaml").write_text(
-        yaml.safe_dump(pilot, sort_keys=False), encoding="utf-8"
-    )
+    target_pilot = config_dir / "pilot.yaml"
+    content = yaml.safe_dump(pilot, sort_keys=False)
+    if (
+        not target_pilot.is_file()
+        or target_pilot.read_text(encoding="utf-8") != content
+    ):
+        target_pilot.write_text(content, encoding="utf-8")
     _link_directory(root / "data" / "raw", repo_root / "data" / "raw")
     if (repo_root / "packages").is_dir():
         _link_directory(root / "packages", repo_root / "packages")

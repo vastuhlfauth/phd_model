@@ -234,7 +234,9 @@ def _jobs_commands(
         _module("landgrid.jobs.controls", *year),
         _module("landgrid.jobs.ff_premises", *year),
         _module("landgrid.jobs.agriculture", *year),
-        _module("landgrid.jobs.public_sites", *year),
+        _module("landgrid.jobs.public_sites", *year, *(
+            ("--national-dir", str(national_dir)) if national_dir is not None else ()
+        )),
         *(
             _module("landgrid.jobs.allocate", *year, "--groups", groups)
             for groups in _JOBS_GROUPS

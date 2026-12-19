@@ -1,5 +1,8 @@
 ## Decisions taken while coding
 
+- 2026-12-19, N1: public-site default footprint medians use all national OSM
+  features for each state and département, cached once, not the area's halo clip.
+
 - 2026-12-18, N2: keep the 50 km road clip, but use a 20 km network
   margin for newly built area networks; reuse completed 50 km areas. Reserve
   8 GB per road-edge worker and retry explicit OOM once at 14 GB.

@@ -1,5 +1,22 @@
 # Landgrid origins
 
+## 2026-12-19 - National public-site medians and restart checkpoints
+
+- Compute unmultiplied type, group and all-site footprint medians once per
+  state from national jobs features; validate every metropolitan department
+  and cache provenance before an area starts public-site processing.
+- Retain unchanged area pilot configuration and identical OSM clips so their
+  timestamps do not invalidate existing jobs substage checkpoints. Clip
+  comparison reads both files and can itself be costly.
+- The national matching pass is synthetic-tested but its full-France runtime,
+  memory use and completion remain unverified. It checkpoints footprints
+  after matching; interruption during matching restarts that work.
+- d03 recorded seconds for 2021/2023: controls 249/303, FF premises 297/385,
+  farm land 423/464, failed public sites 878/489: 58.1 minutes total. A naive
+  96-area, two-worker extrapolation is 46.5 hours for these substeps only.
+  Logs have no finer timings. No d33 equivalence or speed improvement verified.
+- Synthetic jobs and runner tests: 83 passed; Ruff clean. No real runs.
+
 ## 2026-12-19 - Inland nature coastline check
 
 - When an area has no extracted coastline, test same-year national coastline
