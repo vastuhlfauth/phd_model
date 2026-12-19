@@ -23,6 +23,7 @@ from pydantic import BaseModel, ConfigDict, model_validator
 from landgrid.contours import SHARED_DIRECTORY, contours_table
 from landgrid.jobs.controls import (
     JobsConfig,
+    PublicSiteLocationConfig,
     PublicSitesConfig,
     _data_outputs_match,
     _file_signatures,
@@ -34,7 +35,7 @@ from landgrid.jobs.controls import (
 )
 from landgrid.jobs.ff_premises import stage_premises
 from landgrid.origins.fichiers_fonciers import load_origins_config
-from landgrid.origins.job import logged_job, open_restricted_connection
+from landgrid.origins.job import JobSummary, logged_job, open_restricted_connection
 
 logger = logging.getLogger(__name__)
 
@@ -282,12 +283,13 @@ def stage_public_cells(
     resolution: int,
     *,
     national_medians: bool = False,
+    job: JobSummary | None = None,
 ) -> None:
     """Build public OSM and FF cell-commune weights in m² (section 7.2)."""
     classify_public_features(connection, config)
     match_public_buildings(connection, config)
     exclude_covered_premises(connection)
-    _stage_public_locations(connection)
+    _stage_public_locations(connection, config.location, job)
     if national_medians:
         medians = """
             type_medians AS (
@@ -372,8 +374,12 @@ def stage_public_cells(
     """, [resolution] * 4)
 
 
-def _stage_public_locations(connection: duckdb.DuckDBPyConnection) -> None:
-    """Assign public points to 2026 communes, preferring interiors and lowest codes."""
+def _stage_public_locations(
+    connection: duckdb.DuckDBPyConnection,
+    settings: PublicSiteLocationConfig,
+    job: JobSummary | None = None,
+) -> None:
+    """Assign public points to 2026 communes using distances in metres."""
     connection.execute("""
         CREATE TEMP TABLE public_site_points AS
         SELECT s.*, ST_PointOnSurface(s.geom) AS point,
@@ -400,12 +406,117 @@ def _stage_public_locations(connection: duckdb.DuckDBPyConnection) -> None:
         )
     """).fetchone()[0]
     logger.warning("Public site commune assignment: %d ambiguous points", ambiguous)
-    missing = connection.sql("""
-        SELECT count(*) FROM public_site_points p ANTI JOIN public_site_candidates c
+    connection.execute("""
+        CREATE TEMP TABLE public_site_missing AS
+        SELECT p.*, ST_X(p.point) AS x, ST_Y(p.point) AS y
+        FROM public_site_points p ANTI JOIN public_site_candidates c
           USING (site_kind, site_id)
-    """).fetchone()[0]
+    """)
+    missing, total = connection.sql("""
+        SELECT (SELECT count(*) FROM public_site_missing),
+               (SELECT count(*) FROM public_site_points)
+    """).fetchone()
+    short_label = f"location_0_{settings.short_distance_m:g}m"
+    long_label = (
+        f"location_{settings.short_distance_m:g}_{settings.max_distance_m:g}m"
+    )
+    counts = {
+        "location_ambiguous": int(ambiguous),
+        "location_sites": int(total),
+        short_label: 0,
+        long_label: 0,
+        "location_dropped": 0,
+    }
     if missing:
-        raise ValueError(f"{missing} public site points match no commune contour")
+        connection.execute("""
+            CREATE TEMP TABLE public_contour_bounds AS
+            SELECT commune, epci, geom, ST_XMin(geom) AS xmin, ST_XMax(geom) AS xmax,
+                   ST_YMin(geom) AS ymin, ST_YMax(geom) AS ymax
+            FROM site_contours WHERE geom IS NOT NULL AND NOT ST_IsEmpty(geom)
+        """)
+        connection.execute("""
+            CREATE TEMP TABLE public_nearest_upper AS
+            WITH nearest_box AS (
+                SELECT p.site_kind, p.site_id,
+                       arg_min(c.commune,
+                           power(greatest(c.xmin - p.x, p.x - c.xmax, 0), 2)
+                           + power(greatest(c.ymin - p.y, p.y - c.ymax, 0), 2)
+                       ) AS commune
+                FROM public_site_missing p CROSS JOIN public_contour_bounds c
+                GROUP BY p.site_kind, p.site_id
+            )
+            SELECT p.site_kind, p.site_id, ST_Distance(p.point, c.geom) AS distance
+            FROM public_site_missing p JOIN nearest_box b USING (site_kind, site_id)
+            JOIN public_contour_bounds c ON c.commune = b.commune
+        """)
+        connection.execute("""
+            CREATE TEMP TABLE public_nearest_communes AS
+            SELECT p.site_kind, p.site_id, c.commune, c.epci,
+                   left(c.commune, 2) AS department,
+                   ST_Distance(p.point, c.geom) AS distance
+            FROM public_site_missing p JOIN public_nearest_upper u
+              USING (site_kind, site_id)
+            JOIN public_contour_bounds c
+              ON c.xmin <= p.x + u.distance AND c.xmax >= p.x - u.distance
+             AND c.ymin <= p.y + u.distance AND c.ymax >= p.y - u.distance
+            QUALIFY row_number() OVER (
+                PARTITION BY p.site_kind, p.site_id ORDER BY distance, c.commune
+            ) = 1
+        """)
+        short, long, far, located = connection.execute("""
+            SELECT count(*) FILTER (WHERE distance <= ?),
+                   count(*) FILTER (WHERE distance > ? AND distance <= ?),
+                   count(*) FILTER (WHERE distance > ?), count(*)
+            FROM public_nearest_communes
+        """, [
+            settings.short_distance_m, settings.short_distance_m,
+            settings.max_distance_m, settings.max_distance_m,
+        ]).fetchone()
+        counts[short_label] = int(short)
+        counts[long_label] = int(long)
+        counts["location_dropped"] = int(far + missing - located)
+        if missing > located:
+            counts["location_dropped_unattributed"] = int(missing - located)
+        affected = connection.sql("""
+            SELECT department, count(*) AS sites
+            FROM public_nearest_communes
+            GROUP BY department ORDER BY sites DESC, department
+        """).fetchall()
+        for department, count in affected:
+            counts[f"location_affected_nearest_dept_{department}"] = int(count)
+        departments = connection.execute("""
+            SELECT department,
+                   CASE WHEN distance <= ? THEN ?
+                        WHEN distance <= ? THEN ?
+                        ELSE 'location_dropped' END AS band,
+                   count(*) AS sites
+            FROM public_nearest_communes GROUP BY ALL
+            ORDER BY sites DESC, department, band
+        """, [
+            settings.short_distance_m, short_label,
+            settings.max_distance_m, long_label,
+        ]).fetchall()
+        for department, band, count in departments:
+            counts[f"{band}_nearest_dept_{department}"] = int(count)
+        connection.execute("""
+            INSERT INTO public_site_candidates
+            SELECT p.* EXCLUDE (x, y), n.commune, n.epci, n.department, false
+            FROM public_site_missing p JOIN public_nearest_communes n
+              USING (site_kind, site_id)
+            WHERE n.distance <= ?
+        """, [settings.max_distance_m])
+    logger.warning(
+        "Public site location counts: %s=%d, %s=%d, dropped=%d of %d",
+        short_label, counts[short_label], long_label, counts[long_label],
+        counts["location_dropped"], total,
+    )
+    if job is not None:
+        job.counts.update(counts)
+    if total and counts["location_dropped"] / total > settings.max_dropped_fraction:
+        raise ValueError(
+            f"public sites dropped: {counts['location_dropped']} of {total} "
+            f"exceeds {settings.max_dropped_fraction:.2%}"
+        )
     connection.execute("""
         CREATE TEMP TABLE public_site_locations AS
         SELECT * EXCLUDE (in_interior)
@@ -639,18 +750,23 @@ def _public_report(
 
 
 def _stage_contours(
-    connection: duckdb.DuckDBPyConnection, path: Path
+    connection: duckdb.DuckDBPyConnection, path: Path, *, national: bool = False
 ) -> None:
-    """Load 2026 departmental commune contours in EPSG:3035."""
+    """Load 2026 commune contours in EPSG:3035, nationally or by member department."""
     started = time.monotonic()
     source = contours_table(connection, path)
+    scope = (
+        "c.departement NOT LIKE '97%' AND c.departement NOT LIKE '98%'"
+        if national
+        else "c.departement IN (SELECT DISTINCT left(commune, 2) FROM members)"
+    )
     connection.execute(f"""
         CREATE TEMP TABLE site_contours AS
         SELECT c.code AS commune, m.epci, c.departement AS department,
                ST_Transform(ST_MakeValid(c.geom), 'EPSG:4326', 'EPSG:3035', true)
                    AS geom
         FROM {source} c LEFT JOIN members m ON c.code = m.commune
-        WHERE c.departement IN (SELECT DISTINCT left(commune, 2) FROM members)
+        WHERE {scope}
     """)
     missing = connection.sql("""
         SELECT count(*) FROM members m ANTI JOIN site_contours c USING (commune)
@@ -758,7 +874,9 @@ def _national_matching_identity(identity: dict) -> dict:
     code = hashlib.sha256(
         "\n".join(inspect.getsource(function) for function in functions).encode()
     ).hexdigest()
-    return {**identity, "code": code}
+    matching_config = {key: value for key, value in identity["config"].items()
+                       if key != "location"}
+    return {**identity, "config": matching_config, "code": code}
 
 
 def _publish_national_cache(
@@ -877,7 +995,7 @@ def build_national_medians(year: int, root: Path, national_dir: Path) -> Path:
                     FROM {source}
                     WHERE departement NOT LIKE '97%' AND departement NOT LIKE '98%'
                 """)
-                _stage_public_locations(connection)
+                _stage_public_locations(connection, config.public_sites.location, job)
                 _materialize_national_footprints(connection)
                 _publish_national_cache(
                     connection, "national_public_footprints", footprints, identity
@@ -1045,11 +1163,12 @@ def build_public_sites(
             logger.warning(
                 "Read public OSM features in %.2f seconds", time.monotonic() - started
             )
-            _stage_contours(connection, contours)
+            _stage_contours(connection, contours, national=True)
             started = time.monotonic()
             stage_public_cells(
                 connection, settings, origins.downscale.cell_resolution_m,
                 national_medians=national_medians is not None,
+                job=job,
             )
             logger.warning(
                 "Matched and aggregated public sites in %.2f seconds",

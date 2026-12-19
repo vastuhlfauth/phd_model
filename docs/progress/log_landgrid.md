@@ -1,5 +1,23 @@
 # Landgrid origins
 
+## 2026-12-19 - Public-site nearest-commune fallback
+
+- For points outside all contours, use the geometrically nearest metropolitan
+  commune up to 1 km; break equal-distance ties by commune code. Beyond 1 km,
+  drop the point and fail only if dropped points exceed 0.5% of located sites.
+- National and area jobs summaries include ambiguity, distance-band and dropped
+  counts, with affected departments ranked by total and counted per band.
+  Dropped sites are attributed to their nearest department for reporting only.
+  Summary counts retain the configured small-count suppression.
+- Area public-site assignment loads national contours so halo points can match
+  neighbouring departments; farm and allocation contour scopes are unchanged.
+- The failed 2021 run logged 5,137 ambiguous and 491 unmatched sites. Its
+  matching checkpoint is present and its metadata remains valid with the new
+  settings; the actual resumed national pass remains user-run.
+- A synthetic 491-point, 35,000-contour fallback took 1.08 s with two threads;
+  this is not a national runtime estimate.
+- Synthetic public-site and controls tests: 67 passed; Ruff clean.
+
 ## 2026-12-19 - Public-site boundary assignment and matching checkpoint
 
 - Assign sites covered by multiple 2026 commune contours to an interior

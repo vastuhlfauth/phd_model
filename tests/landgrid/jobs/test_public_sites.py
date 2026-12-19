@@ -21,10 +21,19 @@ from landgrid.jobs.public_sites import (
     match_public_buildings,
     stage_public_cells,
 )
+from landgrid.origins.job import JobSummary, logged_job
 
 
+@pytest.mark.parametrize(
+    ("national", "expected"),
+    [
+        (False, [("90001", "E1", "90"), ("90002", None, "90")]),
+        (True, [("25001", None, "25"), ("90001", "E1", "90"), ("90002", None, "90")]),
+    ],
+)
 def test_site_contours_reuses_shared_national_table(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+    national: bool, expected: list[tuple[str, str | None, str]],
 ) -> None:
     con = duckdb.connect()
     con.execute("LOAD spatial")
@@ -35,6 +44,10 @@ def test_site_contours_reuses_shared_national_table(
                ST_MakeEnvelope(6, 47, 6.01, 47.01) AS geom
         UNION ALL
         SELECT '90002', '90', ST_MakeEnvelope(6.01, 47, 6.02, 47.01)
+        UNION ALL
+        SELECT '25001', '25', ST_MakeEnvelope(6.02, 47, 6.03, 47.01)
+        UNION ALL
+        SELECT '97101', '971', ST_MakeEnvelope(-61, 16, -60, 17)
     """)
     called = []
 
@@ -44,13 +57,13 @@ def test_site_contours_reuses_shared_national_table(
 
     monkeypatch.setattr(public_sites, "contours_table", shared)
     source = tmp_path / "contours.geojson"
-    public_sites._stage_contours(con, source)
+    public_sites._stage_contours(con, source, national=national)
 
     assert called == [source]
     assert "Staged shared commune contours in" in caplog.text
     assert con.sql(
         "SELECT commune, epci, department FROM site_contours ORDER BY commune"
-    ).fetchall() == [("90001", "E1", "90"), ("90002", None, "90")]
+    ).fetchall() == expected
 
 
 @pytest.mark.parametrize(
@@ -398,29 +411,104 @@ def test_public_locations_resolve_borders_and_overlaps(
                map {'amenity': 'school'} AS tags
         FROM public_sites
     """)
-    public_sites._stage_public_locations(con)
+    public_sites._stage_public_locations(con, load_jobs_config().public_sites.location)
     assert con.sql("""
         SELECT site_id, commune FROM public_site_locations ORDER BY site_id
     """).fetchall() == [(1, "33001"), (2, "33003"), (3, "33001"), (4, "33001")]
     assert "3 ambiguous" in caplog.text
 
 
-def test_public_locations_reject_unmatched_point() -> None:
+def test_public_locations_use_nearest_and_report_distance_bands(tmp_path: Path) -> None:
+    con = duckdb.connect()
+    con.execute("LOAD spatial")
+    con.execute("""
+        CREATE TABLE site_contours AS
+        SELECT '33001' AS commune, 'E' AS epci, ST_MakeEnvelope(0, 0, 10, 10) AS geom
+        UNION ALL SELECT '24001', 'F', ST_MakeEnvelope(4000, 0, 4010, 10);
+        CREATE TABLE public_sites AS
+        SELECT 'node' AS site_kind, id AS site_id, ST_Point(x, 5) AS geom,
+               'PZ' AS job_group FROM (
+            SELECT i AS id, 5.0 AS x FROM generate_series(1, 600) t(i)
+            UNION ALL SELECT * FROM (VALUES
+                (601, 110.0), (602, 110.1), (603, 1010.0),
+                (604, 1010.1), (605, 3990.0), (606, 2005.0)
+            )
+        );
+        CREATE TABLE public_tagged AS
+        SELECT site_kind AS osm_kind, site_id AS osm_id, 'PZ' AS amenity_group,
+               NULL::VARCHAR AS office_group, map {'amenity': 'school'} AS tags
+        FROM public_sites
+    """)
+    with logged_job(tmp_path, "locations", [], 1) as summary:
+        public_sites._stage_public_locations(
+            con, load_jobs_config().public_sites.location, summary
+        )
+    assert con.sql("""
+        SELECT site_id, commune FROM public_site_locations
+        WHERE site_id > 600 ORDER BY site_id
+    """).fetchall() == [
+        (601, "33001"), (602, "33001"), (603, "33001"), (605, "24001")
+    ]
+    assert summary.counts["location_0_100m"] == 2
+    assert summary.counts["location_100_1000m"] == 2
+    assert summary.counts["location_dropped"] == 2
+    assert summary.counts["location_dropped_nearest_dept_24"] == 1
+    assert summary.counts["location_dropped_nearest_dept_33"] == 1
+    report = next(tmp_path.glob("*_locations_summary.md")).read_text(encoding="utf-8")
+    assert "- location_0_100m: 2" in report
+    assert "- location_100_1000m: 2" in report
+    assert "- location_dropped: 2" in report
+    assert "- location_affected_nearest_dept_33: 4" in report
+
+
+def test_public_locations_choose_geometry_distance_not_bounding_box() -> None:
     con = duckdb.connect()
     con.execute("LOAD spatial")
     con.execute("""
         CREATE TABLE site_contours AS
         SELECT '33001' AS commune, 'E' AS epci,
-               ST_MakeEnvelope(0, 0, 10, 10) AS geom;
+               ST_GeomFromText('POLYGON ((0 0,100 0,100 1,1 1,1 100,0 100,0 0))')
+                   AS geom
+        UNION ALL SELECT '24001', 'F', ST_MakeEnvelope(60, 40, 70, 60);
         CREATE TABLE public_sites AS
-        SELECT 'node' AS site_kind, 1 AS site_id, ST_Point(20, 20) AS geom,
+        SELECT 'node' AS site_kind, 1 AS site_id, ST_Point(50, 50) AS geom,
                'PZ' AS job_group;
         CREATE TABLE public_tagged AS
         SELECT 'node' AS osm_kind, 1 AS osm_id, 'PZ' AS amenity_group,
                NULL::VARCHAR AS office_group, map {'amenity': 'school'} AS tags
     """)
-    with pytest.raises(ValueError, match="1 public site.*no commune"):
-        public_sites._stage_public_locations(con)
+    public_sites._stage_public_locations(con, load_jobs_config().public_sites.location)
+    assert con.sql("SELECT commune FROM public_site_locations").fetchone() == ("24001",)
+
+
+@pytest.mark.parametrize(("total", "fails"), [(200, False), (199, True)])
+def test_public_locations_drop_fraction_threshold(total: int, fails: bool) -> None:
+    con = duckdb.connect()
+    con.execute("LOAD spatial")
+    con.execute(f"""
+        CREATE TABLE site_contours AS
+        SELECT '33001' AS commune, 'E' AS epci,
+               ST_MakeEnvelope(0, 0, 10, 10) AS geom;
+        CREATE TABLE public_sites AS
+        SELECT 'node' AS site_kind, i AS site_id,
+               ST_Point(CASE WHEN i = 1 THEN 2000 ELSE 5 END, 5) AS geom,
+               'PZ' AS job_group FROM generate_series(1, {total}) t(i);
+        CREATE TABLE public_tagged AS
+        SELECT site_kind AS osm_kind, site_id AS osm_id, 'PZ' AS amenity_group,
+               NULL::VARCHAR AS office_group, map {{'amenity': 'school'}} AS tags
+        FROM public_sites
+    """)
+    summary = JobSummary()
+    if fails:
+        with pytest.raises(ValueError, match="dropped.*exceeds"):
+            public_sites._stage_public_locations(
+                con, load_jobs_config().public_sites.location, summary
+            )
+    else:
+        public_sites._stage_public_locations(
+            con, load_jobs_config().public_sites.location, summary
+        )
+    assert summary.counts["location_dropped"] == 1
 
 
 def test_national_medians_use_summed_shared_footprints() -> None:
@@ -473,7 +561,7 @@ def test_matched_checkpoint_preserves_site_locations_and_footprint_sums(
         SELECT '33001' AS commune, 'E' AS epci,
                ST_MakeEnvelope(0, 0, 20, 10) AS geom
     """)
-    public_sites._stage_public_locations(con)
+    public_sites._stage_public_locations(con, load_jobs_config().public_sites.location)
     public_sites._materialize_national_footprints(con)
     expected_locations = con.sql("""
         SELECT site_id, commune, site_type FROM public_site_locations ORDER BY site_id
@@ -492,7 +580,9 @@ def test_matched_checkpoint_preserves_site_locations_and_footprint_sums(
                ST_MakeEnvelope(0, 0, 20, 10) AS geom
     """)
     public_sites._restore_national_matches(restored, checkpoint)
-    public_sites._stage_public_locations(restored)
+    public_sites._stage_public_locations(
+        restored, load_jobs_config().public_sites.location
+    )
     public_sites._materialize_national_footprints(restored)
     assert restored.sql("""
         SELECT site_id, commune, site_type FROM public_site_locations ORDER BY site_id
@@ -590,6 +680,13 @@ def test_national_median_cache_build_and_early_validation(
     stamp = output.stat().st_mtime_ns
     assert public_sites.build_national_medians(2021, tmp_path, national_dir) == output
     assert output.stat().st_mtime_ns == stamp
+    config.public_sites.location.short_distance_m += 1
+    with pytest.raises(ValueError, match="missing or stale"):
+        public_sites._validate_national_medians(
+            config, national_config, 2021, national_dir, contours
+        )
+    public_sites.build_national_medians(2021, tmp_path, national_dir)
+    assert len(match_calls) == 1
     (jobs / "_assembly_complete.json").write_text('{"changed": true}', encoding="utf-8")
     with pytest.raises(ValueError, match="missing or stale"):
         public_sites._validate_national_medians(

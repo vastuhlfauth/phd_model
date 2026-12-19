@@ -1,5 +1,8 @@
 ## Decisions taken while coding
 
+- 2026-12-19, N1: unmatched public-site points use their nearest metropolitan
+  commune within 1 km; drop more distant points and fail above a 0.5% drop rate.
+
 - 2026-12-19, N1: public-site default footprint medians use all national OSM
   features for each state and département, cached once, not the area's halo clip.
 

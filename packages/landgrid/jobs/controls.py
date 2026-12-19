@@ -185,6 +185,21 @@ class MilitarySite(BaseModel):
     commune: str = Field(min_length=1)
 
 
+class PublicSiteLocationConfig(BaseModel):
+    """Public-site commune fallback distances in metres and maximum drop share."""
+
+    model_config = ConfigDict(extra="forbid")
+    short_distance_m: float = Field(gt=0, allow_inf_nan=False)
+    max_distance_m: float = Field(gt=0, allow_inf_nan=False)
+    max_dropped_fraction: float = Field(ge=0, le=1, allow_inf_nan=False)
+
+    @model_validator(mode="after")
+    def validate_distances(self) -> PublicSiteLocationConfig:
+        if self.short_distance_m >= self.max_distance_m:
+            raise ValueError("short location distance must be below maximum")
+        return self
+
+
 class PublicSitesConfig(BaseModel):
     """OSM use and building tags classified by establishment activity."""
 
@@ -196,6 +211,7 @@ class PublicSitesConfig(BaseModel):
     ff_checkpoint_meta_pattern: str
     levels_min: float = Field(gt=0, allow_inf_nan=False)
     levels_max: float = Field(gt=0, allow_inf_nan=False)
+    location: PublicSiteLocationConfig
     military_sites: list[MilitarySite]
     amenity: dict[str, list[str]]
     office: dict[str, list[str]]
