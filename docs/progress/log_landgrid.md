@@ -1,5 +1,20 @@
 # Landgrid origins
 
+## 2026-12-19 - Public-site boundary assignment and matching checkpoint
+
+- Assign sites covered by multiple 2026 commune contours to an interior
+  match first, then the lowest commune code; log the ambiguous point count.
+  Fail when a located public site matches no contour. National and area
+  processing use the same assignment.
+- Persist matched sites and summed footprint areas before commune assignment,
+  with source, configuration and matching-code signatures. Later failures or
+  assignment changes can resume without repeating matching.
+- The failed 2021 run wrote no matched checkpoint: the former checkpoint was
+  after assignment. Its first rerun must load and match OSM again; subsequent
+  restarts can reuse the new checkpoint. No national run was started here.
+- Synthetic boundary, overlap, missing-contour and interrupted-resume tests
+  pass; real national results and runtimes remain pending.
+
 ## 2026-12-19 - National jobs profiling and repeated-work reduction
 
 - Bulk-load COG mappings via Arrow instead of row-wise DuckDB inserts; reuse

@@ -45,15 +45,17 @@ class NationalPublicSitesConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
     medians_pattern: str
     footprints_pattern: str
+    matched_pattern: str
 
     @model_validator(mode="after")
     def validate_patterns(self) -> NationalPublicSitesConfig:
-        for pattern in (self.medians_pattern, self.footprints_pattern):
+        patterns = (self.medians_pattern, self.footprints_pattern, self.matched_pattern)
+        for pattern in patterns:
             if Path(pattern).name != pattern or "{year}" not in pattern:
                 raise ValueError(
                     "national public-site patterns must be year-specific names"
                 )
-        if self.medians_pattern == self.footprints_pattern:
+        if len(set(patterns)) != len(patterns):
             raise ValueError("national public-site output names must differ")
         return self
 
@@ -371,31 +373,48 @@ def stage_public_cells(
 
 
 def _stage_public_locations(connection: duckdb.DuckDBPyConnection) -> None:
-    """Assign each public site's point to its 2026 commune."""
+    """Assign public points to 2026 communes, preferring interiors and lowest codes."""
     connection.execute("""
-        CREATE TEMP TABLE public_site_locations AS
-        WITH points AS (
-            SELECT s.*, ST_PointOnSurface(s.geom) AS point,
-                   CASE WHEN t.amenity_group IS NOT NULL
-                        THEN 'amenity=' || t.tags['amenity']
-                        WHEN t.office_group IS NOT NULL
-                        THEN 'office=' || t.tags['office']
-                        ELSE 'building=' || t.tags['building'] END AS site_type
-            FROM public_sites s JOIN public_tagged t
-              ON s.site_kind = t.osm_kind AND s.site_id = t.osm_id
-            WHERE s.geom IS NOT NULL AND NOT ST_IsEmpty(s.geom)
-        )
-        SELECT p.*, c.commune, c.epci, left(c.commune, 2) AS department
-        FROM points p JOIN site_contours c ON ST_Covers(c.geom, p.point)
+        CREATE TEMP TABLE public_site_points AS
+        SELECT s.*, ST_PointOnSurface(s.geom) AS point,
+               CASE WHEN t.amenity_group IS NOT NULL
+                    THEN 'amenity=' || t.tags['amenity']
+                    WHEN t.office_group IS NOT NULL
+                    THEN 'office=' || t.tags['office']
+                    ELSE 'building=' || t.tags['building'] END AS site_type
+        FROM public_sites s JOIN public_tagged t
+          ON s.site_kind = t.osm_kind AND s.site_id = t.osm_id
+        WHERE s.geom IS NOT NULL AND NOT ST_IsEmpty(s.geom)
+    """)
+    connection.execute("""
+        CREATE TEMP TABLE public_site_candidates AS
+        SELECT p.*, c.commune, c.epci, left(c.commune, 2) AS department,
+               ST_Contains(c.geom, p.point) AS in_interior
+        FROM public_site_points p JOIN site_contours c
+          ON ST_Covers(c.geom, p.point)
     """)
     ambiguous = connection.sql("""
         SELECT count(*) FROM (
-            SELECT site_kind, site_id FROM public_site_locations
+            SELECT site_kind, site_id FROM public_site_candidates
             GROUP BY ALL HAVING count(*) > 1
         )
     """).fetchone()[0]
-    if ambiguous:
-        raise ValueError("public site point lies in multiple commune contours")
+    logger.warning("Public site commune assignment: %d ambiguous points", ambiguous)
+    missing = connection.sql("""
+        SELECT count(*) FROM public_site_points p ANTI JOIN public_site_candidates c
+          USING (site_kind, site_id)
+    """).fetchone()[0]
+    if missing:
+        raise ValueError(f"{missing} public site points match no commune contour")
+    connection.execute("""
+        CREATE TEMP TABLE public_site_locations AS
+        SELECT * EXCLUDE (in_interior)
+        FROM public_site_candidates
+        QUALIFY row_number() OVER (
+            PARTITION BY site_kind, site_id
+            ORDER BY in_interior DESC, commune
+        ) = 1
+    """)
 
 
 def _materialize_national_footprints(connection: duckdb.DuckDBPyConnection) -> None:
@@ -409,6 +428,42 @@ def _materialize_national_footprints(connection: duckdb.DuckDBPyConnection) -> N
         SELECT l.department, l.job_group, l.site_type, m.area_m2
         FROM public_site_locations l JOIN matched m USING (site_kind, site_id)
         WHERE m.area_m2 > 0
+    """)
+
+
+def _materialize_national_matches(connection: duckdb.DuckDBPyConnection) -> None:
+    """Checkpoint matched site geometry and unmultiplied footprint area in m²."""
+    connection.execute("""
+        CREATE TEMP TABLE national_public_matches AS
+        WITH matched AS (
+            SELECT site_kind, site_id, sum(area_m2) AS area_m2
+            FROM public_building_shares GROUP BY site_kind, site_id
+        )
+        SELECT s.site_kind, s.site_id, ST_AsWKB(s.geom) AS geom_wkb, s.job_group,
+               t.tags, t.amenity_group, t.office_group, m.area_m2
+        FROM public_sites s JOIN public_tagged t
+          ON s.site_kind = t.osm_kind AND s.site_id = t.osm_id
+        LEFT JOIN matched m USING (site_kind, site_id)
+    """)
+
+
+def _restore_national_matches(
+    connection: duckdb.DuckDBPyConnection, path: Path
+) -> None:
+    """Restore the site, tag and matched-area tables used by commune assignment."""
+    connection.execute("""
+        CREATE TEMP TABLE national_public_matches AS SELECT * FROM read_parquet(?)
+    """, [str(path)])
+    connection.execute("""
+        CREATE TEMP TABLE public_sites AS
+        SELECT site_kind, site_id, ST_GeomFromWKB(geom_wkb) AS geom, job_group
+        FROM national_public_matches;
+        CREATE TEMP TABLE public_tagged AS
+        SELECT site_kind AS osm_kind, site_id AS osm_id, tags,
+               amenity_group, office_group FROM national_public_matches;
+        CREATE TEMP TABLE public_building_shares AS
+        SELECT site_kind, site_id, area_m2 FROM national_public_matches
+        WHERE area_m2 IS NOT NULL
     """)
 
 
@@ -663,6 +718,7 @@ def _national_median_inputs(
         raise FileNotFoundError(contours)
     functions = (
         classify_public_features, match_public_buildings, _stage_public_locations,
+        _materialize_national_matches, _restore_national_matches,
         _materialize_national_footprints, _materialize_national_medians,
     )
     code = hashlib.sha256(
@@ -691,6 +747,18 @@ def _national_cache_valid(path: Path, identity: dict) -> bool:
         "identity": identity,
         "output": [stat.st_size, stat.st_mtime_ns],
     }
+
+
+def _national_matching_identity(identity: dict) -> dict:
+    """Keep the matching cache independent of subsequent commune assignment."""
+    functions = (
+        classify_public_features, match_public_buildings,
+        _materialize_national_matches, _restore_national_matches,
+    )
+    code = hashlib.sha256(
+        "\n".join(inspect.getsource(function) for function in functions).encode()
+    ).hexdigest()
+    return {**identity, "code": code}
 
 
 def _publish_national_cache(
@@ -752,6 +820,8 @@ def build_national_medians(year: int, root: Path, national_dir: Path) -> Path:
     identity, files = _national_median_inputs(config, year, national_dir, contours)
     medians = national_dir / national_config.medians_pattern.format(year=year)
     footprints = national_dir / national_config.footprints_pattern.format(year=year)
+    matches = national_dir / national_config.matched_pattern.format(year=year)
+    matching_identity = _national_matching_identity(identity)
     if _national_cache_valid(medians, identity):
         return _validate_national_medians(
             config, national_config, year, national_dir, contours
@@ -765,24 +835,39 @@ def build_national_medians(year: int, root: Path, national_dir: Path) -> Path:
         try:
             connection.execute("LOAD spatial")
             if not _national_cache_valid(footprints, identity):
-                started = time.monotonic()
-                connection.execute("""
-                    CREATE TEMP TABLE osm_features AS
-                    SELECT osm_kind, osm_id, tags,
-                           ST_GeomFromWKB(geometry_wkb) AS geom
-                    FROM read_parquet(?, hive_partitioning = true)
-                    WHERE is_building OR is_public_amenity OR is_public_office
-                """, [[str(path) for path in files]])
-                logger.warning(
-                    "loaded national OSM in %.1f s", time.monotonic() - started
-                )
-                started = time.monotonic()
-                classify_public_features(connection, config.public_sites)
-                match_public_buildings(connection, config.public_sites)
-                logger.warning(
-                    "matched national public footprints in %.1f s",
-                    time.monotonic() - started,
-                )
+                if _national_cache_valid(matches, matching_identity):
+                    _restore_national_matches(connection, matches)
+                    job.warnings.append("Reused national public matching checkpoint.")
+                    logger.warning(
+                        "Reused national public matching checkpoint %s", matches
+                    )
+                else:
+                    started = time.monotonic()
+                    connection.execute("""
+                        CREATE TEMP TABLE osm_features AS
+                        SELECT osm_kind, osm_id, tags,
+                               ST_GeomFromWKB(geometry_wkb) AS geom
+                        FROM read_parquet(?, hive_partitioning = true)
+                        WHERE is_building OR is_public_amenity OR is_public_office
+                    """, [[str(path) for path in files]])
+                    logger.warning(
+                        "loaded national OSM in %.1f s", time.monotonic() - started
+                    )
+                    started = time.monotonic()
+                    classify_public_features(connection, config.public_sites)
+                    match_public_buildings(connection, config.public_sites)
+                    logger.warning(
+                        "matched national public footprints in %.1f s",
+                        time.monotonic() - started,
+                    )
+                    _materialize_national_matches(connection)
+                    _publish_national_cache(
+                        connection, "national_public_matches", matches,
+                        matching_identity,
+                    )
+                    logger.warning(
+                        "Checkpointed national public matches at %s", matches
+                    )
                 source = contours_table(connection, contours, root / SHARED_DIRECTORY)
                 connection.execute(f"""
                     CREATE TEMP TABLE site_contours AS
@@ -821,6 +906,8 @@ def build_national_medians(year: int, root: Path, national_dir: Path) -> Path:
             )
             job.counts["departments"] = len(actual)
             job.outputs.extend([str(footprints), str(medians)])
+            if _national_cache_valid(matches, matching_identity):
+                job.outputs.append(str(matches))
         finally:
             connection.close()
     return _validate_national_medians(

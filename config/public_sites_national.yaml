@@ -1,2 +1,3 @@
 medians_pattern: public_site_medians_{year}.parquet
 footprints_pattern: public_site_footprints_{year}.parquet
+matched_pattern: public_site_matched_{year}.parquet

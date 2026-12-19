@@ -376,6 +376,53 @@ def test_public_defaults_use_national_department_medians() -> None:
     """).fetchall() == [(1, 100.0, "none"), (2, 250.0, "type"), (3, 300.0, "group")]
 
 
+def test_public_locations_resolve_borders_and_overlaps(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    con = duckdb.connect()
+    con.execute("LOAD spatial")
+    con.execute("""
+        CREATE TABLE site_contours AS
+        SELECT * FROM (VALUES
+            ('33002', 'E2', ST_MakeEnvelope(10, 0, 20, 10)),
+            ('33003', 'E3', ST_MakeEnvelope(8, 4, 12, 6)),
+            ('33001', 'E1', ST_MakeEnvelope(0, 0, 10, 10))
+        ) v(commune, epci, geom);
+        CREATE TABLE public_sites AS
+        SELECT 'node' AS site_kind, id AS site_id, ST_Point(x, y) AS geom,
+               'PZ' AS job_group
+        FROM (VALUES (1, 10, 2), (2, 10, 5), (3, 9, 5), (4, 5, 8)) v(id, x, y);
+        CREATE TABLE public_tagged AS
+        SELECT site_kind AS osm_kind, site_id AS osm_id,
+               'PZ' AS amenity_group, NULL::VARCHAR AS office_group,
+               map {'amenity': 'school'} AS tags
+        FROM public_sites
+    """)
+    public_sites._stage_public_locations(con)
+    assert con.sql("""
+        SELECT site_id, commune FROM public_site_locations ORDER BY site_id
+    """).fetchall() == [(1, "33001"), (2, "33003"), (3, "33001"), (4, "33001")]
+    assert "3 ambiguous" in caplog.text
+
+
+def test_public_locations_reject_unmatched_point() -> None:
+    con = duckdb.connect()
+    con.execute("LOAD spatial")
+    con.execute("""
+        CREATE TABLE site_contours AS
+        SELECT '33001' AS commune, 'E' AS epci,
+               ST_MakeEnvelope(0, 0, 10, 10) AS geom;
+        CREATE TABLE public_sites AS
+        SELECT 'node' AS site_kind, 1 AS site_id, ST_Point(20, 20) AS geom,
+               'PZ' AS job_group;
+        CREATE TABLE public_tagged AS
+        SELECT 'node' AS osm_kind, 1 AS osm_id, 'PZ' AS amenity_group,
+               NULL::VARCHAR AS office_group, map {'amenity': 'school'} AS tags
+    """)
+    with pytest.raises(ValueError, match="1 public site.*no commune"):
+        public_sites._stage_public_locations(con)
+
+
 def test_national_medians_use_summed_shared_footprints() -> None:
     con = duckdb.connect()
     con.execute("""
@@ -404,6 +451,55 @@ def test_national_medians_use_summed_shared_footprints() -> None:
         ("type", "OZ", "amenity=townhall", 20.0),
         ("type", "PZ", "amenity=school", 70.0),
     ]
+
+
+def test_matched_checkpoint_preserves_site_locations_and_footprint_sums(
+    tmp_path: Path,
+) -> None:
+    con = duckdb.connect()
+    con.execute("LOAD spatial")
+    con.execute("""
+        CREATE TABLE public_sites AS
+        SELECT 'node' AS site_kind, id AS site_id, ST_Point(x, 5) AS geom,
+               'PZ' AS job_group FROM (VALUES (1, 5), (2, 15)) v(id, x);
+        CREATE TABLE public_tagged AS
+        SELECT site_kind AS osm_kind, site_id AS osm_id,
+               map {'amenity': 'school'} AS tags, 'PZ' AS amenity_group,
+               NULL::VARCHAR AS office_group FROM public_sites;
+        CREATE TABLE public_building_shares AS
+        SELECT * FROM (VALUES ('node', 1, 10.0), ('node', 1, 20.0))
+        v(site_kind, site_id, area_m2);
+        CREATE TABLE site_contours AS
+        SELECT '33001' AS commune, 'E' AS epci,
+               ST_MakeEnvelope(0, 0, 20, 10) AS geom
+    """)
+    public_sites._stage_public_locations(con)
+    public_sites._materialize_national_footprints(con)
+    expected_locations = con.sql("""
+        SELECT site_id, commune, site_type FROM public_site_locations ORDER BY site_id
+    """).fetchall()
+    expected_footprints = con.sql(
+        "SELECT * FROM national_public_footprints"
+    ).fetchall()
+    public_sites._materialize_national_matches(con)
+    checkpoint = tmp_path / "matches.parquet"
+    con.execute("COPY national_public_matches TO ? (FORMAT PARQUET)", [str(checkpoint)])
+    restored = duckdb.connect()
+    restored.execute("LOAD spatial")
+    restored.execute("""
+        CREATE TABLE site_contours AS
+        SELECT '33001' AS commune, 'E' AS epci,
+               ST_MakeEnvelope(0, 0, 20, 10) AS geom
+    """)
+    public_sites._restore_national_matches(restored, checkpoint)
+    public_sites._stage_public_locations(restored)
+    public_sites._materialize_national_footprints(restored)
+    assert restored.sql("""
+        SELECT site_id, commune, site_type FROM public_site_locations ORDER BY site_id
+    """).fetchall() == expected_locations
+    assert restored.sql(
+        "SELECT * FROM national_public_footprints"
+    ).fetchall() == expected_footprints
 
 
 def test_national_median_cache_build_and_early_validation(
@@ -449,6 +545,7 @@ def test_national_median_cache_build_and_early_validation(
     national_config = public_sites.NationalPublicSitesConfig(
         medians_pattern="medians_{year}.parquet",
         footprints_pattern="footprints_{year}.parquet",
+        matched_pattern="matched_{year}.parquet",
     )
     monkeypatch.setattr(
         public_sites, "_load_national_config", lambda _: national_config
@@ -462,7 +559,29 @@ def test_national_median_cache_build_and_early_validation(
         public_sites._validate_national_medians(
             config, national_config, 2021, national_dir, contours
         )
+    match = public_sites.match_public_buildings
+    locate = public_sites._stage_public_locations
+    match_calls = []
+    location_calls = []
+
+    def tracked_match(*args):
+        match_calls.append(True)
+        match(*args)
+
+    def interrupted_location(*args):
+        location_calls.append(True)
+        if len(location_calls) == 1:
+            raise ValueError("simulated location failure")
+        locate(*args)
+
+    monkeypatch.setattr(public_sites, "match_public_buildings", tracked_match)
+    monkeypatch.setattr(public_sites, "_stage_public_locations", interrupted_location)
+    with pytest.raises(ValueError, match="simulated location failure"):
+        public_sites.build_national_medians(2021, tmp_path, national_dir)
+    assert (national_dir / "matched_2021.parquet").is_file()
+    monkeypatch.setattr(public_sites, "_stage_public_locations", locate)
     output = public_sites.build_national_medians(2021, tmp_path, national_dir)
+    assert len(match_calls) == 1
     assert {
         row[0] for row in con.execute("""
             SELECT department FROM read_parquet(?) WHERE median_level = 'all'
@@ -476,6 +595,8 @@ def test_national_median_cache_build_and_early_validation(
         public_sites._validate_national_medians(
             config, national_config, 2021, national_dir, contours
         )
+    public_sites.build_national_medians(2021, tmp_path, national_dir)
+    assert len(match_calls) == 2
 
 
 def test_public_build_from_files_and_resume(
