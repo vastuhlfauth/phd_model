@@ -192,6 +192,9 @@ class OdConfig(BaseModel):
     origin_batch_size: int = Field(gt=0)
     results_directory: Path
     atlas_results_directory: Path
+    atlas_national_check_report_path: Path
+    national_cell_density_output_pattern: str = Field(min_length=1)
+    atlas_nature_sites_output_pattern: str = Field(min_length=1)
     cell_density_output_pattern: str = Field(min_length=1)
     interim_directory: Path
     report_path: Path

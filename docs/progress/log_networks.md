@@ -3,6 +3,18 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### N2b item 5: national atlas implementation (2026-12-19)
+
+- Added checkpointed national density and nature boundary-cell maps, core-only
+  per-area walk/bike atlas runs, exact-coverage area assembly, and national
+  baseline car and long-distance nature atlas commands.
+- Atlas searches are time-only; the car nature product contains forest,
+  sea-beach and park metrics only. Added a department quantile/null report.
+- Enabled both 2021 and 2023 in the O-D state configuration.
+- Synthetic atlas/report and national-runner tests: 73 passed; Ruff clean.
+- No national data build or real atlas run was started. Commands and pending
+  runtime estimates are in `docs/data/atlas_pilot_check.md`.
+
 ### N2b item 5: national car graph checks (2026-12-19)
 
 - Added an independent 20 km department graph reconstruction from checkpointed

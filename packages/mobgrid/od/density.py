@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import tempfile
 from pathlib import Path
 
 import duckdb
@@ -56,6 +57,11 @@ def classify_density(
 def _rooted(root: Path, configured: str | Path) -> Path:
     path = Path(configured)
     return path if path.is_absolute() else root / path
+
+
+def _sql_path(path: Path) -> str:
+    """Return a quoted-safe DuckDB path literal."""
+    return path.resolve().as_posix().replace("'", "''")
 
 
 def _build_density_targets(
@@ -217,4 +223,159 @@ def build_cell_density(state: int, *, root: Path = Path(".")) -> Path:
         replace_with_retry(temporary, output)
     finally:
         temporary.unlink(missing_ok=True)
+    return output
+
+
+def build_national_cell_density(state: int, *, root: Path = Path(".")) -> Path:
+    """Write density classes for every national car/bike point (section 9.6)."""
+    from mobgrid.layers.gridgraph import (
+        checkpoint_matches,
+        point_fingerprint,
+        write_point_checkpoint,
+    )
+    from mobgrid.layers.national_transit import _check_marker, load_files
+
+    root = root.resolve()
+    od_config = load_od_config(root / "config" / "od.yaml")
+    pilot = load_pilot_config(root / "config" / "pilot.yaml")
+    destinations = load_destinations_config(root / "config" / "destinations.yaml")
+    network = load_network_config(root / "config" / "network.yaml")
+    energy = load_energy_config(root / "config" / "energy.yaml")
+    if state not in od_config.od_states or state not in pilot.years:
+        raise ValueError(f"unsupported density state: {state}")
+
+    base = root / pilot.paths["base"] / "national" / str(state)
+    origins_200m = base / "origins_200m.parquet"
+    origins_1km = base / "origins_1km.parquet"
+    jobs_200m = base / "jobs_200m.parquet"
+    jobs_1km = base / "jobs_1km.parquet"
+    services_1km = base / "services_1km.parquet"
+    nature_1km = base / "nature_1km.parquet"
+    destination_flags = base / "destinations.parquet"
+    settings = network.gridgraph
+    points = base / settings.points_1000m_pattern
+    point_marker = base / ".national_points.checkpoint.json"
+    _check_marker(
+        point_marker,
+        [
+            base / settings.points_200m_pattern,
+            points,
+            base / settings.points_200m_dropped_pattern,
+            base / settings.points_1000m_dropped_pattern,
+        ],
+    )
+    files = load_files(root)
+    transit = base / files.transit_points_file
+    _check_marker(base / files.national_transit_checkpoint, [transit])
+    output = _rooted(
+        root,
+        od_config.national_cell_density_output_pattern.format(state=state),
+    )
+    marker = output.with_name(".national_cell_density.checkpoint.json")
+    inputs = [
+        origins_200m,
+        origins_1km,
+        jobs_200m,
+        jobs_1km,
+        services_1km,
+        nature_1km,
+        destination_flags,
+        points,
+        transit,
+        point_marker,
+        base / files.national_transit_checkpoint,
+        root / "config" / "od.yaml",
+        root / "config" / "network.yaml",
+        root / "config" / "energy.yaml",
+        Path(__file__),
+    ]
+    missing = [path for path in inputs if not path.is_file()]
+    if missing:
+        raise FileNotFoundError(f"national cell-density input missing: {missing[0]}")
+    fingerprint = point_fingerprint(inputs, f"national-cell-density:{state}".encode())
+    if checkpoint_matches(marker, fingerprint, [output]):
+        return output
+
+    output.parent.mkdir(parents=True, exist_ok=True)
+    temporary = output.with_name(f".{output.name}.tmp")
+    with tempfile.TemporaryDirectory(
+        prefix=".national-density-points-", dir=output.parent
+    ) as directory:
+        points_union = Path(directory) / "points_1000m.parquet"
+        with duckdb.connect() as connection:
+            connection.execute(f"""
+                COPY (
+                    SELECT cell_id, x, y
+                    FROM read_parquet(
+                        ['{_sql_path(points)}', '{_sql_path(transit)}'],
+                        union_by_name = true
+                    )
+                    ORDER BY cell_id
+                ) TO '{_sql_path(points_union)}'
+                (FORMAT PARQUET, COMPRESSION ZSTD)
+            """)
+            point_duplicates = connection.execute(
+                "SELECT count(*) - count(DISTINCT cell_id) "
+                "FROM read_parquet(?)",
+                [str(points_union)],
+            ).fetchone()[0]
+            if point_duplicates:
+                raise ValueError(
+                    f"national density points contain {point_duplicates} duplicates"
+                )
+            fit = network.radar_speeds.fit
+            build_activity_cells(
+                connection,
+                origins_path=origins_200m,
+                jobs_path=jobs_200m,
+                network=network,
+                table_name="_od_activity_cells",
+            )
+            _build_density_targets(
+                connection,
+                (origins_1km, jobs_1km, services_1km, nature_1km),
+                destination_flags,
+                points_union,
+                state,
+                destinations.scenario,
+                od_config.od_resolution_m,
+                fit.spatial_index_cell_m,
+            )
+            build_activity_density_4km(
+                connection,
+                targets_table="_od_density_targets",
+                activity_table="_od_activity_cells",
+                output_table="_od_density_values",
+                target_id="cell_id",
+                radius_m=fit.activity_density_radii_m[1],
+                spatial_cell_m=fit.spatial_index_cell_m,
+            )
+            density = connection.execute("""
+                SELECT t.cell_id, d.activity_density_4km_log
+                FROM _od_density_targets t
+                JOIN _od_density_values d USING (cell_id)
+                ORDER BY t.cell_id
+            """).to_arrow_table()
+    cell_ids = np.asarray(density.column("cell_id"), dtype=np.int64)
+    density_logs = np.asarray(
+        density.column("activity_density_4km_log"), dtype=np.float64
+    )
+    if (
+        not len(cell_ids)
+        or len(np.unique(cell_ids)) != len(cell_ids)
+        or not np.isfinite(density_logs).all()
+    ):
+        raise ValueError("national cell-density table has invalid keys or values")
+    classes = classify_density(density_logs, energy.density_class_thresholds)
+    result = pa.table({
+        "cell_id": pa.array(cell_ids, type=pa.int64()),
+        "activity_density_4km_log": pa.array(density_logs, type=pa.float64()),
+        "density_class": pa.array(classes.tolist(), type=pa.string()),
+    })
+    try:
+        pq.write_table(result, temporary, compression="zstd")
+        replace_with_retry(temporary, output)
+    finally:
+        temporary.unlink(missing_ok=True)
+    write_point_checkpoint(marker, fingerprint, [output])
     return output

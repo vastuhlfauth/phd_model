@@ -117,6 +117,7 @@ class RunPaths:
     cell_density: Path
     foot_graph: Path | None = None
     nature_polygons: Path | None = None
+    nature_sites: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -512,8 +513,30 @@ def _load_origins(
     paths: RunPaths,
     mode: Mode,
     resolution_m: int,
+    *,
+    core_only: bool = False,
 ) -> pa.Table:
     node_column = "node_id" if mode in ("car", "walk") else "bike_node_id"
+    population_column = "ind" if mode == "walk" else "individuals"
+    role_filter = "" if mode == "walk" else "AND p.role = 'destination'"
+    if core_only:
+        points_schema = pq.ParquetFile(paths.points).schema_arrow
+        missing = {"core", "residents"} - set(points_schema.names)
+        if missing:
+            raise ValueError(
+                "national point table lacks core-origin fields: "
+                + ", ".join(sorted(missing))
+            )
+        return connection.execute(f"""
+            SELECT o.cell_id, o.{population_column} AS population
+            FROM read_parquet(?) o
+            JOIN read_parquet(?) p USING (cell_id)
+            WHERE o.{population_column} > 0
+              AND p.core AND p.residents
+              {role_filter}
+              AND p.{node_column} IS NOT NULL
+            ORDER BY o.cell_id
+        """, [str(paths.origins), str(paths.points)]).to_arrow_table()
     connection.execute("LOAD spatial")
     connection.execute(
         """
@@ -529,8 +552,6 @@ def _load_origins(
     ).fetchone()[0]
     if boundary_count != 1:
         raise ValueError("Gironde boundary file has no usable geometry")
-    population_column = "ind" if mode == "walk" else "individuals"
-    role_filter = "" if mode == "walk" else "AND p.role = 'destination'"
     result = connection.execute(f"""
         SELECT o.cell_id, o.{population_column} AS population
         FROM read_parquet(?) o
@@ -724,6 +745,8 @@ def _load_walk_inputs(
     scenario: str,
     resolution_m: int,
     points: pa.Table,
+    *,
+    core_only: bool = False,
 ) -> SearchInputs:
     """Load the 200 m foot graph, products and Gironde resident origins."""
     if paths.foot_graph is None:
@@ -758,7 +781,9 @@ def _load_walk_inputs(
     )
     # Section 10.1 records 200 m pairs in full: every point cell, flagged or not.
     product_inputs = replace(product_inputs, od_flags=recordable.copy())
-    origin_table = _load_origins(connection, paths, "walk", resolution_m)
+    origin_table = _load_origins(
+        connection, paths, "walk", resolution_m, core_only=core_only
+    )
     origin_cells = _column(origin_table, "cell_id", np.int64)
     origin_nodes, found = _find_graph_nodes(
         _cell_node_index(node_to_cell), origin_cells
@@ -801,6 +826,7 @@ def _load_search_inputs(
     resolution_m: int,
     *,
     time_only: bool = False,
+    core_only: bool = False,
 ) -> SearchInputs:
     points = pq.read_table(paths.points)
     if mode == "walk":
@@ -814,6 +840,7 @@ def _load_search_inputs(
             scenario,
             resolution_m,
             points,
+            core_only=core_only,
         )
     graph, node_to_cell, recordable = _load_graph(
         connection, paths, mode, points, time_only=time_only
@@ -843,7 +870,9 @@ def _load_search_inputs(
         ),
         density_class_ids=density_class_ids,
     )
-    origin_table = _load_origins(connection, paths, mode, resolution_m)
+    origin_table = _load_origins(
+        connection, paths, mode, resolution_m, core_only=core_only
+    )
     origin_cells = _column(origin_table, "cell_id", np.int64)
     origin_nodes, found = _find_graph_nodes(
         _cell_node_index(node_to_cell), origin_cells
@@ -864,6 +893,7 @@ def _atlas_site_arrays(
     node_to_cell: np.ndarray,
     nature_classes: tuple[str, ...],
     resolution_m: int,
+    site_map_path: Path | None = None,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Map graph cells to nature polygons whose boundary crosses the cell."""
     if not nature_classes or len(set(nature_classes)) != len(nature_classes):
@@ -871,7 +901,6 @@ def _atlas_site_arrays(
     cell_nodes = np.flatnonzero(node_to_cell >= 0).astype(np.int64)
     cell_ids = node_to_cell[cell_nodes]
     _assert_unique(cell_ids, "atlas graph cell mapping")
-    connection.execute("LOAD spatial")
     connection.register(
         "_atlas_cells",
         pa.table(
@@ -884,55 +913,70 @@ def _atlas_site_arrays(
         ),
     )
     class_params = ", ".join("?" for _ in nature_classes)
-    connection.execute(
-        f"""
-        CREATE OR REPLACE TEMP TABLE _atlas_boundaries AS
-        SELECT class, polygon_id, ST_Boundary(geom) AS geom
-        FROM read_parquet(?)
-        WHERE class IN ({class_params})
-        """,
-        [str(polygon_path), *nature_classes],
-    )
-    invalid_polygons = connection.execute(
-        """
-        SELECT count(*) FROM _atlas_boundaries
-        WHERE polygon_id IS NULL OR class IS NULL OR geom IS NULL
-           OR ST_IsEmpty(geom)
-        """
-    ).fetchone()[0]
-    if invalid_polygons:
-        raise ValueError(f"{invalid_polygons} atlas nature polygons are invalid")
-    connection.execute(
-        f"""
-        CREATE OR REPLACE TEMP TABLE _atlas_site_map AS
-        WITH intersections AS (
-            SELECT c.node, c.x, c.y, p.class, p.polygon_id,
-                   ST_Intersection(
-                       p.geom,
-                       ST_MakeEnvelope(
-                           c.x * {resolution_m}, c.y * {resolution_m},
-                           (c.x + 1) * {resolution_m},
-                           (c.y + 1) * {resolution_m}
-                       )
-                   ) AS geom
+    if site_map_path is not None:
+        if not site_map_path.is_file():
+            raise FileNotFoundError(site_map_path)
+        connection.execute(
+            f"""
+            CREATE OR REPLACE TEMP TABLE _atlas_site_map AS
+            SELECT DISTINCT c.node, p.class, p.polygon_id
             FROM _atlas_cells c
-            JOIN _atlas_boundaries p
-              ON ST_Intersects(
-                  p.geom,
-                  ST_MakeEnvelope(
-                      c.x * {resolution_m}, c.y * {resolution_m},
-                      (c.x + 1) * {resolution_m},
-                      (c.y + 1) * {resolution_m}
-                  )
-              )
+            JOIN read_parquet(?) p USING (cell_id)
+            WHERE p.class IN ({class_params})
+            """,
+            [str(site_map_path), *nature_classes],
         )
-        SELECT DISTINCT node, class, polygon_id
-        FROM intersections
-        WHERE ST_Length(geom) > 0
-          AND ST_XMin(geom) <> (x + 1) * {resolution_m}
-          AND ST_YMin(geom) <> (y + 1) * {resolution_m}
-        """
-    )
+    else:
+        connection.execute("LOAD spatial")
+        connection.execute(
+            f"""
+            CREATE OR REPLACE TEMP TABLE _atlas_boundaries AS
+            SELECT class, polygon_id, ST_Boundary(geom) AS geom
+            FROM read_parquet(?)
+            WHERE class IN ({class_params})
+            """,
+            [str(polygon_path), *nature_classes],
+        )
+        invalid_polygons = connection.execute(
+            """
+            SELECT count(*) FROM _atlas_boundaries
+            WHERE polygon_id IS NULL OR class IS NULL OR geom IS NULL
+               OR ST_IsEmpty(geom)
+            """
+        ).fetchone()[0]
+        if invalid_polygons:
+            raise ValueError(f"{invalid_polygons} atlas nature polygons are invalid")
+        connection.execute(
+            f"""
+            CREATE OR REPLACE TEMP TABLE _atlas_site_map AS
+            WITH intersections AS (
+                SELECT c.node, c.x, c.y, p.class, p.polygon_id,
+                       ST_Intersection(
+                           p.geom,
+                           ST_MakeEnvelope(
+                               c.x * {resolution_m}, c.y * {resolution_m},
+                               (c.x + 1) * {resolution_m},
+                               (c.y + 1) * {resolution_m}
+                           )
+                       ) AS geom
+                FROM _atlas_cells c
+                JOIN _atlas_boundaries p
+                  ON ST_Intersects(
+                      p.geom,
+                      ST_MakeEnvelope(
+                          c.x * {resolution_m}, c.y * {resolution_m},
+                          (c.x + 1) * {resolution_m},
+                          (c.y + 1) * {resolution_m}
+                      )
+                  )
+            )
+            SELECT DISTINCT node, class, polygon_id
+            FROM intersections
+            WHERE ST_Length(geom) > 0
+              AND ST_XMin(geom) <> (x + 1) * {resolution_m}
+              AND ST_YMin(geom) <> (y + 1) * {resolution_m}
+            """
+        )
     connection.execute(
         """
         CREATE OR REPLACE TEMP TABLE _atlas_sites AS
@@ -1020,25 +1064,28 @@ def _atlas_schema(
     service_groups: tuple[str, ...],
     nature_classes: tuple[str, ...],
     accessibility_minutes: tuple[int, int],
+    *,
+    include_opportunities: bool = True,
 ) -> pa.Schema:
     fields = [
         ("origin_cell", pa.int64()),
         ("individuals", pa.float32()),
         ("income_snv_mean", pa.float32()),
     ]
-    for kind in ("jobs", *service_groups):
-        fields.extend(
-            [
-                *(
-                    (
-                        f"{kind}_within_{minutes}min",
-                        pa.float32() if kind == "jobs" else pa.int64(),
-                    )
-                    for minutes in accessibility_minutes
-                ),
-                (f"{kind}_nearest_time_10s", pa.uint16()),
-            ]
-        )
+    if include_opportunities:
+        for kind in ("jobs", *service_groups):
+            fields.extend(
+                [
+                    *(
+                        (
+                            f"{kind}_within_{minutes}min",
+                            pa.float32() if kind == "jobs" else pa.int64(),
+                        )
+                        for minutes in accessibility_minutes
+                    ),
+                    (f"{kind}_nearest_time_10s", pa.uint16()),
+                ]
+            )
     for kind in (*nature_classes, "all"):
         fields.extend(
             [
@@ -1066,16 +1113,17 @@ def _atlas_rows(
         "individuals": individuals,
         "income_snv_mean": income_snv_mean,
     }
-    for index, kind in enumerate(("jobs", *service_groups)):
-        for threshold, minutes in enumerate(accessibility_minutes):
-            count = products.counts_by_threshold[index, threshold]
-            row[f"{kind}_within_{minutes}min"] = (
-                round(float(count), 1) if kind == "jobs" else int(count)
+    if products.counts_by_threshold.shape[0]:
+        for index, kind in enumerate(("jobs", *service_groups)):
+            for threshold, minutes in enumerate(accessibility_minutes):
+                count = products.counts_by_threshold[index, threshold]
+                row[f"{kind}_within_{minutes}min"] = (
+                    round(float(count), 1) if kind == "jobs" else int(count)
+                )
+            nearest = products.nearest_times_s[index]
+            row[f"{kind}_nearest_time_10s"] = (
+                None if not np.isfinite(nearest) else int(np.rint(nearest / 10.0))
             )
-        nearest = products.nearest_times_s[index]
-        row[f"{kind}_nearest_time_10s"] = (
-            None if not np.isfinite(nearest) else int(np.rint(nearest / 10.0))
-        )
     for index, kind in enumerate((*nature_classes, "all")):
         for threshold, minutes in enumerate(accessibility_minutes):
             row[f"nature_{kind}_sites_{minutes}min"] = int(
@@ -1105,6 +1153,10 @@ def _run_atlas(
     period: str | None,
     scenario: str | None = None,
     atlas_fingerprint: str | None = None,
+    output_directory: Path | None = None,
+    output_mode: str | None = None,
+    nature_classes: tuple[str, ...] | None = None,
+    include_opportunities: bool = True,
     force: bool = False,
 ) -> dict[str, object]:
     if paths.nature_polygons is None:
@@ -1114,31 +1166,47 @@ def _run_atlas(
     if tuple(destination_config.service_groups) != tuple(service_config.groups):
         raise ValueError("service and destination bit orders disagree")
     service_groups = tuple(destination_config.service_groups)
-    nature_classes = tuple(destination_config.nature_classes)
+    nature_classes = (
+        tuple(destination_config.nature_classes)
+        if nature_classes is None else tuple(nature_classes)
+    )
+    if not nature_classes or any(
+        name not in destination_config.nature_classes for name in nature_classes
+    ) or len(nature_classes) != len(set(nature_classes)):
+        raise ValueError("atlas nature classes must be a nonempty configured subset")
     minutes = tuple(od_config.atlas_accessibility_minutes)
     thresholds_s = tuple(float(value * 60) for value in minutes)
     product_inputs = inputs.product_inputs
-    try:
-        jobs_index = tuple(od_config.od_counted_types).index("jobs")
-    except ValueError as exc:
-        raise ValueError("atlas O-D counted types must include total jobs") from exc
-    opportunity_counts = np.empty(
-        (len(inputs.node_to_cell), len(service_groups) + 1), dtype=np.float64
+    service_groups = (
+        tuple(destination_config.service_groups) if include_opportunities else ()
     )
-    job_counts = product_inputs.counts[:, jobs_index]
-    service_counts = product_inputs.nearest_sizes[:, : len(service_groups)]
-    if not np.isfinite(job_counts).all() or np.any(job_counts < 0):
-        raise ValueError("atlas jobs must be finite and non-negative")
-    if (
-        not np.isfinite(service_counts).all()
-        or np.any(service_counts < 0)
-        or np.any(service_counts != np.floor(service_counts))
-    ):
-        raise ValueError("atlas service counts must be non-negative integers")
-    opportunity_counts[:, 0] = job_counts
-    opportunity_counts[:, 1:] = service_counts
+    if include_opportunities:
+        try:
+            jobs_index = tuple(od_config.od_counted_types).index("jobs")
+        except ValueError as exc:
+            raise ValueError(
+                "atlas O-D counted types must include total jobs"
+            ) from exc
+        opportunity_counts = np.empty(
+            (len(inputs.node_to_cell), len(service_groups) + 1), dtype=np.float64
+        )
+        job_counts = product_inputs.counts[:, jobs_index]
+        service_counts = product_inputs.nearest_sizes[:, : len(service_groups)]
+        if not np.isfinite(job_counts).all() or np.any(job_counts < 0):
+            raise ValueError("atlas jobs must be finite and non-negative")
+        if (
+            not np.isfinite(service_counts).all()
+            or np.any(service_counts < 0)
+            or np.any(service_counts != np.floor(service_counts))
+        ):
+            raise ValueError("atlas service counts must be non-negative integers")
+        opportunity_counts[:, 0] = job_counts
+        opportunity_counts[:, 1:] = service_counts
+    else:
+        opportunity_counts = np.empty((len(inputs.node_to_cell), 0), dtype=np.float64)
     nearest_flags = opportunity_counts > 0
-    nearest_flags[:, 0] = job_counts >= destination_config.jobs_minimum
+    if include_opportunities:
+        nearest_flags[:, 0] = job_counts >= destination_config.jobs_minimum
     terminal = _terminal_values(
         mode,
         product_inputs.density_class_ids,
@@ -1151,6 +1219,7 @@ def _run_atlas(
         inputs.node_to_cell,
         nature_classes,
         resolution_m,
+        paths.nature_sites,
     )
     products = AtlasProducts(
         opportunity_counts,
@@ -1180,27 +1249,37 @@ def _run_atlas(
         else inputs.graph
     )
     workspace = SearchWorkspace(period_graph, ())
-    output_directory = (
-        root
-        / od_config.atlas_results_directory
-        / f"state={state}"
-        / f"scenario={scenario or od_config.od_scenario}"
-        / f"mode={mode}"
-        / f"area={area}"
-    )
-    if mode == "car" and period != od_config.atlas_car_period:
-        output_directory /= f"period={period}"
+    if output_directory is None:
+        output_directory = (
+            root
+            / od_config.atlas_results_directory
+            / f"state={state}"
+            / f"scenario={scenario or od_config.od_scenario}"
+            / f"mode={output_mode or mode}"
+            / f"area={area}"
+        )
+        if mode == "car" and period != od_config.atlas_car_period:
+            output_directory /= f"period={period}"
     output_directory.mkdir(parents=True, exist_ok=True)
     output_path = output_directory / "atlas.parquet"
     temporary_path = output_path.with_suffix(".tmp.parquet")
-    schema = _atlas_schema(service_groups, nature_classes, minutes)
+    schema = _atlas_schema(
+        service_groups,
+        nature_classes,
+        minutes,
+        include_opportunities=include_opportunities,
+    )
     batch_size = od_config.origin_batch_size
     elapsed_s = 0.0
-    null_nearest = np.zeros(len(service_groups) + 1, dtype=np.int64)
+    null_nearest = np.zeros(
+        len(service_groups) + 1 if include_opportunities else 0,
+        dtype=np.int64,
+    )
     null_nature_nearest = np.zeros(len(nature_classes) + 1, dtype=np.int64)
     batch_directory = (
         root / od_config.interim_directory / f"state={state}"
-        / f"scenario={scenario}" / f"mode={mode}" / f"area={area}"
+        / f"scenario={scenario or od_config.od_scenario}"
+        / f"mode={output_mode or mode}" / f"area={area}"
         / f"period={period}" / "atlas"
         if atlas_fingerprint is not None else None
     )
@@ -1279,10 +1358,11 @@ def _run_atlas(
                             stats={"search_elapsed_s": batch_elapsed},
                         )
                 elapsed_s += batch_elapsed
-                for index, kind in enumerate(("jobs", *service_groups)):
-                    null_nearest[index] += table[
-                        f"{kind}_nearest_time_10s"
-                    ].null_count
+                if include_opportunities:
+                    for index, kind in enumerate(("jobs", *service_groups)):
+                        null_nearest[index] += table[
+                            f"{kind}_nearest_time_10s"
+                        ].null_count
                 for index, kind in enumerate((*nature_classes, "all")):
                     null_nature_nearest[index] += table[
                         f"nature_{kind}_nearest_time_10s"
@@ -1307,12 +1387,15 @@ def _run_atlas(
             if len(inputs.origin_cells)
             else 0.0
         ),
-        "null_nearest": {
-            name: int(count)
-            for name, count in zip(
-                ("jobs", *service_groups), null_nearest, strict=True
-            )
-        },
+        "null_nearest": (
+            {
+                name: int(count)
+                for name, count in zip(
+                    ("jobs", *service_groups), null_nearest, strict=True
+                )
+            }
+            if include_opportunities else {}
+        ),
         "null_nature_nearest": {
             name: int(count)
             for name, count in zip(

@@ -72,6 +72,7 @@ _DEPENDS = {
     "grids": ("graphs",),
     "trunk": ("graphs",),
     "connectors": ("trunk",),
+    "atlas": ("graphs", "grids"),
 }
 _JOBS_GROUPS = ("BE,FZ,GZ,HZ,IZ,JZ-NZ,RZ-UZ", "OZ,PZ,QA,QB", "AZ")
 # State -> OSM snapshot year and Fichiers fonciers vintage (config/jobs.yaml).
@@ -338,6 +339,15 @@ def build_steps(
                 )
                 for variant in ("own_cell", "block5")
             )))
+        if "atlas" in wanted:
+            steps.append(Step("atlas", state, tuple(
+                _module(
+                    "mobgrid.od.national_atlas", "area", "--state", state,
+                    "--department", "{area}", "--mode", mode,
+                    "--root", "{repo_root}",
+                )
+                for mode in ("walk", "bike")
+            )))
     return steps
 
 
@@ -408,7 +418,7 @@ def run_area(
         if blockers:
             if step.stage in (
                 "costs", "points", "transit_points", "graphs", "grids",
-                "trunk", "connectors"
+                "trunk", "connectors", "atlas"
             ):
                 _marker(root, step).unlink(missing_ok=True)
             result.steps[step.key] = StepResult("skipped", detail=f"after {blockers}")
@@ -417,13 +427,13 @@ def run_area(
         marker = _marker(root, step)
         if marker.exists() and not force and step.stage not in (
             "costs", "points", "transit_points", "graphs", "grids", "trunk",
-            "connectors"
+            "connectors", "atlas"
         ):
             result.steps[step.key] = StepResult("reused")
             continue
         if step.stage in (
             "costs", "points", "transit_points", "graphs", "grids", "trunk",
-            "connectors"
+            "connectors", "atlas"
         ):
             marker.unlink(missing_ok=True)
         if force:

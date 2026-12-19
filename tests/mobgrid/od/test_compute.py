@@ -1040,6 +1040,149 @@ def test_atlas_nature_sites_use_the_half_open_cell_boundary_rule(tmp_path):
     np.testing.assert_array_equal(site_classes, [0])
 
 
+def test_atlas_reads_prebuilt_nature_boundary_cell_map(tmp_path):
+    site_path = tmp_path / "nature_sites.parquet"
+    pq.write_table(
+        pa.table({
+            "cell_id": [1],
+            "class": ["park"],
+            "polygon_id": [7],
+        }),
+        site_path,
+    )
+    with duckdb.connect() as connection:
+        indptr, indices, classes = _atlas_site_arrays(
+            connection,
+            tmp_path / "unused_polygons.parquet",
+            np.array([0, 1, 100000], dtype=np.int64),
+            ("park",),
+            1000,
+            site_path,
+        )
+    np.testing.assert_array_equal(indptr, [0, 0, 1, 1])
+    np.testing.assert_array_equal(indices, [0])
+    np.testing.assert_array_equal(classes, [0])
+
+
+def test_national_origin_loader_uses_core_resident_points_without_boundary(tmp_path):
+    points = tmp_path / "points.parquet"
+    origins = tmp_path / "origins.parquet"
+    pq.write_table(
+        pa.table({
+            "cell_id": [10, 20, 30],
+            "node_id": pa.array([0, 1, None], type=pa.int64()),
+            "role": ["destination", "destination", "destination"],
+            "core": [True, False, True],
+            "residents": [True, True, True],
+        }),
+        points,
+    )
+    pq.write_table(
+        pa.table({"cell_id": [10, 20, 30], "individuals": [5, 6, 7]}),
+        origins,
+    )
+    paths = RunPaths(
+        base=tmp_path,
+        bike_edges=tmp_path,
+        bike_graph=tmp_path,
+        car_graph=tmp_path,
+        car_grid_edges=tmp_path,
+        car_nodes=tmp_path,
+        points=points,
+        boundary=tmp_path / "no_boundary_required.parquet",
+        jobs=tmp_path,
+        origins=origins,
+        destinations=tmp_path,
+        services=tmp_path,
+        nature=tmp_path,
+        cell_density=tmp_path,
+    )
+    with duckdb.connect() as connection:
+        rows = _load_origins(connection, paths, "car", 1000, core_only=True)
+    assert rows.to_pydict() == {"cell_id": [10], "population": [5]}
+
+
+def test_long_distance_atlas_writes_only_selected_nature_metrics(
+    tmp_path, monkeypatch
+):
+    root = Path(__file__).resolve().parents[3]
+    od = load_od_config(root / "config" / "od.yaml")
+    destinations = load_config(root / "config" / "destinations.yaml")
+    services = load_services_config(root / "config" / "services.yaml")
+    energy = load_energy_config(root / "config" / "energy.yaml")
+    cells = np.array([10, 20], dtype=np.int64)
+    graph = csr_from_indexed_edges(
+        "car",
+        cells,
+        np.array([0]),
+        np.array([1]),
+        {
+            "time_s": np.array([300], dtype=np.float32),
+            "time_ff_s": np.array([300], dtype=np.float32),
+            f"time_{od.atlas_car_period}_s": np.array([300], dtype=np.float32),
+        },
+        reference_mass_kg=74,
+        bike_mass_kg=15,
+    )
+    sizes = np.zeros((2, len(destinations.service_groups)), dtype=np.int64)
+    inputs = SearchInputs(
+        graph,
+        cells,
+        ProductInputs(
+            cells,
+            np.ones(2, dtype=bool),
+            np.zeros(2, dtype=bool),
+            np.zeros((2, len(od.od_counted_types))),
+            sizes > 0,
+            sizes,
+            tuple(destinations.service_groups),
+            np.ones(sizes.shape[1], dtype=np.int64),
+            np.zeros(2, dtype=np.int8),
+        ),
+        cells[:1],
+        np.array([0], dtype=np.int32),
+    )
+    polygon = tmp_path / "nature.parquet"
+    polygon.touch()
+    paths = RunPaths(*(tmp_path for _ in range(14)), nature_polygons=polygon)
+    monkeypatch.setattr(
+        "mobgrid.od.compute._atlas_site_arrays",
+        lambda *args: (np.array([0, 1, 1]), np.array([0]), np.array([0])),
+    )
+    monkeypatch.setattr(
+        "mobgrid.od.compute._atlas_origin_attributes",
+        lambda *args: (np.array([5.0]), [10.0]),
+    )
+    output = tmp_path / "car_nature"
+    with duckdb.connect() as connection:
+        result = _run_atlas(
+            connection,
+            inputs,
+            paths,
+            root=tmp_path,
+            state=2021,
+            area="national",
+            mode="car",
+            resolution_m=1000,
+            od_config=od,
+            destination_config=destinations,
+            service_config=services,
+            energy_config=energy,
+            period=od.atlas_car_period,
+            output_directory=output,
+            output_mode="car_nature",
+            nature_classes=("forest", "sea_beach", "park"),
+            include_opportunities=False,
+        )
+    table = pq.ParquetFile(result["output"]).read()
+    assert "jobs_within_15min" not in table.column_names
+    assert "Primary school_within_15min" not in table.column_names
+    assert table["nature_forest_sites_15min"].to_pylist() == [1]
+    assert table["nature_forest_nearest_time_10s"].to_pylist() == [0]
+    assert table["nature_all_sites_30min"].to_pylist() == [1]
+    assert result["null_nearest"] == {}
+
+
 @pytest.mark.parametrize(
     ("resolution", "origin_table", "expected_individuals", "expected_income"),
     [

@@ -62,3 +62,34 @@ Get-Content ("logs\{0}_od_2021_pilot_car_atlas_summary.md" -f $runDay)
 The comparison checks the full ordered table, schema, metadata and row count;
 the summary reports the new search time per origin. Do not treat either result
 as established until these commands complete.
+
+## National atlas implementation (2026-12-19)
+
+The time-only national workflow and the department quantile/null report are
+implemented and synthetically tested. `config/od.yaml` now enables both states.
+No national atlas, nature map, density build, or real Gironde atlas comparison
+was run in this task.
+
+After national points, transit points, origins, destinations, and area
+walk/bike graphs and grids are complete, run:
+
+```powershell
+python -m mobgrid.od.national_atlas prepare --state 2021
+python -m mobgrid.od.national_atlas prepare --state 2023
+python -m common.national run --states 2021 2023 --stages atlas --workers 3
+python -m mobgrid.od.national_atlas assemble --state 2021 --mode walk
+python -m mobgrid.od.national_atlas assemble --state 2021 --mode bike
+python -m mobgrid.od.national_atlas assemble --state 2023 --mode walk
+python -m mobgrid.od.national_atlas assemble --state 2023 --mode bike
+python -m mobgrid.od.national_atlas national --state 2021 --mode car
+python -m mobgrid.od.national_atlas national --state 2021 --mode car_nature
+python -m mobgrid.od.national_atlas national --state 2023 --mode car
+python -m mobgrid.od.national_atlas national --state 2023 --mode car_nature
+python -m mobgrid.od.national_atlas_report
+```
+
+National car products require the matching national car graph checkpoint;
+`car_nature` uses only forest, sea-beach, and park nearest/count products.
+The report writes `docs/data/atlas_national_check.md` and rejects missing,
+duplicate, or unmapped atlas origins. Runtime estimates and all national
+quantiles/null counts remain pending real runs.

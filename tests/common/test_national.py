@@ -166,6 +166,29 @@ def test_trunk_stages_run_core_ramps_and_bridges():
     ]
 
 
+def test_atlas_stage_runs_area_walk_and_bike_and_rechecks(repo):
+    steps = national.build_steps([2021], ["atlas"], None)
+    assert _names(steps) == ["atlas_2021"]
+    assert national._DEPENDS["atlas"] == ("graphs", "grids")
+    commands = steps[0].commands
+    assert len(commands) == 2
+    assert [command[command.index("--mode") + 1] for command in commands] == [
+        "walk", "bike"
+    ]
+    assert all(command[2] == "mobgrid.od.national_atlas" for command in commands)
+    spec = resolve_area("d90", repo)
+    calls = []
+
+    def run(command, cwd, log):
+        calls.append(command[command.index("--mode") + 1])
+        return 0
+
+    national.run_area(spec, repo, steps, runner=run)
+    calls.clear()
+    national.run_area(spec, repo, steps, runner=run)
+    assert calls == ["walk", "bike"]
+
+
 def test_non_osm_stages_do_not_require_national_tables(repo, monkeypatch):
     seen = []
 

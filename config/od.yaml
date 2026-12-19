@@ -4,6 +4,7 @@ od_resolution_m: 1000
 intra_cell_mean_distance_m: 521.4
 od_states:
   - 2021
+  - 2023
 od_car_periods:
   - free_flow
   - am_school_term_weekday
@@ -46,6 +47,9 @@ walk_national_origin_estimate: 2300000 # 200 m origins, section 10.2 storage not
 origin_batch_size: 16
 results_directory: data/results/od
 atlas_results_directory: data/results/atlas
+atlas_national_check_report_path: docs/data/atlas_national_check.md
+national_cell_density_output_pattern: data/base/national/{state}/cell_density_1km.parquet
+atlas_nature_sites_output_pattern: data/base/national/{state}/nature_sites_{resolution}m.parquet
 cell_density_output_pattern: data/results/od/state={state}/cell_density_1km.parquet
 interim_directory: data/interim/od
 report_path: docs/data/step10_od_pilot.md
