@@ -3,6 +3,18 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### N2b item 5: national car graph checks (2026-12-19)
+
+- Added an independent 20 km department graph reconstruction from checkpointed
+  area-owned grid, trunk, connector and bridge layers. The checker compares
+  500+ resident origins against every national cell in both free flow and AM
+  peak, and fails on slower national paths, lost reachability, or mismatches
+  where the national path stays inside the area.
+- Added an inhabited non-largest-SCC report by department; populations below
+  50 are shown as `<50`.
+- Synthetic checker tests: 8 passed; Ruff clean. No national or long real-data
+  checks were run. Commands and limitations: `docs/data/step09_points_national.md`.
+
 ### N2b item 4: cap45 grid resume and atlas guard (2026-12-19)
 
 - Cap-time rounding allows at most `n_edges + 2` float32 ulps, then lifts

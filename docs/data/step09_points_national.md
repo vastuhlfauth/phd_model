@@ -71,27 +71,33 @@ and memory are unknown. A crude 96 times the measured 13.9-second Gironde
 trunk build is 22 minutes per state before national merging, but area sizes
 differ and this is not a validated estimate.
 
-### Gironde-only check (2021)
+### National graph checks
 
-The following commands use pilot inputs and isolated interim outputs; they do
-not modify atlas or cap45 outputs:
+After each state's national graph checkpoint is complete, compare at least 500
+resident core origins from each requested department against every national
+cell destination. The checker independently assembles the department reference
+from its 20 km point/trunk nodes and checkpointed area-owned grid, connector,
+bridge and trunk layers. It fails on any slower national pair, lost
+reachability, or differing national time when the national shortest path stays
+inside the department network. Paths that leave the department may be faster
+on the national graph. Run the required mainland, island and component checks:
 
 ```powershell
-python -m mobgrid.layers.national_car_trunk --state 2021 --pilot
-python -m mobgrid.layers.national_car_graph --state 2021 --pilot
-python -m mobgrid.layers.national_car_checks --state 2021
+python -m mobgrid.layers.national_car_checks --state 2021 --department 33 --origins 500
+python -m mobgrid.layers.national_car_checks --state 2021 --department 75 --origins 500
+python -m mobgrid.layers.national_car_checks --state 2021 --department 48 --origins 500
+python -m mobgrid.layers.national_car_checks --state 2021 --department 29 --origins 500
+python -m mobgrid.layers.national_car_checks --state 2021 --components
 ```
 
-Measured times were 13.924, 6.605 and 2.989 seconds, respectively. The 2,010
-reconstructed trunk links match the pilot's endpoints, distances, free-flow
-and AM peak times. For four resident origins and 16 resident destinations, all
-64 pairs were reachable in both graphs. The d33-only graph was slower for
-5 free-flow pairs (maximum 179.297 seconds) and 10 AM peak pairs (maximum
-489.323 seconds), not just rounding differences; it was never faster.
-For one differing free-flow route, 19 pilot-path edges originate outside
-Gironde. The pilot graph includes halo edges, while the d33-only graph keeps
-only d33-owned grid edges and ramps. A preliminary full-halo reconstruction
-matched all 64 pairs. Thus the requested d33-only equality is not met; the
-national comparison must be repeated after neighbouring areas are assembled.
-The many singleton SCCs of the d33-only graph include halo destination nodes
-without their owners' outgoing edges and must not be interpreted as islands.
+Repeat the five commands with `--state 2023`. Select `d56` instead of `d29` if
+the western coastal coverage is more useful. The comparison covers both
+free-flow and configured AM peak costs and all national cell destinations;
+the component report lists every non-largest SCC containing inhabited core
+cells by department, labels populations below 50 as `<50`, and counts Corsica
+and other inhabited islands without grouping their separate components.
+
+The checker is synthetic-tested, but these national commands have not been
+run; runtime estimates are not yet measured. The earlier Gironde-only
+comparison used four origins and 16 destinations and is not evidence for the
+national invariant. No national graph, component or island result is claimed.

@@ -3,18 +3,23 @@ import sys
 
 import numpy as np
 import pyarrow as pa
+import pyarrow.parquet as pq
+import pytest
 from mobgrid.graph.csr import csr_from_indexed_edges
 from mobgrid.layers.national_car_checks import (
+    _population_label,
+    _read_area_layer,
+    compare_area_graphs,
     compare_pairs,
     component_membership,
     sample_pairs,
 )
 
 
-def _graph(sources, targets, times):
+def _graph(sources, targets, times, node_count=4):
     return csr_from_indexed_edges(
         "combined_car",
-        np.arange(4, dtype=np.int64),
+        np.arange(node_count, dtype=np.int64),
         np.array(sources),
         np.array(targets),
         {"time_s": np.array(times, dtype=np.float32)},
@@ -23,11 +28,12 @@ def _graph(sources, targets, times):
     )
 
 
-def _nodes():
+def _nodes(count=4):
     return pa.table({
-        "index": pa.array([0, 1, 2, 3], type=pa.int64()),
-        "kind": ["cell", "cell", "cell", "cell"],
-        "cell_id": pa.array([11, 12, 13, 14], type=pa.int64()),
+        "index": pa.array(np.arange(count), type=pa.int64()),
+        "kind": ["cell"] * count,
+        "cell_id": pa.array(np.arange(11, 11 + count), type=pa.int64()),
+        "node_id": pa.nulls(count, type=pa.int64()),
     })
 
 
@@ -50,6 +56,96 @@ def test_pair_comparison_flags_slower_and_missing_paths():
     assert result["pilot_time_s"] == [10, 10, 10, None]
     assert result["national_time_s"] == [9, 11, None, None]
     assert result["status"] == ["ok", "slower", "unreachable", "pilot_unreachable"]
+
+
+def test_area_comparison_allows_only_shortcuts_that_leave_the_area():
+    national = _graph(
+        [0, 1, 0, 3], [1, 2, 3, 2], [5, 5, 1, 1]
+    )
+    nodes = _nodes()
+    area = _graph([0, 1], [1, 2], [5, 5], node_count=3)
+    area_nodes = _nodes(3)
+    result = compare_area_graphs(
+        area, area_nodes, national, nodes,
+        np.array([11]), np.array([12, 13, 14]),
+        weight="time_s",
+        national_area_mask=np.array([True, True, True, False]),
+    )
+    assert result.pairs == 3
+    assert result.area_reachable == 2
+    assert result.national_reachable == 3
+    assert result.same_time == 1
+    assert result.faster_outside_area == 1
+    assert result.slower == result.lost_reachability == 0
+    assert result.different_time_inside_area == 0
+    assert not result.failures
+
+
+def test_area_comparison_detects_slower_and_unreachable_national_pairs():
+    nodes = _nodes()
+    slower = _graph([0], [1], [6])
+    area = _graph([0], [1], [5], node_count=2)
+    area_nodes = _nodes(2)
+    result = compare_area_graphs(
+        area, area_nodes, slower, nodes,
+        np.array([11]), np.array([12]),
+        weight="time_s",
+        national_area_mask=np.array([True, True, False, False]),
+    )
+    assert result.slower == 1
+    assert result.largest_slowdown_s == 1
+    unreachable = _graph([], [], [])
+    result = compare_area_graphs(
+        area, area_nodes, unreachable, nodes,
+        np.array([11]), np.array([12]),
+        weight="time_s",
+        national_area_mask=np.array([True, True, False, False]),
+    )
+    assert result.lost_reachability == 1
+
+
+def test_area_layer_union_deduplicates_matching_overlap_and_rejects_conflicts(
+    tmp_path,
+):
+    import duckdb
+
+    left = tmp_path / "left.parquet"
+    right = tmp_path / "right.parquet"
+    schema = pa.schema([
+        ("from_cell", pa.int64()),
+        ("to_cell", pa.int64()),
+        ("time_ff_s", pa.float32()),
+        ("distance_m", pa.float32()),
+    ])
+    row = pa.Table.from_pylist(
+        [{"from_cell": 11, "to_cell": 12, "time_ff_s": 5, "distance_m": 10}],
+        schema=schema,
+    )
+    pq.write_table(row, left)
+    pq.write_table(row, right)
+    with duckdb.connect() as connection:
+        result = _read_area_layer(
+            connection, "grid", [left, right],
+            ("from_cell", "to_cell", "time_ff_s", "distance_m"),
+            ("from_cell", "to_cell"), ("time_ff_s", "distance_m"), "TRUE",
+        )
+    assert result.num_rows == 1
+    pq.write_table(row.set_column(
+        2, "time_ff_s", pa.array([6], type=pa.float32())
+    ), right)
+    with duckdb.connect() as connection, pytest.raises(ValueError, match="conflicting"):
+        _read_area_layer(
+            connection, "grid", [left, right],
+            ("from_cell", "to_cell", "time_ff_s", "distance_m"),
+            ("from_cell", "to_cell"), ("time_ff_s", "distance_m"), "TRUE",
+        )
+
+
+def test_component_population_suppression_boundary():
+    assert _population_label(49.9) == "<50"
+    assert _population_label(50) == "50.0"
+    with pytest.raises(ValueError, match="finite"):
+        _population_label(float("nan"))
 
 
 def test_sample_pairs_are_reproducible_unique_and_restricted_to_shared_cells():
