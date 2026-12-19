@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Annotated, Literal
 
 import yaml
+from common.config import DEPARTMENT_CODE_PATTERN
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -212,7 +213,7 @@ class RadarSpeedConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     state: int = Field(gt=0)
-    department: str = Field(pattern=r"^\d{2}[AB]?$")
+    department: str = Field(pattern=DEPARTMENT_CODE_PATTERN)
     files: tuple[RadarFileConfig, ...]
     peak_periods: tuple[tuple[time, time], ...]
     match_distance_m: float = Field(gt=0, allow_inf_nan=False)
@@ -291,7 +292,7 @@ class AvatarConfig(BaseModel):
     api_url: str
     operator_id: int = Field(gt=0)
     state: int = Field(gt=0)
-    department: str = Field(pattern=r"^\d{2}[AB]?$")
+    department: str = Field(pattern=DEPARTMENT_CODE_PATTERN)
     period_start: date
     period_end: date
     traffic_vars: tuple[Literal["flow", "speed", "occ", "trucks"], ...]

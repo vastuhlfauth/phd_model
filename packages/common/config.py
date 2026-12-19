@@ -6,6 +6,8 @@ from typing import Annotated
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+DEPARTMENT_CODE_PATTERN = r"^(?:0[1-9]|[1-8]\d|9[0-5]|2[AB])$"
+
 
 def _validate_data_path(value: str) -> str:
     path = PurePosixPath(value.replace("\\", "/"))
@@ -45,7 +47,7 @@ class PilotConfig(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    department: Annotated[str, Field(pattern=r"^\d{2}[AB]?$")]
+    department: Annotated[str, Field(pattern=DEPARTMENT_CODE_PATTERN)]
     halo_km: Annotated[float, Field(gt=0)]
     years: tuple[Annotated[int, Field(gt=0)], ...]
     paths: dict[str, str]

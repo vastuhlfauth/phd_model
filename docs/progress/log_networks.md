@@ -3,6 +3,17 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### N2a: Corsican department validation (2026-12-19)
+
+- Common pilot, radar and AVATAR config validators now accept department codes
+  01–95 and the string codes 2A/2B; malformed and out-of-range values fail.
+- Audited area selection through road edges, elevation/BD ALTI coverage, radar,
+  AVATAR zone/matching, costs, points, grids, bridges and national car graph.
+  These paths retain department codes as strings; BD ALTI source normalization
+  already handles D2A/D2B.
+- Focused config, area resolution, BD ALTI and runner tests: 59 passed; Ruff
+  clean. Corsican network stages have not yet been rerun.
+
 ### N2b item 3: national car assembly (2026-12-18)
 
 - Added checkpointed costed trunk extraction, national overlap validation and

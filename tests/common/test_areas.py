@@ -23,6 +23,8 @@ def test_resolve_pilot_and_department(tmp_path):
     assert (pilot.department, pilot.halo_km, pilot.is_pilot) == ("33", 50.0, True)
     area = resolve_area("d2a", tmp_path, halo_km=20)
     assert (area.name, area.department, area.halo_km) == ("d2A", "2A", 20.0)
+    corsica = resolve_area("d2B", tmp_path, halo_km=20)
+    assert (corsica.name, corsica.department) == ("d2B", "2B")
     with pytest.raises(ValueError):
         resolve_area("d97", tmp_path)
 

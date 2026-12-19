@@ -3,7 +3,7 @@
 from pathlib import Path
 
 import pytest
-from common.config import load_base_config, load_pilot_config
+from common.config import PilotConfig, load_base_config, load_pilot_config
 from pydantic import ValidationError
 
 ROOT = Path(__file__).parents[2]
@@ -61,3 +61,29 @@ paths:
 
     with pytest.raises(ValidationError):
         load_pilot_config(invalid)
+
+
+@pytest.mark.parametrize("department", ["2A", "2B"])
+def test_pilot_config_accepts_corsican_departments(department: str) -> None:
+    config = PilotConfig.model_validate({
+        "department": department,
+        "halo_km": 50,
+        "years": [2021, 2023],
+        "paths": {name: f"data/{name}" for name in (
+            "raw", "interim", "base", "derived", "results",
+        )},
+    })
+    assert config.department == department
+
+
+@pytest.mark.parametrize("department", ["00", "96", "2C"])
+def test_pilot_config_rejects_invalid_department_codes(department: str) -> None:
+    with pytest.raises(ValidationError):
+        PilotConfig.model_validate({
+            "department": department,
+            "halo_km": 50,
+            "years": [2021, 2023],
+            "paths": {name: f"data/{name}" for name in (
+                "raw", "interim", "base", "derived", "results",
+            )},
+        })

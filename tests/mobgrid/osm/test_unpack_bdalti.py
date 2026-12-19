@@ -100,6 +100,24 @@ def test_manifest_selection_uses_only_requested_bdalti_departments():
     }
 
 
+def test_manifest_selection_normalizes_corsican_bdalti_codes():
+    sources = [
+        SourceFile(
+            id=f"bdalti-{department}",
+            source="bdalti",
+            provider="IGN",
+            vintage="2021",
+            local_path=f"data/raw/bdalti/25m/archive_D{department}.7z",
+            access="manual",
+        )
+        for department in ("2A", "2B")
+    ]
+
+    selected = select_bdalti_sources(sources, {"2A", "2B"})
+
+    assert set(selected) == {"2A", "2B"}
+
+
 def test_unpack_archive_is_atomic_and_resumable(tmp_path, monkeypatch):
     archive = tmp_path / "source.7z"
     archive.write_bytes(b"synthetic archive")
