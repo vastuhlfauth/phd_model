@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+import inspect
+import json
 import math
 import time
 from datetime import date
@@ -10,16 +12,152 @@ from pathlib import Path
 
 from common.config import load_pilot_config
 
-from mobgrid.layers.cap45 import _load_cap45_config, prepare_cap45
+from mobgrid.graph.csr import csr_from_indexed_edges
+from mobgrid.layers import trunk
+from mobgrid.layers.cap45 import _load_cap45_config, _write_json_atomic, prepare_cap45
 from mobgrid.layers.cap45_roundoff import correct_checkpoint_roundoff
-from mobgrid.layers.gridgraph import run_car_edges
+from mobgrid.layers.gridgraph import (
+    checkpoint_matches,
+    point_fingerprint,
+    run_car_edges,
+)
 from mobgrid.layers.trunk import (
     run_combined_car,
     run_trunk_connectors,
     run_trunk_links,
 )
 from mobgrid.od.atlas_compare import check_reduced_speeds
-from mobgrid.osm.config import load_network_config
+from mobgrid.osm.config import GridGraphConfig, load_network_config
+
+_LAYER_MARKER = ".cap45_layers.checkpoint.json"
+
+
+def _stage_files(
+    base: Path, interim: Path, settings: GridGraphConfig
+) -> dict[str, tuple[Path, ...]]:
+    return {
+        "trunk": (
+            base / settings.trunk_checkpoint_pattern,
+            base / settings.trunk_links_pattern,
+            base / settings.trunk_nodes_pattern,
+        ),
+        "grid": (
+            interim / settings.car_grid_checkpoint_pattern,
+            base / settings.car_grid_edges_pattern,
+            base / settings.car_grid_splits_pattern,
+            base / settings.car_grid_unreached_pattern,
+        ),
+        "own": (
+            interim / settings.trunk_connector_checkpoint_pattern,
+            base / settings.trunk_connectors_pattern,
+            base / settings.trunk_connector_unreached_pattern,
+            base / settings.trunk_bridges_pattern,
+        ),
+        "transit": (
+            interim / settings.trunk_connector_checkpoint_block5_transit_pattern,
+            base / settings.trunk_connectors_block5_transit_pattern,
+            base / settings.trunk_connector_unreached_block5_transit_pattern,
+        ),
+        "combined": (
+            interim / settings.combined_car_checkpoint_block5_transit_pattern,
+            base / "graph" / settings.combined_car_graph_block5_transit_pattern,
+            base / settings.combined_car_nodes_block5_transit_pattern,
+            base / settings.combined_car_outside_block5_transit_pattern,
+            base / settings.combined_car_before_bridges_outside_block5_transit_pattern,
+        ),
+    }
+
+
+def _combined_fingerprint(
+    root: Path, state: int, base: Path, settings: GridGraphConfig
+) -> str:
+    sources = [
+        base / settings.points_1000m_pattern,
+        base / settings.trunk_nodes_pattern,
+        base / settings.car_grid_edges_pattern,
+        base / settings.trunk_links_pattern,
+        base / settings.trunk_connectors_block5_transit_pattern,
+        base / settings.trunk_bridges_pattern,
+        *(
+            root / "config" / name
+            for name in ("network.yaml", "energy.yaml", "pilot.yaml")
+        ),
+        Path(inspect.getfile(trunk)),
+        Path(inspect.getfile(csr_from_indexed_edges)),
+    ]
+    return point_fingerprint(
+        sources, f"combined:{state}:scenario=cap45:block5_transit".encode()
+    )
+
+
+def _layer_snapshot(
+    root: Path, state: int, base: Path, interim: Path,
+    settings: GridGraphConfig, summary: Path,
+) -> str:
+    config = _load_cap45_config(root / "config" / "cap45.yaml")
+    stages = _stage_files(base, interim, settings)
+    for name, (marker, *outputs) in stages.items():
+        data = json.loads(marker.read_text(encoding="utf-8"))
+        fingerprint = (
+            _combined_fingerprint(root, state, base, settings)
+            if name == "combined"
+            else data.get("fingerprint")
+        )
+        if not isinstance(fingerprint, str) or not checkpoint_matches(
+            marker, fingerprint, outputs
+        ):
+            raise ValueError(f"cap45 {name} checkpoint is missing or stale")
+    inputs = [
+        base / config.files.checkpoint,
+        base / config.files.edges,
+        base / config.files.edge_costs,
+        base / config.files.car_costs,
+        base / config.files.split_edges,
+        base / config.files.split_edge_costs,
+        base / config.files.car_local_graph,
+        *(base / name for name in settings.car_grid_period_files.values()),
+        base / settings.points_1000m_pattern,
+        *(
+            root / "config" / name
+            for name in ("cap45.yaml", "pilot.yaml", "network.yaml", "energy.yaml")
+        ),
+        summary,
+        *(path for group in stages.values() for path in group),
+    ]
+    return point_fingerprint(inputs, f"cap45-layers:{state}".encode())
+
+
+def validate_cap45_layers(root: Path, state: int, area: str) -> None:
+    """Reject cap45 atlas inputs unless the complete layer build still matches."""
+    if area != "pilot":
+        raise ValueError("cap45 atlas currently requires the pilot area")
+    root = root.resolve()
+    pilot = load_pilot_config(root / "config" / "pilot.yaml")
+    settings = load_network_config(root / "config" / "network.yaml").gridgraph
+    base = root / pilot.paths["base"] / "network" / str(state) / "scenario=cap45"
+    interim = root / pilot.paths["interim"] / "network" / str(state) / "scenario=cap45"
+    marker = interim / _LAYER_MARKER
+    try:
+        record = json.loads(marker.read_text(encoding="utf-8"))
+        summary = root / settings.car_grid_log_directory / record["summary"]
+        if (
+            record.get("status") != "complete"
+            or record.get("state") != state
+            or record.get("stages")
+            != {name: "complete" for name in _stage_files(base, interim, settings)}
+            or record.get("stale_products") != []
+            or Path(record["summary"]).name != record["summary"]
+            or not record["summary"].endswith(f"_cap45_layers_{state}_summary.md")
+            or "- Status: complete\n" not in summary.read_text(encoding="utf-8")
+            or record.get("fingerprint")
+            != _layer_snapshot(root, state, base, interim, settings, summary)
+        ):
+            raise ValueError("incomplete or stale cap45 layer build")
+    except (OSError, KeyError, TypeError, ValueError) as exc:
+        raise ValueError(
+            "cap45 layers are incomplete or stale; run "
+            f"python -m mobgrid.layers.cap45_pipeline --state {state}"
+        ) from exc
 
 
 def run_pilot_layers(
@@ -47,6 +185,23 @@ def run_pilot_layers(
     started = time.perf_counter()
     status = "failed"
     warning = ""
+    layer_marker = interim / _LAYER_MARKER
+    stage_states = {name: "stale" for name in _stage_files(base, interim, settings)}
+    stale_products = {
+        path.relative_to(base).as_posix()
+        for group in _stage_files(base, interim, settings).values()
+        for path in group
+        if path.is_relative_to(base)
+    }
+    _write_json_atomic(
+        layer_marker,
+        {
+            "state": state,
+            "status": "building",
+            "stages": stage_states,
+            "stale_products": sorted(stale_products),
+        },
+    )
 
     def finish_stage(
         name: str,
@@ -72,6 +227,26 @@ def run_pilot_layers(
         details.append(detail)
         with log.open("a", encoding="utf-8") as stream:
             stream.write(detail + "\n")
+        key = {
+            "trunk links": "trunk",
+            "car grid": "grid",
+            "own-cell connectors and bridges": "own",
+            "transit connectors": "transit",
+            "combined graph": "combined",
+        }[name]
+        stage_states[key] = "complete"
+        for path in (marker, *outputs):
+            if path.is_relative_to(base):
+                stale_products.discard(path.relative_to(base).as_posix())
+        _write_json_atomic(
+            layer_marker,
+            {
+                "state": state,
+                "status": "building",
+                "stages": stage_states,
+                "stale_products": sorted(stale_products),
+            },
+        )
 
     try:
         with log.open("a", encoding="utf-8") as stream:
@@ -79,11 +254,17 @@ def run_pilot_layers(
         stage = time.perf_counter()
         links = run_trunk_links(state, area, root=root)
         link_paths = (
-            base / settings.trunk_links_pattern, base / settings.trunk_nodes_pattern
+            base / settings.trunk_links_pattern,
+            base / settings.trunk_nodes_pattern,
         )
         finish_stage(
-            "trunk links", links.status, base / settings.trunk_checkpoint_pattern,
-            link_paths, link_paths[:1], (), stage,
+            "trunk links",
+            links.status,
+            base / settings.trunk_checkpoint_pattern,
+            link_paths,
+            link_paths[:1],
+            (),
+            stage,
         )
 
         stage = time.perf_counter()
@@ -94,9 +275,13 @@ def run_pilot_layers(
             base / settings.car_grid_unreached_pattern,
         )
         finish_stage(
-            "car grid", str(grid["status"]),
-            interim / settings.car_grid_checkpoint_pattern, grid_paths,
-            grid_paths[:1], (), stage,
+            "car grid",
+            str(grid["status"]),
+            interim / settings.car_grid_checkpoint_pattern,
+            grid_paths,
+            grid_paths[:1],
+            (),
+            stage,
         )
 
         stage = time.perf_counter()
@@ -107,9 +292,13 @@ def run_pilot_layers(
             base / settings.trunk_bridges_pattern,
         )
         finish_stage(
-            "own-cell connectors and bridges", own_status,
+            "own-cell connectors and bridges",
+            own_status,
             interim / settings.trunk_connector_checkpoint_pattern,
-            own_paths, (own_paths[0], own_paths[2]), (), stage,
+            own_paths,
+            (own_paths[0], own_paths[2]),
+            (),
+            stage,
         )
 
         stage = time.perf_counter()
@@ -121,9 +310,13 @@ def run_pilot_layers(
             base / settings.trunk_connector_unreached_block5_transit_pattern,
         )
         finish_stage(
-            "transit connectors", transit_status,
+            "transit connectors",
+            transit_status,
             interim / settings.trunk_connector_checkpoint_block5_transit_pattern,
-            transit_paths, transit_paths[:1], (), stage,
+            transit_paths,
+            transit_paths[:1],
+            (),
+            stage,
         )
 
         stage = time.perf_counter()
@@ -137,9 +330,13 @@ def run_pilot_layers(
             base / settings.combined_car_before_bridges_outside_block5_transit_pattern,
         )
         finish_stage(
-            "combined graph", combined_status,
+            "combined graph",
+            combined_status,
             interim / settings.combined_car_checkpoint_block5_transit_pattern,
-            combined_paths, (), combined_paths[:1], stage,
+            combined_paths,
+            (),
+            combined_paths[:1],
+            stage,
         )
         status = "complete"
     except Exception as exc:
@@ -149,15 +346,44 @@ def run_pilot_layers(
         raise
     finally:
         summary.write_text(
-            "\n".join([
-                f"# {scenario} pilot layers: {state}", "",
-                f"- Status: {status}",
-                f"- Input and output directory: `{base}`",
-                f"- Speed limit: {speed_kmh} km/h",
-                f"- Total: {time.perf_counter() - started:.3f} s",
-                f"- Warning: {warning or 'none'}", "", *details,
-            ]) + "\n",
+            "\n".join(
+                [
+                    f"# {scenario} pilot layers: {state}",
+                    "",
+                    f"- Status: {status}",
+                    f"- Input and output directory: `{base}`",
+                    f"- Speed limit: {speed_kmh} km/h",
+                    f"- Total: {time.perf_counter() - started:.3f} s",
+                    f"- Warning: {warning or 'none'}",
+                    "",
+                    *details,
+                ]
+            )
+            + "\n",
             encoding="utf-8",
+        )
+    if status == "complete":
+        try:
+            fingerprint = _layer_snapshot(root, state, base, interim, settings, summary)
+        except (OSError, ValueError, TypeError, KeyError) as exc:
+            summary.write_text(
+                summary.read_text(encoding="utf-8").replace(
+                    "- Status: complete", "- Status: failed"
+                )
+                + f"\n- Completion verification failed: {exc}\n",
+                encoding="utf-8",
+            )
+            raise
+        _write_json_atomic(
+            layer_marker,
+            {
+                "state": state,
+                "status": "complete",
+                "stages": stage_states,
+                "stale_products": sorted(stale_products),
+                "summary": summary.name,
+                "fingerprint": fingerprint,
+            },
         )
     return {"status": status, "summary": summary}
 

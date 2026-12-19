@@ -12,6 +12,7 @@ import pytest
 import yaml
 from mobgrid.graph.csr import csr_from_indexed_edges, load_graph, save_graph
 from mobgrid.layers import cap45
+from mobgrid.osm.config import load_network_config
 
 _PERIODS = (
     "am_school_term_weekday",
@@ -257,14 +258,50 @@ def _write_fixture(
 
 def _configure_loader(monkeypatch: pytest.MonkeyPatch) -> None:
     period_files = {period: f"{period}.parquet" for period in _PERIODS}
+    settings = load_network_config(
+        Path(__file__).resolve().parents[2] / "config" / "network.yaml"
+    ).gridgraph.model_copy(update={"car_grid_period_files": period_files})
     monkeypatch.setattr(
         cap45,
         "load_network_config",
         lambda _path: SimpleNamespace(
-            states=(2021,),
-            gridgraph=SimpleNamespace(car_grid_period_files=period_files),
+            states=(2021,), gridgraph=settings,
         ),
     )
+
+
+def test_preparation_does_not_copy_rebuilt_layers(tmp_path, monkeypatch):
+    root, baseline = _write_fixture(tmp_path)
+    _configure_loader(monkeypatch)
+    copied = []
+    atomic_copy = cap45._atomic_copy
+
+    def record_copy(source, destination):
+        copied.append(source.relative_to(baseline).as_posix())
+        atomic_copy(source, destination)
+
+    monkeypatch.setattr(cap45, "_atomic_copy", record_copy)
+    for relative in (
+        "grid_car_1000m.parquet", "trunk_links.parquet",
+        "trunk_connectors.parquet", "trunk_bridges.parquet",
+        "graph/combined_car_block5_transit.npz",
+        "combined_car_block5_transit_nodes.parquet",
+    ):
+        path = baseline / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"baseline")
+    cap45.prepare_cap45(2021, root=root)
+    scenario = baseline.parent / "scenario=cap45"
+    assert not (scenario / "grid_car_1000m.parquet").exists()
+    assert not (scenario / "trunk_links.parquet").exists()
+    assert not (scenario / "trunk_connectors.parquet").exists()
+    assert not (scenario / "trunk_bridges.parquet").exists()
+    assert not (scenario / "graph" / "combined_car_block5_transit.npz").exists()
+    assert not (scenario / "combined_car_block5_transit_nodes.parquet").exists()
+    assert not {
+        "edge_costs.parquet", "car_costs.parquet", "_split/edge_costs.parquet",
+        "graph/car_local.npz", *[f"{period}.parquet" for period in _PERIODS],
+    }.intersection(copied)
 
 
 def _shortest_time(graph, source: int, target: int) -> float:

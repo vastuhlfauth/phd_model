@@ -2025,6 +2025,10 @@ def run_od(
     ):
         raise ValueError("cap45 is supported only for car atlas products")
     root = root.resolve()
+    if scenario == "cap45":
+        from mobgrid.layers.cap45_pipeline import validate_cap45_layers
+
+        validate_cap45_layers(root, state, area)
     od_path = root / "config" / "od.yaml"
     search_path = root / "config" / "search.yaml"
     network_path = root / "config" / "network.yaml"

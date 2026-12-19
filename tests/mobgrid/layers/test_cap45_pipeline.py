@@ -1,3 +1,4 @@
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -27,6 +28,7 @@ def _settings():
         combined_car_before_bridges_outside_block5_transit_pattern="before.parquet",
         combined_car_checkpoint_block5_transit_pattern=".combined.json",
         car_grid_period_files={"am": "am.parquet"},
+        points_1000m_pattern="points.parquet",
     )
 
 
@@ -34,37 +36,160 @@ def test_scenario_layers_run_in_order_and_validate_each_checkpoint(
     tmp_path, monkeypatch
 ):
     settings = _settings()
-    monkeypatch.setattr(cap45_pipeline, "load_pilot_config", lambda _: SimpleNamespace(
-        years=[2021], paths={"base": "base", "interim": "interim"}
-    ))
     monkeypatch.setattr(
-        cap45_pipeline, "load_network_config",
+        cap45_pipeline,
+        "load_pilot_config",
+        lambda _: SimpleNamespace(
+            years=[2021], paths={"base": "base", "interim": "interim"}
+        ),
+    )
+    monkeypatch.setattr(
+        cap45_pipeline,
+        "load_network_config",
         lambda _: SimpleNamespace(states={2021: "state"}, gridgraph=settings),
     )
     events = []
-    monkeypatch.setattr(cap45_pipeline, "run_trunk_links", lambda *a, **k: (
-        events.append("links") or SimpleNamespace(status="written")
-    ))
-    monkeypatch.setattr(cap45_pipeline, "run_car_edges", lambda *a, **k: (
-        events.append("grid") or {"status": "written"}
-    ))
-    monkeypatch.setattr(cap45_pipeline, "run_trunk_connectors", lambda *a, **k: (
-        events.append(k["variant"]) or ("written", tmp_path)
-    ))
-    monkeypatch.setattr(cap45_pipeline, "run_combined_car", lambda *a, **k: (
-        events.append("combined") or ("written", tmp_path)
-    ))
-    monkeypatch.setattr(cap45_pipeline, "correct_checkpoint_roundoff",
-                        lambda marker, *a: events.append(marker.name) or False)
+    monkeypatch.setattr(
+        cap45_pipeline,
+        "run_trunk_links",
+        lambda *a, **k: events.append("links") or SimpleNamespace(status="written"),
+    )
+    monkeypatch.setattr(
+        cap45_pipeline,
+        "run_car_edges",
+        lambda *a, **k: events.append("grid") or {"status": "skipped"},
+    )
+    monkeypatch.setattr(
+        cap45_pipeline,
+        "run_trunk_connectors",
+        lambda *a, **k: events.append(k["variant"]) or ("written", tmp_path),
+    )
+    monkeypatch.setattr(
+        cap45_pipeline,
+        "run_combined_car",
+        lambda *a, **k: events.append("combined") or ("written", tmp_path),
+    )
+    monkeypatch.setattr(
+        cap45_pipeline,
+        "correct_checkpoint_roundoff",
+        lambda marker, *a: events.append(marker.name) or False,
+    )
     monkeypatch.setattr(cap45_pipeline, "check_reduced_speeds", lambda *a, **k: 1)
+    monkeypatch.setattr(cap45_pipeline, "_layer_snapshot", lambda *a: "snapshot")
     result = cap45_pipeline.run_pilot_layers(
         2021, root=tmp_path, scenario="cap45", speed_kmh=45.0
     )
     assert events == [
-        "links", ".trunk.json", "grid", ".grid.json", "own_cell", ".own.json",
-        "block5_transit", ".transit.json", "combined", ".combined.json",
+        "links",
+        ".trunk.json",
+        "grid",
+        ".grid.json",
+        "own_cell",
+        ".own.json",
+        "block5_transit",
+        ".transit.json",
+        "combined",
+        ".combined.json",
     ]
     assert result["summary"].is_file()
+    assert "car grid: skipped" in result["summary"].read_text(encoding="utf-8")
+
+
+def test_cap45_completion_guard_requires_summary_and_matching_graph(
+    tmp_path, monkeypatch
+):
+    settings = _settings()
+    pilot = SimpleNamespace(paths={"base": "base", "interim": "interim"})
+    monkeypatch.setattr(cap45_pipeline, "load_pilot_config", lambda _: pilot)
+    monkeypatch.setattr(
+        cap45_pipeline,
+        "load_network_config",
+        lambda _: SimpleNamespace(gridgraph=settings),
+    )
+    files = SimpleNamespace(
+        checkpoint="prepare.json",
+        edges="edges",
+        edge_costs="costs",
+        car_costs="car",
+        split_edges="split_edges",
+        split_edge_costs="split_costs",
+        car_local_graph="graph/local.npz",
+    )
+    monkeypatch.setattr(
+        cap45_pipeline, "_load_cap45_config", lambda _: SimpleNamespace(files=files)
+    )
+    monkeypatch.setattr(cap45_pipeline, "_combined_fingerprint", lambda *a: "combined")
+    base = tmp_path / "base" / "network" / "2021" / "scenario=cap45"
+    interim = tmp_path / "interim" / "network" / "2021" / "scenario=cap45"
+    stages = cap45_pipeline._stage_files(base, interim, settings)
+    from mobgrid.layers.gridgraph import write_point_checkpoint
+
+    for name, (marker, *outputs) in stages.items():
+        for path in outputs:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"valid")
+        write_point_checkpoint(
+            marker, "combined" if name == "combined" else name, outputs
+        )
+    for relative in (
+        files.checkpoint,
+        files.edges,
+        files.edge_costs,
+        files.car_costs,
+        files.split_edges,
+        files.split_edge_costs,
+        files.car_local_graph,
+        "am.parquet",
+        "points.parquet",
+    ):
+        path = base / relative
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"input")
+    for name in ("cap45.yaml", "pilot.yaml", "network.yaml", "energy.yaml"):
+        path = tmp_path / "config" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("config", encoding="utf-8")
+    summary = tmp_path / "logs" / "2026-12-19_cap45_layers_2021_summary.md"
+    summary.parent.mkdir()
+    summary.write_text("- Status: complete\n", encoding="utf-8")
+    marker = interim / cap45_pipeline._LAYER_MARKER
+    with pytest.raises(ValueError, match="incomplete or stale"):
+        cap45_pipeline.validate_cap45_layers(tmp_path, 2021, "pilot")
+    marker.write_text(
+        json.dumps({"state": 2021, "status": "building", "summary": summary.name}),
+        encoding="utf-8",
+    )
+    with pytest.raises(ValueError, match="incomplete or stale"):
+        cap45_pipeline.validate_cap45_layers(tmp_path, 2021, "pilot")
+    snapshot = cap45_pipeline._layer_snapshot(
+        tmp_path, 2021, base, interim, settings, summary
+    )
+    marker.write_text(
+        json.dumps(
+            {
+                "state": 2021,
+                "status": "complete",
+                "summary": summary.name,
+                "stages": {name: "complete" for name in stages},
+                "stale_products": [],
+                "fingerprint": snapshot,
+            }
+        ),
+        encoding="utf-8",
+    )
+    cap45_pipeline.validate_cap45_layers(tmp_path, 2021, "pilot")
+    combined_marker, *combined_outputs = stages["combined"]
+    write_point_checkpoint(combined_marker, "baseline", combined_outputs)
+    with pytest.raises(ValueError, match="combined checkpoint"):
+        cap45_pipeline._layer_snapshot(tmp_path, 2021, base, interim, settings, summary)
+    write_point_checkpoint(combined_marker, "combined", combined_outputs)
+    summary.write_text("- Status: failed\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="incomplete or stale"):
+        cap45_pipeline.validate_cap45_layers(tmp_path, 2021, "pilot")
+    summary.write_text("- Status: complete\n", encoding="utf-8")
+    stages["combined"][1].write_bytes(b"baseline graph")
+    with pytest.raises(ValueError, match="incomplete or stale"):
+        cap45_pipeline.validate_cap45_layers(tmp_path, 2021, "pilot")
 
 
 def test_scenario_layers_reject_baseline_area(tmp_path):
@@ -76,11 +201,16 @@ def test_scenario_layers_reject_baseline_area(tmp_path):
 
 def test_scenario_layers_report_stage_failure(tmp_path, monkeypatch):
     settings = _settings()
-    monkeypatch.setattr(cap45_pipeline, "load_pilot_config", lambda _: SimpleNamespace(
-        years=[2021], paths={"base": "base", "interim": "interim"}
-    ))
     monkeypatch.setattr(
-        cap45_pipeline, "load_network_config",
+        cap45_pipeline,
+        "load_pilot_config",
+        lambda _: SimpleNamespace(
+            years=[2021], paths={"base": "base", "interim": "interim"}
+        ),
+    )
+    monkeypatch.setattr(
+        cap45_pipeline,
+        "load_network_config",
         lambda _: SimpleNamespace(states={2021: "state"}, gridgraph=settings),
     )
 
@@ -100,21 +230,27 @@ def test_scenario_layers_report_stage_failure(tmp_path, monkeypatch):
 def test_pipeline_command_prepares_costs_before_rebuilding(tmp_path, monkeypatch):
     events = []
     monkeypatch.setattr(
-        cap45_pipeline, "prepare_cap45",
+        cap45_pipeline,
+        "prepare_cap45",
         lambda state, root: events.append(("prepare", state, root)),
     )
     monkeypatch.setattr(
-        cap45_pipeline, "_load_cap45_config",
+        cap45_pipeline,
+        "_load_cap45_config",
         lambda path: SimpleNamespace(scenario_area="scenario=cap45", speed_kmh=45.0),
     )
     monkeypatch.setattr(
-        cap45_pipeline, "run_pilot_layers",
-        lambda state, **kwargs: events.append(("layers", state, kwargs))
-        or {"status": "complete", "summary": tmp_path / "summary.md"},
+        cap45_pipeline,
+        "run_pilot_layers",
+        lambda state, **kwargs: (
+            events.append(("layers", state, kwargs))
+            or {"status": "complete", "summary": tmp_path / "summary.md"}
+        ),
     )
     assert cap45_pipeline.main(["--state", "2021", "--root", str(tmp_path)]) == 0
     assert events[0] == ("prepare", 2021, tmp_path.resolve())
     assert events[1] == (
-        "layers", 2021, {"root": tmp_path.resolve(), "scenario": "cap45",
-                         "speed_kmh": 45.0},
+        "layers",
+        2021,
+        {"root": tmp_path.resolve(), "scenario": "cap45", "speed_kmh": 45.0},
     )

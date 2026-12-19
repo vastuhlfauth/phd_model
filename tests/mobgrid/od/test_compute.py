@@ -49,6 +49,20 @@ from mobgrid.od.products import AtlasProducts, SearchProducts
 from mobgrid.osm.config import load_network_config
 
 
+def test_cap45_atlas_checks_layer_completion_before_loading_inputs(
+    tmp_path, monkeypatch
+):
+    from mobgrid.layers import cap45_pipeline
+
+    def reject(root, state, area):
+        raise ValueError("cap45 layers stale")
+
+    monkeypatch.setattr(cap45_pipeline, "validate_cap45_layers", reject)
+    with pytest.raises(ValueError, match="cap45 layers stale"):
+        run_od(2021, "pilot", "car", output_products="atlas", scenario="cap45",
+               root=tmp_path)
+
+
 @pytest.mark.parametrize(
     ("mode", "scenario"),
     [("walk", None), ("bike", None), ("car", None), ("car", "cap45")],

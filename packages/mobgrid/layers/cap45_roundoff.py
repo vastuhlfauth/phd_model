@@ -30,6 +30,15 @@ def correct_speed_roundoff(table: pa.Table, speed_kmh: float) -> pa.Table:
     if not np.isfinite(distance).all() or np.any(distance < 0):
         raise ValueError("edge distances must be finite and non-negative")
     minimum = np.asarray(distance, dtype=np.float64) / (speed_kmh / 3.6)
+    if "n_edges" in table.column_names:
+        counts = table.column("n_edges")
+        if counts.null_count or not pa.types.is_integer(counts.type):
+            raise ValueError("n_edges must contain non-negative integers")
+        edge_counts = counts.combine_chunks().to_numpy(zero_copy_only=False)
+        if np.any(edge_counts < 0):
+            raise ValueError("n_edges must contain non-negative integers")
+    else:
+        edge_counts = np.zeros(len(table), dtype=np.int64)
     names = [
         name for name in table.column_names
         if name.startswith("time_") and name.endswith("_s")
@@ -63,10 +72,13 @@ def correct_speed_roundoff(table: pa.Table, speed_kmh: float) -> pa.Table:
         upstream_ceiling[below_upstream] = np.nextafter(
             upstream_ceiling[below_upstream], np.float32(np.inf)
         )
-        lower = np.nextafter(
-            np.nextafter(upstream_ceiling, np.float32(-np.inf)),
-            np.float32(-np.inf),
-        ).astype(np.float64)
+        # Path sums inherit float32 edge times plus rounding of the derived
+        # period and stored distance. Bound these by (n_edges + 2) cap-time ulps.
+        ulp = (
+            np.nextafter(upstream_ceiling, np.float32(np.inf)).astype(np.float64)
+            - upstream_ceiling.astype(np.float64)
+        )
+        lower = minimum - (edge_counts.astype(np.float64) + 2.0) * ulp
         if np.any(too_fast & (values < lower)):
             raise ValueError(f"{name}: speed violation exceeds rounding error")
         fixed = values.copy()

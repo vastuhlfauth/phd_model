@@ -31,7 +31,7 @@ from mobgrid.graph.csr import (
     save_graph,
     validate_edge_cost_join,
 )
-from mobgrid.osm.config import load_network_config
+from mobgrid.osm.config import GridGraphConfig, load_network_config
 
 _EXPECTED_PERIOD_COUNT = 6
 
@@ -628,6 +628,30 @@ def _scenario_hashes(destination: Path, names: set[str]) -> dict[str, str]:
     return hashes
 
 
+def _rebuilt_products(settings: GridGraphConfig) -> set[str]:
+    """Files that must not be copied as if they were capped car layers."""
+    names = {
+        "trunk_links_pattern", "trunk_nodes_pattern", "trunk_checkpoint_pattern",
+        "car_grid_edges_pattern", "car_grid_splits_pattern",
+        "car_grid_unreached_pattern", "trunk_connectors_pattern",
+        "trunk_connector_unreached_pattern", "trunk_bridges_pattern",
+        "trunk_connectors_block5_pattern", "trunk_connector_unreached_block5_pattern",
+        "trunk_connectors_block5_transit_pattern",
+        "trunk_connector_unreached_block5_transit_pattern",
+    }
+    for suffix in ("", "_block5", "_block5_transit"):
+        names.update({
+            f"combined_car_nodes{suffix}_pattern",
+            f"combined_car_outside{suffix}_pattern",
+            f"combined_car_before_bridges_outside{suffix}_pattern",
+        })
+    products = {getattr(settings, name) for name in names}
+    for suffix in ("", "_block5", "_block5_transit"):
+        graph = getattr(settings, f"combined_car_graph{suffix}_pattern")
+        products.add(f"graph/{graph}")
+    return products
+
+
 def _assert_no_extra_files(
     destination: Path, source_names: set[str], checkpoint_name: str
 ) -> None:
@@ -809,8 +833,17 @@ def prepare_cap45(state: int, *, root: Path = Path(".")) -> dict[str, object]:
             "copied_files": [],
         }
         _write_json_atomic(checkpoint, checkpoint_data)
+        rebuilt = _rebuilt_products(network.gridgraph) | {
+            config.files.edge_costs, config.files.car_costs,
+            config.files.split_edge_costs, config.files.car_local_graph,
+            *period_files.values(),
+        }
+        copied_inputs = {
+            name: path for name, path in baseline_files.items()
+            if name not in rebuilt
+        }
         for index, (relative, source_file) in enumerate(
-            sorted(baseline_files.items()), 1
+            sorted(copied_inputs.items()), 1
         ):
             target = destination / PurePosixPath(relative)
             if target.is_symlink():

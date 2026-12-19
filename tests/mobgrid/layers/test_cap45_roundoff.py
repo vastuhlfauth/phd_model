@@ -66,6 +66,25 @@ def test_double_grid_values_allow_float32_upstream_roundoff():
     assert result["time_ff_s"][0].as_py() >= float(distance) / 12.5
 
 
+def test_grid_period_allows_path_rounding_but_rejects_larger_violation():
+    cap = np.float32(100.0)
+    ulp = float(np.spacing(cap))
+    table = pa.table({
+        "distance_m": [1250.0, 1250.0],
+        "n_edges": np.array([1, 2], dtype=np.int32),
+        "time_ff_s": [100.0, 100.0],
+        "time_am_s": [100.0 - 3 * ulp, 100.0 - 4 * ulp],
+    })
+    result = correct_speed_roundoff(table, 45.0)
+    assert result["time_am_s"].to_pylist() == [100.0, 100.0]
+    invalid = table.set_column(
+        table.schema.get_field_index("time_am_s"), "time_am_s",
+        pa.array([100.0 - 4 * ulp, 100.0]),
+    )
+    with pytest.raises(ValueError, match="round"):
+        correct_speed_roundoff(invalid, 45.0)
+
+
 def test_parquet_roundoff_is_atomic_and_idempotent(tmp_path):
     path = tmp_path / "edges.parquet"
     distances = np.array([33.3, 100.0], dtype=np.float32)

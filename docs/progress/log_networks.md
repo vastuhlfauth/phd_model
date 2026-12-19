@@ -3,6 +3,20 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### N2b item 4: cap45 grid resume and atlas guard (2026-12-19)
+
+- Cap-time rounding allows at most `n_edges + 2` float32 ulps, then lifts
+  times to the cap; larger violations still fail.
+- The existing 49-minute grid checkpoint matches unchanged inputs. A read-only
+  check accepts the grid and would lift 53,818 AM values, including tiny
+  differences below the previous failure threshold.
+- Scenario preparation no longer copies rebuilt car layers; existing copied
+  products are marked stale. Atlas requires the completed layer summary and
+  a matching combined checkpoint and input snapshot.
+- Focused cap45, atlas and runner tests: 81 passed; Ruff clean.
+- Real pipeline resume and atlas comparison remain pending. See
+  `docs/data/atlas_cap45_pilot.md` for the chained PowerShell command.
+
 ### N2a: Corsican department validation (2026-12-19)
 
 - Common pilot, radar and AVATAR config validators now accept department codes
