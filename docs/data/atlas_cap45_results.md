@@ -60,3 +60,27 @@
 - Retained edges with a changed time: 605996 (99.674%)
 - Removed edges: 287
 - Added edges: 0
+
+## Run and interpretation
+
+- Cap45 layer rebuild: 118 s.
+- Atlas search: 13.2 ms per origin (6,883 origins).
+- Every metric's total decreased. Most service and nature totals fell by
+  35–49%; the full range is 11.850–49.542% (university and beach metrics
+  include the smaller decreases).
+- At most three origins increased for any one metric. The largest was
+  `jobs_within_15min` at origin `247603487`: 66,182.203 to 71,169.500
+  (+4,987.297). Nearest beach time shortened for origin `247103442` (360 to
+  280 s); nearest river shortened for three origins `248203511`, `248203510`
+  and `247103494`.
+
+These are not cap violations. Grid edges are selected using the fastest
+free-flow path, then their period times are summed along that path. Connector
+searches likewise minimize free-flow time and accumulate period times on the
+selected path. The path can change under cap45, so a period cost for a rebuilt
+grid edge or connector can be lower even though every segment's capped time
+is no lower than baseline. This was observed in the stored layers: seven
+AM-school-term grid edges and 12 matching block5-transit connectors have
+lower period times in cap45. This route-selection approximation explains the
+small per-origin count increases and shorter nearest times; it is recorded as
+known behavior, with no fix required.

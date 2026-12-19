@@ -14,8 +14,15 @@ Newest entry first. Add yours at the top.
   products are marked stale. Atlas requires the completed layer summary and
   a matching combined checkpoint and input snapshot.
 - Focused cap45, atlas and runner tests: 81 passed; Ruff clean.
-- Real pipeline resume and atlas comparison remain pending. See
-  `docs/data/atlas_cap45_pilot.md` for the chained PowerShell command.
+- Gironde cap45 layers completed in 118 s; atlas took 13.2 ms/origin for
+  6,883 origins. Every total decreased; most service/nature metrics fell
+  35–49% (full range 11.850–49.542%). At most 3 origins increased per metric;
+  the maximum was +4,987.297 jobs within 15 min at origin 247603487.
+- Nearest beach shortened at 247103442; nearest river shortened at 3 origins.
+  Cause confirmed: both grid and connector searches choose paths by free-flow
+  time, then sum period costs along those paths. Changed paths can therefore
+  lower stored period costs even with every segment capped. This is a known
+  approximation; no fix is needed. Details: `docs/data/atlas_cap45_results.md`.
 
 ### N2a: Corsican department validation (2026-12-19)
 
