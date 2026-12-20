@@ -41,6 +41,16 @@ def _names(steps):
     return [step.key for step in steps]
 
 
+def test_jobs_comparison_runs_checkpointed_key_prerequisites() -> None:
+    commands = national._jobs_comparison_commands(2021, Path("national"))
+    assert [command[2] for command in commands[:5]] == [
+        "landgrid.jobs.osm_public", "landgrid.jobs.controls",
+        "landgrid.jobs.ff_premises", "landgrid.jobs.agriculture",
+        "landgrid.jobs.public_sites",
+    ]
+    assert all("--ignore-choice" in command for command in commands[5:])
+
+
 def test_build_steps_order_and_social_stage():
     steps = national.build_steps(
         [2023, 2021], ["social", "origins", "jobs"], Path("/n")

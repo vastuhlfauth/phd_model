@@ -291,12 +291,21 @@ def test_control_geography_marks_cross_epci_splits_for_key_weighting() -> None:
         {"60054": "E1", "60694": "E2"},
         {"E1", "E2"},
     )
-
     assert resolved.source_to_control["60054"] == "60054"
     rules = {item["rule"] for item in resolved.rules}
     assert "key_weighted_epci_split" in rules
     assert resolved.source_to_control["60694"] == "60694"
 
+
+def test_passage_uses_same_epci_control_unit(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        "landgrid.jobs.controls._read_workbook",
+        lambda *_: [("15141", "15141"), ("15141", "15031")],
+    )
+    assert _read_passage(
+        Path("unused"), 2022, selected_communes={"15141", "15031"},
+        epci_by_commune={"15141": "E1", "15031": "E1"},
+    ) == {"15141": "15141", "15031": "15141"}
 
 def _controls_fixture(root: Path) -> None:
     """Create both census formats; section 7.2 includes a full shared EPCI."""

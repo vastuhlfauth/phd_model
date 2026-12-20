@@ -31,6 +31,7 @@ from landgrid.jobs.controls import (
     _data_outputs_match,
     _file_signatures,
     _insert_mapping_rows,
+    _read_epci_members,
     _read_passage,
     _source_path,
     _stage_config_signature,
@@ -940,7 +941,7 @@ def _select_construction_allocation(
 def _build_typeact_imputations(
     connection: duckdb.DuckDBPyConnection, minimum_sample: int
 ) -> None:
-    """Split missing-cconac surface by typeact shares, with department fallback."""
+    """Split typeact keys using EPCI, département, then national samples (7.2)."""
     invalid = connection.sql("""
         SELECT count(*) FROM premises_typeact
         WHERE cell_id IS NULL OR commune IS NULL OR epci IS NULL
@@ -964,40 +965,47 @@ def _build_typeact_imputations(
         FROM premises_typeact
         GROUP BY cell_id, commune, epci, department, typeact, vacancy_proxy
     """)
-    missing_samples = connection.execute("""
-        SELECT count(*) FROM typeact_targets t
-        LEFT JOIN typeact_sample_totals e
-          ON e.scope = 'epci' AND e.scope_code = t.epci AND e.typeact = t.typeact
-        LEFT JOIN typeact_sample_totals d
-          ON d.scope = 'department' AND d.scope_code = t.department
-             AND d.typeact = t.typeact
-        WHERE t.footprint_weight > 0 AND coalesce(e.premises, 0) < ?
-          AND coalesce(d.premises, 0) = 0
-    """, [minimum_sample]).fetchone()[0]
-    if missing_samples:
-        raise ValueError("typeact has no department sample for weighted premises")
     connection.execute("""
-        CREATE TEMP TABLE typeact_shares AS
-        WITH scopes AS (
+        CREATE TEMP TABLE typeact_sample_scopes AS
             SELECT t.*,
                 CASE WHEN coalesce(e.premises, 0) >= ?
-                     THEN 'epci' ELSE 'department' END AS sample_scope,
+                     THEN 'epci'
+                     WHEN coalesce(d.premises, 0) > 0 THEN 'department'
+                     WHEN coalesce(n.premises, 0) > 0 THEN 'national'
+                     ELSE 'none' END AS sample_scope,
                 CASE WHEN coalesce(e.premises, 0) >= ?
-                     THEN t.epci ELSE t.department END AS sample_scope_code
+                     THEN t.epci
+                     WHEN coalesce(d.premises, 0) > 0 THEN t.department
+                     ELSE 'national' END AS sample_scope_code
             FROM typeact_targets t
             LEFT JOIN typeact_sample_totals e
               ON e.scope = 'epci' AND e.scope_code = t.epci AND e.typeact = t.typeact
-        )
+            LEFT JOIN typeact_sample_totals d
+              ON d.scope = 'department' AND d.scope_code = t.department
+                 AND d.typeact = t.typeact
+            LEFT JOIN typeact_sample_totals n
+              ON n.scope = 'national' AND n.scope_code = 'national'
+                 AND n.typeact = t.typeact
+    """, [minimum_sample, minimum_sample])
+    for department, typeact, scope in connection.sql("""
+        SELECT DISTINCT department, typeact, sample_scope
+        FROM typeact_sample_scopes WHERE sample_scope IN ('national', 'none')
+          AND footprint_weight > 0 ORDER BY ALL
+    """).fetchall():
+        logger.warning("Typeact fallback: department=%s typeact=%s scope=%s",
+                       department, typeact, scope)
+    connection.execute("""
+        CREATE TEMP TABLE typeact_shares AS
         SELECT t.cell_id, t.commune, t.epci, t.department, t.typeact,
                t.vacancy_proxy, t.weight, t.footprint_weight, t.premises,
                t.sample_scope,
                s.job_group, s.premises::DOUBLE / total.premises AS share
-        FROM scopes t
+        FROM typeact_sample_scopes t
         JOIN typeact_samples s ON s.scope = t.sample_scope
              AND s.scope_code = t.sample_scope_code AND s.typeact = t.typeact
         JOIN typeact_sample_totals total ON total.scope = s.scope
              AND total.scope_code = s.scope_code AND total.typeact = s.typeact
-    """, [minimum_sample, minimum_sample])
+    """)
     connection.execute("""
         CREATE TEMP TABLE typeact_imputed_weights AS
         SELECT method, epci, job_group AS sector, cell_id, commune,
@@ -1013,7 +1021,8 @@ def _build_typeact_imputations(
 
 
 def _centres(
-    connection: duckdb.DuckDBPyConnection, contours: Path, resolution: int
+    connection: duckdb.DuckDBPyConnection, contours: Path, resolution: int,
+    arrondissements: dict[str, str] | None = None,
 ) -> None:
     """Assign unsupported positive-population cells to 2026 contour centres."""
     connection.execute("CREATE TEMP TABLE centres(cell_id BIGINT, commune VARCHAR)")
@@ -1029,6 +1038,13 @@ def _centres(
     connection.execute("LOAD spatial")
     source = contours_table(connection, contours)
     connection.execute(
+        "CREATE TEMP TABLE centre_arrondissements(native VARCHAR, commune VARCHAR)"
+    )
+    if arrondissements:
+        _insert_mapping_rows(
+            connection, "centre_arrondissements", list(arrondissements.items())
+        )
+    connection.execute(
         f"""
         INSERT INTO centres
         WITH missing AS (
@@ -1041,12 +1057,16 @@ def _centres(
             ) r USING (cell_id)
             WHERE o.ind > 0 AND coalesce(r.residences, 0) = 0
         ), polygons AS (
-            SELECT code AS commune,
+            SELECT coalesce(a.commune, c.code) AS commune,
                    ST_Transform(geom, 'EPSG:4326', 'EPSG:3035', true) AS geom
-            FROM {source}
+            FROM {source} c LEFT JOIN centre_arrondissements a ON c.code=a.native
         )
         SELECT m.cell_id, p.commune FROM missing m JOIN polygons p
           ON ST_Covers(p.geom, m.point)
+        QUALIFY row_number() OVER (
+            PARTITION BY m.cell_id
+            ORDER BY ST_Contains(p.geom, m.point) DESC, p.commune
+        ) = 1
     """,
         [resolution, resolution, resolution, resolution],
     )
@@ -1836,6 +1856,7 @@ def build_market(
     signature = {
         "version": 6,
         "allocation_product_version": 3,
+        "key_fallback_version": 1,
         "inputs": _file_signatures(inputs, root),
         "groups": sorted(groups),
         "config": _stage_config_signature(root, config, "market", year),
@@ -1907,12 +1928,20 @@ def build_market(
                 source_year,
                 config.geography,
                 selected_communes=member_codes,
+                epci_by_commune=_read_epci_members(
+                    root / _source_path(sources, config.geography.epci_source),
+                    None, config.geography,
+                ),
             )
+            passage.update(origin_config.cog_arrondissements)
             connection.execute(
                 "CREATE TEMP TABLE passage(native VARCHAR, commune VARCHAR)"
             )
             _insert_mapping_rows(connection, "passage", list(passage.items()))
-            _centres(connection, contours, origin_config.downscale.cell_resolution_m)
+            _centres(
+                connection, contours, origin_config.downscale.cell_resolution_m,
+                origin_config.cog_arrondissements,
+            )
             split_population(connection, config.report.conservation_relative_tolerance)
             connection.execute("""
                 CREATE TEMP TABLE population AS
@@ -1949,6 +1978,29 @@ def build_market(
             connection.read_parquet(str(typeact_samples_path)).create_view(
                 "typeact_samples"
             )
+            needs_pool = connection.execute("""
+                SELECT count(*) FROM premises_typeact t
+                LEFT JOIN (
+                    SELECT scope_code, typeact, sum(premises) AS premises
+                    FROM typeact_samples WHERE scope='department' GROUP BY ALL
+                ) d ON d.scope_code=t.department AND d.typeact=t.typeact
+                WHERE t.footprint_weight > 0 AND coalesce(d.premises, 0)=0
+            """).fetchone()[0]
+            if needs_pool:
+                from landgrid.jobs.ff_premises import national_typeact_samples
+
+                pooled = national_typeact_samples(connection, root, year)
+                signature["inputs"].update(_file_signatures([pooled], root))
+                connection.execute("""
+                    CREATE TEMP TABLE typeact_samples_with_pool AS
+                    SELECT * FROM typeact_samples
+                    UNION ALL SELECT * FROM read_parquet(?)
+                """, [str(pooled)])
+                connection.execute("DROP VIEW typeact_samples")
+                connection.execute(
+                    "CREATE VIEW typeact_samples AS "
+                    "SELECT * FROM typeact_samples_with_pool"
+                )
             allocate_keys(
                 connection,
                 groups,
@@ -1963,6 +2015,22 @@ def build_market(
                 connection, config.report.conservation_relative_tolerance
             )
             report_text = _validation_report(connection, config, groups)
+            sample_fallbacks = connection.sql("""
+                SELECT DISTINCT department, typeact, sample_scope
+                FROM typeact_sample_scopes
+                WHERE sample_scope IN ('national', 'none') AND footprint_weight > 0
+                ORDER BY ALL
+            """).fetchall()
+            report_text += (
+                "\n\n## Typeact sample fallbacks\n\n"
+                "Without a pooled sample, the existing all-premises then "
+                "individuals key fallback applies.\n\n"
+                "| Departement | Typeact | Sample |\n|---|---|---|\n"
+                + "\n".join(
+                    f"| {dept} | {typeact} | {scope} |"
+                    for dept, typeact, scope in sample_fallbacks
+                )
+            )
             report_text += _construction_report(connection, config, fits, full)
             scores = _market_scores(connection) if not using_choice else None
             score_payload = (
@@ -2458,12 +2526,20 @@ def build_public(
                 source_year,
                 config.geography,
                 selected_communes=member_codes,
+                epci_by_commune=_read_epci_members(
+                    root / _source_path(sources, config.geography.epci_source),
+                    None, config.geography,
+                ),
             )
+            passage.update(origin_config.cog_arrondissements)
             connection.execute(
                 "CREATE TEMP TABLE passage(native VARCHAR, commune VARCHAR)"
             )
             _insert_mapping_rows(connection, "passage", list(passage.items()))
-            _centres(connection, contours, origin_config.downscale.cell_resolution_m)
+            _centres(
+                connection, contours, origin_config.downscale.cell_resolution_m,
+                origin_config.cog_arrondissements,
+            )
             split_population(connection, config.report.conservation_relative_tolerance)
             connection.execute("""
                 CREATE TEMP TABLE population AS
@@ -2476,14 +2552,19 @@ def build_public(
                 ("public_sites", sites),
             ):
                 connection.read_parquet(str(path)).create_view(f"{name}_input")
+                connection.execute(f"""
+                    CREATE TEMP TABLE {name}_mapped AS
+                    SELECT p.* REPLACE (coalesce(g.commune, p.commune) AS commune)
+                    FROM {name}_input p LEFT JOIN passage g ON p.commune=g.native
+                """)
                 if connection.sql(
-                    f"SELECT count(*) FROM {name}_input p "
+                    f"SELECT count(*) FROM {name}_mapped p "
                     "ANTI JOIN members m USING (commune)"
                 ).fetchone()[0]:
                     raise ValueError(f"{name} contains communes outside the controls")
                 connection.execute(
                     f"CREATE TEMP TABLE {name} AS SELECT p.*, m.epci "
-                    f"FROM {name}_input p JOIN members m USING (commune)"
+                    f"FROM {name}_mapped p JOIN members m USING (commune)"
                 )
             allocate_public_keys(
                 connection, groups, config.report.conservation_relative_tolerance

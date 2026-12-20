@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import logging
+import os
 import time
 from pathlib import Path
 
@@ -388,6 +390,68 @@ def _report(connection: duckdb.DuckDBPyConnection, threshold: int) -> str:
     return "\n".join(lines)
 
 
+def national_typeact_samples(
+    connection: duckdb.DuckDBPyConnection, root: Path, year: int
+) -> Path:
+    """Cache pooled coded-premises counts for section 7.2 over metropolitan France."""
+    from common.areas import metropolitan_departments
+
+    from landgrid.contours import SHARED_DIRECTORY
+
+    config = load_jobs_config(root / "config" / "jobs.yaml")
+    origins = load_origins_config(root / "config" / "origins.yaml")
+    vintage = config.premises.vintages[year]
+    paths = [
+        root / origins.vintages[vintage].parquet_pattern.format(department=dept)
+        for dept in metropolitan_departments()
+    ]
+    fingerprint = hashlib.sha256(json.dumps({
+        "inputs": _file_signatures(paths, root),
+        "divisions": config.premises.division_ranges,
+    }, sort_keys=True).encode()).hexdigest()
+    target = root / SHARED_DIRECTORY / (
+        Path(config.premises.typeact_samples_pattern.format(year=year)).stem
+        + f"_{fingerprint[:16]}.parquet"
+    )
+    if target.is_file():
+        return target
+    started = time.monotonic()
+    target.parent.mkdir(parents=True, exist_ok=True)
+    connection.read_parquet([str(path) for path in paths]).create_view(
+        "_national_typeact_source"
+    )
+    connection.execute(
+        "CREATE OR REPLACE TEMP TABLE _national_typeact_divisions"
+        "(division INTEGER, job_group VARCHAR)"
+    )
+    _insert_mapping_rows(connection, "_national_typeact_divisions", [
+        (division, group)
+        for group, (first, last) in config.premises.division_ranges.items()
+        for division in range(first, last + 1)
+    ])
+    temporary = target.with_name(f"{target.name}.{os.getpid()}.tmp")
+    try:
+        connection.execute("""
+            COPY (
+                SELECT 'national' AS scope, 'national' AS scope_code,
+                       n.typeact, d.job_group, count(*)::BIGINT AS premises
+                FROM _national_typeact_source n
+                JOIN _national_typeact_divisions d ON d.division = try_cast(
+                    regexp_extract(trim(n.cconac), '^(\\d{2})', 1) AS INTEGER
+                )
+                WHERE trim(CAST(n.dteloc AS VARCHAR)) = '4'
+                  AND n.typeact IS NOT NULL
+                GROUP BY n.typeact, d.job_group
+            ) TO ? (FORMAT PARQUET)
+        """, [str(temporary)])
+        replace_with_retry(temporary, target)
+    finally:
+        temporary.unlink(missing_ok=True)
+    logger.warning("Pooled national typeact samples in %.2f seconds",
+                   time.monotonic() - started)
+    return target
+
+
 def build_premises(year: int, root: Path = Path(".")) -> Path:
     """Write resumable restricted cell-commune FF premises weights (section 7.2)."""
     root = root.resolve()
@@ -402,7 +466,10 @@ def build_premises(year: int, root: Path = Path(".")) -> Path:
     passage_path = root / _source_path(sources, geo.passage_source)
     members = _read_epci_members(epci, pilot.department, geo)
     vintage = config.premises.vintages[year]
-    passage = _read_passage(passage_path, vintage, geo, selected_communes=set(members))
+    passage = _read_passage(
+        passage_path, vintage, geo, selected_communes=set(members),
+        epci_by_commune=members,
+    )
     departments = sorted({commune[:2] for commune in members})
     pattern = origins.vintages[vintage].parquet_pattern
     inputs = [epci, passage_path]

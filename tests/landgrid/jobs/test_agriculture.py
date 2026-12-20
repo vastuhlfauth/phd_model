@@ -506,6 +506,7 @@ def test_two_year_farm_workflow_and_full_fit(
     monkeypatch.setattr(agriculture, "_check_premises_source", lambda *_: None)
     monkeypatch.setattr(agriculture, "_check_farm_source", lambda *_: None)
     monkeypatch.setattr(agriculture, "load_origins_config", lambda _: SimpleNamespace(
+        cog_arrondissements={},
         report=SimpleNamespace(
             output_directory=config.report.output_directory,
             ff_cell_communes_pattern="ff_cell_communes_{vintage}.parquet",
@@ -521,6 +522,9 @@ def test_two_year_farm_workflow_and_full_fit(
     monkeypatch.setattr("landgrid.jobs.controls._read_passage", lambda *_, **__: {
         commune: commune for commune, _ in members
     })
+    monkeypatch.setattr(
+        agriculture, "_read_epci_members", lambda *_: dict(members)
+    )
     monkeypatch.setattr(allocate, "_centres", lambda con, *_: con.execute(
         "CREATE TABLE centres(cell_id BIGINT, commune VARCHAR)"
     ))

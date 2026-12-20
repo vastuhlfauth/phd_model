@@ -253,10 +253,12 @@ def _jobs_commands(
     )
 
 
-def _jobs_comparison_commands(state: int) -> tuple[tuple[str, ...], ...]:
+def _jobs_comparison_commands(
+    state: int, national_dir: Path | None = None,
+) -> tuple[tuple[str, ...], ...]:
     """Run score-only key comparisons for one area and state."""
     year = ("--year", state)
-    return tuple(
+    return _jobs_commands(state, national_dir)[:5] + tuple(
         _module(
             "landgrid.jobs.allocate", *year, "--groups", groups, "--ignore-choice"
         )
@@ -300,7 +302,10 @@ def build_steps(
             )
         if "jobs_compare" in wanted:
             steps.append(
-                Step("jobs_compare", state, _jobs_comparison_commands(state))
+                Step(
+                    "jobs_compare", state,
+                    _jobs_comparison_commands(state, national_dir),
+                )
             )
         if "social" in wanted:
             command = _module("landgrid.destinations", "social", "--year", state)
@@ -643,13 +648,23 @@ def _choose_jobs(args: argparse.Namespace) -> int:
         return 2
     names = [f"d{code}" for code in metropolitan_departments()]
     started = time.perf_counter()
+    from landgrid.jobs.ff_premises import national_typeact_samples
+    from landgrid.origins.job import open_restricted_connection
+
+    connection, spill = open_restricted_connection(repo_root / "data" / "interim")
+    try:
+        for state in args.states:
+            national_typeact_samples(connection, repo_root, state)
+    finally:
+        connection.close()
+        spill.cleanup()
     results, steps = run_all(
         names,
         args.states,
         ["jobs_compare"],
         repo_root=repo_root,
         workers=workers,
-        national_dir=None,
+        national_dir=repo_root / NATIONAL_SUBDIR,
     )
     table = summary_table(results, steps)
     summary_path = repo_root / "logs" / (

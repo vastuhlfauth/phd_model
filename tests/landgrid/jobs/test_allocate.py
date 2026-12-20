@@ -607,6 +607,28 @@ def test_centre_fallback_uses_2026_geometry(
     assert con.sql("SELECT cell_id, commune FROM centres").fetchall() == [(cell, "A")]
 
 
+def test_centre_fallback_maps_arrondissements_and_resolves_overlap(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with duckdb.connect() as con:
+        con.execute("LOAD spatial")
+        con.execute("""
+            CREATE TABLE contours AS SELECT code,
+                ST_Transform(ST_MakeEnvelope(1000, 2000, 1200, 2200),
+                             'EPSG:3035', 'EPSG:4326', true) AS geom
+            FROM (VALUES ('75101'), ('99999')) t(code)
+        """)
+        monkeypatch.setattr(allocate, "contours_table", lambda *_: "contours")
+        con.execute("CREATE TABLE origins AS SELECT 1000005::BIGINT cell_id, 20 ind")
+        con.execute("""
+            CREATE TABLE residences(
+                cell_id BIGINT, idcom VARCHAR, main_residences DOUBLE
+            )
+        """)
+        allocate._centres(con, Path("unused"), 200, {"75101": "75056"})
+        assert con.sql("SELECT * FROM centres").fetchall() == [(1000005, "75056")]
+
+
 def test_allocation_fallbacks_and_epci_totals() -> None:
     con = duckdb.connect()
     _empty_typeact_tables(con)
@@ -861,7 +883,8 @@ def test_positive_control_without_any_key_is_error() -> None:
         allocate_keys(con, ["BE"], 1e-9, 30)
 
 
-def test_typeact_split_falls_back_to_department_sample() -> None:
+@pytest.mark.parametrize("scope", ["department", "national", "none"])
+def test_typeact_split_falls_back_to_department_sample(scope: str) -> None:
     con = duckdb.connect()
     con.execute("""
         CREATE TABLE premises_typeact(
@@ -887,24 +910,32 @@ def test_typeact_split_falls_back_to_department_sample() -> None:
             ('department', '33', 'BUR1', 'BE', 20),
             ('department', '33', 'BUR1', 'FZ', 10)
     """)
+    if scope != "department":
+        con.execute("DELETE FROM typeact_samples WHERE scope='department'")
+    if scope == "national":
+        con.execute("""
+            INSERT INTO typeact_samples VALUES
+                ('national', 'national', 'BUR1', 'BE', 20),
+                ('national', 'national', 'BUR1', 'FZ', 10)
+        """)
 
     _build_typeact_imputations(con, 30)
 
     assert con.sql("""
         SELECT DISTINCT sample_scope FROM typeact_shares
-    """).fetchall() == [("department",)]
+    """).fetchall() == ([] if scope == "none" else [(scope,)])
     assert con.sql("""
         SELECT method, sector, sum(weight)
         FROM typeact_imputed_weights
         GROUP BY method, sector ORDER BY method, sector
-    """).fetchall() == [
+    """).fetchall() == ([] if scope == "none" else [
         ("typeact", "BE", 10.0),
         ("typeact", "FZ", 5.0),
         ("typeact_footprint", "BE", 10.0),
         ("typeact_footprint", "FZ", 5.0),
         ("typeact_no_vacancy", "BE", 6.0),
         ("typeact_no_vacancy", "FZ", 3.0),
-    ]
+    ])
 
 
 def test_typeact_variant_allocates_split_weight_to_each_group() -> None:
@@ -1193,6 +1224,7 @@ def test_market_build_report_and_resume(
         allocate,
         "load_origins_config",
         lambda _: SimpleNamespace(
+            cog_arrondissements={},
             report=SimpleNamespace(
                 output_directory="data/interim/landgrid",
                 ff_cell_communes_pattern="ff_cell_communes_{vintage}.parquet",
@@ -1216,8 +1248,12 @@ def test_market_build_report_and_resume(
     monkeypatch.setattr(
         allocate, "_read_passage", lambda *_, **__: {"old": "A", "B": "B"}
     )
+    monkeypatch.setattr(allocate, "_read_epci_members", lambda *_: {"A": "E1"})
 
-    def centres(con: duckdb.DuckDBPyConnection, path: Path, resolution: int) -> None:
+    def centres(
+        con: duckdb.DuckDBPyConnection, path: Path, resolution: int,
+        arrondissements: dict[str, str] | None = None,
+    ) -> None:
         con.execute("CREATE TABLE centres(cell_id BIGINT, commune VARCHAR)")
         con.execute("INSERT INTO centres VALUES (2, 'A')")
 

@@ -16,6 +16,31 @@ from landgrid.jobs.controls import (
 from landgrid.jobs.ff_premises import stage_premises
 
 
+def test_national_typeact_pool_counts_each_raw_partition_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config = load_jobs_config()
+    monkeypatch.setattr(ff_premises, "load_jobs_config", lambda _: config)
+    monkeypatch.setattr("common.areas.metropolitan_departments", lambda: ["01", "02"])
+    monkeypatch.setattr(ff_premises, "load_origins_config", lambda _: SimpleNamespace(
+        vintages={2022: SimpleNamespace(parquet_pattern="ff_{department}.parquet")}
+    ))
+    for dept in ("01", "02"):
+        pq.write_table(pa.table({
+            "dteloc": ["4", "4", "1"], "typeact": ["BUR", "BUR", "BUR"],
+            "cconac": ["10", "41", "10"],
+        }), tmp_path / f"ff_{dept}.parquet")
+    with duckdb.connect() as con:
+        target = ff_premises.national_typeact_samples(con, tmp_path, 2021)
+        assert con.execute(
+            "SELECT job_group, premises FROM read_parquet(?) ORDER BY job_group",
+            [str(target)],
+        ).fetchall() == [("BE", 2), ("FZ", 2)]
+        stamp = target.stat().st_mtime_ns
+        assert ff_premises.national_typeact_samples(con, tmp_path, 2021) == target
+        assert target.stat().st_mtime_ns == stamp
+
+
 def test_footprint_fallback_contains_nearest_and_shared() -> None:
     con = duckdb.connect()
     con.execute("LOAD spatial")

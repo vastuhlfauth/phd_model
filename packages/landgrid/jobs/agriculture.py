@@ -1324,12 +1324,20 @@ def build_farm_allocation(
             passage = _read_passage(
                 passage_path, source_year, config.geography,
                 selected_communes=member_codes,
+                epci_by_commune=_read_epci_members(
+                    root / _source_path(sources, config.geography.epci_source),
+                    None, config.geography,
+                ),
             )
+            passage.update(origins.cog_arrondissements)
             connection.execute(
                 "CREATE TEMP TABLE passage(native VARCHAR, commune VARCHAR)"
             )
             _insert_mapping_rows(connection, "passage", list(passage.items()))
-            _centres(connection, contours, origins.downscale.cell_resolution_m)
+            _centres(
+                connection, contours, origins.downscale.cell_resolution_m,
+                origins.cog_arrondissements,
+            )
             split_population(connection, config.report.conservation_relative_tolerance)
             connection.execute("""
                 CREATE TEMP TABLE population AS
@@ -1342,8 +1350,13 @@ def build_farm_allocation(
                 ("farm_land", land),
             ):
                 connection.read_parquet(str(path)).create_view(f"{name}_input")
+                connection.execute(f"""
+                    CREATE TEMP TABLE {name}_mapped AS
+                    SELECT p.* REPLACE (coalesce(g.commune, p.commune) AS commune)
+                    FROM {name}_input p LEFT JOIN passage g ON p.commune=g.native
+                """)
                 outside = connection.sql(
-                    f"SELECT count(*) FROM {name}_input p "
+                    f"SELECT count(*) FROM {name}_mapped p "
                     "ANTI JOIN members m USING (commune)"
                 ).fetchone()[0]
                 if outside and name != "farm_land":
@@ -1358,7 +1371,7 @@ def build_farm_allocation(
                         )
                 connection.execute(
                     f"CREATE TEMP TABLE {name} AS SELECT p.*, m.epci "
-                    f"FROM {name}_input p JOIN members m USING (commune)"
+                    f"FROM {name}_mapped p JOIN members m USING (commune)"
                 )
             tolerance = config.report.conservation_relative_tolerance
             fits = allocate_farm_keys(

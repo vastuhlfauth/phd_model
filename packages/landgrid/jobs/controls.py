@@ -803,6 +803,7 @@ def _read_passage(
     settings: GeographyConfig | None = None,
     *,
     selected_communes: set[str] | None = None,
+    epci_by_commune: dict[str, str] | None = None,
 ) -> dict[str, str]:
     """Map COM codes to 2026 using row-6 headers, without allocating splits."""
     settings = settings or load_jobs_config().geography
@@ -813,6 +814,19 @@ def _read_passage(
         f"SELECT CODGEO_{year}, CODGEO_{settings.target_year} "
         "FROM cog_workbook WHERE NIVGEO = 'COM'",
     )
+    resolved: dict[str, str] = {}
+    if epci_by_commune is not None:
+        selected_epcis = {
+            epci for commune, epci in epci_by_commune.items()
+            if selected_communes is None or commune in selected_communes
+        }
+        geography = _resolve_control_geography(
+            rows, epci_by_commune, selected_epcis
+        )
+        if any(item["rule"] == "key_weighted_epci_split"
+               for item in geography.rules):
+            raise ValueError("commune passage crosses EPCIs")
+        resolved = geography.source_to_control
     targets: dict[str, set[str]] = {}
     for source, target in rows:
         if source and target:
@@ -821,11 +835,18 @@ def _read_passage(
     passage: dict[str, str] = {}
     for source, successors in targets.items():
         if len(successors) > 1:
+            if source in resolved:
+                passage[source] = resolved[source]
+                continue
             if selected_communes is None or successors & selected_communes:
                 raise ValueError(f"ambiguous commune passage for {source}")
             # Unrelated splits are outside the pilot; never pick one successor.
             continue
         passage[source] = next(iter(successors))
+    if epci_by_commune is not None:
+        for commune in epci_by_commune:
+            passage.setdefault(commune, commune)
+    passage.update(resolved)
     return passage
 
 

@@ -1052,7 +1052,8 @@ def build_public_sites(
     )
     members = _read_epci_members(epci, pilot.department, config.geography)
     passage = _read_passage(
-        passage_path, vintage, config.geography, selected_communes=set(members)
+        passage_path, vintage, config.geography, selected_communes=set(members),
+        epci_by_commune=members,
     )
     departments = sorted({commune[:2] for commune in members})
     ff_pattern = origins.vintages[vintage].parquet_pattern

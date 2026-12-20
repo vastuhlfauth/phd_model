@@ -1,5 +1,26 @@
 # Landgrid origins
 
+## 2026-12-20 - National comparison sample and prerequisite repairs
+
+- Pool coded FF typeact samples nationally once per vintage, with input/config
+  fingerprints; preserve EPCI and departement samples, then use the pool.
+  An absent pooled typeact uses the existing all-premises/individuals fallback.
+  Log and report each affected departement/typeact.
+- Map configured municipal arrondissements for population/centres. Resolve
+  overlapping centre contours by interior containment, then lowest code.
+- Run checkpoint-aware OSM, controls, premises, farm and public prerequisites
+  before comparing; retain unchanged completed key outputs.
+- Reuse the controls' same-EPCI split rule for FF/public/population passages,
+  retaining mappings outside the selected EPCIs for halo population.
+- Original choice summary lists 74 failed area-states: 51 empty typeact
+  samples, 11 missing FF keys, 6 centre failures, 6 unmapped residences.
+  d69 failed only for missing FF in 2023. d02 2021 comparison passed in 97 s.
+- d15 now builds all missing keys; d75 passes centre assignment but exposes
+  the invalid per-area fitted comparison. The user approved national fitting
+  restructuring; no single-EPCI fallback is introduced.
+- Focused tests: 157 passed; Ruff clean. The combined synthetic run
+  unexpectedly took 198 s; subsequent validation will use smaller selectors.
+
 ## 2026-12-20 - National jobs choice and commune targets
 
 - Add a resumable `jobs_compare` runner stage for core-only score evidence,
