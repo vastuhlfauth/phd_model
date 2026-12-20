@@ -719,6 +719,17 @@ def split_graph_inputs(
         affected.schema,
         costs.schema,
     )
+    edge_columns = {
+        row[0] for row in connection.execute(
+            f"DESCRIBE SELECT * FROM read_parquet('{edges_source}')"
+        ).fetchall()
+    }
+    if "node_elevations_m" in split_edges.column_names:
+        split_edges = split_edges.drop(["node_elevations_m"])
+    edge_projection = (
+        "e.* EXCLUDE (node_elevations_m)"
+        if "node_elevations_m" in edge_columns else "e.*"
+    )
 
     edge_name, cost_name = "_graph_split_edges", "_graph_split_costs"
     connection.register(edge_name, split_edges)
@@ -739,7 +750,8 @@ def split_graph_inputs(
             _write_copy(
                 connection,
                 f"""
-                    SELECT e.* FROM read_parquet('{edges_source}') e
+                    SELECT {edge_projection}
+                    FROM read_parquet('{edges_source}') e
                     WHERE NOT EXISTS (
                         SELECT 1 FROM _graph_split_events s
                         WHERE s.mode = e.mode AND s.edge_key = e.edge_key

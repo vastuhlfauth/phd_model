@@ -6,6 +6,8 @@ Read this file at the start of every task and update it at the end.
 
 - National atlas car stages are configured for free-flow and AM school-term
   weekday costs only; the Gironde pilot remains six-period.
+- Persisted graph split edges omit elevation profiles after climb and grade
+  derivation; grid geometry and node sequences remain available.
 
 ## Where the history is
 

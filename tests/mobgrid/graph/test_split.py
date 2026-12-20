@@ -1,7 +1,6 @@
 from pathlib import Path
 
 import duckdb
-import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
@@ -404,12 +403,7 @@ def test_split_edges_preserves_costs_counts_and_profile_on_two_way_edges(tmp_pat
     assert foot_first["signal_count"] == 1
     assert foot_second["stop_count"] == 2
     assert output_costs["bike:f#2"]["bike_zero_speed_segments"] == 6
-    np.testing.assert_allclose(
-        output_edges["car:f#1"]["node_elevations_m"], [0.0, 5.0]
-    )
-    np.testing.assert_allclose(
-        output_edges["car:f#2"]["node_elevations_m"], [5.0, 10.0, 20.0]
-    )
+    assert "node_elevations_m" not in pq.read_schema(split.edges_path).names
     assert output_edges["bike:f#1"]["to_node_id"] == -301
     assert output_edges["bike:f#2"]["from_node_id"] == -301
     assert output_edges["bike:f#2"]["to_node_id"] == -302

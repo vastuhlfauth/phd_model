@@ -1,5 +1,9 @@
 ## Decisions taken while coding
 
+- 2026-12-20, national atlas storage: `_split/edges.parquet` omits
+  `node_elevations_m` after split calculations; retain `node_ids` and
+  `geometry_wkb` for grid construction and cap45 rebuilds.
+
 - 2026-12-20, national atlas: car costs and network layers store free-flow plus
   AM school-term weekday only. The Gironde pilot retains all six periods; the
   other four national peak periods can be added later for the full model.

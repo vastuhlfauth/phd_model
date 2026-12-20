@@ -3,6 +3,14 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### N2b national atlas: compact split-edge storage (2026-12-20)
+
+- Removed `node_elevations_m` from persisted `_split/edges.parquet`; split
+  elevation profiles still drive climb and grade calculations during splitting.
+- Retained `node_ids` and `geometry_wkb`, required by grid construction, and
+  retained all cap45 inputs.
+- Synthetic graph split tests: 11 passed; Ruff clean. No data files changed.
+
 ### N2b national atlas: car-period and storage reductions (2026-12-20)
 
 - Added a national-only configured car-period subset: free flow plus AM
