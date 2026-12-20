@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import shutil
 import string
 import time
@@ -185,6 +186,11 @@ def _atomic_copy(source: Path, destination: Path) -> None:
         replace_with_retry(temporary, destination)
     finally:
         temporary.unlink(missing_ok=True)
+
+
+def _hardlink(source: Path, destination: Path) -> None:
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    os.link(source, destination)
 
 
 def _path_under(root: Path, configured: str) -> Path:
@@ -628,6 +634,27 @@ def _scenario_hashes(destination: Path, names: set[str]) -> dict[str, str]:
     return hashes
 
 
+def _validate_references(
+    source: Path,
+    destination: Path,
+    expected_hashes: dict[str, str],
+) -> None:
+    for relative, expected_hash in expected_hashes.items():
+        baseline = source / PurePosixPath(relative)
+        reference = destination / PurePosixPath(relative)
+        if (
+            not baseline.is_file()
+            or not reference.is_file()
+            or reference.is_symlink()
+            or not os.path.samefile(baseline, reference)
+            or _sha256(baseline) != expected_hash
+            or _sha256(reference) != expected_hash
+        ):
+            raise ValueError(
+                f"cap45 baseline reference is stale or changed: {relative}"
+            )
+
+
 def _rebuilt_products(settings: GridGraphConfig) -> set[str]:
     """Files that must not be copied as if they were capped car layers."""
     names = {
@@ -816,7 +843,13 @@ def prepare_cap45(
                     )
                 if checkpoint_data.get("status") == "complete":
                     expected_hashes = checkpoint_data.get("output_hashes")
-                    actual_hashes = _scenario_hashes(destination, required)
+                    reference_hashes = checkpoint_data.get("reference_hashes")
+                    if not isinstance(reference_hashes, dict):
+                        raise ValueError("cap45 checkpoint has no reference provenance")
+                    _validate_references(source, destination, reference_hashes)
+                    actual_hashes = _scenario_hashes(
+                        destination, required | set(reference_hashes)
+                    )
                     if actual_hashes != expected_hashes:
                         raise ValueError(
                             "completed scenario products changed since preparation; "
@@ -845,7 +878,7 @@ def prepare_cap45(
             "scenario_area": config.scenario_area,
             "speed_kmh": config.speed_kmh,
             "status": "preparing",
-            "copied_files": [],
+            "referenced_files": [],
         }
         _write_json_atomic(checkpoint, checkpoint_data)
         rebuilt = _rebuilt_products(network.gridgraph) | {
@@ -857,21 +890,39 @@ def prepare_cap45(
             name: path for name, path in baseline_files.items()
             if name not in rebuilt
         }
+        reference_hashes = {
+            relative: file_hashes[relative] for relative in copied_inputs
+        }
         for index, (relative, source_file) in enumerate(
             sorted(copied_inputs.items()), 1
         ):
             target = destination / PurePosixPath(relative)
             if target.is_symlink():
                 raise ValueError(f"scenario path must not be a symlink: {target}")
-            if not target.is_file() or _sha256(target) != file_hashes[relative]:
-                _atomic_copy(source_file, target)
-            checkpoint_data["copied_files"] = [
-                *checkpoint_data["copied_files"],
+            if (
+                target.is_file()
+                and os.path.samefile(source_file, target)
+                and _sha256(target) == file_hashes[relative]
+            ):
+                pass
+            else:
+                target.unlink(missing_ok=True)
+                _hardlink(source_file, target)
+            checkpoint_data["referenced_files"] = [
+                *checkpoint_data["referenced_files"],
                 relative,
             ]
+            checkpoint_data["reference_hashes"] = {
+                name: digest
+                for name, digest in reference_hashes.items()
+                if name in checkpoint_data["referenced_files"]
+            }
             _write_json_atomic(checkpoint, checkpoint_data)
             if index % 100 == 0:
-                _append_log(log_path, f"Copied {index}/{len(baseline_files)} files")
+                _append_log(
+                    log_path,
+                    f"Referenced {index}/{len(copied_inputs)} baseline files",
+                )
 
         output_files: list[tuple[Path, Path, str, bool]] = [
             (
@@ -929,11 +980,16 @@ def prepare_cap45(
         finally:
             connection.close()
 
+        _validate_references(source, destination, reference_hashes)
         _assert_no_extra_files(destination, set(baseline_files), checkpoint_name)
-        output_hashes = _scenario_hashes(destination, required)
+        output_hashes = _scenario_hashes(
+            destination, required | set(reference_hashes)
+        )
         checkpoint_data.update(
             {
                 "status": "complete",
+                "referenced_files": sorted(reference_hashes),
+                "reference_hashes": reference_hashes,
                 "output_hashes": output_hashes,
                 "completed_at_utc": datetime.now(timezone.utc).isoformat(),
             }
@@ -942,13 +998,15 @@ def prepare_cap45(
         status = "written"
         _append_log(
             log_path,
-            f"Prepared {len(baseline_files)} files at {config.speed_kmh:g} km/h",
+            f"Prepared {len(baseline_files)} files at {config.speed_kmh:g} km/h "
+            "with baseline references",
         )
         return {
             "status": status,
             "scenario": destination,
             "summary": summary_path,
             "file_count": len(baseline_files),
+            "referenced_file_count": len(reference_hashes),
             "period_count": len(period_files),
         }
     except Exception as exc:

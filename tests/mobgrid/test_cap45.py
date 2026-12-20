@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import heapq
+import os
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -270,17 +271,11 @@ def _configure_loader(monkeypatch: pytest.MonkeyPatch) -> None:
     )
 
 
-def test_preparation_does_not_copy_rebuilt_layers(tmp_path, monkeypatch):
+def test_preparation_references_baseline_and_skips_rebuilt_layers(
+    tmp_path, monkeypatch
+):
     root, baseline = _write_fixture(tmp_path)
     _configure_loader(monkeypatch)
-    copied = []
-    atomic_copy = cap45._atomic_copy
-
-    def record_copy(source, destination):
-        copied.append(source.relative_to(baseline).as_posix())
-        atomic_copy(source, destination)
-
-    monkeypatch.setattr(cap45, "_atomic_copy", record_copy)
     for relative in (
         "grid_car_1000m.parquet", "trunk_links.parquet",
         "trunk_connectors.parquet", "trunk_bridges.parquet",
@@ -298,10 +293,13 @@ def test_preparation_does_not_copy_rebuilt_layers(tmp_path, monkeypatch):
     assert not (scenario / "trunk_bridges.parquet").exists()
     assert not (scenario / "graph" / "combined_car_block5_transit.npz").exists()
     assert not (scenario / "combined_car_block5_transit_nodes.parquet").exists()
-    assert not {
+    for relative in ("edges.parquet", "_split/edges.parquet"):
+        assert os.path.samefile(baseline / relative, scenario / relative)
+    for relative in (
         "edge_costs.parquet", "car_costs.parquet", "_split/edge_costs.parquet",
         "graph/car_local.npz", *[f"{period}.parquet" for period in _PERIODS],
-    }.intersection(copied)
+    ):
+        assert not os.path.samefile(baseline / relative, scenario / relative)
 
 
 def _shortest_time(graph, source: int, target: int) -> float:
@@ -450,17 +448,33 @@ def test_prepare_resumes_after_downstream_layers_write_outputs(
 ) -> None:
     root, baseline = _write_fixture(tmp_path)
     _configure_loader(monkeypatch)
-    (baseline / "grid.parquet").write_bytes(b"baseline grid")
     cap45.prepare_cap45(2021, root=root)
     scenario = baseline.parent / "scenario=cap45"
-    (scenario / "grid.parquet").write_bytes(b"rebuilt grid")
+    (scenario / "grid_car_1000m.parquet").write_bytes(b"rebuilt grid")
     (scenario / "new-layer.parquet").write_bytes(b"new layer")
 
     assert cap45.prepare_cap45(2021, root=root)["status"] == "skipped"
-    assert (scenario / "grid.parquet").read_bytes() == b"rebuilt grid"
+    assert (scenario / "grid_car_1000m.parquet").read_bytes() == b"rebuilt grid"
     (scenario / "car_costs.parquet").write_bytes(b"corrupted")
     with pytest.raises(ValueError, match="changed"):
         cap45.prepare_cap45(2021, root=root)
+
+
+def test_prepare_rejects_replaced_baseline_reference(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    root, baseline = _write_fixture(tmp_path)
+    _configure_loader(monkeypatch)
+    cap45.prepare_cap45(2021, root=root)
+    scenario = baseline.parent / "scenario=cap45"
+    reference = scenario / "edges.parquet"
+    reference.unlink()
+    reference.write_bytes((baseline / "edges.parquet").read_bytes())
+
+    with pytest.raises(ValueError, match="reference"):
+        cap45.prepare_cap45(2021, root=root)
+
+    assert (baseline / "edges.parquet").is_file()
 
 
 def test_prepare_accepts_zero_length_split_edges(
