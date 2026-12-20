@@ -1,5 +1,12 @@
 ## Decisions taken while coding
 
+- 2026-12-20, N1 jobs: choose every market/public/agriculture key once
+  nationally over core communes and all metropolitan EPCIs, with each commune
+  counted once. Allocate each EPCI total to communes nationally, then let area
+  outputs allocate commune totals to cells. Same-EPCI COG splits form one
+  pre-split control unit; cross-EPCI splits use the selected group's own key
+  weights. Record the mapping rule and conserve each EPCI exactly once.
+
 - 2026-12-19, N1: supersede the 1 km public-site fallback: keep unmatched
   points only within 100 m of metropolitan commune contours; drop the rest.
 

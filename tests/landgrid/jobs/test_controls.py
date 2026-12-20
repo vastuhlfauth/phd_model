@@ -14,6 +14,7 @@ from landgrid.jobs.controls import (
     _noise,
     _read_epci_members,
     _read_passage,
+    _resolve_control_geography,
     aggregate_epci,
     build_controls,
     load_jobs_config,
@@ -179,6 +180,49 @@ def test_section_7_2_passage_workbook_uses_headers_and_communes(
     }
 
 
+def test_control_geography_unites_same_epci_splits_and_maps_current_codes() -> None:
+    resolved = _resolve_control_geography(
+        [
+            ("15141", "15031"),
+            ("15141", "15035"),
+            ("15141", "15047"),
+            ("15141", "15141"),
+            ("15141", "15171"),
+            ("01001", "01001"),
+        ],
+        {
+            "15031": "E1", "15035": "E1", "15047": "E1",
+            "15141": "E1", "15171": "E1", "01001": "E2",
+        },
+        {"E1", "E2"},
+    )
+
+    assert resolved.source_to_control["15141"] == "15141"
+    assert {
+        resolved.member_to_control[member]
+        for member in ("15031", "15035", "15047", "15141", "15171")
+    } == {"15141"}
+    assert resolved.control_epcis["15141"] == "E1"
+    assert resolved.member_to_control["01001"] == "01001"
+    assert [item["rule"] for item in resolved.rules] == ["pre_split_union"]
+
+
+def test_control_geography_marks_cross_epci_splits_for_key_weighting() -> None:
+    resolved = _resolve_control_geography(
+        [("60054", "60054"), ("60054", "60694")],
+        {"60054": "E1", "60694": "E2"},
+        {"E1", "E2"},
+    )
+
+    assert resolved.source_to_control["60054"] == "60054"
+    assert resolved.rules == ({
+        "source": "60054",
+        "successors": ["60054", "60694"],
+        "epcis": ["E1", "E2"],
+        "rule": "key_weighted_epci_split",
+    },)
+
+
 def _controls_fixture(root: Path) -> None:
     """Create both census formats; section 7.2 includes a full shared EPCI."""
     config_dir = root / "config"
@@ -199,6 +243,9 @@ def _controls_fixture(root: Path) -> None:
             ["CODGEO", "LIBGEO", "EPCI", "LIBEPCI", "DEP", "REG"],
             ["33008", "Merged", "A", "Shared", "33", "75"],
             ["33002", "Zero jobs", "A", "Shared", "33", "75"],
+            ["33010", "Former commune", "A", "Shared", "33", "75"],
+            ["33011", "Successor", "A", "Shared", "33", "75"],
+            ["33012", "Recent creation", "A", "Shared", "33", "75"],
             ["24001", "Outside", "A", "Shared", "24", "75"],
             ["01001", "Other", "B", "Other", "01", "84"],
         ],
@@ -212,6 +259,9 @@ def _controls_fixture(root: Path) -> None:
             ["COM", "33409", "33409", "33008"],
             ["COM", "33008", "33008", "33008"],
             ["COM", "33002", "33002", "33002"],
+            ["COM", "33010", "33010", "33010"],
+            ["COM", "33010", "33011", "33011"],
+            ["COM", "", "33011", "33011"],
             ["COM", "24001", "24001", "24001"],
             ["COM", "01001", "01001", "01001"],
         ],
@@ -221,6 +271,9 @@ def _controls_fixture(root: Path) -> None:
         "33409": {"CA": 10.0, "JA": 5.0, "MA": 2.0},
         "33008": {"QB": 3.00445},
         "33002": {},
+        "33010": {},
+        "33011": {},
+        "33012": {},
         "24001": {"BZ": 4.0},
         "01001": {"AZ": 100000.0},
     }
@@ -277,6 +330,8 @@ def _controls_fixture(root: Path) -> None:
         for classification in ("na38", "na5"):
             records = []
             for commune, observations in values.items():
+                if year == 2021 and commune == "33011":
+                    continue
                 totals = (
                     {code: observations.get(code, 0.0) for code in observed_na38}
                     if classification == "na38"
@@ -390,6 +445,9 @@ def test_section_7_2_controls_preserve_scoped_totals_and_zero_groups(
     assert summary["department_na5"]["matches_reference"]
     assert summary["outside_scope_commune_count"] == 1
     assert summary["unmapped_commune_count"] == 0
+    assert {
+        item["rule"] for item in summary["commune_mapping_rules"]
+    } == {"pre_split_union", "current_cog_2026_identity"}
     assert summary["code_compatibility"]["same_na38_codes"]
     assert summary["code_compatibility"]["same_group_codes"]
     assert summary["epci_group_cells_below_50"] == 12
@@ -400,7 +458,7 @@ def test_section_7_2_controls_preserve_scoped_totals_and_zero_groups(
             "WHERE classification = 'group' ORDER BY commune, sector",
             [str(output)],
         ).fetchall()
-        assert len(rows) == 36
+        assert len(rows) == 60
         assert sum(value for commune, sector, value in rows) == pytest.approx(24.00445)
         assert all(jobs == 0 for commune, sector, jobs in rows if commune == "33002")
         assert next(
@@ -408,6 +466,12 @@ def test_section_7_2_controls_preserve_scoped_totals_and_zero_groups(
             for commune, sector, jobs in rows
             if commune == "33008" and sector == "JZ-NZ"
         ) == pytest.approx(7.0)
+        member_path = tmp_path / summary["outputs"][2]
+        assert connection.execute(
+            "SELECT commune, control_commune FROM read_parquet(?) "
+            "WHERE commune IN ('33010', '33011') ORDER BY commune",
+            [str(member_path)],
+        ).fetchall() == [("33010", "33010"), ("33011", "33010")]
         epci_rows = connection.execute(
             "SELECT sector, jobs FROM read_parquet(?) WHERE classification = 'group'",
             [str(tmp_path / summary["outputs"][1])],
@@ -418,9 +482,9 @@ def test_section_7_2_controls_preserve_scoped_totals_and_zero_groups(
                 sum(value for _, group, value in rows if group == sector),
                 rel=1e-9,
             )
-    assert summary["noise_by_commune_jobs_size"]["under_50"]["commune_count"] == 3
+    assert summary["noise_by_commune_jobs_size"]["under_50"]["commune_count"] == 5
     assert summary["noise_by_commune_jobs_size"]["under_50"]["below_5_share"] == (
-        pytest.approx(34 / 36)
+        pytest.approx(58 / 60)
     )
 
 

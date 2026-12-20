@@ -1,5 +1,20 @@
 # Landgrid origins
 
+## 2026-12-20 - National jobs controls refresh
+
+- Resolve COG successor/split geography across configured census vintages.
+  Same-EPCI successors share one control commune; current communes absent from
+  the passage table use identity mapping only when present in current EPCI data.
+- Preserve the commune-to-control crosswalk and mapping rules with controls.
+  Add `--force` and a national refresh wrapper that snapshots previous Parquets,
+  compares existing commune/EPCI outputs row-for-row, and writes the comparison
+  before removing snapshots. New crosswalk files are reported separately.
+- On changed controls, rerun the dependent farm-land stage; it currently has
+  no controls input in its checkpoint signature and will safely reuse unchanged
+  land outputs.
+- Synthetic controls/refresh tests: 20 passed; Ruff clean. Full-area refresh
+  was approved and is pending; national key choice/allocation remain in progress.
+
 ## 2026-12-19 - Area public sites and inland nature reports
 
 - Enforce the public-site drop-fraction guard only when building national

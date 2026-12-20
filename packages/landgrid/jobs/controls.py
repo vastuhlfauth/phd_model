@@ -11,6 +11,7 @@ import shutil
 import tempfile
 import time
 import zipfile
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
@@ -72,6 +73,148 @@ class GeographyConfig(BaseModel):
     epci_range: str
 
 
+@dataclass(frozen=True)
+class ControlGeography:
+    """Census controls mapped to distinct commune units and their COG members."""
+
+    source_to_control: dict[str, str]
+    member_to_control: dict[str, str]
+    control_epcis: dict[str, str]
+    rules: tuple[dict[str, Any], ...]
+
+
+def _resolve_control_geography(
+    passage_rows: list[tuple[Any, Any]],
+    epci_by_commune: dict[str, str],
+    selected_epcis: set[str],
+    historical_rows: list[tuple[Any, Any]] | None = None,
+) -> ControlGeography:
+    """Resolve COG successor events without splitting same-EPCI control units."""
+    targets_by_source: dict[str, set[str]] = {}
+    for source, target in passage_rows:
+        if source and target:
+            targets_by_source.setdefault(str(source).strip(), set()).add(
+                str(target).strip()
+            )
+
+    source_to_control: dict[str, str] = {}
+    member_to_control: dict[str, str] = {}
+    control_epcis: dict[str, str] = {}
+    rules: list[dict[str, Any]] = []
+    cross_epci: list[dict[str, Any]] = []
+    historical_targets: dict[str, set[str]] = {}
+    for source, target in historical_rows or []:
+        if source and target:
+            historical_targets.setdefault(str(source).strip(), set()).add(
+                str(target).strip()
+            )
+    split_control_by_successor: dict[str, str] = {}
+    split_rules: dict[str, dict[str, Any]] = {}
+    for source, targets in sorted(historical_targets.items()):
+        successors = sorted(targets)
+        epcis = {
+            epci_by_commune[code]
+            for code in successors
+            if code in epci_by_commune
+        }
+        if (
+            len(successors) > 1
+            and len(epcis) == 1
+            and epcis & selected_epcis
+        ):
+            for successor in successors:
+                split_control_by_successor[successor] = source
+            split_rules[source] = {
+                "source": source,
+                "successors": successors,
+                "epcis": sorted(epcis),
+                "rule": "pre_split_union",
+            }
+    for source, targets in sorted(targets_by_source.items()):
+        successors = sorted(targets)
+        epcis = {
+            epci_by_commune[code]
+            for code in successors
+            if code in epci_by_commune
+        }
+        if (
+            len(successors) > 1
+            and len(epcis) == 1
+            and epcis & selected_epcis
+        ):
+            for successor in successors:
+                split_control_by_successor[successor] = source
+            split_rules[source] = {
+                "source": source,
+                "successors": successors,
+                "epcis": sorted(epcis),
+                "rule": "pre_split_union",
+            }
+    rules.extend(split_rules.values())
+
+    for source, targets in sorted(targets_by_source.items()):
+        successors = sorted(targets)
+        epcis = sorted({
+            epci_by_commune[code]
+            for code in successors
+            if code in epci_by_commune
+        })
+        if not set(epcis) & selected_epcis:
+            continue
+        missing_epcis = set(successors) - epci_by_commune.keys()
+        if missing_epcis:
+            raise ValueError(
+                f"COG successors lack 2026 EPCI membership for {source}: "
+                f"{sorted(missing_epcis)}"
+            )
+        if len(successors) == 1:
+            control = split_control_by_successor.get(
+                successors[0], successors[0]
+            )
+            source_to_control[source] = control
+            member_to_control[successors[0]] = control
+            control_epcis[control] = epcis[0]
+            continue
+        if len(epcis) == 1:
+            source_to_control[source] = source
+            for successor in successors:
+                member_to_control[successor] = source
+            control_epcis[source] = epcis[0]
+            continue
+
+        source_to_control[source] = source
+        for successor in successors:
+            member_to_control[successor] = successor
+            control_epcis[successor] = epci_by_commune[successor]
+        cross_epci.append({
+            "source": source,
+            "successors": successors,
+            "epcis": epcis,
+            "rule": "key_weighted_epci_split",
+        })
+
+    for commune, epci in epci_by_commune.items():
+        if epci in selected_epcis and commune not in member_to_control:
+            member_to_control[commune] = commune
+            control_epcis[commune] = epci
+            if commune not in targets_by_source:
+                source_to_control[commune] = commune
+                rules.append({
+                    "source": commune,
+                    "successors": [commune],
+                    "epcis": [epci],
+                    "rule": "current_cog_2026_identity",
+                })
+    if cross_epci:
+        rules.extend(cross_epci)
+    return ControlGeography(
+        source_to_control=source_to_control,
+        member_to_control=member_to_control,
+        control_epcis=control_epcis,
+        rules=tuple(rules),
+    )
+
+
 class ReportConfig(BaseModel):
     """Configured interim products and numerical/reporting thresholds."""
 
@@ -79,6 +222,7 @@ class ReportConfig(BaseModel):
     output_directory: str
     logs_directory: str
     commune_pattern: str
+    commune_members_pattern: str
     epci_pattern: str
     summary_pattern: str
     small_count_threshold: int = Field(gt=0)
@@ -667,7 +811,7 @@ def _read_passage(
 
 def _read_epci_members(
     path: Path,
-    department: str,
+    department: str | None,
     settings: GeographyConfig | None = None,
 ) -> dict[str, str]:
     """Select full 2026 EPCIs, including communes outside the pilot department."""
@@ -678,7 +822,10 @@ def _read_epci_members(
         settings.epci_range,
         "SELECT CODGEO, EPCI, DEP FROM cog_workbook",
     )
-    selected = {epci for commune, epci, dep in rows if dep == department and epci}
+    selected = {
+        epci for commune, epci, dep in rows
+        if epci and (department is None or dep == department)
+    }
     members: dict[str, str] = {}
     for commune, epci, _dep in rows:
         if commune and epci in selected:
@@ -688,6 +835,42 @@ def _read_epci_members(
     if not members:
         raise ValueError("no EPCI members selected for the pilot department")
     return members
+
+
+def _read_control_geography(
+    path: Path,
+    year: int,
+    epci_by_commune: dict[str, str],
+    selected_epcis: set[str],
+    settings: GeographyConfig | None = None,
+    historical_years: tuple[int, ...] = (),
+) -> ControlGeography:
+    """Read COG events and construct historical control-unit membership."""
+    settings = settings or load_jobs_config().geography
+    history_columns = [
+        historical_year
+        for historical_year in historical_years
+        if historical_year != year and historical_year != settings.target_year
+    ]
+    columns = [f"CODGEO_{year}", f"CODGEO_{settings.target_year}"]
+    columns.extend(f"CODGEO_{history_year}" for history_year in history_columns)
+    rows = _read_workbook(
+        path,
+        "COM",
+        settings.passage_range,
+        f"SELECT {', '.join(columns)} FROM cog_workbook WHERE NIVGEO = 'COM'",
+    )
+    historical_rows = [
+        (row[index], row[1])
+        for row in rows
+        for index in range(2, len(columns))
+    ]
+    return _resolve_control_geography(
+        [row[:2] for row in rows],
+        epci_by_commune,
+        selected_epcis,
+        historical_rows,
+    )
 
 
 def _load_census(
@@ -816,11 +999,17 @@ def _scope_observations(
     ).fetchone()[0]
     if invalid:
         raise ValueError(f"{name}: missing or invalid pilot employment observations")
-    missing = connection.sql(
-        f"SELECT count(*) FROM members m ANTI JOIN {name} s USING (commune)"
-    ).fetchone()[0]
+    missing = [
+        row[0]
+        for row in connection.sql(
+            f"SELECT m.commune FROM members m ANTI JOIN {name} s USING (commune) "
+            "ORDER BY m.commune"
+        ).fetchall()
+    ]
     if missing:
-        raise ValueError(f"{name}: census missing selected EPCI member communes")
+        raise ValueError(
+            f"{name}: census missing selected EPCI member communes: {missing}"
+        )
 
 
 def _complete_controls(connection: duckdb.DuckDBPyConnection) -> None:
@@ -928,6 +1117,28 @@ def _write_controls(
             f"SELECT {key}, 'NA5' AS classification, 'NA5:' || sector AS sector, jobs "
             f"FROM {level}_na5 ORDER BY ALL"
         ).write_parquet(str(temporary))
+        replace_with_retry(temporary, destination)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
+def _write_control_members(
+    geography: ControlGeography, destination: Path
+) -> None:
+    """Write current COG communes to their unsplit control units."""
+    table = pa.Table.from_pylist([
+        {
+            "commune": commune,
+            "control_commune": control,
+            "epci": geography.control_epcis[control],
+        }
+        for commune, control in sorted(geography.member_to_control.items())
+    ])
+    temporary = destination.with_suffix(".tmp.parquet")
+    try:
+        import pyarrow.parquet as pq
+
+        pq.write_table(table, temporary, compression="zstd")
         replace_with_retry(temporary, destination)
     finally:
         temporary.unlink(missing_ok=True)
@@ -1104,7 +1315,9 @@ def _summarize_controls(
     }
 
 
-def build_controls(year: int, root: Path = Path(".")) -> dict[str, Any]:
+def build_controls(
+    year: int, root: Path = Path("."), *, force: bool = False
+) -> dict[str, Any]:
     """Build resumable section 7.2 controls; preserve fractional source job totals."""
     root = root.resolve()
     config = load_jobs_config(root / "config" / "jobs.yaml")
@@ -1118,6 +1331,7 @@ def build_controls(year: int, root: Path = Path(".")) -> dict[str, Any]:
     outputs = [
         directory / settings.commune_pattern.format(year=year),
         directory / settings.epci_pattern.format(year=year),
+        directory / settings.commune_members_pattern.format(year=year),
     ]
     summary_path = directory / settings.summary_pattern.format(year=year)
     geo = config.geography
@@ -1135,14 +1349,16 @@ def build_controls(year: int, root: Path = Path(".")) -> dict[str, Any]:
             ],
         )
     ]
-    signature = {"version": 2, "inputs": _file_signatures(inputs, root)}
+    signature = {"version": 4, "inputs": _file_signatures(inputs, root)}
     with logged_job(
         root / settings.logs_directory,
         f"jobs_controls_{year}",
         [str(path.relative_to(root)) for path in inputs],
         settings.small_count_threshold,
     ) as job:
-        if summary_path.is_file() and all(path.is_file() for path in outputs):
+        if not force and summary_path.is_file() and all(
+            path.is_file() for path in outputs
+        ):
             previous = json.loads(summary_path.read_text(encoding="utf-8"))
             if previous.get("signature") == signature and previous.get(
                 "output_signatures"
@@ -1153,17 +1369,36 @@ def build_controls(year: int, root: Path = Path(".")) -> dict[str, Any]:
                 job.warnings = previous["warnings"].copy()
                 return previous
         started = time.monotonic()
-        members = _read_epci_members(
+        epci_by_commune = _read_epci_members(
             root / _source_path(sources, geo.epci_source),
-            pilot.department,
+            None,
             geo,
         )
-        passage = _read_passage(
+        selected_epcis = {
+            epci for commune, epci in epci_by_commune.items()
+            if commune.startswith(pilot.department)
+        }
+        if not selected_epcis:
+            raise ValueError("no EPCI selected for the control department")
+        geography = _read_control_geography(
             root / _source_path(sources, geo.passage_source),
             year,
+            epci_by_commune,
+            selected_epcis,
             geo,
-            selected_communes=set(members),
+            tuple(config.census),
         )
+        cross_epci_splits = [
+            item for item in geography.rules
+            if item["rule"] == "key_weighted_epci_split"
+        ]
+        if cross_epci_splits:
+            raise ValueError(
+                "COG split crosses EPCIs and needs the national chosen key before "
+                f"controls can be allocated: {cross_epci_splits}"
+            )
+        passage = geography.source_to_control
+        members = geography.control_epcis
         logger.warning(
             "Read COG workbooks in %.2f seconds", time.monotonic() - started
         )
@@ -1254,10 +1489,15 @@ def build_controls(year: int, root: Path = Path(".")) -> dict[str, Any]:
                     "year": year,
                     "scope": f"full_{geo.target_year}_pilot_epcis",
                     "selected_epci_count": len(set(members.values())),
-                    "selected_epci_member_count": len(members),
+                    "selected_epci_member_count": sum(
+                        epci in selected_epcis
+                        for epci in epci_by_commune.values()
+                    ),
+                    "selected_control_unit_count": len(members),
                     "outside_scope_commune_count": outside,
                     "unmapped_commune_count": len(unmapped),
                     "unmapped_communes": unmapped,
+                    "commune_mapping_rules": list(geography.rules),
                     **statistics,
                     "code_compatibility": compatibility,
                     "warnings": job.warnings.copy(),
@@ -1266,8 +1506,11 @@ def build_controls(year: int, root: Path = Path(".")) -> dict[str, Any]:
                     "signature": signature,
                 }
                 started = time.monotonic()
-                for level, output in zip(("commune", "epci"), outputs, strict=True):
+                for level, output in zip(
+                    ("commune", "epci"), outputs[:2], strict=True
+                ):
                     _write_controls(connection, level, output)
+                _write_control_members(geography, outputs[2])
                 logger.warning(
                     "Wrote control tables in %.2f seconds", time.monotonic() - started
                 )
@@ -1283,7 +1526,7 @@ def build_controls(year: int, root: Path = Path(".")) -> dict[str, Any]:
                     temporary.unlink(missing_ok=True)
                 job.counts = {
                     "selected_epcis": len(set(members.values())),
-                    "selected_member_communes": len(members),
+                    "selected_member_communes": summary["selected_epci_member_count"],
                     "outside_scope_communes": outside,
                     "unmapped_communes": len(unmapped),
                     "small_epci_group_cells": statistics["epci_group_cells_below_50"],
@@ -1302,8 +1545,9 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Build workplace employment controls")
     parser.add_argument("--year", type=int, required=True)
     parser.add_argument("--root", type=Path, default=Path("."))
+    parser.add_argument("--force", action="store_true")
     args = parser.parse_args(argv)
-    summary = build_controls(args.year, args.root)
+    summary = build_controls(args.year, args.root, force=args.force)
     print(f"Summary: {summary['summary']}")
     print(f"Scoped job totals: {summary['totals']}")
     return 0
