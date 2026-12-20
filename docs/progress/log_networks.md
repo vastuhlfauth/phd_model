@@ -3,12 +3,22 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### N2b national atlas: remove completed grid batches (2026-12-20)
+
+- The national runner removes car/bike `.parts` after each final grid checkpoint.
+- A complete, validated national cap45 build now removes the consumed baseline
+  and cap45 `_split` tables; their pre-cleanup fingerprints are retained and
+  revalidated, while the pilot split is retained for comparisons.
+- Complete cap45 reruns validate and reuse their layer snapshot before cleanup.
+- Runner, cap45 and cleanup tests: 41 passed; Ruff clean. No existing data
+  files or grid checkpoints changed.
+
 ### N2b national atlas: compact split-edge storage (2026-12-20)
 
 - Removed `node_elevations_m` from persisted `_split/edges.parquet`; split
   elevation profiles still drive climb and grade calculations during splitting.
 - Retained `node_ids` and `geometry_wkb`, required by grid construction, and
-  retained all cap45 inputs.
+  retained all cap45 inputs until the national cap45 layer checkpoint completes.
 - Synthetic graph split tests: 11 passed; Ruff clean. No data files changed.
 
 ### N2b national atlas: car-period and storage reductions (2026-12-20)

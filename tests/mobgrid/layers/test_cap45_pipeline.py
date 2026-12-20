@@ -73,6 +73,16 @@ def test_scenario_layers_run_in_order_and_validate_each_checkpoint(
     )
     monkeypatch.setattr(
         cap45_pipeline,
+        "cleanup_grid_parts",
+        lambda state, area, mode, **kwargs: events.append(("cleanup", mode)),
+    )
+    monkeypatch.setattr(
+        cap45_pipeline,
+        "cleanup_national_split_inputs",
+        lambda state, **kwargs: events.append(("cleanup", "split")),
+    )
+    monkeypatch.setattr(
+        cap45_pipeline,
         "run_trunk_connectors",
         lambda *a, **k: events.append(
             (k["variant"], k.get("core_only", False))
@@ -89,14 +99,22 @@ def test_scenario_layers_run_in_order_and_validate_each_checkpoint(
         lambda marker, *a: events.append(marker.name) or False,
     )
     monkeypatch.setattr(cap45_pipeline, "check_reduced_speeds", lambda *a, **k: 1)
-    monkeypatch.setattr(cap45_pipeline, "_layer_snapshot", lambda *a: "snapshot")
+    monkeypatch.setattr(
+        cap45_pipeline, "_layer_snapshot", lambda *a, **k: "snapshot"
+    )
+    monkeypatch.setattr(
+        cap45_pipeline,
+        "_national_split_input_fingerprint",
+        lambda *a, **k: "split-inputs",
+    )
     result = cap45_pipeline.run_pilot_layers(
         2021, root=tmp_path, scenario="cap45", speed_kmh=45.0, area=area
     )
-    assert events == [
+    expected_events = [
         ("links", core_only),
         ".trunk.json",
         ("grid", core_only),
+        ("cleanup", "car"),
         ".grid.json",
         ("own_cell", core_only),
         ".own.json",
@@ -105,6 +123,9 @@ def test_scenario_layers_run_in_order_and_validate_each_checkpoint(
         "combined",
         ".combined.json",
     ]
+    if area == "national":
+        expected_events.append(("cleanup", "split"))
+    assert events == expected_events
     assert result["summary"].is_file()
     assert "car grid: skipped" in result["summary"].read_text(encoding="utf-8")
 
@@ -208,6 +229,108 @@ def test_cap45_completion_guard_requires_summary_and_matching_graph(
     stages["combined"][1].write_bytes(b"baseline graph")
     with pytest.raises(ValueError, match="incomplete or stale"):
         cap45_pipeline.validate_cap45_layers(tmp_path, 2021, "pilot")
+
+
+def test_complete_national_cap45_skips_and_cleans_without_split_inputs(
+    tmp_path, monkeypatch
+):
+    settings = _settings()
+    monkeypatch.setattr(
+        cap45_pipeline,
+        "load_pilot_config",
+        lambda _: SimpleNamespace(
+            years=[2021], paths={"base": "base", "interim": "interim"}
+        ),
+    )
+    monkeypatch.setattr(
+        cap45_pipeline,
+        "load_network_config",
+        lambda _: SimpleNamespace(
+            states={2021: "state"},
+            gridgraph=settings,
+            national_car_periods=("am",),
+        ),
+    )
+    monkeypatch.setattr(cap45_pipeline, "validate_cap45_layers", lambda *a, **k: None)
+    cleanups = []
+    monkeypatch.setattr(
+        cap45_pipeline,
+        "cleanup_grid_parts",
+        lambda *a, **k: cleanups.append("grid"),
+    )
+    monkeypatch.setattr(
+        cap45_pipeline,
+        "cleanup_national_split_inputs",
+        lambda *a, **k: cleanups.append("split"),
+    )
+    interim = tmp_path / "interim" / "network" / "2021" / "scenario=cap45"
+    interim.mkdir(parents=True)
+    (interim / cap45_pipeline._LAYER_MARKER).write_text(
+        json.dumps({"status": "complete", "summary": "done_summary.md"}),
+        encoding="utf-8",
+    )
+
+    result = cap45_pipeline.run_pilot_layers(
+        2021, root=tmp_path, scenario="cap45", speed_kmh=45.0, area="national"
+    )
+
+    assert result == {
+        "status": "skipped",
+        "summary": tmp_path / "logs" / "done_summary.md",
+    }
+    assert cleanups == ["grid", "split"]
+
+
+def test_national_split_provenance_survives_cleanup(tmp_path, monkeypatch):
+    files = SimpleNamespace(
+        split_edges="_split/edges.parquet",
+        split_edge_costs="_split/edge_costs.parquet",
+    )
+    monkeypatch.setattr(
+        cap45_pipeline,
+        "load_pilot_config",
+        lambda _: SimpleNamespace(paths={"base": "data/base"}),
+    )
+    monkeypatch.setattr(
+        cap45_pipeline, "_load_cap45_config", lambda _: SimpleNamespace(files=files)
+    )
+    state_root = tmp_path / "data" / "base" / "network" / "2021"
+    split_files = [
+        state_root / area / name
+        for area in ("national", "scenario=cap45")
+        for name in (
+            files.split_edges,
+            files.split_edge_costs,
+            "_split/nodes_car.parquet",
+            "_split/nodes_bike.parquet",
+            "_split/nodes_foot.parquet",
+        )
+    ]
+    for path in split_files:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"split input")
+
+    fingerprint = cap45_pipeline._national_split_input_fingerprint(
+        tmp_path, 2021
+    )
+    assert cap45_pipeline._national_split_input_fingerprint(
+        tmp_path, 2021, fingerprint
+    ) == fingerprint
+    with pytest.raises(ValueError, match="changed"):
+        cap45_pipeline._national_split_input_fingerprint(
+            tmp_path, 2021, "stale"
+        )
+
+    for path in split_files:
+        path.unlink()
+    assert cap45_pipeline._national_split_input_fingerprint(
+        tmp_path, 2021, fingerprint
+    ) == fingerprint
+    split_files[0].write_bytes(b"partial")
+    with pytest.raises(ValueError, match="incomplete or missing"):
+        cap45_pipeline._national_split_input_fingerprint(
+            tmp_path, 2021, fingerprint
+        )
 
 
 def test_scenario_layers_reject_baseline_area(tmp_path):

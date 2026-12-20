@@ -116,21 +116,33 @@ def test_core_points_stage_is_additive_and_rechecks_checkpoint(repo):
 def test_core_grids_stage_runs_both_modes_and_rechecks(repo):
     steps = national.build_steps([2021], ["grids"], None)
     assert _names(steps) == ["grids_2021"]
-    assert [command[3] for command in steps[0].commands] == [
+    commands = steps[0].commands
+    assert [command[2] for command in commands] == [
+        "mobgrid.layers.gridgraph", "mobgrid.layers.grid_parts",
+        "mobgrid.layers.gridgraph", "mobgrid.layers.grid_parts",
+    ]
+    assert [commands[index][3] for index in (0, 2)] == [
         "car-edges", "bike-edges"
     ]
-    assert all("--core-only" in command for command in steps[0].commands)
+    assert [commands[index][commands[index].index("--mode") + 1]
+            for index in (1, 3)] == ["car", "bike"]
+    assert all("--core-only" in commands[index] for index in (0, 2))
     spec = resolve_area("d90", repo)
     calls = []
 
     def run(command, cwd, log):
-        calls.append(command[3])
+        calls.append(command[2:4])
         return 0
 
     national.run_area(spec, repo, steps, runner=run)
     calls.clear()
     national.run_area(spec, repo, steps, runner=run)
-    assert calls == ["car-edges", "bike-edges"]
+    assert calls == [
+        ("mobgrid.layers.gridgraph", "car-edges"),
+        ("mobgrid.layers.grid_parts", "--state"),
+        ("mobgrid.layers.gridgraph", "bike-edges"),
+        ("mobgrid.layers.grid_parts", "--state"),
+    ]
 
 
 def test_graph_stage_uses_national_point_preparation(repo):

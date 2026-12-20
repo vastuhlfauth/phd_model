@@ -8,6 +8,10 @@ Read this file at the start of every task and update it at the end.
   weekday costs only; the Gironde pilot remains six-period.
 - Persisted graph split edges omit elevation profiles after climb and grade
   derivation; grid geometry and node sequences remain available.
+- Completed car and bike grid stages discard batch `.parts` only after their
+  final outputs are checkpoint-verified.
+- National baseline and cap45 `_split` tables are removed after the completed
+  cap45 layer snapshot validates; pilot split files remain for comparisons.
 
 ## Where the history is
 

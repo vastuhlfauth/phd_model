@@ -323,13 +323,19 @@ def build_steps(
                 "--repo-root", "{repo_root}",
             ),)))
         if "grids" in wanted:
-            steps.append(Step("grids", state, tuple(
-                _module(
-                    "mobgrid.layers.gridgraph", mode, "--state", state,
-                    "--area", "national", "--core-only",
-                )
-                for mode in ("car-edges", "bike-edges")
-            )))
+            grid_commands = []
+            for command, mode in (("car-edges", "car"), ("bike-edges", "bike")):
+                grid_commands.extend((
+                    _module(
+                        "mobgrid.layers.gridgraph", command, "--state", state,
+                        "--area", "national", "--core-only",
+                    ),
+                    _module(
+                        "mobgrid.layers.grid_parts", "--state", state,
+                        "--area", "national", "--mode", mode,
+                    ),
+                ))
+            steps.append(Step("grids", state, tuple(grid_commands)))
         if "trunk" in wanted:
             steps.append(Step("trunk", state, (_module(
                 "mobgrid.layers.trunk", "links", "--state", state,

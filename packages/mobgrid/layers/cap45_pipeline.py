@@ -16,6 +16,10 @@ from mobgrid.graph.csr import csr_from_indexed_edges
 from mobgrid.layers import trunk
 from mobgrid.layers.cap45 import _load_cap45_config, _write_json_atomic, prepare_cap45
 from mobgrid.layers.cap45_roundoff import correct_checkpoint_roundoff
+from mobgrid.layers.grid_parts import (
+    cleanup_grid_parts,
+    cleanup_national_split_inputs,
+)
 from mobgrid.layers.gridgraph import (
     checkpoint_matches,
     point_fingerprint,
@@ -94,9 +98,40 @@ def _combined_fingerprint(
     )
 
 
+def _national_split_input_fingerprint(
+    root: Path, state: int, expected: str | None = None
+) -> str:
+    """Fingerprint national baseline and cap45 split inputs across cleanup."""
+    pilot = load_pilot_config(root / "config" / "pilot.yaml")
+    config = _load_cap45_config(root / "config" / "cap45.yaml")
+    state_root = root / pilot.paths["base"] / "network" / str(state)
+    split_names = (
+        config.files.split_edges,
+        config.files.split_edge_costs,
+        "_split/nodes_car.parquet",
+        "_split/nodes_bike.parquet",
+        "_split/nodes_foot.parquet",
+    )
+    paths = [
+        state_root / area / name
+        for area in ("national", "scenario=cap45")
+        for name in split_names
+    ]
+    present = [path.is_file() for path in paths]
+    if all(present):
+        current = point_fingerprint(paths, b"national-cap45-split-inputs")
+        if expected is not None and current != expected:
+            raise ValueError("national cap45 split inputs changed")
+        return current
+    if not any(present) and expected is not None:
+        return expected
+    raise ValueError("national cap45 split inputs are incomplete or missing")
+
+
 def _layer_snapshot(
     root: Path, state: int, base: Path, interim: Path,
     settings: GridGraphConfig, summary: Path, area: str,
+    *, split_inputs_fingerprint: str | None = None,
 ) -> str:
     config = _load_cap45_config(root / "config" / "cap45.yaml")
     network = load_network_config(root / "config" / "network.yaml")
@@ -118,8 +153,6 @@ def _layer_snapshot(
         base / config.files.edges,
         base / config.files.edge_costs,
         base / config.files.car_costs,
-        base / config.files.split_edges,
-        base / config.files.split_edge_costs,
         base / config.files.car_local_graph,
         *(
             base / name for name in car_period_files(network, scope).values()
@@ -132,7 +165,18 @@ def _layer_snapshot(
         summary,
         *(path for group in stages.values() for path in group),
     ]
-    return point_fingerprint(inputs, f"cap45-layers:{state}".encode())
+    logic = f"cap45-layers:{state}".encode()
+    if area == "national":
+        split_inputs_fingerprint = _national_split_input_fingerprint(
+            root, state, split_inputs_fingerprint
+        )
+        logic += f":split:{split_inputs_fingerprint}".encode()
+    else:
+        inputs.extend((
+            base / config.files.split_edges,
+            base / config.files.split_edge_costs,
+        ))
+    return point_fingerprint(inputs, logic)
 
 
 def validate_cap45_layers(root: Path, state: int, area: str) -> None:
@@ -148,6 +192,9 @@ def validate_cap45_layers(root: Path, state: int, area: str) -> None:
     try:
         record = json.loads(marker.read_text(encoding="utf-8"))
         summary = root / settings.car_grid_log_directory / record["summary"]
+        split_inputs_fingerprint = record.get("split_inputs_fingerprint")
+        if area == "national" and not isinstance(split_inputs_fingerprint, str):
+            raise ValueError("national cap45 split provenance is missing")
         if (
             record.get("status") != "complete"
             or record.get("state") != state
@@ -159,7 +206,8 @@ def validate_cap45_layers(root: Path, state: int, area: str) -> None:
             or "- Status: complete\n" not in summary.read_text(encoding="utf-8")
             or record.get("fingerprint")
             != _layer_snapshot(
-                root, state, base, interim, settings, summary, area
+                root, state, base, interim, settings, summary, area,
+                split_inputs_fingerprint=split_inputs_fingerprint,
             )
         ):
             raise ValueError("incomplete or stale cap45 layer build")
@@ -196,8 +244,21 @@ def run_pilot_layers(
     scenario_area = f"scenario={scenario}"
     base = root / pilot.paths["base"] / "network" / str(state) / scenario_area
     interim = root / pilot.paths["interim"] / "network" / str(state) / scenario_area
+    layer_marker = interim / _LAYER_MARKER
     log_dir = root / settings.car_grid_log_directory
     log_dir.mkdir(parents=True, exist_ok=True)
+    if area == "national" and layer_marker.is_file():
+        existing_layers = json.loads(
+            layer_marker.read_text(encoding="utf-8")
+        )
+        if existing_layers.get("status") == "complete":
+            validate_cap45_layers(root, state, area=area)
+            cleanup_grid_parts(state, scenario_area, "car", root=root)
+            cleanup_national_split_inputs(state, root=root)
+            return {
+                "status": "skipped",
+                "summary": log_dir / existing_layers["summary"],
+            }
     prefix = f"{date.today().isoformat()}_cap45_layers_{state}"
     log = log_dir / f"{prefix}.log"
     summary = log_dir / f"{prefix}_summary.md"
@@ -210,7 +271,6 @@ def run_pilot_layers(
     started = time.perf_counter()
     status = "failed"
     warning = ""
-    layer_marker = interim / _LAYER_MARKER
     stage_states = {name: "stale" for name in _stage_files(base, interim, settings)}
     stale_products = {
         path.relative_to(base).as_posix()
@@ -298,6 +358,7 @@ def run_pilot_layers(
         grid = run_car_edges(
             state, scenario_area, core_only=area == "national", root=root
         )
+        cleanup_grid_parts(state, scenario_area, "car", root=root)
         grid_paths = (
             base / settings.car_grid_edges_pattern,
             base / settings.car_grid_splits_pattern,
@@ -403,8 +464,13 @@ def run_pilot_layers(
         )
     if status == "complete":
         try:
+            split_inputs_fingerprint = (
+                _national_split_input_fingerprint(root, state)
+                if area == "national" else None
+            )
             fingerprint = _layer_snapshot(
-                root, state, base, interim, settings, summary, area
+                root, state, base, interim, settings, summary, area,
+                split_inputs_fingerprint=split_inputs_fingerprint,
             )
         except (OSError, ValueError, TypeError, KeyError) as exc:
             summary.write_text(
@@ -424,8 +490,14 @@ def run_pilot_layers(
                 "stale_products": sorted(stale_products),
                 "summary": summary.name,
                 "fingerprint": fingerprint,
+                **(
+                    {"split_inputs_fingerprint": split_inputs_fingerprint}
+                    if split_inputs_fingerprint is not None else {}
+                ),
             },
         )
+        if area == "national":
+            cleanup_national_split_inputs(state, root=root)
     return {"status": status, "summary": summary}
 
 

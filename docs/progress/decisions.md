@@ -1,5 +1,14 @@
 ## Decisions taken while coding
 
+- 2026-12-20, national atlas storage: remove a car or bike grid `.parts` root
+  only after its final Parquet outputs match the stage checkpoint; preserve
+  partial batches when a stage is interrupted.
+
+- 2026-12-20, national atlas storage: retain national `_split` tables through
+  baseline and cap45 grid construction, then remove the known split outputs
+  only after the complete cap45 layer snapshot validates. Keep pilot splits
+  available for grid comparisons.
+
 - 2026-12-20, national atlas storage: `_split/edges.parquet` omits
   `node_elevations_m` after split calculations; retain `node_ids` and
   `geometry_wkb` for grid construction and cap45 rebuilds.
