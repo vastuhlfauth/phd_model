@@ -26,7 +26,7 @@ def test_control_comparison_ignores_row_order_but_checks_duplicate_rows(
     _parquet(before, [("33001", 1.0), ("33002", 2.0), ("33002", 2.0)])
     _parquet(after, [("33002", 2.0), ("33001", 1.0), ("33002", 2.0)])
 
-    comparison = compare_parquet_rows(before, after)
+    comparison = compare_parquet_rows(before, after, 1e-9)
 
     assert not comparison.changed
     assert comparison.before_rows == comparison.after_rows == 3
@@ -40,13 +40,27 @@ def test_control_comparison_reports_changed_rows_and_schema(
     after = tmp_path / "after.parquet"
     _parquet(before, [("33001", 1.0)])
     _parquet(after, [("33001", 2.0)])
-    assert compare_parquet_rows(before, after).changed
+    assert compare_parquet_rows(before, after, 1e-9).changed
 
     pq.write_table(pa.table({"commune": ["33001"]}), after)
-    comparison = compare_parquet_rows(before, after)
+    comparison = compare_parquet_rows(before, after, 1e-9)
 
     assert comparison.changed
     assert comparison.before_rows is None
+
+
+def test_control_comparison_ignores_configured_relative_float_noise(
+    tmp_path: Path,
+) -> None:
+    before = tmp_path / "before.parquet"
+    after = tmp_path / "after.parquet"
+    _parquet(before, [("33001", 100.0)])
+    _parquet(after, [("33001", 100.0 + 5e-8)])
+
+    assert not compare_parquet_rows(before, after, 1e-9).changed
+
+    _parquet(after, [("33001", 100.0 + 2e-7)])
+    assert compare_parquet_rows(before, after, 1e-9).changed
 
 
 def test_refresh_snapshots_prior_controls_until_report_and_reruns_farm_land(

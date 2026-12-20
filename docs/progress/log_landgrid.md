@@ -1,5 +1,22 @@
 # Landgrid origins
 
+## 2026-12-20 - Current COG successor controls and comparison tolerance
+
+- Map a current census commune absent from the source-vintage passage column
+  even when it is already a successor in a split; retain the split's control
+  commune. This fixes the reported missing codes in d12, d14, d15, d27, d49,
+  d60, d69 and d85.
+- Compare numeric control values with the configured relative tolerance so
+  aggregation-order noise does not appear as a data change. Keep exact
+  multiset comparison for duplicate-key outputs.
+- First all-area refresh completed, but its exact comparison over-reported
+  EPCI differences; failures remain in the specified areas. The row-level
+  baselines were removed only after that report was written, so a second
+  report compares against the first refresh and cannot reconstruct those
+  original baselines.
+- Synthetic controls/refresh tests: 21 passed; Ruff clean. Retry the failed
+  area/state controls before using the report as the final change inventory.
+
 ## 2026-12-20 - National jobs controls refresh
 
 - Resolve COG successor/split geography across configured census vintages.

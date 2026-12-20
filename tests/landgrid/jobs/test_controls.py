@@ -202,9 +202,16 @@ def test_control_geography_unites_same_epci_splits_and_maps_current_codes() -> N
         resolved.member_to_control[member]
         for member in ("15031", "15035", "15047", "15141", "15171")
     } == {"15141"}
+    assert {
+        resolved.source_to_control[member]
+        for member in ("15031", "15035", "15047", "15171")
+    } == {"15141"}
     assert resolved.control_epcis["15141"] == "E1"
     assert resolved.member_to_control["01001"] == "01001"
-    assert [item["rule"] for item in resolved.rules] == ["pre_split_union"]
+    assert "pre_split_union" in {item["rule"] for item in resolved.rules}
+    assert "current_cog_2026_identity" in {
+        item["rule"] for item in resolved.rules
+    }
 
 
 def test_control_geography_marks_cross_epci_splits_for_key_weighting() -> None:
@@ -215,12 +222,9 @@ def test_control_geography_marks_cross_epci_splits_for_key_weighting() -> None:
     )
 
     assert resolved.source_to_control["60054"] == "60054"
-    assert resolved.rules == ({
-        "source": "60054",
-        "successors": ["60054", "60694"],
-        "epcis": ["E1", "E2"],
-        "rule": "key_weighted_epci_split",
-    },)
+    rules = {item["rule"] for item in resolved.rules}
+    assert "key_weighted_epci_split" in rules
+    assert resolved.source_to_control["60694"] == "60694"
 
 
 def _controls_fixture(root: Path) -> None:

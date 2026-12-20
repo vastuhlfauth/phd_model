@@ -25,7 +25,7 @@ from common.national import _run_command
 from common.resources import load_resources
 
 RefreshRunner = Callable[[Sequence[str], Path, Path], int]
-RefreshJob = tuple[AreaSpec, Path, Sequence[int], Path, RefreshRunner]
+RefreshJob = tuple[AreaSpec, Path, Sequence[int], Path, RefreshRunner, float]
 
 
 @dataclass(frozen=True)
@@ -64,8 +64,10 @@ class AreaRefresh:
         }
 
 
-def compare_parquet_rows(before: Path, after: Path) -> ParquetComparison:
-    """Compare two Parquet products as multisets of complete rows."""
+def compare_parquet_rows(
+    before: Path, after: Path, relative_tolerance: float
+) -> ParquetComparison:
+    """Compare control rows, allowing configured relative float summation noise."""
     if not before.is_file() or not after.is_file():
         return ParquetComparison(
             changed=before.is_file() != after.is_file(),
@@ -89,16 +91,94 @@ def compare_parquet_rows(before: Path, after: Path) -> ParquetComparison:
         after_rows = int(connection.execute(
             "SELECT count(*) FROM read_parquet(?)", [str(after)]
         ).fetchone()[0])
-        before_only = int(connection.execute(
-            "SELECT count(*) FROM (SELECT * FROM read_parquet(?) "
-            "EXCEPT ALL SELECT * FROM read_parquet(?))",
-            [str(before), str(after)],
-        ).fetchone()[0])
-        after_only = int(connection.execute(
-            "SELECT count(*) FROM (SELECT * FROM read_parquet(?) "
-            "EXCEPT ALL SELECT * FROM read_parquet(?))",
-            [str(after), str(before)],
-        ).fetchone()[0])
+        numeric_types = (
+            "TINYINT", "SMALLINT", "INTEGER", "BIGINT", "HUGEINT",
+            "UTINYINT", "USMALLINT", "UINTEGER", "UBIGINT", "FLOAT",
+            "REAL", "DOUBLE", "DECIMAL",
+        )
+        columns = [(row[0], row[1]) for row in before_schema]
+        numeric_columns = [
+            name for name, kind in columns
+            if kind.startswith(numeric_types)
+        ]
+        key_columns = [
+            name for name, kind in columns
+            if not kind.startswith(numeric_types)
+        ]
+        if not key_columns or not numeric_columns:
+            before_only = int(connection.execute(
+                "SELECT count(*) FROM (SELECT * FROM read_parquet(?) "
+                "EXCEPT ALL SELECT * FROM read_parquet(?))",
+                [str(before), str(after)],
+            ).fetchone()[0])
+            after_only = int(connection.execute(
+                "SELECT count(*) FROM (SELECT * FROM read_parquet(?) "
+                "EXCEPT ALL SELECT * FROM read_parquet(?))",
+                [str(after), str(before)],
+            ).fetchone()[0])
+        else:
+            quoted_keys = ", ".join(f'"{name}"' for name in key_columns)
+            duplicates = connection.execute(
+                "SELECT count(*) FROM (SELECT " + quoted_keys
+                + " FROM read_parquet(?) GROUP BY " + quoted_keys
+                + " HAVING count(*) > 1)",
+                [str(before)],
+            ).fetchone()[0]
+            duplicates += connection.execute(
+                "SELECT count(*) FROM (SELECT " + quoted_keys
+                + " FROM read_parquet(?) GROUP BY " + quoted_keys
+                + " HAVING count(*) > 1)",
+                [str(after)],
+            ).fetchone()[0]
+            if duplicates:
+                before_only = int(connection.execute(
+                    "SELECT count(*) FROM (SELECT * FROM read_parquet(?) "
+                    "EXCEPT ALL SELECT * FROM read_parquet(?))",
+                    [str(before), str(after)],
+                ).fetchone()[0])
+                after_only = int(connection.execute(
+                    "SELECT count(*) FROM (SELECT * FROM read_parquet(?) "
+                    "EXCEPT ALL SELECT * FROM read_parquet(?))",
+                    [str(after), str(before)],
+                ).fetchone()[0])
+            else:
+                join = " AND ".join(
+                    f'p."{name}" IS NOT DISTINCT FROM n."{name}"'
+                    for name in key_columns
+                )
+                numeric_difference = " OR ".join(
+                    f'(p."{name}" IS DISTINCT FROM n."{name}" AND '
+                    f'(p."{name}" IS NULL OR n."{name}" IS NULL OR '
+                    f'abs(p."{name}" - n."{name}") > ? * greatest('
+                    f'abs(p."{name}"), abs(n."{name}"))))'
+                    for name in numeric_columns
+                )
+                before_only, after_only = connection.execute(
+                    f"""
+                    WITH previous AS (
+                        SELECT *, TRUE AS present FROM read_parquet(?)
+                    ), newer AS (
+                        SELECT *, TRUE AS present FROM read_parquet(?)
+                    )
+                    SELECT
+                        count(*) FILTER (
+                            WHERE p.present IS NOT NULL AND
+                            (n.present IS NULL OR {numeric_difference})
+                        ) AS before_only,
+                        count(*) FILTER (
+                            WHERE n.present IS NOT NULL AND
+                            (p.present IS NULL OR {numeric_difference})
+                        ) AS after_only
+                    FROM previous p FULL OUTER JOIN newer n ON {join}
+                    """,
+                    [
+                        str(before),
+                        str(after),
+                        *([relative_tolerance] * len(numeric_columns)),
+                        *([relative_tolerance] * len(numeric_columns)),
+                    ],
+                ).fetchone()
+                before_only, after_only = int(before_only), int(after_only)
     return ParquetComparison(
         before_only > 0 or after_only > 0,
         before_rows,
@@ -131,6 +211,7 @@ def _run_area_controls(
     states: Sequence[int],
     snapshots: Path,
     runner: RefreshRunner,
+    relative_tolerance: float,
 ) -> AreaRefresh:
     """Rerun one area's controls, compare old outputs, then refresh dependent keys."""
     root = prepare_area(spec, repo_root)
@@ -188,11 +269,14 @@ def _run_area_controls(
         )
         summary = json.loads(summary_path.read_text(encoding="utf-8"))
         result.rules_by_state[year] = tuple(
-            f"{item['rule']}:{item['source']}->{','.join(item['successors'])}"
+            f"{item['rule']}:{item['source']}->"
+            f"{item.get('control_commune', ','.join(item['successors']))}"
             for item in summary.get("commune_mapping_rules", [])
         )
         comparisons = {
-            name: compare_parquet_rows(saved, outputs[year][name])
+            name: compare_parquet_rows(
+                saved, outputs[year][name], relative_tolerance
+            )
             if saved is not None
             else ParquetComparison(
                 outputs[year][name].is_file(), None, None, None, None
@@ -230,8 +314,8 @@ def _render_report(results: Sequence[AreaRefresh], states: Sequence[int]) -> str
         "# National controls refresh",
         "",
         "Existing commune and EPCI Parquet files were compared row-for-row "
-        "as multisets. A newly created control-members crosswalk is reported "
-        "separately and does not count as a change to the prior controls.",
+        "using the configured relative tolerance for numeric columns. A newly "
+        "created control-members crosswalk is reported separately.",
         "",
         "| area | state | controls | changed outputs | new crosswalk | "
         "row differences | COG rules | farm land |",
@@ -284,13 +368,25 @@ def refresh_controls(
     repo_root = repo_root.resolve()
     resources = load_resources(repo_root / "config" / "resources.yaml")
     resources.validate_workers(workers)
+    from landgrid.jobs.controls import load_jobs_config
+
+    relative_tolerance = load_jobs_config(
+        repo_root / "config" / "jobs.yaml"
+    ).report.conservation_relative_tolerance
     run_id = datetime.now().strftime("%Y%m%d_%H%M%S") + "_" + uuid.uuid4().hex[:8]
     snapshots = (
         repo_root / "data" / "interim" / "landgrid"
         / f"_controls_previous_{run_id}"
     )
     args = [
-        (resolve_area(name, repo_root), repo_root, states, snapshots, runner)
+        (
+            resolve_area(name, repo_root),
+            repo_root,
+            states,
+            snapshots,
+            runner,
+            relative_tolerance,
+        )
         for name in areas
     ]
 

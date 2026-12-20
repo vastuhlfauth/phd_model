@@ -194,17 +194,22 @@ def _resolve_control_geography(
         })
 
     for commune, epci in epci_by_commune.items():
-        if epci in selected_epcis and commune not in member_to_control:
-            member_to_control[commune] = commune
-            control_epcis[commune] = epci
-            if commune not in targets_by_source:
-                source_to_control[commune] = commune
-                rules.append({
-                    "source": commune,
-                    "successors": [commune],
-                    "epcis": [epci],
-                    "rule": "current_cog_2026_identity",
-                })
+        if epci not in selected_epcis:
+            continue
+        control = member_to_control.get(commune)
+        if control is None:
+            control = commune
+            member_to_control[commune] = control
+            control_epcis[control] = epci
+        if commune not in targets_by_source:
+            source_to_control[commune] = control
+            rules.append({
+                "source": commune,
+                "successors": [commune],
+                "control_commune": control,
+                "epcis": [epci],
+                "rule": "current_cog_2026_identity",
+            })
     if cross_epci:
         rules.extend(cross_epci)
     return ControlGeography(
@@ -1349,7 +1354,7 @@ def build_controls(
             ],
         )
     ]
-    signature = {"version": 4, "inputs": _file_signatures(inputs, root)}
+    signature = {"version": 5, "inputs": _file_signatures(inputs, root)}
     with logged_job(
         root / settings.logs_directory,
         f"jobs_controls_{year}",
