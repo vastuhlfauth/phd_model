@@ -3,6 +3,19 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### N2b overnight command sequence (2026-12-20)
+
+- Added fail-fast PowerShell phase blocks from post-landgrid assembly through
+  AVATAR, radar, both speed fits, costs, points, transit, per-area baseline and
+  cap45 layers, national graphs/checks, and walk/bike atlas assembly.
+- Kept graphs, grids, trunk, connectors and cap45 in one per-area runner chain,
+  matching the validated `.parts` and `_split` cleanup points.
+- Corrected the stale Gironde comparison note: national 500-origin department
+  checks and component reports supersede the small pilot comparison.
+- Recorded which timing figures are measured, extrapolated or unknown, and
+  where AVATAR and jobs cleanup may occur.
+- Documentation-only change; no national commands or tests were run.
+
 ### N2b national atlas: remove completed grid batches (2026-12-20)
 
 - The national runner removes car/bike `.parts` after each final grid checkpoint.

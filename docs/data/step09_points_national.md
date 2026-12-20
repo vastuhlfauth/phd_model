@@ -43,8 +43,12 @@ core ramps produce empty layers.
 
 Bridge assembly checks all area connector checkpoints and retains the fastest
 free-flow path for each directed node pair, with deterministic tie-breaking.
-The Gironde pilot-input comparison is not yet implemented. None of these
-commands has yet been run on real data.
+The national graph checks below supersede the small Gironde pilot-input
+comparison for validation: they compare at least 500 origins per selected
+department against all national cell destinations and report inhabited
+non-largest components. The old 4-origin/16-destination pilot comparison is
+not evidence for the national invariant. None of these commands has yet been
+run on real data.
 
 ## National car graph
 
@@ -102,7 +106,239 @@ run; runtime estimates are not yet measured. The earlier Gironde-only
 comparison used four origins and 16 destinations and is not evidence for the
 national invariant. No national graph, component or island result is claimed.
 
-## N2b items 5–6: national runs and estimates
+## N2b overnight run sequence
+
+Assume the national road/elevation area stages are complete. Start after both
+`landgrid.national_assembly` states have completed and the national origins,
+jobs, services, nature and destinations are verified. Paste
+each `& { ... }` block separately, in order. A nonzero command exit throws and
+stops the remainder of that block; continue to the next block only after the
+previous phase succeeds. Costs use the configured national free-flow and AM
+school-term weekday periods only; the Gironde pilot remains six-period.
+
+The AVATAR series download is a prerequisite if it has not already completed.
+It is included below because no national AVATAR download/model has yet been
+run. Its rate-limited download may take 12–24 hours by the existing planning
+estimate, so this is not guaranteed to fit in one night.
+
+### 1. AVATAR series and model
+
+```powershell
+& {
+    python -m mobgrid.osm.national_avatar download
+    if ($LASTEXITCODE -ne 0) { throw 'AVATAR download failed' }
+    python -m mobgrid.osm.national_avatar clean
+    if ($LASTEXITCODE -ne 0) { throw 'AVATAR clean failed' }
+    python -m mobgrid.osm.national_avatar calendar
+    if ($LASTEXITCODE -ne 0) { throw 'AVATAR calendar failed' }
+    python -m mobgrid.osm.national_avatar match
+    if ($LASTEXITCODE -ne 0) { throw 'AVATAR matching failed' }
+    python -m mobgrid.osm.national_avatar model
+    if ($LASTEXITCODE -ne 0) { throw 'AVATAR model failed' }
+}
+```
+
+### 2. Radar preparation and area stage
+
+```powershell
+& {
+    python -m mobgrid.osm.national_radar_prepare --contours data\raw\contours\2026\communes-5m.geojson.gz --output-directory data\interim\speeds\national\inputs
+    if ($LASTEXITCODE -ne 0) { throw 'national radar preparation failed' }
+    python -m common.national run --states 2021 2023 --stages radar --workers 1
+    if ($LASTEXITCODE -ne 0) { throw 'national radar stage failed' }
+}
+```
+
+### 3. National speed fits
+
+```powershell
+& {
+    python -m mobgrid.osm.national_speed_fit --state 2021 --network-config config\network.yaml --area-directory data\interim\speeds\national\2021 --owners data\interim\speeds\national\inputs\owners.parquet --model data\interim\speeds\national\2021\speed_fit.json --report docs\data\step06_speed_fit_national_2021.md --log-directory logs
+    if ($LASTEXITCODE -ne 0) { throw '2021 national speed fit failed' }
+    python -m mobgrid.osm.national_speed_fit --state 2023 --network-config config\network.yaml --area-directory data\interim\speeds\national\2023 --owners data\interim\speeds\national\inputs\owners.parquet --model data\interim\speeds\national\2023\speed_fit.json --report docs\data\step06_speed_fit_national_2023.md --log-directory logs
+    if ($LASTEXITCODE -ne 0) { throw '2023 national speed fit failed' }
+}
+```
+
+### 4. Area costs
+
+```powershell
+& {
+    python -m common.national run --states 2021 2023 --stages costs --workers 3
+    if ($LASTEXITCODE -ne 0) { throw 'national area costs failed' }
+}
+```
+
+### 5. Representative points and national unions
+
+```powershell
+& {
+    python -m common.national run --states 2021 2023 --stages points --workers 3
+    if ($LASTEXITCODE -ne 0) { throw 'area points failed' }
+    python -m mobgrid.layers.national_points --state 2021
+    if ($LASTEXITCODE -ne 0) { throw '2021 points union failed' }
+    python -m mobgrid.layers.national_points --state 2023
+    if ($LASTEXITCODE -ne 0) { throw '2023 points union failed' }
+}
+```
+
+### 6. Transit points and national unions
+
+```powershell
+& {
+    python -m common.national run --states 2021 2023 --stages transit_points --workers 3
+    if ($LASTEXITCODE -ne 0) { throw 'area transit points failed' }
+    python -m mobgrid.layers.national_transit assemble --state 2021
+    if ($LASTEXITCODE -ne 0) { throw '2021 transit union failed' }
+    python -m mobgrid.layers.national_transit assemble --state 2023
+    if ($LASTEXITCODE -ne 0) { throw '2023 transit union failed' }
+}
+```
+
+### 7. Per-area baseline and cap45 chain
+
+Keep all five stages in this single runner invocation. The runner completes an
+area's graph, grids, trunk and connectors before cap45; after the complete
+cap45 snapshot validates, it removes that area's consumed baseline and cap45
+`_split` tables before moving to the next area. Grid `.parts` are removed only
+after their final outputs match their checkpoints. Do not run baseline grids
+for all areas in a separate invocation before cap45.
+
+```powershell
+& {
+    python -m common.national run --states 2021 2023 --stages graphs,grids,trunk,connectors,cap45 --workers 3
+    if ($LASTEXITCODE -ne 0) { throw 'per-area baseline and cap45 chain failed' }
+}
+```
+
+### 8. Baseline and cap45 bridges
+
+```powershell
+& {
+    python -m mobgrid.layers.national_bridges --state 2021
+    if ($LASTEXITCODE -ne 0) { throw '2021 baseline bridges failed' }
+    python -m mobgrid.layers.national_bridges --state 2023
+    if ($LASTEXITCODE -ne 0) { throw '2023 baseline bridges failed' }
+    python -m mobgrid.layers.national_bridges --state 2021 --scenario cap45
+    if ($LASTEXITCODE -ne 0) { throw '2021 cap45 bridges failed' }
+    python -m mobgrid.layers.national_bridges --state 2023 --scenario cap45
+    if ($LASTEXITCODE -ne 0) { throw '2023 cap45 bridges failed' }
+}
+```
+
+### 9. National baseline and cap45 trunks and graphs
+
+```powershell
+& {
+    python -m mobgrid.layers.national_car_trunk --state 2021
+    if ($LASTEXITCODE -ne 0) { throw '2021 baseline national trunk failed' }
+    python -m mobgrid.layers.national_car_graph --state 2021
+    if ($LASTEXITCODE -ne 0) { throw '2021 baseline national graph failed' }
+    python -m mobgrid.layers.national_car_trunk --state 2023
+    if ($LASTEXITCODE -ne 0) { throw '2023 baseline national trunk failed' }
+    python -m mobgrid.layers.national_car_graph --state 2023
+    if ($LASTEXITCODE -ne 0) { throw '2023 baseline national graph failed' }
+    python -m mobgrid.layers.national_car_trunk --state 2021 --scenario cap45
+    if ($LASTEXITCODE -ne 0) { throw '2021 cap45 national trunk failed' }
+    python -m mobgrid.layers.national_car_graph --state 2021 --scenario cap45
+    if ($LASTEXITCODE -ne 0) { throw '2021 cap45 national graph failed' }
+    python -m mobgrid.layers.national_car_trunk --state 2023 --scenario cap45
+    if ($LASTEXITCODE -ne 0) { throw '2023 cap45 national trunk failed' }
+    python -m mobgrid.layers.national_car_graph --state 2023 --scenario cap45
+    if ($LASTEXITCODE -ne 0) { throw '2023 cap45 national graph failed' }
+}
+```
+
+### 10. National graph checks
+
+The checker covers baseline free-flow and configured AM peak and requires at
+least 500 resident origins per department. It currently has no scenario
+argument; these checks therefore validate the baseline national graph.
+
+```powershell
+& {
+    python -m mobgrid.layers.national_car_checks --state 2021 --department 33 --origins 500
+    if ($LASTEXITCODE -ne 0) { throw '2021 d33 graph check failed' }
+    python -m mobgrid.layers.national_car_checks --state 2021 --department 75 --origins 500
+    if ($LASTEXITCODE -ne 0) { throw '2021 d75 graph check failed' }
+    python -m mobgrid.layers.national_car_checks --state 2021 --department 48 --origins 500
+    if ($LASTEXITCODE -ne 0) { throw '2021 d48 graph check failed' }
+    python -m mobgrid.layers.national_car_checks --state 2021 --department 29 --origins 500
+    if ($LASTEXITCODE -ne 0) { throw '2021 d29 graph check failed' }
+    python -m mobgrid.layers.national_car_checks --state 2021 --components
+    if ($LASTEXITCODE -ne 0) { throw '2021 component report failed' }
+    python -m mobgrid.layers.national_car_checks --state 2023 --department 33 --origins 500
+    if ($LASTEXITCODE -ne 0) { throw '2023 d33 graph check failed' }
+    python -m mobgrid.layers.national_car_checks --state 2023 --department 75 --origins 500
+    if ($LASTEXITCODE -ne 0) { throw '2023 d75 graph check failed' }
+    python -m mobgrid.layers.national_car_checks --state 2023 --department 48 --origins 500
+    if ($LASTEXITCODE -ne 0) { throw '2023 d48 graph check failed' }
+    python -m mobgrid.layers.national_car_checks --state 2023 --department 29 --origins 500
+    if ($LASTEXITCODE -ne 0) { throw '2023 d29 graph check failed' }
+    python -m mobgrid.layers.national_car_checks --state 2023 --components
+    if ($LASTEXITCODE -ne 0) { throw '2023 component report failed' }
+}
+```
+
+### 11. Atlas preparation and walk/bike area products
+
+```powershell
+& {
+    python -m mobgrid.od.national_atlas prepare --state 2021
+    if ($LASTEXITCODE -ne 0) { throw '2021 atlas preparation failed' }
+    python -m mobgrid.od.national_atlas prepare --state 2023
+    if ($LASTEXITCODE -ne 0) { throw '2023 atlas preparation failed' }
+    python -m common.national run --states 2021 2023 --stages atlas --workers 3
+    if ($LASTEXITCODE -ne 0) { throw 'walk and bike area atlas failed' }
+    python -m mobgrid.od.national_atlas assemble --state 2021 --mode walk
+    if ($LASTEXITCODE -ne 0) { throw '2021 walk atlas assembly failed' }
+    python -m mobgrid.od.national_atlas assemble --state 2021 --mode bike
+    if ($LASTEXITCODE -ne 0) { throw '2021 bike atlas assembly failed' }
+    python -m mobgrid.od.national_atlas assemble --state 2023 --mode walk
+    if ($LASTEXITCODE -ne 0) { throw '2023 walk atlas assembly failed' }
+    python -m mobgrid.od.national_atlas assemble --state 2023 --mode bike
+    if ($LASTEXITCODE -ne 0) { throw '2023 bike atlas assembly failed' }
+}
+```
+
+### Cleanup points
+
+- Keep national raw AVATAR files until the `model` command succeeds and its
+  summary/checkpoint is verified. Only then may raw AVATAR be removed if space
+  is needed; do not remove interim model, matching or checkpoint outputs used
+  by later cost stages.
+- Keep N1 jobs checkpoints until both `landgrid.national_assembly` outputs are
+  verified. Clean them only after national assembly validation; this sequence
+  does not remove any jobs checkpoints.
+- The per-area network runner performs grid `.parts` and `_split` cleanup only
+  at the validated checkpoints described in `atlas_disk_budget.md`. Do not
+  manually delete partial batches or splits.
+
+### Expected durations (estimates, not execution results)
+
+| Phase | Best available duration | Basis |
+|---|---:|---|
+| AVATAR download, cleaning, matching and model | 12–24 h for download; remaining steps unknown | Extrapolated rate-limit planning range for download (not measured); processing has no national timing. |
+| Radar preparation and area stage | Unknown | Not measured. The d33 road clip + directed-edge construction/comparison took 34.8 min measured, but that is not radar runtime. |
+| Both national speed fits | Unknown | No fit timing measured. |
+| Area costs | Unknown | No runtime measured; Gironde's six-period cost output was 399 MiB, not a timing proxy for free-flow + AM. |
+| Points and national unions | Unknown | No runtime measured. |
+| Transit points and national unions | Unknown | No separate output-size or runtime measure. |
+| Per-area graphs/grids/trunk/connectors/cap45 | About 2.1 h for both states for cap45 alone | Extrapolated as 96 × 118 s / 3 workers per state from the measured 118 s Gironde cap45 wrapper; remaining chain time is unknown. |
+| Baseline and cap45 bridges | Unknown | No national timing measured. |
+| National baseline/cap45 trunks and graphs | About 44 min for baseline trunks in both states; rest unknown | Extrapolated from the measured 13.9 s Gironde trunk build × 96 areas; national merge, cap45 trunks and graph construction are unmeasured. |
+| National graph checks | Unknown | No representative timing measured. |
+| Atlas preparation and walk/bike | Walk ~1.6 h and bike ~16 min for both states at three balanced workers | Extrapolated from full-product Gironde pilot times; atlas-mode timing and preparation are unmeasured. |
+
+This is not a validated overnight estimate. The AVATAR download alone may take
+12–24 hours, while the other unmeasured phases and national checks add unknown
+time. Use the dated stage summaries to update estimates as the run proceeds.
+
+## Superseded N2b command list
+
+Do not run the following historical command list; it puts cap45 after the
+baseline national checks and does not place cleanup within each area's chain.
+Use the ordered phase blocks above instead.
 
 The following is the full dependency order. Paste each PowerShell line in order;
 each throws immediately when its command fails. Baseline area costs must first

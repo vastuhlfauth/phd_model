@@ -1,5 +1,11 @@
 ## Decisions taken while coding
 
+- 2026-12-20, N2b overnight run sequence: keep raw AVATAR files until the
+  national model succeeds and is verified; retain N1 jobs checkpoints until
+  both national assembly outputs pass validation. Run each area's graph, grid,
+  trunk, connector and cap45 stages in one chain so validated split cleanup
+  occurs before processing the next area.
+
 - 2026-12-20, national atlas storage: remove a car or bike grid `.parts` root
   only after its final Parquet outputs match the stage checkpoint; preserve
   partial batches when a stage is interrupted.

@@ -12,6 +12,8 @@ Read this file at the start of every task and update it at the end.
   final outputs are checkpoint-verified.
 - National baseline and cap45 `_split` tables are removed after the completed
   cap45 layer snapshot validates; pilot split files remain for comparisons.
+- The post-landgrid N2b run order and cleanup points are documented in
+  `docs/data/step09_points_national.md`; the full run has not been started.
 
 ## Where the history is
 
@@ -163,7 +165,7 @@ decisions in `decisions.md`, and the step row, assumptions and open points below
 | 12 | `mobgrid/congestion` P4 | merged | `step/mobgrid-peak-factors` | Refit and apply with configured Duan smearing completed and reviewed on 2026-12-16: confirmed with the committed code. Reports committed; no pending runs. |
 | N1 | National landgrid runner (part 1) | in progress | `step/national-landgrid` | Area public-site and inland nature-report failures fixed; both national median caches need rebuilding, with matching checkpoints reusable. Targeted d60/d85 2021 controls now pass after excluding all-null split-successor placeholders; the all-area refresh and dependent farm-land checks remain. National jobs key choice and unique EPCI-to-commune allocation remain in progress. See `docs/progress/log_landgrid.md`. |
 | N2a | National road network and costs | in progress | `step/national-network` | National runner config accepts 01–95 and Corsican 2A/2B codes; remaining area stages preserve these string codes. New networks use a 20 km margin from the unchanged 50 km road clip; completed 50 km networks are reused. Road-edge workers use 8 GB with one 14 GB retry after explicit OOM. Isolated d03 comparison and peak-memory commands are ready, but real results remain pending; BD ALTI extraction still uses the 50 km setting. National fit, costs and checks remain pending. Commands: `docs/data/step06_speed_fit_national.md` and `docs/data/step12_avatar_peak_model_national.md`. |
-| N2b | National accessibility atlas | in progress | `step/national-network` | Items 1–4 as previously recorded. Items 5–6 now include checkpointed atlas/reporting, national cap45 area and graph assembly, and the ordered run plan. Synthetic checks pass; all national data runs, SCC/island results and quantiles remain pending. Timing estimates are rough extrapolations from Gironde only (`docs/data/atlas_pilot_check.md`, `docs/data/step09_points_national.md`). |
+| N2b | National accessibility atlas | in progress | `step/national-network` | Items 1–4 as previously recorded. Items 5–6 include checkpointed atlas/reporting, national cap45 assembly, and the fail-fast post-landgrid command sequence through walk/bike assembly. National runs, SCC/island results and quantiles remain pending; durations are marked measured, extrapolated or unknown in `docs/data/step09_points_national.md`. |
 
 Status values: not started, in progress, review, merged.
 
