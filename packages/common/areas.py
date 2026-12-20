@@ -9,6 +9,7 @@ to know about areas. ``pilot`` is the repository root itself (département 33,
 
 from __future__ import annotations
 
+import json
 import os
 import shutil
 import subprocess
@@ -155,7 +156,39 @@ def prepare_area(spec: AreaSpec, repo_root: Path) -> Path:
     _link_directory(root / contours_shared, repo_root / contours_shared)
     for relative in SEED_FILES:
         source, target = repo_root / relative, root / relative
-        if source.exists() and not target.exists():
+        if not source.exists():
+            continue
+        if relative.endswith("jobs_market_key_choice.json"):
+            payload = json.loads(source.read_text(encoding="utf-8"))
+            if payload.get("scope") == "national_core_communes":
+                area_scores = payload.get("area_score_files", {}).get(spec.name)
+                if not isinstance(area_scores, dict):
+                    raise ValueError(
+                        f"national jobs choice has no score provenance for {spec.name}"
+                    )
+                payload["score_sha256"] = area_scores.get("market", {})
+                payload["public_score_sha256"] = area_scores.get("public", {})
+                payload["agriculture_score_sha256"] = area_scores.get(
+                    "agriculture", {}
+                )
+                area_config = payload.get("area_config_signatures", {}).get(
+                    spec.name
+                )
+                if not isinstance(area_config, dict):
+                    raise ValueError(
+                        f"national jobs choice has no config provenance for {spec.name}"
+                    )
+                payload["public_config_signatures"] = area_config.get("public", {})
+                payload["agriculture_config_signatures"] = area_config.get(
+                    "agriculture", {}
+                )
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text(
+                    json.dumps(payload, indent=2, sort_keys=True) + "\n",
+                    encoding="utf-8",
+                )
+                continue
+        if not target.exists():
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(source, target)
     return root

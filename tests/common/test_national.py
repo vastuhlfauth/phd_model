@@ -1,3 +1,4 @@
+import shutil
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from threading import Event
@@ -217,6 +218,31 @@ def test_non_osm_stages_do_not_require_national_tables(repo, monkeypatch):
         "--stages", "origins,services,social",
     ]) == 0
     assert _names(seen) == ["origins_2021", "services_2021", "social_2021"]
+
+
+def test_jobs_stage_requires_national_commune_targets(repo, capsys):
+    shutil.copyfile(Path("config/jobs.yaml"), repo / "config/jobs.yaml")
+    config = yaml.safe_load(
+        (repo / "config/jobs.yaml").read_text(encoding="utf-8")
+    )
+    choice_path = (
+        repo / config["report"]["output_directory"]
+        / config["market"]["choice_file"]
+    )
+    choice_path.parent.mkdir(parents=True, exist_ok=True)
+    choice_path.write_text(
+        '{"scope":"national_core_communes"}', encoding="utf-8"
+    )
+    national_dir = repo / config["report"]["national_directory"]
+    national_dir.mkdir(parents=True)
+    for kind in ("commune", "epci"):
+        (national_dir / config["report"][f"{kind}_pattern"].format(year=2021)).touch()
+
+    assert national.main([
+        "run", "--repo-root", str(repo), "--areas", "d90", "--states", "2021",
+        "--stages", "jobs",
+    ]) == 2
+    assert "choose-jobs" in capsys.readouterr().err
 
 
 def test_run_area_resumes_and_isolates_failures(repo):

@@ -12,6 +12,7 @@ from typing import Any, Literal
 
 import duckdb
 from acquire.manifest import load_manifest
+from common.config import load_pilot_config
 from common.fileio import replace_with_retry
 
 from landgrid.jobs.agriculture import _allocation_config
@@ -25,6 +26,8 @@ from landgrid.jobs.controls import (
     _source_path,
     _stage_config_signature,
     load_jobs_config,
+    national_allocation_targets_path,
+    register_control_views,
 )
 from landgrid.origins.fichiers_fonciers import load_origins_config
 from landgrid.origins.job import logged_job, open_restricted_connection
@@ -36,6 +39,7 @@ def aggregate_jobs(
     source_resolution_m: int,
     target_resolution_m: int,
     tolerance: float,
+    target_relation: str | None = None,
 ) -> None:
     """Aggregate restricted jobs and check group controls by EPCI (section 7.6).
 
@@ -97,36 +101,57 @@ def aggregate_jobs(
     if unknown or unknown_controls:
         raise ValueError("unknown jobs sector")
 
-    unexpected_epci = connection.sql("""
+    if target_relation is not None:
+        target_errors = connection.execute(f"""
+            SELECT count(*) FROM (
+                SELECT t.commune, t.epci, t.sector, t.jobs target_jobs,
+                       coalesce(sum(p.jobs), 0) part_jobs
+                FROM {target_relation} t
+                LEFT JOIN parts p USING (commune, epci, sector)
+                GROUP BY t.commune, t.epci, t.sector, t.jobs
+                HAVING abs(t.jobs - coalesce(sum(p.jobs), 0)) >
+                       ? * greatest(1, abs(t.jobs))
+                UNION ALL
+                SELECT p.commune, p.epci, p.sector, 0, sum(p.jobs)
+                FROM parts p ANTI JOIN {target_relation} t
+                  USING (commune, epci, sector)
+                GROUP BY p.commune, p.epci, p.sector
+                HAVING sum(p.jobs) > ? * greatest(1, abs(sum(p.jobs)))
+            )
+        """, [tolerance, tolerance]).fetchone()[0]
+        if target_errors:
+            raise ValueError("jobs do not conserve national commune targets")
+    else:
+        unexpected_epci = connection.sql("""
         SELECT count(*) FROM (
             SELECT DISTINCT epci, sector FROM parts
             ANTI JOIN controls USING (epci, sector)
         )
-    """).fetchone()[0]
-    epci_errors = connection.execute(
-        """
-        SELECT count(*) FROM controls c
-        LEFT JOIN (
-            SELECT epci, sector, sum(jobs) AS jobs FROM parts GROUP BY ALL
-        ) a USING (epci, sector)
-        WHERE abs(c.jobs - coalesce(a.jobs, 0)) > ? * greatest(1, abs(c.jobs))
-        """,
-        [tolerance],
-    ).fetchone()[0]
-    if unexpected_epci or epci_errors:
-        raise ValueError("jobs do not conserve EPCI controls")
+        """).fetchone()[0]
+        epci_errors = connection.execute(
+            """
+            SELECT count(*) FROM controls c
+            LEFT JOIN (
+                SELECT epci, sector, sum(jobs) AS jobs FROM parts GROUP BY ALL
+            ) a USING (epci, sector)
+            WHERE abs(c.jobs - coalesce(a.jobs, 0)) > ? * greatest(1, abs(c.jobs))
+            """,
+            [tolerance],
+        ).fetchone()[0]
+        if unexpected_epci or epci_errors:
+            raise ValueError("jobs do not conserve EPCI controls")
 
-    errors = connection.execute(
-        """
-        WITH a AS (SELECT sector, sum(jobs) AS jobs FROM parts GROUP BY sector),
-             c AS (SELECT sector, sum(jobs) AS jobs FROM controls GROUP BY sector)
-        SELECT count(*) FROM c LEFT JOIN a USING (sector)
-        WHERE abs(c.jobs - coalesce(a.jobs, 0)) > ? * greatest(1, abs(c.jobs))
-        """,
-        [tolerance],
-    ).fetchone()[0]
-    if errors:
-        raise ValueError("jobs do not conserve group control totals")
+        errors = connection.execute(
+            """
+            WITH a AS (SELECT sector, sum(jobs) AS jobs FROM parts GROUP BY sector),
+                 c AS (SELECT sector, sum(jobs) AS jobs FROM controls GROUP BY sector)
+            SELECT count(*) FROM c LEFT JOIN a USING (sector)
+            WHERE abs(c.jobs - coalesce(a.jobs, 0)) > ? * greatest(1, abs(c.jobs))
+            """,
+            [tolerance],
+        ).fetchone()[0]
+        if errors:
+            raise ValueError("jobs do not conserve group control totals")
 
     group_sums = ", ".join(
         f"sum(CASE WHEN sector = '{group}' THEN jobs ELSE 0 END)::DOUBLE AS {column}"
@@ -175,7 +200,7 @@ def _check_allocation_checkpoint(
     expected_version = {"market": 6, "public": 3, "agriculture": 4}[stage]
     if (
         signature.get("version") != expected_version
-        or signature.get("allocation_product_version") != 2
+        or signature.get("allocation_product_version") != 3
         or signature.get("config")
         != _stage_config_signature(root, config, stage, year)
         or (
@@ -494,7 +519,12 @@ def _build_benchmark_forecasts(
         raise ValueError("benchmark allocations do not conserve EPCI totals")
 
 
-def build_jobs_outputs(year: int, root: Path = Path(".")) -> Path:
+def build_jobs_outputs(
+    year: int,
+    root: Path = Path("."),
+    *,
+    national_controls: Path | None = None,
+) -> Path:
     """Write restricted 200 m and 1 km jobs products and validation (7.6)."""
     root = root.resolve()
     config = load_jobs_config(root / "config" / "jobs.yaml")
@@ -519,6 +549,17 @@ def build_jobs_outputs(year: int, root: Path = Path(".")) -> Path:
     )
     commune_controls = directory / config.report.commune_pattern.format(year=year)
     epci_controls = directory / config.report.epci_pattern.format(year=year)
+    national_control_paths = (
+        (
+            national_controls / config.report.commune_pattern.format(year=year),
+            national_controls / config.report.epci_pattern.format(year=year),
+        )
+        if national_controls is not None else (None, None)
+    )
+    national_targets_path = (
+        national_allocation_targets_path(config.report, national_controls, year)
+        if national_controls is not None else None
+    )
     choice_path = directory / config.market.choice_file
     products = [
         directory / config.market.output_pattern.format(year=year),
@@ -586,6 +627,8 @@ def build_jobs_outputs(year: int, root: Path = Path(".")) -> Path:
         metadata_path,
         passage_path,
         contours_path,
+        *(path for path in national_control_paths if path is not None),
+        *([national_targets_path] if national_targets_path is not None else []),
     ]
     for path in inputs:
         if not path.is_file():
@@ -596,7 +639,7 @@ def build_jobs_outputs(year: int, root: Path = Path(".")) -> Path:
     report = directory / config.outputs.validation_pattern.format(year=year)
     checkpoint = directory / config.outputs.checkpoint_pattern.format(year=year)
     signature = {
-        "version": 1,
+        "version": 2,
         "inputs": _file_signatures(inputs, root),
         "configuration": {
             "groups": config.job_groups,
@@ -638,12 +681,18 @@ def build_jobs_outputs(year: int, root: Path = Path(".")) -> Path:
 
         connection, spill = open_restricted_connection(directory)
         try:
-            connection.read_parquet(str(commune_controls)).create_view(
-                "commune_controls"
+            register_control_views(
+                connection,
+                commune_controls,
+                epci_controls,
+                national_commune_path=national_control_paths[0],
+                national_epci_path=national_control_paths[1],
+                national_targets_path=national_targets_path,
+                core_department=(
+                    load_pilot_config(root / "config" / "pilot.yaml").department
+                    if national_targets_path is not None else None
+                ),
             )
-            connection.read_parquet(str(epci_controls)).filter(
-                "classification = 'group'"
-            ).project("epci, sector, jobs").create_view("controls")
             for index, product in enumerate(products):
                 connection.read_parquet(str(product)).create_view(
                     f"allocation_{index}"
@@ -657,9 +706,13 @@ def build_jobs_outputs(year: int, root: Path = Path(".")) -> Path:
             connection.read_parquet(str(origins_path)).create_view("origins")
             connection.read_parquet(str(residences_path)).create_view("residences")
             connection.read_parquet(str(premises_path)).create_view("premises_input")
-            connection.execute("""
+            members_source = (
+                "area_national_commune_controls"
+                if national_targets_path is not None else "commune_controls"
+            )
+            connection.execute(f"""
                 CREATE TEMP TABLE members AS
-                SELECT DISTINCT commune, epci FROM commune_controls
+                SELECT DISTINCT commune, epci FROM {members_source}
                 WHERE classification = 'group'
             """)
             inconsistent_members = connection.sql("""
@@ -723,6 +776,8 @@ def build_jobs_outputs(year: int, root: Path = Path(".")) -> Path:
                 origins_config.downscale.cell_resolution_m,
                 origins_config.validation.eurostat_resolution_m,
                 config.report.conservation_relative_tolerance,
+                "local_allocation_targets"
+                if national_targets_path is not None else None,
             )
             report_text = _render_validation_report(connection, config, choice, year)
             for relation, output in (
@@ -773,8 +828,11 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Build final jobs outputs")
     parser.add_argument("--year", type=int, required=True)
     parser.add_argument("--root", type=Path, default=Path("."))
+    parser.add_argument("--national-controls", type=Path)
     args = parser.parse_args(argv)
-    report = build_jobs_outputs(args.year, args.root)
+    report = build_jobs_outputs(
+        args.year, args.root, national_controls=args.national_controls
+    )
     print(f"Validation: {report}")
     return 0
 

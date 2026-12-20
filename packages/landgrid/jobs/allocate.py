@@ -9,11 +9,13 @@ import logging
 import math
 import time
 from pathlib import Path
+from typing import Any
 
 import duckdb
 import numpy as np
 import yaml
 from acquire.manifest import load_manifest
+from common.config import load_pilot_config
 from common.fileio import replace_with_retry
 from numpy.typing import NDArray
 from pydantic import BaseModel, ConfigDict, model_validator
@@ -33,6 +35,8 @@ from landgrid.jobs.controls import (
     _source_path,
     _stage_config_signature,
     load_jobs_config,
+    national_allocation_targets_path,
+    register_control_views,
 )
 from landgrid.origins.fichiers_fonciers import load_origins_config
 from landgrid.origins.job import logged_job, open_restricted_connection
@@ -152,6 +156,14 @@ def _choice_provenance(
         ),
         "methods_by_group": dict(sorted(choices.items())),
     }
+
+
+def _score_values(payload: dict[str, Any]) -> dict[str, Any]:
+    """Unwrap score-only comparison metadata while accepting older score files."""
+    scores = payload.get("scores", payload)
+    if not isinstance(scores, dict):
+        raise ValueError("invalid jobs comparison score payload")
+    return scores
 
 
 def _choice_payload(
@@ -274,6 +286,78 @@ def _apply_choices(
         SELECT a.* FROM (""" + allocation_source + """) a
         JOIN chosen_methods c USING (sector, method)
     """)
+
+
+def _reallocate_chosen_by_commune_targets(
+    connection: duckdb.DuckDBPyConnection,
+    targets_path: Path,
+    department: str,
+    tolerance: float,
+) -> None:
+    """Apply national commune totals to each core commune's local cell weights."""
+    connection.read_parquet(str(targets_path)).create_view(
+        "national_allocation_targets_input"
+    )
+    connection.execute("""
+        CREATE TEMP TABLE local_targets AS
+        SELECT commune, epci, sector, method, jobs
+        FROM national_allocation_targets_input
+        WHERE starts_with(commune, ?)
+    """, [department])
+    invalid_targets = connection.sql("""
+        SELECT count(*) FROM (
+            SELECT commune, sector FROM local_targets
+            GROUP BY ALL HAVING count(*) <> 1
+        )
+    """).fetchone()[0]
+    mismatch = connection.sql("""
+        SELECT count(*) FROM local_targets t
+        ANTI JOIN chosen_methods m USING (sector, method)
+    """).fetchone()[0]
+    if invalid_targets or mismatch:
+        raise ValueError("invalid or unchosen national commune allocation targets")
+    connection.execute("""
+        CREATE TEMP TABLE local_weights AS
+        SELECT a.*, sum(a.jobs) OVER (
+            PARTITION BY a.commune, a.sector
+        ) AS commune_weight
+        FROM chosen_allocated a
+        SEMI JOIN local_targets t
+          ON a.commune=t.commune AND a.epci=t.epci
+         AND a.sector=t.sector AND a.method=t.method
+    """)
+    missing_weights = connection.sql("""
+        SELECT count(*) FROM local_targets t
+        LEFT JOIN (
+            SELECT commune, epci, sector, method, max(commune_weight) commune_weight
+            FROM local_weights GROUP BY ALL
+        ) w USING (commune, epci, sector, method)
+        WHERE t.jobs > 0 AND coalesce(w.commune_weight, 0) <= 0
+    """).fetchone()[0]
+    if missing_weights:
+        raise ValueError("positive national commune target has no local cell weights")
+    connection.execute("""
+        CREATE TEMP TABLE reallocated_chosen AS
+        SELECT w.method, w.epci, w.sector, w.cell_id, w.commune,
+               t.jobs * w.jobs / nullif(w.commune_weight, 0) AS jobs
+        FROM local_weights w JOIN local_targets t
+          USING (commune, epci, sector, method)
+        WHERE w.commune_weight > 0
+    """)
+    errors = connection.execute("""
+        SELECT count(*) FROM local_targets t
+        LEFT JOIN (
+            SELECT commune, epci, sector, sum(jobs) jobs
+            FROM reallocated_chosen GROUP BY ALL
+        ) a USING (commune, epci, sector)
+        WHERE abs(t.jobs - coalesce(a.jobs, 0)) > ? * greatest(1, abs(t.jobs))
+    """, [tolerance]).fetchone()[0]
+    if errors:
+        raise ValueError("national commune allocation does not conserve targets")
+    connection.execute("DROP TABLE chosen_allocated")
+    connection.execute(
+        "ALTER TABLE reallocated_chosen RENAME TO chosen_allocated"
+    )
 
 
 def allocate_public_keys(
@@ -1407,6 +1491,78 @@ def _market_scores(
     return result
 
 
+def _national_core_score_parts(
+    connection: duckdb.DuckDBPyConnection,
+    department: str,
+    methods: tuple[str, ...] = MARKET_SCORE_METHODS,
+) -> list[dict[str, object]]:
+    """Return absolute error and census jobs by core commune and candidate key."""
+    include_construction = any(method in CONSTRUCTION_METHODS for method in methods)
+    predicted = """
+        SELECT method, commune, sector, sum(jobs) AS jobs
+        FROM allocated GROUP BY ALL
+    """
+    available = """
+        SELECT DISTINCT sector, method FROM allocation_fallbacks
+    """
+    if include_construction:
+        predicted += """
+            UNION ALL
+            SELECT method, commune, sector, sum(jobs) AS jobs
+            FROM construction_allocated GROUP BY ALL
+        """
+        available += """
+            UNION SELECT 'FZ' AS sector, method FROM construction_fallbacks
+        """
+    rows = connection.execute(f"""
+        WITH predicted AS ({predicted}),
+        methods AS ({available})
+        SELECT r.commune, any_value(r.epci) AS epci, r.sector, m.method,
+               sum(abs(coalesce(p.jobs, 0) - r.jobs)) AS absolute_error,
+               sum(r.jobs) AS jobs,
+               sum(coalesce(p.jobs, 0)) AS predicted_jobs
+        FROM commune_controls r
+        JOIN requested_groups g USING (sector)
+        JOIN methods m USING (sector)
+        LEFT JOIN predicted p
+          ON p.commune = r.commune AND p.sector = r.sector AND p.method = m.method
+        WHERE r.classification = 'group'
+          AND starts_with(r.commune, ?)
+        GROUP BY r.commune, r.sector, m.method
+        ORDER BY r.commune, r.sector, m.method
+    """, [department]).fetchall()
+    allowed = set(methods)
+    return [
+        {
+            "commune": commune,
+            "epci": epci,
+            "group": group,
+            "method": method,
+            "absolute_error": float(error),
+            "jobs": float(jobs),
+            "predicted_jobs": float(predicted_jobs),
+        }
+        for commune, epci, group, method, error, jobs, predicted_jobs in rows
+        if method in allowed
+    ]
+
+
+def _core_score_payload(
+    connection: duckdb.DuckDBPyConnection,
+    root: Path,
+    scores: dict[str, dict[str, float]],
+    methods: tuple[str, ...] = MARKET_SCORE_METHODS,
+) -> dict[str, Any]:
+    """Attach core-commune metrics when running in a prepared area workspace."""
+    payload: dict[str, Any] = {"scores": scores}
+    pilot_path = root / "config" / "pilot.yaml"
+    if pilot_path.is_file():
+        payload["_national_core_parts"] = _national_core_score_parts(
+            connection, load_pilot_config(pilot_path).department, methods
+        )
+    return payload
+
+
 def build_choice(root: Path = Path(".")) -> Path:
     """Select market keys using both completed annual validations (section 7.2)."""
     root = root.resolve()
@@ -1451,7 +1607,10 @@ def build_choice(root: Path = Path(".")) -> Path:
             )
         ):
             raise ValueError(f"premises for {year} are stale; rebuild them")
-    annual = [json.loads(path.read_text(encoding="utf-8")) for path in inputs]
+    annual = []
+    for path in inputs:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        annual.append(_score_values(data))
     payload = _market_choice_payload(annual, config.market.groups)
     payload["years"] = years
     payload["inputs"] = _file_signatures(inputs, root)
@@ -1501,7 +1660,12 @@ def build_choice(root: Path = Path(".")) -> Path:
 
 
 def build_market(
-    year: int, groups: list[str], root: Path = Path("."), *, use_choice: bool = True
+    year: int,
+    groups: list[str],
+    root: Path = Path("."),
+    *,
+    use_choice: bool = True,
+    national_controls: Path | None = None,
 ) -> Path:
     """Build restricted market jobs with validation and signature-based resume."""
     root = root.resolve()
@@ -1535,6 +1699,17 @@ def build_market(
     premises_summary = directory / config.premises.summary_pattern.format(year=year)
     commune_path = directory / config.report.commune_pattern.format(year=year)
     epci_path = directory / config.report.epci_pattern.format(year=year)
+    national_control_paths = (
+        (
+            national_controls / config.report.commune_pattern.format(year=year),
+            national_controls / config.report.epci_pattern.format(year=year),
+        )
+        if national_controls is not None else (None, None)
+    )
+    national_targets_path = (
+        national_allocation_targets_path(config.report, national_controls, year)
+        if use_choice and national_controls is not None else None
+    )
     contours = root / _source_path(sources, config.market.contours_source)
     passage_path = root / _source_path(sources, config.geography.passage_source)
     inputs = [
@@ -1551,6 +1726,8 @@ def build_market(
         contours,
         passage_path,
         osm_path,
+        *(path for path in national_control_paths if path is not None),
+        *([national_targets_path] if national_targets_path is not None else []),
     ]
     for path in inputs:
         if not path.is_file():
@@ -1658,7 +1835,7 @@ def build_market(
     checkpoint = directory / config.market.checkpoint_pattern.format(year=year)
     signature = {
         "version": 6,
-        "allocation_product_version": 2,
+        "allocation_product_version": 3,
         "inputs": _file_signatures(inputs, root),
         "groups": sorted(groups),
         "config": _stage_config_signature(root, config, "market", year),
@@ -1693,15 +1870,28 @@ def build_market(
             for name, path in (
                 ("origins", origin_path),
                 ("residences", residence_path),
-                ("commune_controls", commune_path),
             ):
                 connection.read_parquet(str(path)).create_view(name)
-            connection.read_parquet(str(epci_path)).filter(
-                "classification = 'group'"
-            ).project("epci, sector, jobs").create_view("controls")
-            connection.execute("""
+            register_control_views(
+                connection,
+                commune_path,
+                epci_path,
+                national_commune_path=national_control_paths[0],
+                national_epci_path=national_control_paths[1],
+                national_targets_path=national_targets_path,
+                core_department=(
+                    load_pilot_config(root / "config" / "pilot.yaml").department
+                    if national_targets_path is not None else None
+                ),
+            )
+            members_source = (
+                "area_national_commune_controls"
+                if national_targets_path is not None else "commune_controls"
+            )
+            connection.execute(f"""
                 CREATE TEMP TABLE members AS
-                SELECT DISTINCT commune, epci FROM commune_controls
+                SELECT DISTINCT commune, epci FROM {members_source}
+                WHERE classification = 'group'
             """)
             invalid_members = connection.sql("""
                 SELECT count(*) FROM (SELECT commune FROM members GROUP BY commune
@@ -1775,6 +1965,10 @@ def build_market(
             report_text = _validation_report(connection, config, groups)
             report_text += _construction_report(connection, config, fits, full)
             scores = _market_scores(connection) if not using_choice else None
+            score_payload = (
+                _core_score_payload(connection, root, scores)
+                if scores is not None else None
+            )
             if not score_only:
                 _select_construction_allocation(
                     connection,
@@ -1784,6 +1978,13 @@ def build_market(
                 _apply_choices(
                     connection, groups, choices, include_construction=True
                 )
+                if national_targets_path is not None:
+                    _reallocate_chosen_by_commune_targets(
+                        connection,
+                        national_targets_path,
+                        load_pilot_config(root / "config" / "pilot.yaml").department,
+                        config.report.conservation_relative_tolerance,
+                    )
                 write_allocation_product(connection, output)
             report_temp = report.with_suffix(".tmp.md")
             report_temp.write_text(report_text, encoding="utf-8")
@@ -1792,7 +1993,7 @@ def build_market(
                 scores_temp = scores_path.with_suffix(".tmp.json")
                 try:
                     scores_temp.write_text(
-                        json.dumps(scores, indent=2, sort_keys=True) + "\n",
+                        json.dumps(score_payload, indent=2, sort_keys=True) + "\n",
                         encoding="utf-8",
                     )
                     replace_with_retry(scores_temp, scores_path)
@@ -1912,7 +2113,10 @@ def build_public_choice(root: Path = Path(".")) -> Path:
     for year in years:
         _check_public_scores(root, config, settings, year)
     paths = [directory / settings.scores_pattern.format(year=year) for year in years]
-    annual = [json.loads(path.read_text(encoding="utf-8")) for path in paths]
+    annual = [
+        _score_values(json.loads(path.read_text(encoding="utf-8")))
+        for path in paths
+    ]
     scores = {
         group: {
             method: [data[group][method] for data in annual]
@@ -2078,7 +2282,12 @@ def _public_report(
 
 
 def build_public(
-    year: int, groups: list[str], root: Path = Path("."), *, use_choice: bool = True
+    year: int,
+    groups: list[str],
+    root: Path = Path("."),
+    *,
+    use_choice: bool = True,
+    national_controls: Path | None = None,
 ) -> Path:
     """Compare or allocate public keys to restricted 200 m jobs (7.1, 7.2)."""
     root = root.resolve()
@@ -2106,6 +2315,17 @@ def build_public(
     sites = directory / config.public_sites.output_pattern.format(year=year)
     commune = directory / config.report.commune_pattern.format(year=year)
     epci = directory / config.report.epci_pattern.format(year=year)
+    national_control_paths = (
+        (
+            national_controls / config.report.commune_pattern.format(year=year),
+            national_controls / config.report.epci_pattern.format(year=year),
+        )
+        if national_controls is not None else (None, None)
+    )
+    national_targets_path = (
+        national_allocation_targets_path(config.report, national_controls, year)
+        if use_choice and national_controls is not None else None
+    )
     contours = root / _source_path(sources, config.market.contours_source)
     passage_path = root / _source_path(sources, config.geography.passage_source)
     inputs = [
@@ -2121,6 +2341,8 @@ def build_public(
         passage_path,
         directory / config.premises.summary_pattern.format(year=year),
         directory / config.public_sites.checkpoint_pattern.format(year=year),
+        *(path for path in national_control_paths if path is not None),
+        *([national_targets_path] if national_targets_path is not None else []),
     ]
     for path in inputs:
         if not path.is_file():
@@ -2164,7 +2386,7 @@ def build_public(
     provenance = _choice_provenance(root, choice_path, choices, applied=use_choice)
     signature = {
         "version": 3,
-        "allocation_product_version": 2,
+        "allocation_product_version": 3,
         "groups": sorted(groups),
         "inputs": _file_signatures(inputs, root),
         "config": _stage_config_signature(root, config, "public", year),
@@ -2179,16 +2401,18 @@ def build_public(
         ],
         config.report.small_count_threshold,
     ) as job:
-        if all(path.is_file() for path in (output, score, checkpoint)):
+        written = [report, score] if not use_choice else [output, report, score]
+        if all(path.is_file() for path in (*written, checkpoint)):
             previous = json.loads(checkpoint.read_text(encoding="utf-8"))
             if previous.get("signature") == signature and _data_outputs_match(
-                previous.get("outputs"), [output, score], report, root
+                previous.get("outputs"), [path for path in written if path != report],
+                report, root
             ):
                 if not report.is_file():
                     job.warnings.append(f"Report missing: {report}")
                 job.outputs = [
                     str(p.relative_to(root))
-                    for p in (output, report, score, checkpoint)
+                    for p in (*written, checkpoint)
                 ]
                 return output
         connection, spill = open_restricted_connection(directory)
@@ -2196,15 +2420,27 @@ def build_public(
             for name, path in (
                 ("origins", origin),
                 ("residences", residences),
-                ("commune_controls", commune),
             ):
                 connection.read_parquet(str(path)).create_view(name)
-            connection.read_parquet(str(epci)).filter(
-                "classification = 'group'"
-            ).project("epci, sector, jobs").create_view("controls")
-            connection.execute("""
+            register_control_views(
+                connection,
+                commune,
+                epci,
+                national_commune_path=national_control_paths[0],
+                national_epci_path=national_control_paths[1],
+                national_targets_path=national_targets_path,
+                core_department=(
+                    load_pilot_config(root / "config" / "pilot.yaml").department
+                    if national_targets_path is not None else None
+                ),
+            )
+            members_source = (
+                "area_national_commune_controls"
+                if national_targets_path is not None else "commune_controls"
+            )
+            connection.execute(f"""
                 CREATE TEMP TABLE members AS SELECT DISTINCT commune, epci
-                FROM commune_controls
+                FROM {members_source} WHERE classification = 'group'
             """)
             if connection.sql("""
                 SELECT count(*) FROM (SELECT commune FROM members GROUP BY commune
@@ -2256,12 +2492,27 @@ def build_public(
             scores = (
                 _market_scores(connection, PUBLIC_METHODS) if not use_choice else None
             )
-            _apply_choices(connection, groups, choices)
-            write_allocation_product(connection, output)
+            score_payload = (
+                _core_score_payload(
+                    connection, root, scores, PUBLIC_METHODS
+                )
+                if scores is not None else None
+            )
+            if use_choice:
+                _apply_choices(connection, groups, choices)
+                if national_targets_path is not None:
+                    _reallocate_chosen_by_commune_targets(
+                        connection,
+                        national_targets_path,
+                        load_pilot_config(root / "config" / "pilot.yaml").department,
+                        config.report.conservation_relative_tolerance,
+                    )
+                write_allocation_product(connection, output)
             _write_text_atomic(report, report_text)
             if scores is not None:
                 _write_text_atomic(
-                    score, json.dumps(scores, indent=2, sort_keys=True) + "\n"
+                    score,
+                    json.dumps(score_payload, indent=2, sort_keys=True) + "\n",
                 )
             _write_text_atomic(
                 checkpoint,
@@ -2269,14 +2520,16 @@ def build_public(
                     {
                         "signature": signature,
                         "choice_provenance": provenance,
-                        "outputs": _file_signatures([output, score], root),
+                        "outputs": _file_signatures(
+                            [path for path in written if path != report], root
+                        ),
                     },
                     indent=2,
                 )
                 + "\n",
             )
             job.outputs = [
-                str(p.relative_to(root)) for p in (output, report, score, checkpoint)
+                str(p.relative_to(root)) for p in (*written, checkpoint)
             ]
         finally:
             connection.close()
@@ -2298,6 +2551,7 @@ def main(argv: list[str] | None = None) -> int:
         help="Rebuild comparison scores without applying an existing choice",
     )
     parser.add_argument("--root", type=Path, default=Path("."))
+    parser.add_argument("--national-controls", type=Path)
     args = parser.parse_args(argv)
     if args.choose:
         if args.year is not None or args.ignore_choice:
@@ -2330,7 +2584,10 @@ def main(argv: list[str] | None = None) -> int:
         from landgrid.jobs.agriculture import build_farm_allocation
 
         result = build_farm_allocation(
-            args.year, args.root, use_choice=not args.ignore_choice
+            args.year,
+            args.root,
+            use_choice=not args.ignore_choice,
+            national_controls=args.national_controls,
         )
         print(f"Output: {result}")
         return 0
@@ -2338,11 +2595,19 @@ def main(argv: list[str] | None = None) -> int:
     public = _public_config(args.root, config)
     if set(groups) == set(public.groups):
         result = build_public(
-            args.year, groups, args.root, use_choice=not args.ignore_choice
+            args.year,
+            groups,
+            args.root,
+            use_choice=not args.ignore_choice,
+            national_controls=args.national_controls,
         )
     else:
         result = build_market(
-            args.year, groups, args.root, use_choice=not args.ignore_choice
+            args.year,
+            groups,
+            args.root,
+            use_choice=not args.ignore_choice,
+            national_controls=args.national_controls,
         )
         if args.ignore_choice:
             output_directory = args.root / config.report.output_directory

@@ -202,10 +202,13 @@ noise_size_classes_jobs:
     max: null
 report:
   output_directory: data/interim/landgrid
+  national_directory: data/interim/landgrid/jobs_national
+  national_choice_report: docs/data/jobs_national_choice.md
   logs_directory: logs
   commune_pattern: jobs_controls_{year}_commune.parquet
   commune_members_pattern: jobs_controls_{year}_commune_members.parquet
   epci_pattern: jobs_controls_{year}_epci.parquet
+  allocation_targets_pattern: jobs_allocation_targets_{year}_commune.parquet
   summary_pattern: jobs_controls_{year}_summary.json
   small_count_threshold: 50
   noise_threshold: 5

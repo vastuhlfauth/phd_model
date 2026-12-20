@@ -1,5 +1,21 @@
 # Landgrid origins
 
+## 2026-12-20 - National jobs choice and commune targets
+
+- Add a resumable `jobs_compare` runner stage for core-only score evidence,
+  followed by a national choice report comparing each selected key with
+  Gironde.
+- Persist a single chosen-key target per national core commune and group. The
+  EPCI-wide key and fallback determine commune shares; each area allocates its
+  core commune target to cells using the same key.
+- Validate target coverage against national commune controls and conservation
+  against EPCI controls. Final products are restricted to core communes;
+  census commune values remain validation references only.
+- National allocation target provenance is included in allocation and output
+  checkpoints. Gironde's standalone allocation behavior is unchanged.
+- Focused synthetic/common/jobs tests: 112 passed; Ruff clean. No national
+  comparisons or allocations were run; issue the reviewed command chain.
+
 ## 2026-12-20 - All-null split successors in controls
 
 - Ignore census rows only when every employment value is null for a current

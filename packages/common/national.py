@@ -49,7 +49,7 @@ LANDGRID_STAGES = ("origins", "services", "nature", "social", "jobs", "destinati
 STAGES = (
     *LANDGRID_STAGES, "road_clip", "road_edges", "elevation", "radar", "costs",
     "points", "transit_points", "graphs", "grids", "trunk", "connectors",
-    "cap45",
+    "cap45", "jobs_compare",
 )
 NETWORK_STAGES = (
     "costs", "graphs", "points", "transit_points", "grids", "trunk", "connectors",
@@ -61,6 +61,7 @@ _DEPENDS = {
     "nature": ("origins",),
     "social": ("origins",),
     "jobs": ("origins",),
+    "jobs_compare": (),
     "destinations": ("origins", "services", "nature", "social", "jobs"),
     "road_clip": (),
     "road_edges": ("road_clip",),
@@ -218,7 +219,7 @@ def _origins_commands(state: int) -> tuple[tuple[str, ...], ...]:
 
 
 def _jobs_commands(
-    state: int, national_dir: Path | None
+    state: int, national_dir: Path | None, national_controls: Path | None = None,
 ) -> tuple[tuple[str, ...], ...]:
     osm = list(
         _module(
@@ -229,6 +230,16 @@ def _jobs_commands(
     if national_dir is not None:
         osm += ["--national-dir", str(national_dir)]
     year = ("--year", state)
+    allocations = [
+        list(_module("landgrid.jobs.allocate", *year, "--groups", groups))
+        for groups in _JOBS_GROUPS
+    ]
+    if national_controls is not None:
+        for command in allocations:
+            command.extend(("--national-controls", str(national_controls)))
+    output = list(_module("landgrid.jobs.outputs", *year))
+    if national_controls is not None:
+        output.extend(("--national-controls", str(national_controls)))
     return (
         tuple(osm),
         _module("landgrid.jobs.controls", *year),
@@ -237,16 +248,27 @@ def _jobs_commands(
         _module("landgrid.jobs.public_sites", *year, *(
             ("--national-dir", str(national_dir)) if national_dir is not None else ()
         )),
-        *(
-            _module("landgrid.jobs.allocate", *year, "--groups", groups)
-            for groups in _JOBS_GROUPS
-        ),
-        _module("landgrid.jobs.outputs", *year),
+        *(tuple(command) for command in allocations),
+        tuple(output),
+    )
+
+
+def _jobs_comparison_commands(state: int) -> tuple[tuple[str, ...], ...]:
+    """Run score-only key comparisons for one area and state."""
+    year = ("--year", state)
+    return tuple(
+        _module(
+            "landgrid.jobs.allocate", *year, "--groups", groups, "--ignore-choice"
+        )
+        for groups in _JOBS_GROUPS
     )
 
 
 def build_steps(
-    states: Sequence[int], stages: Sequence[str], national_dir: Path | None
+    states: Sequence[int],
+    stages: Sequence[str],
+    national_dir: Path | None,
+    national_controls: Path | None = None,
 ) -> list[Step]:
     """Return the ordered steps of one area for the requested states and stages."""
     wanted = set(stages)
@@ -270,7 +292,16 @@ def build_steps(
                 commands.append(_module("landgrid.nature", "report"))
             steps.append(Step("nature", state, tuple(commands)))
         if "jobs" in wanted:
-            steps.append(Step("jobs", state, _jobs_commands(state, national_dir)))
+            steps.append(
+                Step(
+                    "jobs", state,
+                    _jobs_commands(state, national_dir, national_controls),
+                )
+            )
+        if "jobs_compare" in wanted:
+            steps.append(
+                Step("jobs_compare", state, _jobs_comparison_commands(state))
+            )
         if "social" in wanted:
             command = _module("landgrid.destinations", "social", "--year", state)
             steps.append(Step("social", state, (command,)))
@@ -443,13 +474,13 @@ def run_area(
         marker = _marker(root, step)
         if marker.exists() and not force and step.stage not in (
             "costs", "points", "transit_points", "graphs", "grids", "trunk",
-            "connectors", "atlas", "cap45"
+            "connectors", "atlas", "cap45", "jobs_compare", "jobs"
         ):
             result.steps[step.key] = StepResult("reused")
             continue
         if step.stage in (
             "costs", "points", "transit_points", "graphs", "grids", "trunk",
-            "connectors", "atlas", "cap45"
+            "connectors", "atlas", "cap45", "jobs_compare", "jobs"
         ):
             marker.unlink(missing_ok=True)
         if force:
@@ -540,11 +571,12 @@ def run_all(
     repo_root: Path,
     workers: int,
     national_dir: Path | None,
+    national_controls: Path | None = None,
     force: bool = False,
     runner: Callable[[Sequence[str], Path, Path], int] = _run_command,
 ) -> tuple[list[AreaResult], list[Step]]:
     """Run every area (in parallel) and return results in the requested order."""
-    steps = build_steps(states, stages, national_dir)
+    steps = build_steps(states, stages, national_dir, national_controls)
     resources = load_resources(repo_root / "config" / "resources.yaml")
     resources.validate_workers(workers)
     budget = StageMemoryBudget(resources.runner.budget_gb)
@@ -581,12 +613,84 @@ def _parser() -> argparse.ArgumentParser:
         help="scan the PBF per area instead of clipping the national pass (slow)",
     )
     run.add_argument("--force", action="store_true")
+    choose = sub.add_parser(
+        "choose-jobs", help="compare national core keys and build commune controls"
+    )
+    choose.add_argument("--states", type=int, nargs="+", default=[2021, 2023])
+    choose.add_argument("--workers", type=int)
+    choose.add_argument("--repo-root", type=Path, default=Path.cwd())
     return parser
 
 
+def _choose_jobs(args: argparse.Namespace) -> int:
+    """Run core-only key comparisons, then persist the national choice/report."""
+    repo_root = args.repo_root.resolve()
+    jobs_config = yaml.safe_load(
+        (repo_root / "config" / "jobs.yaml").read_text(encoding="utf-8")
+    )
+    if sorted(args.states) != sorted(jobs_config["premises"]["vintages"]):
+        print(
+            "national jobs choice requires every configured census year",
+            file=sys.stderr,
+        )
+        return 2
+    resources = load_resources(repo_root / "config" / "resources.yaml")
+    workers = args.workers or resources.runner.workers
+    try:
+        resources.validate_workers(workers)
+    except ValueError as error:
+        print(str(error), file=sys.stderr)
+        return 2
+    names = [f"d{code}" for code in metropolitan_departments()]
+    started = time.perf_counter()
+    results, steps = run_all(
+        names,
+        args.states,
+        ["jobs_compare"],
+        repo_root=repo_root,
+        workers=workers,
+        national_dir=None,
+    )
+    table = summary_table(results, steps)
+    summary_path = repo_root / "logs" / (
+        f"{date.today().isoformat()}_national_jobs_choice_summary.md"
+    )
+    summary_path.parent.mkdir(parents=True, exist_ok=True)
+    summary_path.write_text(
+        f"# National jobs key comparison\n\n"
+        f"Elapsed {time.perf_counter() - started:.0f} s, {workers} workers.\n\n"
+        f"{table}\n",
+        encoding="utf-8",
+    )
+    if any(
+        result.status == "failed"
+        for area in results for result in area.steps.values()
+    ):
+        print(table)
+        print(f"summary: {summary_path}")
+        return 1
+    from landgrid.jobs.national_choice import (
+        build_national_allocation_targets,
+        build_national_choice,
+        build_national_controls,
+    )
+
+    choice, report = build_national_choice(repo_root)
+    controls = build_national_controls(repo_root)
+    targets = build_national_allocation_targets(repo_root)
+    print(f"National choice: {choice}")
+    print(f"Choice report: {report}")
+    print(f"National controls: {controls}")
+    print(f"National commune allocation targets: {targets}")
+    print(f"summary: {summary_path}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
-    """Entry point of ``python -m common.national run``."""
+    """Entry point for national area runs and the global jobs-choice phase."""
     args = _parser().parse_args(argv)
+    if args.command == "choose-jobs":
+        return _choose_jobs(args)
     repo_root = args.repo_root.resolve()
     resources = load_resources(repo_root / "config" / "resources.yaml")
     if args.workers is None:
@@ -599,6 +703,45 @@ def main(argv: list[str] | None = None) -> int:
     names = args.areas or [f"d{code}" for code in metropolitan_departments()]
     national_dir = None if args.local_osm else repo_root / NATIONAL_SUBDIR
     stages = args.stages.split(",")
+    if "jobs_compare" in stages and "jobs" in stages:
+        print(
+            "jobs_compare and jobs must be separate: run choose-jobs before jobs",
+            file=sys.stderr,
+        )
+        return 2
+    national_controls = None
+    if "jobs" in stages and names != ["pilot"]:
+        jobs_config = yaml.safe_load(
+            (repo_root / "config" / "jobs.yaml").read_text(encoding="utf-8")
+        )
+        choice_path = (
+            repo_root / jobs_config["report"]["output_directory"]
+            / jobs_config["market"]["choice_file"]
+        )
+        national_controls = repo_root / jobs_config["report"]["national_directory"]
+        control_files = [
+            national_controls
+            / jobs_config["report"][f"{kind}_pattern"].format(year=state)
+            for state in args.states
+            for kind in ("commune", "epci")
+        ]
+        target_files = [
+            national_controls
+            / jobs_config["report"]["allocation_targets_pattern"].format(year=state)
+            for state in args.states
+        ]
+        if (
+            not choice_path.is_file()
+            or json.loads(choice_path.read_text(encoding="utf-8")).get("scope")
+            != "national_core_communes"
+            or not all(path.is_file() for path in (*control_files, *target_files))
+        ):
+            print(
+                "national jobs choice/controls are missing; run "
+                "`python -m common.national choose-jobs` first",
+                file=sys.stderr,
+            )
+            return 2
     if (
         national_dir is not None
         and {"jobs", "nature"}.intersection(stages)
@@ -610,7 +753,8 @@ def main(argv: list[str] | None = None) -> int:
     started = time.perf_counter()
     results, steps = run_all(
         names, args.states, stages, repo_root=repo_root,
-        workers=args.workers, national_dir=national_dir, force=args.force,
+        workers=args.workers, national_dir=national_dir,
+        national_controls=national_controls, force=args.force,
     )
     table = summary_table(results, steps)
     out = repo_root / "logs" / f"{date.today().isoformat()}_national_run_summary.md"

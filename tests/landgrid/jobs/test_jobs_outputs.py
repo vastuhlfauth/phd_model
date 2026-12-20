@@ -64,7 +64,7 @@ def test_outputs_reuse_legacy_checkpoint_after_report_change(
     for path in (output_200m, output_1km, report):
         path.write_text("synthetic", encoding="utf-8")
     signature = {
-        "version": 1,
+        "version": 2,
         "inputs": _file_signatures(inputs, tmp_path),
         "configuration": {
             "groups": config.job_groups,
@@ -136,6 +136,46 @@ def test_group_and_nested_cell_sums() -> None:
     assert con.sql(
         "SELECT cell_id, jobs, jobs_az, jobs_be FROM jobs_1km ORDER BY cell_id"
     ).fetchall() == [(0, 50, 20, 30), (100000, 50, 0, 50)]
+
+
+def test_aggregate_jobs_conserves_core_commune_targets_with_partial_epci() -> None:
+    con = _connection()
+    con.execute("DELETE FROM parts WHERE commune <> 'c1'")
+    con.execute("""
+        CREATE TABLE local_allocation_targets(
+            commune VARCHAR, epci VARCHAR, sector VARCHAR, method VARCHAR,
+            jobs DOUBLE
+        )
+    """)
+    con.execute("""
+        INSERT INTO local_allocation_targets VALUES
+        ('c1', 'a', 'AZ', 'market', 12.5),
+        ('c1', 'a', 'BE', 'market', 30)
+    """)
+
+    aggregate_jobs(
+        con, ["AZ", "BE"], 200, 1000, 1e-9,
+        target_relation="local_allocation_targets",
+    )
+
+    assert con.sql("SELECT jobs FROM jobs_200m").fetchall() == [(42.5,)]
+
+    bad = _connection()
+    bad.execute("DELETE FROM parts WHERE commune <> 'c1'")
+    bad.execute("""
+        CREATE TABLE local_allocation_targets(
+            commune VARCHAR, epci VARCHAR, sector VARCHAR, method VARCHAR,
+            jobs DOUBLE
+        )
+    """)
+    bad.execute("""
+        INSERT INTO local_allocation_targets VALUES
+        ('c1', 'a', 'AZ', 'market', 13),
+        ('c1', 'a', 'BE', 'market', 30)
+    """)
+    with pytest.raises(ValueError, match="commune targets"):
+        aggregate_jobs(bad, ["AZ", "BE"], 200, 1000, 1e-9,
+                       target_relation="local_allocation_targets")
 
 
 def test_rejects_bad_input_or_control_totals() -> None:

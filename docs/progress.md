@@ -2,6 +2,17 @@
 
 Read this file at the start of every task and update it at the end.
 
+## Current landgrid jobs work
+
+- National key comparisons use core-commune score parts; the national report
+  compares selected keys with Gironde before final allocation starts.
+- For each EPCI/group, the selected method's commune shares become one
+  national target table. Area allocations apply each core commune target to its
+  cells using the same key; EPCI-spanning communes are not duplicated.
+- Runner, target provenance and commune/EPCI conservation checks are in place.
+  No national comparison or allocation run has been started; review the
+  generated national choice report before the allocation command in the chain.
+
 ## Current network work
 
 - National atlas car stages are configured for free-flow and AM school-term
@@ -152,7 +163,7 @@ decisions in `decisions.md`, and the step row, assumptions and open points below
 | 2d | France OSM sizes, resilient acquisition batches and reruns | merged | `fix/osm-size` | France uses HEAD sizes without MD5 sidecars; OSM discovery refreshes all 28 extracts. Failed acquisitions no longer abort the batch; summary counts/reasons and exit 1 on failures. Recorded matching files skip network requests and preserve verification/date. Tests first; Ruff clean; 81 tests pass. |
 | 2e | Acquisition robustness, own GTFS archives, offline feed checks, Filosofi 2019 | merged | `fix/acquire-robustness` | Per-file atomic manifest persistence; Windows replacement retries and short-lived readers; strict latest-own-archive fallback; offline GTFS inventory command; covered-resource exclusions; both Filosofi 2019 archives acquired. Tests first; Ruff clean; 108 tests pass. Offline check: 551 downloaded, 536 passing feeds, 47 expired, 15 invalid/unusable, 18 flex indicators; no files deleted. |
 | 3 | `landgrid/origins` | merged | `step/landgrid-origins` | Proportional wins within tolerance of the best regression; otherwise the lower-error regression wins. Configured section 6.6 1 km aliases, FF stocks and derived ratios are implemented; run the 2021/2023 commands. Eurostat mapping is an approved exception pending a spec update. |
-| 4 | `landgrid/jobs` | merged | `step/landgrid-jobs` | Gironde jobs 2021 and 2023 at 200 m and 1 km; keys chosen per group (section 7.2) |
+| 4 | `landgrid/jobs` | merged | `step/landgrid-jobs` | Gironde jobs 2021 and 2023 at 200 m and 1 km; national core-key comparison and one-time commune targets implemented, full national run pending (section 7.2) |
 | 5 | `landgrid/services`, `nature`, `social`, `destinations` | merged | `step/landgrid-services` | Merged on 2026-12-10. Services (17 BPE groups), nature (forest from 0.5 ha, parks, sea beaches, rivers; cells crossed by edges), social and destination flags for 2021 and 2023 at 200 m and 1 km, all real runs done; reports `step05_services_pilot`, `step05_nature_pilot`, `step05_destinations_pilot`. J4fix (jobs polygon parts) rerun and checked. |
 | 6 | `mobgrid/osm` | merged | `step/mobgrid-speed-fit` | 2021 pilot rebuilt and reviewed on 2026-12-16: confirmed with the committed code; differences are refit/storage rounding only. Reports committed; no pending runs. |
 | 7 | `mobgrid/energy` | merged | `step/mobgrid-energy` | Merged as `a2a85fa`. Notes moved to `docs/progress/log_networks.md` (Step 7: notes from the steps table) |

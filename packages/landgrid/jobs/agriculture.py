@@ -962,7 +962,11 @@ def _check_premises_source(root: Path, config: JobsConfig, year: int) -> None:
 
 def build_farm_choice(root: Path = Path(".")) -> Path:
     """Extend the choice with the lowest two-year AZ dissimilarity (7.2)."""
-    from landgrid.jobs.allocate import _choice_change_messages, _choice_payload
+    from landgrid.jobs.allocate import (
+        _choice_change_messages,
+        _choice_payload,
+        _score_values,
+    )
 
     root = root.resolve()
     config = load_jobs_config(root / "config" / "jobs.yaml")
@@ -974,7 +978,10 @@ def build_farm_choice(root: Path = Path(".")) -> Path:
     for year in years:
         _check_farm_scores(root, config, settings, year)
     paths = [directory / settings.scores_pattern.format(year=y) for y in years]
-    annual = [json.loads(path.read_text(encoding="utf-8")) for path in paths]
+    annual = [
+        _score_values(json.loads(path.read_text(encoding="utf-8")))
+        for path in paths
+    ]
     selected = _choice_payload({
         "AZ": {
             method: [data["AZ"][method] for data in annual] for method in FARM_METHODS
@@ -1142,19 +1149,29 @@ def _allocation_report(
 
 
 def build_farm_allocation(
-    year: int, root: Path = Path("."), *, use_choice: bool = True
+    year: int,
+    root: Path = Path("."),
+    *,
+    use_choice: bool = True,
+    national_controls: Path | None = None,
 ) -> Path:
     """Compare or allocate restricted 200 m agriculture jobs (sections 7.1, 7.2)."""
     from landgrid.jobs.allocate import (
         _apply_choices,
         _centres,
         _choice_provenance,
+        _core_score_payload,
         _market_scores,
+        _reallocate_chosen_by_commune_targets,
         _write_text_atomic,
         split_population,
         write_allocation_product,
     )
-    from landgrid.jobs.controls import _read_passage
+    from landgrid.jobs.controls import (
+        _read_passage,
+        national_allocation_targets_path,
+        register_control_views,
+    )
 
     root = root.resolve()
     config = load_jobs_config(root / "config" / "jobs.yaml")
@@ -1177,6 +1194,17 @@ def build_farm_allocation(
     land = directory / config.agriculture.output_pattern.format(year=year)
     commune = directory / config.report.commune_pattern.format(year=year)
     epci = directory / config.report.epci_pattern.format(year=year)
+    national_control_paths = (
+        (
+            national_controls / config.report.commune_pattern.format(year=year),
+            national_controls / config.report.epci_pattern.format(year=year),
+        )
+        if national_controls is not None else (None, None)
+    )
+    national_targets_path = (
+        national_allocation_targets_path(config.report, national_controls, year)
+        if use_choice and national_controls is not None else None
+    )
     contours = root / _source_path(sources, config.market.contours_source)
     passage_path = root / _source_path(sources, config.geography.passage_source)
     inputs = [
@@ -1184,6 +1212,8 @@ def build_farm_allocation(
         premises, all_premises, land, commune, epci, contours, passage_path,
         directory / config.premises.summary_pattern.format(year=year),
         directory / config.agriculture.checkpoint_pattern.format(year=year),
+        *(path for path in national_control_paths if path is not None),
+        *([national_targets_path] if national_targets_path is not None else []),
     ]
     for path in inputs:
         if not path.is_file():
@@ -1230,7 +1260,7 @@ def build_farm_allocation(
     )
     signature = {
         "version": 4,
-        "allocation_product_version": 2,
+        "allocation_product_version": 3,
         "inputs": _file_signatures(inputs, root),
         "config": _stage_config_signature(root, config, "agriculture", year),
         "choice": choice_signature,
@@ -1243,30 +1273,42 @@ def build_farm_allocation(
         ],
         config.report.small_count_threshold,
     ) as job:
-        if all(path.is_file() for path in (output, score, checkpoint)):
+        written = [report, score] if not use_choice else [output, report, score]
+        if all(path.is_file() for path in (*written, checkpoint)):
             previous = json.loads(checkpoint.read_text(encoding="utf-8"))
             if previous.get("signature") == signature and _data_outputs_match(
-                previous.get("outputs"), [output, score], report, root
+                previous.get("outputs"), [path for path in written if path != report],
+                report, root
             ):
                 if not report.is_file():
                     job.warnings.append(f"Report missing: {report}")
                 job.outputs = [
-                    str(p.relative_to(root)) for p in (output, report, score)
+                    str(p.relative_to(root)) for p in (*written, checkpoint)
                 ]
                 return output
         connection, spill = open_restricted_connection(directory)
         try:
-            for name, path in (
-                ("origins", origin), ("residences", residences),
-                ("commune_controls", commune),
-            ):
+            for name, path in (("origins", origin), ("residences", residences)):
                 connection.read_parquet(str(path)).create_view(name)
-            connection.read_parquet(str(epci)).filter(
-                "classification = 'group'"
-            ).project("epci, sector, jobs").create_view("controls")
-            connection.execute("""
+            register_control_views(
+                connection,
+                commune,
+                epci,
+                national_commune_path=national_control_paths[0],
+                national_epci_path=national_control_paths[1],
+                national_targets_path=national_targets_path,
+                core_department=(
+                    load_pilot_config(root / "config" / "pilot.yaml").department
+                    if national_targets_path is not None else None
+                ),
+            )
+            members_source = (
+                "area_national_commune_controls"
+                if national_targets_path is not None else "commune_controls"
+            )
+            connection.execute(f"""
                 CREATE TEMP TABLE members AS SELECT DISTINCT commune, epci
-                FROM commune_controls
+                FROM {members_source} WHERE classification = 'group'
             """)
             if connection.sql("""
                 SELECT count(*) FROM (SELECT commune FROM members GROUP BY commune
@@ -1337,6 +1379,11 @@ def build_farm_allocation(
             scores = (
                 _market_scores(connection, FARM_METHODS) if not use_choice else None
             )
+            score_payload = None
+            if scores is not None:
+                score_payload = _core_score_payload(
+                    connection, root, scores, FARM_METHODS
+                )
             if use_choice and choice in (
                 "fitted_land", "fitted_land_individuals"
             ):
@@ -1354,20 +1401,31 @@ def build_farm_allocation(
                     cross_validate=False,
                 )
                 report_text += "\n## Final all-EPCI fit validation\n\n" + final_report
-            _apply_choices(connection, ["AZ"], {"AZ": choice})
-            write_allocation_product(connection, output)
+            if use_choice:
+                _apply_choices(connection, ["AZ"], {"AZ": choice})
+                if national_targets_path is not None:
+                    _reallocate_chosen_by_commune_targets(
+                        connection,
+                        national_targets_path,
+                        load_pilot_config(root / "config" / "pilot.yaml").department,
+                        config.report.conservation_relative_tolerance,
+                    )
+                write_allocation_product(connection, output)
             _write_text_atomic(report, report_text)
             if scores is not None:
                 _write_text_atomic(
-                    score, json.dumps(scores, indent=2, sort_keys=True) + "\n"
+                    score,
+                    json.dumps(score_payload, indent=2, sort_keys=True) + "\n",
                 )
             _write_json(checkpoint, {
                 "signature": signature,
                 "choice_provenance": provenance,
-                "outputs": _file_signatures([output, score], root),
+                "outputs": _file_signatures(
+                    [path for path in written if path != report], root
+                ),
             })
             job.outputs = [
-                str(p.relative_to(root)) for p in (output, report, score, checkpoint)
+                str(p.relative_to(root)) for p in (*written, checkpoint)
             ]
         finally:
             connection.close()
@@ -1380,8 +1438,15 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Build agricultural jobs land areas")
     parser.add_argument("--year", type=int, required=True)
     parser.add_argument("--root", type=Path, default=Path("."))
+    parser.add_argument("--national-controls", type=Path)
     args = parser.parse_args(argv)
-    print(f"Output: {build_farm_land(args.year, args.root)}")
+    if args.national_controls is None:
+        result = build_farm_land(args.year, args.root)
+    else:
+        result = build_farm_allocation(
+            args.year, args.root, national_controls=args.national_controls
+        )
+    print(f"Output: {result}")
     return 0
 
 

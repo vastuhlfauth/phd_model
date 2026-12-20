@@ -385,7 +385,10 @@ def test_public_cli_dispatches_comparison_choice_and_allocation(
     monkeypatch.setattr(allocate, "load_jobs_config", lambda _: config)
     calls = []
 
-    def build(year: int, groups: list[str], root: Path, *, use_choice: bool) -> Path:
+    def build(
+        year: int, groups: list[str], root: Path, *, use_choice: bool,
+        national_controls: Path | None = None,
+    ) -> Path:
         calls.append((year, groups, root, use_choice))
         return root
 
@@ -398,6 +401,55 @@ def test_public_cli_dispatches_comparison_choice_and_allocation(
         ) == 0
     assert [call[3] for call in calls] == [False, True]
     assert allocate.main(["--root", str(tmp_path), "--choose", "--groups", groups]) == 0
+
+
+def test_national_commune_targets_match_one_direct_epci_allocation(
+    tmp_path: Path,
+) -> None:
+    targets_path = tmp_path / "targets.parquet"
+    pq.write_table(pa.Table.from_pylist([
+        {
+            "commune": "33001", "epci": "E1", "sector": "BE",
+            "method": "market", "jobs": 20.0,
+        },
+        {
+            "commune": "24001", "epci": "E1", "sector": "BE",
+            "method": "market", "jobs": 40.0,
+        },
+    ]), targets_path)
+    direct = [
+        (1, "33001", 10.0),
+        (2, "33001", 20.0),
+        (3, "24001", 30.0),
+    ]
+    area_results = []
+    for department in ("33", "24"):
+        connection = duckdb.connect()
+        connection.execute(
+            "CREATE TABLE chosen_methods(sector VARCHAR, method VARCHAR)"
+        )
+        connection.execute("INSERT INTO chosen_methods VALUES ('BE', 'market')")
+        connection.execute("""
+            CREATE TABLE chosen_allocated(
+                method VARCHAR, epci VARCHAR, sector VARCHAR,
+                cell_id BIGINT, commune VARCHAR, jobs DOUBLE
+            )
+        """)
+        connection.executemany(
+            "INSERT INTO chosen_allocated VALUES ('market', 'E1', 'BE', ?, ?, ?)",
+            direct,
+        )
+
+        allocate._reallocate_chosen_by_commune_targets(
+            connection, targets_path, department, 1e-9
+        )
+        area_results.extend(connection.execute(
+            "SELECT cell_id, jobs FROM chosen_allocated ORDER BY cell_id"
+        ).fetchall())
+        connection.close()
+
+    assert area_results == pytest.approx([(1, 20 / 3), (2, 40 / 3), (3, 40)])
+    assert sum(jobs for _, jobs in area_results) == pytest.approx(60)
 
 
 def test_choice_file_requires_current_scores(

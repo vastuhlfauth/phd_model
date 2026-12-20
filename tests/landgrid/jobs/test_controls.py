@@ -22,6 +22,7 @@ from landgrid.jobs.controls import (
     load_jobs_config,
     map_commune_codes,
     na38_to_group,
+    register_control_views,
 )
 
 
@@ -80,6 +81,74 @@ def test_control_mappings_load_in_bulk() -> None:
     )
     assert con.sql("SELECT * FROM passage").fetchall() == [("old", "new")]
     assert con.sql("SELECT * FROM members").fetchall() == [("new", "epci")]
+
+
+def test_register_control_views_scopes_national_controls_to_area(
+    tmp_path: Path,
+) -> None:
+    area_commune = tmp_path / "area_commune.parquet"
+    area_epci = tmp_path / "area_epci.parquet"
+    national_commune = tmp_path / "national_commune.parquet"
+    national_epci = tmp_path / "national_epci.parquet"
+    national_targets = tmp_path / "national_targets.parquet"
+    pq.write_table(pa.table({
+        "commune": ["01001"],
+        "epci": ["E1"],
+        "classification": ["group"],
+        "sector": ["BE"],
+        "jobs": [100.0],
+    }), area_commune)
+    pq.write_table(pa.table({
+        "epci": ["E1"],
+        "classification": ["group"],
+        "sector": ["BE"],
+        "jobs": [100.0],
+    }), area_epci)
+    pq.write_table(pa.table({
+        "commune": ["01001", "01002", "02001"],
+        "epci": ["E1", "E1", "E2"],
+        "classification": ["group"] * 3,
+        "sector": ["BE"] * 3,
+        "jobs": [60.0, 40.0, 80.0],
+    }), national_commune)
+    pq.write_table(pa.table({
+        "epci": ["E1", "E2"],
+        "classification": ["group", "group"],
+        "sector": ["BE", "BE"],
+        "jobs": [100.0, 80.0],
+    }), national_epci)
+    pq.write_table(pa.table({
+        "commune": ["01001", "02001"],
+        "epci": ["E1", "E2"],
+        "sector": ["BE", "BE"],
+        "method": ["market", "market"],
+        "jobs": [60.0, 80.0],
+    }), national_targets)
+    connection = duckdb.connect()
+    try:
+        register_control_views(
+            connection,
+            area_commune,
+            area_epci,
+            national_commune_path=national_commune,
+            national_epci_path=national_epci,
+            national_targets_path=national_targets,
+            core_department="01",
+        )
+        assert connection.sql(
+            "SELECT commune, jobs FROM commune_controls ORDER BY commune"
+        ).fetchall() == [("01001", 60.0)]
+        assert connection.sql(
+            "SELECT commune FROM area_national_commune_controls ORDER BY commune"
+        ).fetchall() == [("01001",), ("01002",)]
+        assert connection.sql(
+            "SELECT commune FROM local_allocation_targets"
+        ).fetchall() == [("01001",)]
+        assert connection.sql("SELECT * FROM controls").fetchall() == [
+            ("E1", "BE", 100.0)
+        ]
+    finally:
+        connection.close()
 
 
 def _workbook_archive(path: Path, sheet: str, rows: list[list[str]]) -> None:

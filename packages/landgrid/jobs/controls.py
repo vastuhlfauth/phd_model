@@ -225,10 +225,13 @@ class ReportConfig(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
     output_directory: str
+    national_directory: str
+    national_choice_report: str
     logs_directory: str
     commune_pattern: str
     commune_members_pattern: str
     epci_pattern: str
+    allocation_targets_pattern: str
     summary_pattern: str
     small_count_threshold: int = Field(gt=0)
     noise_threshold: float = Field(gt=0)
@@ -241,6 +244,18 @@ class ReportConfig(BaseModel):
         parts = Path(self.output_directory).parts
         if parts[:2] != ("data", "interim") or ".." in parts:
             raise ValueError("jobs controls must be written under data/interim")
+        national_parts = Path(self.national_directory).parts
+        if national_parts[:2] != ("data", "interim") or ".." in national_parts:
+            raise ValueError("national jobs controls must be under data/interim")
+        report_path = Path(self.national_choice_report)
+        if report_path.is_absolute() or ".." in report_path.parts:
+            raise ValueError("national jobs choice report must stay within the project")
+        if (
+            Path(self.allocation_targets_pattern).name
+            != self.allocation_targets_pattern
+            or "{year}" not in self.allocation_targets_pattern
+        ):
+            raise ValueError("national allocation target pattern must be year-specific")
         return self
 
 
@@ -950,6 +965,93 @@ def _insert_mapping_rows(
         connection.unregister("_jobs_mapping_batch")
     logger.warning(
         "Loaded %s mapping in %.2f seconds", table, time.monotonic() - started
+    )
+
+
+def register_control_views(
+    connection: duckdb.DuckDBPyConnection,
+    commune_path: Path,
+    epci_path: Path,
+    *,
+    national_commune_path: Path | None = None,
+    national_epci_path: Path | None = None,
+    national_targets_path: Path | None = None,
+    core_department: str | None = None,
+) -> None:
+    """Register one area's controls, using deduplicated national controls if given."""
+    if (national_commune_path is None) != (national_epci_path is None):
+        raise ValueError("national commune and EPCI controls must be supplied together")
+    if (national_targets_path is not None) != (core_department is not None):
+        raise ValueError("national targets require a core department")
+    if national_targets_path is not None and national_commune_path is None:
+        raise ValueError("national allocation targets require national controls")
+    connection.read_parquet(str(epci_path)).filter(
+        "classification = 'group'"
+    ).project("epci, sector, jobs").create_view("area_controls")
+    if national_commune_path is None:
+        connection.read_parquet(str(commune_path)).create_view("commune_controls")
+        connection.execute("CREATE VIEW controls AS SELECT * FROM area_controls")
+        return
+    for path in (national_commune_path, national_epci_path):
+        if not path.is_file():
+            raise FileNotFoundError(f"national jobs controls are missing: {path}")
+    connection.read_parquet(str(national_commune_path)).create_view(
+        "national_commune_controls"
+    )
+    connection.read_parquet(str(national_epci_path)).filter(
+        "classification = 'group'"
+    ).project("epci, sector, jobs").create_view("national_epci_controls")
+    connection.execute("""
+        CREATE VIEW area_epci_scope AS SELECT DISTINCT epci FROM area_controls
+    """)
+    connection.execute("""
+        CREATE VIEW controls AS
+        SELECT c.* FROM national_epci_controls c
+        SEMI JOIN area_epci_scope USING (epci)
+    """)
+    connection.execute("""
+        CREATE VIEW area_national_commune_controls AS
+        SELECT c.* FROM national_commune_controls c
+        SEMI JOIN area_epci_scope USING (epci)
+    """)
+    if national_targets_path is not None:
+        if not national_targets_path.is_file():
+            raise FileNotFoundError(
+                f"national jobs allocation targets are missing: "
+                f"{national_targets_path}"
+            )
+        connection.read_parquet(str(national_targets_path)).create_view(
+            "national_allocation_targets"
+        )
+        connection.execute("""
+            CREATE TEMP TABLE local_target_communes AS
+            SELECT DISTINCT commune FROM national_allocation_targets
+            WHERE starts_with(commune, ?)
+        """, [core_department])
+        connection.execute("""
+            CREATE VIEW local_allocation_targets AS
+            SELECT t.* FROM national_allocation_targets t
+            SEMI JOIN local_target_communes USING (commune)
+        """)
+        connection.execute("""
+            CREATE VIEW commune_controls AS
+            SELECT c.* FROM area_national_commune_controls c
+            SEMI JOIN local_target_communes USING (commune)
+        """)
+    else:
+        connection.execute("""
+            CREATE VIEW commune_controls AS
+            SELECT * FROM area_national_commune_controls
+        """)
+
+
+def national_allocation_targets_path(
+    report: ReportConfig, root: Path, year: int
+) -> Path:
+    """Resolve the configured national commune-target Parquet for a vintage."""
+    return (
+        root / report.national_directory
+        / report.allocation_targets_pattern.format(year=year)
     )
 
 

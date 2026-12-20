@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 
 import duckdb
@@ -84,6 +85,63 @@ def test_prepare_area_generates_config_and_links_raw(tmp_path):
     assert (root / "data" / "raw" / "x.txt").read_text("utf-8") == "x"
     assert (root / "data/interim/landgrid/jobs_market_key_choice.json").exists()
     assert prepare_area(resolve_area("pilot", tmp_path), tmp_path) == tmp_path
+
+
+def test_prepare_area_refreshes_national_choice_with_local_score_provenance(tmp_path):
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config" / "pilot.yaml").write_text(
+        yaml.safe_dump({
+            "department": "33",
+            "halo_km": 50,
+            "years": [2021, 2023],
+            "paths": {
+                key: f"data/{key}"
+                for key in ("raw", "interim", "base", "derived", "results")
+            },
+        }),
+        encoding="utf-8",
+    )
+    (tmp_path / "data" / "raw").mkdir(parents=True)
+    choice_path = tmp_path / "data/interim/landgrid/jobs_market_key_choice.json"
+    choice_path.parent.mkdir(parents=True)
+    choice_path.write_text(
+        json.dumps({
+            "scope": "national_core_communes",
+            "area_score_files": {
+                "d90": {
+                    "market": {"data/interim/landgrid/market.json": "m"},
+                    "public": {"data/interim/landgrid/public.json": "p"},
+                    "agriculture": {
+                        "data/interim/landgrid/agriculture.json": "a"
+                    },
+                }
+            },
+            "area_config_signatures": {
+                "d90": {"public": {"2021": "p"}, "agriculture": {"2021": "a"}}
+            },
+            "chosen_methods": {},
+        }),
+        encoding="utf-8",
+    )
+    target_choice = (
+        tmp_path / "data/areas/d90/data/interim/landgrid/jobs_market_key_choice.json"
+    )
+    target_choice.parent.mkdir(parents=True)
+    target_choice.write_text('{"scope":"old"}', encoding="utf-8")
+
+    prepare_area(resolve_area("d90", tmp_path), tmp_path)
+
+    local = json.loads(target_choice.read_text(encoding="utf-8"))
+    assert local["score_sha256"] == {
+        "data/interim/landgrid/market.json": "m"
+    }
+    assert local["public_score_sha256"] == {
+        "data/interim/landgrid/public.json": "p"
+    }
+    assert local["agriculture_score_sha256"] == {
+        "data/interim/landgrid/agriculture.json": "a"
+    }
+    assert local["public_config_signatures"] == {"2021": "p"}
 
 
 def _write(path: Path, sql: str) -> None:

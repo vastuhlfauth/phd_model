@@ -25,10 +25,13 @@
 
 - 2026-12-20, N1 jobs: choose every market/public/agriculture key once
   nationally over core communes and all metropolitan EPCIs, with each commune
-  counted once. Allocate each EPCI total to communes nationally, then let area
-  outputs allocate commune totals to cells. Same-EPCI COG splits form one
-  pre-split control unit; cross-EPCI splits use the selected group's own key
-  weights. Record the mapping rule and conserve each EPCI exactly once.
+  counted once. For each EPCI/group, allocate its total to communes using the
+  selected key and EPCI-level fallback; persist those commune targets once.
+  Each area allocates its core commune target to cells using the same key,
+  normalized within that commune. This is equivalent to direct EPCI-to-cell
+  allocation. Census commune values are validation references, never targets.
+  Same-EPCI COG splits form one pre-split control unit; cross-EPCI splits use
+  the selected group's own key weights. Conserve every EPCI exactly once.
 
 - 2026-12-19, N1: supersede the 1 km public-site fallback: keep unmatched
   points only within 100 m of metropolitan commune contours; drop the rest.

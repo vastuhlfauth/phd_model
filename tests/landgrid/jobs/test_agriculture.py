@@ -406,7 +406,10 @@ def test_agriculture_choice_and_cli_dispatch(
     assert choice["chosen_methods"] == {"AZ": "fitted_land"}
     calls = []
 
-    def build(year: int, root: Path, *, use_choice: bool) -> Path:
+    def build(
+        year: int, root: Path, *, use_choice: bool,
+        national_controls: Path | None = None,
+    ) -> Path:
         calls.append((year, use_choice))
         return root
 
@@ -532,9 +535,9 @@ def test_two_year_farm_workflow_and_full_fit(
     scores = json.loads(
         (directory / "jobs_2021_agriculture_scores.json").read_text(encoding="utf-8")
     )
-    assert scores["AZ"]["fitted_land"] == pytest.approx(170 / 300)
-    assert "fitted_land_individuals" in scores["AZ"]
-    assert scores["AZ"]["equal_land"] == pytest.approx(120 / 300)
+    assert scores["scores"]["AZ"]["fitted_land"] == pytest.approx(170 / 300)
+    assert "fitted_land_individuals" in scores["scores"]["AZ"]
+    assert scores["scores"]["AZ"]["equal_land"] == pytest.approx(120 / 300)
     assert "Farm-land rows outside selected EPCI: <50" in (
         directory / "jobs_2021_agriculture_validation.md"
     ).read_text(encoding="utf-8")
