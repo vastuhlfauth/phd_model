@@ -2941,6 +2941,7 @@ def build_applied_peak_factors(
     network,
     cfg: PeakFactorsConfig,
     boundary,
+    periods: Sequence[tuple[str, str]] | None = None,
 ) -> tuple[pa.Table, dict[str, int | float]]:
     """Build edge-period factors for selected directed national-class edges."""
     activity_arrays = _prepare_activity_arrays(
@@ -2950,6 +2951,18 @@ def build_applied_peak_factors(
     models = peak_model["models"]
     if not isinstance(models, dict):
         raise ValueError("peak model has no fitted models")
+    all_periods = {
+        (period, day_type)
+        for period in _APPLIED_PERIODS
+        for day_type in _APPLIED_DAY_TYPES
+    }
+    selected_periods = list(periods) if periods is not None else sorted(all_periods)
+    if (
+        not selected_periods
+        or len(selected_periods) != len(set(selected_periods))
+        or not set(selected_periods).issubset(all_periods)
+    ):
+        raise ValueError("invalid or duplicate applied peak periods")
     rows: list[dict[str, object]] = []
     halo_edges = 0
     halo_length_m = 0.0
@@ -3040,37 +3053,34 @@ def build_applied_peak_factors(
             except (TypeError, ValueError):
                 inbound = 0.0
         model_features["inbound"] = inbound
-        for day_type in _APPLIED_DAY_TYPES:
-            for period in _APPLIED_PERIODS:
-                model = models.get(f"{period}|{day_type}")
-                smearing_factor = 1.0
-                if cfg.apply_duan_smearing:
-                    if not isinstance(model, dict) or (
-                        "duan_smearing_factor" not in model
-                    ):
-                        raise ValueError(
-                            "peak model lacks a Duan smearing factor; refit it"
-                        )
-                    smearing_factor = float(model["duan_smearing_factor"])
-                values = edge_peak_factor(
-                    highway=highway,
-                    model=model if isinstance(model, dict) else None,
-                    features=model_features,
-                    density_log=density_log,
-                    density_min_log=cfg.density_taper_min_log,
-                    density_p05_log=cfg.density_taper_p05_log,
-                    smearing_factor=smearing_factor,
-                )
-                rows.append(
-                    {
-                        "edge_key": edge_key,
-                        "day_type": day_type,
-                        "period": period,
-                        "F_model": values["F_model"],
-                        "w": values["w"],
-                        "F": values["F"],
-                    }
-                )
+        for period, day_type in selected_periods:
+            model = models.get(f"{period}|{day_type}")
+            smearing_factor = 1.0
+            if cfg.apply_duan_smearing:
+                if not isinstance(model, dict) or "duan_smearing_factor" not in model:
+                    raise ValueError(
+                        "peak model lacks a Duan smearing factor; refit it"
+                    )
+                smearing_factor = float(model["duan_smearing_factor"])
+            values = edge_peak_factor(
+                highway=highway,
+                model=model if isinstance(model, dict) else None,
+                features=model_features,
+                density_log=density_log,
+                density_min_log=cfg.density_taper_min_log,
+                density_p05_log=cfg.density_taper_p05_log,
+                smearing_factor=smearing_factor,
+            )
+            rows.append(
+                {
+                    "edge_key": edge_key,
+                    "day_type": day_type,
+                    "period": period,
+                    "F_model": values["F_model"],
+                    "w": values["w"],
+                    "F": values["F"],
+                }
+            )
     table = pa.Table.from_pylist(
         rows,
         schema=pa.schema(

@@ -103,7 +103,8 @@ def test_national_peak_allows_areas_without_national_class_edges(tmp_path):
         )
     assert pq.read_table(output / "car_peak_factors.parquet").num_rows == 0
     periods = list(output.glob("car_costs_*_school-*-weekday.parquet"))
-    assert len(periods) == 6
+    assert len(periods) == 1
+    assert periods[0].name == "car_costs_am_school-term-weekday.parquet"
     assert all(pq.read_table(path)["time_s"].to_pylist() == [10.0] for path in periods)
 
 
@@ -232,6 +233,13 @@ def test_national_area_costs_use_models_and_refresh_provisional_peak(
     baseline = pq.read_table(am).to_pylist()
     car_times = {row["edge_key"]: row["time_s"] for row in car}
     assert any(row["time_s"] > car_times[row["edge_key"]] for row in baseline)
+    assert network.national_car_periods == ("am_school_term_weekday",)
+    assert not list(base.glob("car_costs_*_school-holiday-weekday.parquet"))
+    assert not list(base.glob("car_costs_pm_*.parquet"))
+    assert not list(base.glob("car_costs_interpeak_*.parquet"))
+    factors = pq.read_table(base / "car_peak_factors.parquet")
+    assert set(factors["period"].to_pylist()) == {"AM peak"}
+    assert set(factors["day_type"].to_pylist()) == {"school-term-weekday"}
     active = base / "active_costs.parquet"
     active_time = active.stat().st_mtime_ns
     am_time = am.stat().st_mtime_ns
@@ -264,11 +272,11 @@ def test_national_area_costs_use_models_and_refresh_provisional_peak(
         [("edge_key", "ascending"), ("period", "ascending"), ("day_type", "ascending")]
     ).to_pylist() == original_factors
     pm = base / "car_costs_pm_school-term-weekday.parquet"
-    pm_time = pm.stat().st_mtime_ns
+    assert not pm.exists()
     am.unlink()
     assert costs.main(args) == 0
     assert am.is_file()
-    assert pm.stat().st_mtime_ns == pm_time
+    assert not pm.exists()
     national_peak = (
         root / "data" / "interim" / "avatar" / "national" / "peak_model.json"
     )

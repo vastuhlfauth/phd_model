@@ -48,7 +48,12 @@ from mobgrid.layers.gridgraph import (
     point_fingerprint,
     write_point_checkpoint,
 )
-from mobgrid.osm.config import GridGraphConfig, NetworkConfig, load_network_config
+from mobgrid.osm.config import (
+    GridGraphConfig,
+    NetworkConfig,
+    car_period_files,
+    load_network_config,
+)
 from mobgrid.osm.edges import _strongly_connected_components
 
 _REQUIRED_PERIODS = {
@@ -194,9 +199,11 @@ def _make_bridge_links(
     period_edges: npt.NDArray[np.floating],
     capacity_vph: npt.NDArray[np.floating],
     cutoff_s: float,
+    *,
+    period_names: tuple[str, ...] | None = None,
 ) -> pa.Table:
     """Find exit-to-entry local bridge paths within cutoff seconds (section 8.5)."""
-    periods = tuple(sorted(_REQUIRED_PERIODS))
+    periods = period_names or tuple(sorted(_REQUIRED_PERIODS))
     if (
         graph.mode != "car_local"
         or period_edges.shape != (len(graph.indices), len(periods))
@@ -295,6 +302,7 @@ def _make_combined_graph(
     connectors: pa.Table,
     *,
     bridges: pa.Table | None = None,
+    period_names: tuple[str, ...] | None = None,
     energy_kj_per_s: float,
     reference_mass_kg: float,
     bike_mass_kg: float,
@@ -345,9 +353,10 @@ def _make_combined_graph(
         grid_to, link_to, np.where(directions == "entry", node_index, cell_index),
         bridge_to,
     ))
+    periods = period_names or tuple(sorted(_REQUIRED_PERIODS))
     weight_names = (
         "time_ff_s", "distance_m", "energy_kj",
-        *(f"time_{name}_s" for name in sorted(_REQUIRED_PERIODS)),
+        *(f"time_{name}_s" for name in periods),
     )
     weights: dict[str, np.ndarray] = {}
     for name in weight_names:
@@ -446,7 +455,9 @@ def _load_connector_periods(
     split_length = table.column("split_length").to_numpy()
     original_time = table.column("original_time").to_numpy()
     original_length = table.column("original_length").to_numpy()
-    values = np.column_stack([table.column(f"p{i}").to_numpy() for i in range(6)])
+    values = np.column_stack([
+        table.column(f"p{i}").to_numpy() for i in range(len(periods))
+    ])
     if any(
         not np.isfinite(a).all() or np.any(a < 0)
         for a in (split_time, split_length, original_time, original_length, values)
@@ -474,13 +485,17 @@ def _make_connectors(
     cutoff_s: float,
     *,
     neighbourhood: ConnectorVariant = "own_cell",
+    period_names: tuple[str, ...] | None = None,
 ) -> tuple[pa.Table, pa.Table]:
     """Search local connector paths, minimising free-flow seconds (section 8.5)."""
-    periods = tuple(sorted(_REQUIRED_PERIODS))
+    periods = period_names or tuple(sorted(_REQUIRED_PERIODS))
     if neighbourhood not in ("own_cell", "block5", "block5_transit"):
         raise ValueError(f"unsupported connector neighbourhood: {neighbourhood!r}")
-    if graph.mode != "car_local" or period_edges.shape != (len(graph.indices), 6):
-        raise ValueError("car-local graph and six aligned period weights required")
+    if (
+        graph.mode != "car_local"
+        or period_edges.shape != (len(graph.indices), len(periods))
+    ):
+        raise ValueError("car-local graph and aligned period weights required")
     if not np.isfinite(period_edges).all() or np.any(period_edges < 0):
         raise ValueError("period weights must be finite and non-negative")
     weights = dict(graph.weights)
@@ -657,7 +672,7 @@ def _inputs(
     base = root / pilot.paths["base"] / "network" / str(state) / area
     period_costs = {
         name: base / filename
-        for name, filename in settings.car_grid_period_files.items()
+        for name, filename in car_period_files(network, area).items()
     }
     inputs = TrunkInputs(
         base=base,
@@ -675,9 +690,9 @@ def _inputs(
 
 
 def _validate_period_inputs(period_costs: Mapping[str, Path]) -> tuple[str, ...]:
-    if set(period_costs) != _REQUIRED_PERIODS:
+    if not period_costs or not set(period_costs).issubset(_REQUIRED_PERIODS):
         raise ValueError(
-            "trunk links require all six configured weekday car-cost periods"
+            "trunk links require a nonempty configured subset of weekday periods"
         )
     if len(set(period_costs.values())) != len(period_costs):
         raise ValueError("car-cost period files must be distinct")
@@ -1409,6 +1424,7 @@ def run_trunk_connectors(
                 energy.activity_rates["driving_free_flow"],
                 energy.rate_set, energy.reference_mass_kg,
             ) / 60.0
+            period_names = _validate_period_inputs(inputs.period_costs)
             with duckdb.connect() as connection:
                 validate_edge_cost_join(
                     connection, inputs.split_edges, inputs.split_costs
@@ -1419,7 +1435,7 @@ def run_trunk_connectors(
                     bike_mass_kg=energy.bike.bike_mass_kg,
                     car_energy_kj_per_s=rate,
                 )
-                periods = _load_connector_periods(
+                period_edges = _load_connector_periods(
                     connection, graph, inputs.split_edges, inputs.split_costs,
                     original_costs, inputs.period_costs,
                 )
@@ -1468,8 +1484,9 @@ def run_trunk_connectors(
                     built = _make_connectors(
                         graph, points,
                         search_nodes.slice(start, settings.trunk_connector_batch_size),
-                        periods, settings.trunk_connector_cutoff_s,
+                        period_edges, settings.trunk_connector_cutoff_s,
                         neighbourhood=variant,
+                        period_names=period_names,
                     )
                     for table, path in zip(built, part, strict=True):
                         temporary = path.with_suffix(".tmp")
@@ -1499,7 +1516,8 @@ def run_trunk_connectors(
                             missing_table.slice(
                                 start, settings.trunk_connector_batch_size
                             ),
-                            periods, capacities, settings.trunk_bridge_cutoff_s,
+                            period_edges, capacities, settings.trunk_bridge_cutoff_s,
+                            period_names=period_names,
                         )
                         temporary = part.with_suffix(".tmp")
                         pq.write_table(bridges, temporary, compression="zstd")
@@ -1668,6 +1686,7 @@ def run_combined_car(
                 pq.read_table(connectors),
             )
             options = dict(
+                period_names=_validate_period_inputs(inputs.period_costs),
                 energy_kj_per_s=rate, reference_mass_kg=energy.reference_mass_kg,
                 bike_mass_kg=energy.bike.bike_mass_kg,
             )
@@ -1740,8 +1759,6 @@ def run_trunk_links(
     inputs, network = _inputs(root, state, area)
     settings = network.gridgraph
     energy = load_energy_config(root / "config" / "energy.yaml")
-    if set(inputs.period_costs) != _REQUIRED_PERIODS:
-        raise ValueError("network config must define all six car-cost periods")
     paths = (
         inputs.split_edges,
         inputs.split_costs,

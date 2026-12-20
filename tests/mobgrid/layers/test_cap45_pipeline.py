@@ -50,7 +50,11 @@ def test_scenario_layers_run_in_order_and_validate_each_checkpoint(
     monkeypatch.setattr(
         cap45_pipeline,
         "load_network_config",
-        lambda _: SimpleNamespace(states={2021: "state"}, gridgraph=settings),
+        lambda _: SimpleNamespace(
+            states={2021: "state"},
+            gridgraph=settings,
+            national_car_periods=("am",),
+        ),
     )
     events = []
     monkeypatch.setattr(
@@ -114,7 +118,9 @@ def test_cap45_completion_guard_requires_summary_and_matching_graph(
     monkeypatch.setattr(
         cap45_pipeline,
         "load_network_config",
-        lambda _: SimpleNamespace(gridgraph=settings),
+        lambda _: SimpleNamespace(
+            gridgraph=settings, national_car_periods=("am",)
+        ),
     )
     files = SimpleNamespace(
         checkpoint="prepare.json",
@@ -172,7 +178,7 @@ def test_cap45_completion_guard_requires_summary_and_matching_graph(
     with pytest.raises(ValueError, match="incomplete or stale"):
         cap45_pipeline.validate_cap45_layers(tmp_path, 2021, "pilot")
     snapshot = cap45_pipeline._layer_snapshot(
-        tmp_path, 2021, base, interim, settings, summary
+        tmp_path, 2021, base, interim, settings, summary, "pilot"
     )
     marker.write_text(
         json.dumps(
@@ -191,7 +197,9 @@ def test_cap45_completion_guard_requires_summary_and_matching_graph(
     combined_marker, *combined_outputs = stages["combined"]
     write_point_checkpoint(combined_marker, "baseline", combined_outputs)
     with pytest.raises(ValueError, match="combined checkpoint"):
-        cap45_pipeline._layer_snapshot(tmp_path, 2021, base, interim, settings, summary)
+        cap45_pipeline._layer_snapshot(
+            tmp_path, 2021, base, interim, settings, summary, "pilot"
+        )
     write_point_checkpoint(combined_marker, "combined", combined_outputs)
     summary.write_text("- Status: failed\n", encoding="utf-8")
     with pytest.raises(ValueError, match="incomplete or stale"):

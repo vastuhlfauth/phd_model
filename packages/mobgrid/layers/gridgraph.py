@@ -14,7 +14,7 @@ import tempfile
 import time
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from pathlib import Path
 from typing import Collection, Literal, Mapping, TypeVar
@@ -53,7 +53,7 @@ from scipy.spatial import cKDTree
 from mobgrid.graph.build import _read_point_nodes
 from mobgrid.graph.csr import GRAPH_BUILD_VERSION, CSRGraph, _sql_path, load_graph
 from mobgrid.graph.dijkstra import SearchWorkspace, path_time_splits, search
-from mobgrid.osm.config import load_network_config
+from mobgrid.osm.config import car_period_files, load_network_config
 from mobgrid.osm.edges import _strongly_connected_components
 
 
@@ -105,6 +105,7 @@ class CarGridAttributes:
     screenline_capacity_vph: Mapping[tuple[int, int], float | None]
     resolution_m: int
     stray_threshold: float | None
+    period_names: tuple[str, ...] = field(default_factory=lambda: _CAR_GRID_PERIODS)
 
 
 @dataclass(frozen=True)
@@ -467,7 +468,9 @@ def compute_screenline_capacities(
         connection.unregister("_screenline_cells")
 
 
-def car_grid_edge_schema() -> pa.Schema:
+def car_grid_edge_schema(
+    periods: tuple[str, ...] = _CAR_GRID_PERIODS,
+) -> pa.Schema:
     """Grid-edge costs in seconds/metres; capacities are vehicles per hour (8.4)."""
     return pa.schema([
         ("from_cell", pa.int64()), ("to_cell", pa.int64()),
@@ -477,7 +480,7 @@ def car_grid_edge_schema() -> pa.Schema:
         ("shared_node", pa.bool_()),
         ("dominant_class", pa.string()), ("urban", pa.bool_()),
         ("capacity_group", pa.string()), ("bottleneck_class", pa.string()),
-        *((f"time_{period}_s", pa.float64()) for period in _CAR_GRID_PERIODS),
+        *((f"time_{period}_s", pa.float64()) for period in periods),
         ("stray_share", pa.float64()), ("stray_flag", pa.bool_()),
         pa.field("capacity_bottleneck_vph", pa.float64(),
                  metadata={b"unit": b"vehicles per hour"}),
@@ -541,18 +544,23 @@ def load_car_grid_attributes(
     """Load path attributes and capacities from OSM edges (8.4, section 12)."""
     if graph.mode != "car_local" or not len(graph.indices):
         raise ValueError("a nonempty car_local graph is required")
-    if set(period_paths) != set(_CAR_GRID_PERIODS):
-        raise ValueError("all six distinct car-cost periods are required")
+    period_names = tuple(period_paths)
+    if (
+        not period_names
+        or len(set(period_names)) != len(period_names)
+        or not set(period_names).issubset(_CAR_GRID_PERIODS)
+    ):
+        raise ValueError("car-cost periods must be a nonempty configured subset")
     members = np.unique(graph.member_edge_rows)
     connection.register("_grid_car_members", pa.table({"row_id": members}))
     try:
         period_columns = ", ".join(
-            f"p{i}.time_s AS period_{i}" for i in range(len(_CAR_GRID_PERIODS))
+            f"p{i}.time_s AS period_{i}" for i in range(len(period_names))
         )
         joins = "\n".join(
             f"LEFT JOIN read_parquet('{_sql_path(period_paths[name])}') p{i} "
             f"ON p{i}.edge_key = split_part(e.edge_key, '#', 1)"
-            for i, name in enumerate(_CAR_GRID_PERIODS)
+            for i, name in enumerate(period_names)
         )
         capacity = _capacity_sql(
             "d.highway", "d.lanes", "d.directions", "d.lanes_bus",
@@ -603,7 +611,7 @@ def load_car_grid_attributes(
     original_length = table.column("original_length_m").to_numpy(zero_copy_only=False)
     periods = np.column_stack([
         table.column(f"period_{index}").to_numpy(zero_copy_only=False)
-        for index in range(len(_CAR_GRID_PERIODS))
+        for index in range(len(period_names))
     ])
     capacities = table.column("capacity_vph").to_numpy(zero_copy_only=False)
     if not np.isfinite(capacities[~np.isnan(capacities)]).all():
@@ -659,7 +667,7 @@ def load_car_grid_attributes(
     )
     return urban, CarGridAttributes(
         period_edges, geometry, lengths, member_capacity, member_classes,
-        screenline_capacities, resolution_m, stray_threshold,
+        screenline_capacities, resolution_m, stray_threshold, period_names,
     )
 
 
@@ -776,7 +784,7 @@ def iter_grid_paths(
     if isinstance(attributes, CarGridAttributes):
         if (
             mode != "car_local" or attributes.period_time_s.shape
-            != (len(graph.indices), len(_CAR_GRID_PERIODS))
+            != (len(graph.indices), len(attributes.period_names))
             or not np.isfinite(attributes.period_time_s).all()
             or np.any(attributes.period_time_s < 0)
             or len(attributes.member_geometries) != len(attributes.member_lengths_m)
@@ -977,7 +985,9 @@ def iter_grid_paths(
                         )
                     )
                 period_times = np.sum(attributes.period_time_s[path], axis=0)
-                for period, value in zip(_CAR_GRID_PERIODS, period_times, strict=True):
+                for period, value in zip(
+                    attributes.period_names, period_times, strict=True
+                ):
                     row[f"time_{period}_s"] = float(value)
                 segment = shapely.LineString([
                     (float(x[origin]), float(y[origin])),
@@ -1110,7 +1120,8 @@ def write_car_grid_paths(
     output_directory = edges_path.parent
     output_directory.mkdir(parents=True, exist_ok=True)
     schemas = (
-        car_grid_edge_schema(), car_grid_split_schema(), car_grid_unreached_schema()
+        car_grid_edge_schema(attributes.period_names),
+        car_grid_split_schema(), car_grid_unreached_schema()
     )
     counts = [0, 0, 0]
     with tempfile.TemporaryDirectory(prefix=".grid-car-", dir=output_directory) as tmp:
@@ -1218,7 +1229,8 @@ def write_car_grid_batches(
             _append_point_stage_log(log_path, f"origins {start}:{end}: {elapsed:.3f} s")
         parts.append(part)
     schemas = (
-        car_grid_edge_schema(), car_grid_split_schema(), car_grid_unreached_schema()
+        car_grid_edge_schema(attributes.period_names),
+        car_grid_split_schema(), car_grid_unreached_schema()
     )
     counts = [0, 0, 0]
     outputs[0].parent.mkdir(parents=True, exist_ok=True)
@@ -4400,8 +4412,10 @@ def run_car_edges(
     split_costs = base / "_split" / "edge_costs.parquet"
     source_edges = base / "edges.parquet"
     original_costs = base / "edge_costs.parquet"
-    periods = {name: base / filename for name, filename in
-               settings.car_grid_period_files.items()}
+    periods = {
+        name: base / filename
+        for name, filename in car_period_files(network, area).items()
+    }
     outputs = (
         base / settings.car_grid_edges_pattern,
         base / settings.car_grid_splits_pattern,
@@ -5262,7 +5276,8 @@ def run_car_report(
             FROM _car_report_edges
             """
             for period, column in (
-                (name, f"time_{name}_s") for name in _CAR_GRID_PERIODS
+                (name, f"time_{name}_s")
+                for name in car_period_files(network, area)
             )
         )
         period_rows = connection.execute(f"""

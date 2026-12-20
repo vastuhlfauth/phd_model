@@ -24,7 +24,7 @@ from mobgrid.graph.dijkstra import SearchWorkspace, search
 from mobgrid.layers.national_car_trunk import load_config
 from mobgrid.layers.national_transit import _check_marker
 from mobgrid.od.config import load_od_config
-from mobgrid.osm.config import load_network_config
+from mobgrid.osm.config import car_period_files, load_network_config
 from mobgrid.osm.edges import _strongly_connected_components
 
 
@@ -540,7 +540,10 @@ def _build_area_graph(
     settings = network.gridgraph
     weights = (
         "time_ff_s", "distance_m",
-        *(f"time_{period}_s" for period in sorted(settings.car_grid_period_files)),
+        *(
+            f"time_{period}_s"
+            for period in sorted(car_period_files(network, "national"))
+        ),
     )
     grid_paths: list[Path] = []
     connector_paths: list[Path] = []
@@ -646,7 +649,7 @@ def _build_area_graph(
         links,
         connectors,
         bridges,
-        periods=tuple(sorted(settings.car_grid_period_files)),
+        periods=tuple(sorted(car_period_files(network, "national"))),
         reference_mass_kg=reference_mass_kg,
         bike_mass_kg=bike_mass_kg,
     )

@@ -2123,6 +2123,9 @@ def test_car_report_subcommand_writes_scope_and_ring_aggregates(
             "data/interim/landgrid/osm_jobs_gironde_2026_boundary.parquet"
         ),
         car_grid_log_directory="logs",
+        car_grid_period_files={
+            name: f"{name}.parquet" for name in gridgraph._CAR_GRID_PERIODS
+        },
     )
     pilot = SimpleNamespace(years=(2021,), paths={"base": "data/base"})
     monkeypatch.setattr(gridgraph, "load_pilot_config", lambda _: pilot)
@@ -2363,12 +2366,17 @@ def test_car_edges_cli_checkpoints_and_rebuilds_on_period_change(
     monkeypatch.setattr(gridgraph, "load_pilot_config", lambda _: pilot)
     monkeypatch.setattr(gridgraph, "load_network_config", lambda _: SimpleNamespace(
         states={2021: "osm-2022"}, gridgraph=settings,
+        national_car_periods=("am_school_term_weekday",),
     ))
     args = ["car-edges", "--state", "2021", "--area", area]
     assert main(args, root=root) == 0
     output = base / settings.car_grid_edges_pattern
     assert pq.read_table(output).column("time_am_school_term_weekday_s").to_pylist() \
         == [12.0, 24.0]
+    if area == "scenario=cap45":
+        assert "time_pm_school_term_weekday_s" not in pq.read_schema(output).names
+    else:
+        assert "time_pm_school_term_weekday_s" in pq.read_schema(output).names
     checkpoint = root / "data" / "interim" / "network" / "2021" / area / \
         settings.car_grid_checkpoint_pattern
     assert checkpoint.is_file()

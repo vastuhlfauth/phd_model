@@ -44,6 +44,14 @@ logger = logging.getLogger(__name__)
 _BUILD_VERSION = 4
 _CAR_BUILD_VERSION = 4
 _REPORT_HEADING = "## Edge costs"
+_NATIONAL_CAR_PERIODS = {
+    "am_school_term_weekday": ("AM peak", "school-term-weekday"),
+    "am_school_holiday_weekday": ("AM peak", "school-holiday-weekday"),
+    "interpeak_school_term_weekday": ("interpeak", "school-term-weekday"),
+    "interpeak_school_holiday_weekday": ("interpeak", "school-holiday-weekday"),
+    "pm_school_term_weekday": ("PM peak", "school-term-weekday"),
+    "pm_school_holiday_weekday": ("PM peak", "school-holiday-weekday"),
+}
 
 
 class NationalCostsConfig(BaseModel):
@@ -1059,12 +1067,16 @@ def _national_peak_costs(
     cfg = network.avatar.peak_factors
     model = json.loads(peak.read_text(encoding="utf-8"))
     models = model.get("models")
+    selected_periods = [
+        _NATIONAL_CAR_PERIODS[name] for name in network.national_car_periods
+    ]
     if not isinstance(models, dict) or any(
         not isinstance(models.get(f"{period}|{day}"), dict)
-        for period in avatar_factors._APPLIED_PERIODS
-        for day in avatar_factors._APPLIED_DAY_TYPES
+        for period, day in selected_periods
     ):
-        raise ValueError(f"peak model is missing period models: {peak}")
+        raise ValueError(
+            f"peak model is missing configured national period models: {peak}"
+        )
     avatar_factors._validate_apply_smearing(model, enabled=cfg.apply_duan_smearing)
     car = paths.output / "car_costs.parquet"
     factors = paths.output / "car_peak_factors.parquet"
@@ -1107,7 +1119,7 @@ def _national_peak_costs(
                     edges=edges.slice(start, size),
                     edge_features=edge_features.slice(start, size),
                     activity_cells=activity, peak_model=model, network=network,
-                    cfg=cfg, boundary=None,
+                    cfg=cfg, boundary=None, periods=selected_periods,
                 )
                 temporary = part.with_suffix(".tmp.parquet")
                 try:
@@ -1129,6 +1141,7 @@ def _national_peak_costs(
                 result, _ = avatar_factors.build_applied_peak_factors(
                     edges=edges, edge_features=edge_features, activity_cells=activity,
                     peak_model=model, network=network, cfg=cfg, boundary=None,
+                    periods=selected_periods,
                 )
                 pq.write_table(result, temporary)
             actual, unique = connection.execute(
@@ -1136,9 +1149,7 @@ def _national_peak_costs(
                    FROM read_parquet(?)""",
                 [str(temporary)],
             ).fetchone()
-            expected = len(edges) * len(avatar_factors._APPLIED_PERIODS) * len(
-                avatar_factors._APPLIED_DAY_TYPES
-            )
+            expected = len(edges) * len(selected_periods)
             if actual != expected or unique != expected:
                 raise ValueError("peak factors have missing or duplicate edges")
             replace_with_retry(temporary, factors)
@@ -1149,20 +1160,22 @@ def _national_peak_costs(
         "factors": _file_signature(factors), "car": _file_signature(car),
         "logic": hashlib.sha256(Path(avatar_factors.__file__).read_bytes()).hexdigest(),
     }
-    for period, slug in zip(
-        avatar_factors._APPLIED_PERIODS, ("am", "pm", "interpeak"), strict=True,
-    ):
-        for day in avatar_factors._APPLIED_DAY_TYPES:
-            output = paths.output / f"car_costs_{slug}_{day}.parquet"
-            checkpoint = paths.cache / f"peak_{slug}_{day}.json"
-            if not _checkpoint_matches(checkpoint, period_signature, output):
-                written = avatar_factors.write_period_car_costs(
-                    con=connection, car_costs=car, factors=factors,
-                    output_directory=paths.output, periods=[(period, day)],
-                )
-                if written != [output]:
-                    raise ValueError(f"peak application did not write {output}")
-                _save_checkpoint(checkpoint, period_signature, output)
+    for period, day in selected_periods:
+        slug = {
+            "AM peak": "am",
+            "PM peak": "pm",
+            "interpeak": "interpeak",
+        }[period]
+        output = paths.output / f"car_costs_{slug}_{day}.parquet"
+        checkpoint = paths.cache / f"peak_{slug}_{day}.json"
+        if not _checkpoint_matches(checkpoint, period_signature, output):
+            written = avatar_factors.write_period_car_costs(
+                con=connection, car_costs=car, factors=factors,
+                output_directory=paths.output, periods=[(period, day)],
+            )
+            if written != [output]:
+                raise ValueError(f"peak application did not write {output}")
+            _save_checkpoint(checkpoint, period_signature, output)
     metadata_checkpoint = paths.cache / "peak_model.json"
     metadata_signature = {**signature, "fit": _file_signature(fit)}
     if not _checkpoint_matches(metadata_checkpoint, metadata_signature, metadata):
@@ -1315,9 +1328,8 @@ def _run_national_area(
                 [str(active)],
             ).fetchone()
         period_outputs = [
-            output / f"car_costs_{slug}_{day}.parquet"
-            for slug in ("am", "pm", "interpeak")
-            for day in ("school-term-weekday", "school-holiday-weekday")
+            output / network.gridgraph.car_grid_period_files[name]
+            for name in network.national_car_periods
         ]
         summary.write_text(
             f"# National area costs: {spec.name}, {state}\n\n"

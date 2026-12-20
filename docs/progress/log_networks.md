@@ -3,6 +3,14 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### N2b national atlas: car-period and storage reductions (2026-12-20)
+
+- Added a national-only configured car-period subset: free flow plus AM
+  school-term weekday. Pilot costs and layers still use all six periods.
+- National peak factors, cost files, grids, trunk links, connectors, bridges,
+  and graphs now accept the selected subset.
+- Focused mobility tests: 190 passed; Ruff clean. No real-data runs performed.
+
 ### N2b items 5–6: national cap45 and run plan (2026-12-19)
 
 - Added the additive runner `cap45` stage for both states, rebuilding core-owned

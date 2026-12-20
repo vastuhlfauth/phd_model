@@ -775,3 +775,5 @@ gridgraph:
   nature_report_spacing_m: 20
   points_report_path: docs/data/step09_points_pilot.md
   dwelling_hybrid_vintage: 2024
+national_car_periods:
+  - am_school_term_weekday

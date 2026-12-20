@@ -68,7 +68,7 @@ def test_national_trunk_producer_checkpoints_area_parts(
     for name in ("pilot.yaml", "network.yaml", "national_car.yaml"):
         shutil.copyfile(repo / "config" / name, configs / name)
     network = national_car_trunk.load_network_config(configs / "network.yaml")
-    periods = tuple(sorted(network.gridgraph.car_grid_period_files))
+    periods = tuple(sorted(network.national_car_periods))
     edges = _edges().drop(["time_am_s"])
     for period in periods:
         edges = edges.append_column(f"time_{period}_s", pa.array([4.0, 6.0]))

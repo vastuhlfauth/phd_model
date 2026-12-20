@@ -34,7 +34,11 @@ from mobgrid.layers.trunk import (
     _prepare_car_edges,
     _promote_cycle_roots,
 )
-from mobgrid.osm.config import GridGraphConfig, load_network_config
+from mobgrid.osm.config import (
+    GridGraphConfig,
+    car_period_files,
+    load_network_config,
+)
 
 
 class NationalCarConfig(BaseModel):
@@ -214,7 +218,7 @@ def produce(
     ):
         raise ValueError("national trunk scenario must be baseline or cap45")
     settings = network.gridgraph
-    periods = tuple(sorted(settings.car_grid_period_files))
+    periods = tuple(sorted(car_period_files(network, "national")))
     national = root / pilot.paths["base"] / "national" / str(state)
     work = root / pilot.paths["interim"] / config.pilot_directory / str(state)
     if not pilot_only:
@@ -253,6 +257,7 @@ def produce(
             area_settings = area_network.gridgraph
             if (
                 area_settings.car_grid_period_files != settings.car_grid_period_files
+                or tuple(sorted(area_network.national_car_periods)) != periods
                 or area_settings.capacity_per_lane_vph != settings.capacity_per_lane_vph
                 or area_settings.car_grid_resolution_m != settings.car_grid_resolution_m
             ):

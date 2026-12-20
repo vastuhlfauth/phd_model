@@ -1,5 +1,9 @@
 ## Decisions taken while coding
 
+- 2026-12-20, national atlas: car costs and network layers store free-flow plus
+  AM school-term weekday only. The Gironde pilot retains all six periods; the
+  other four national peak periods can be added later for the full model.
+
 - 2026-12-20, N1 jobs: choose every market/public/agriculture key once
   nationally over core communes and all metropolitan EPCIs, with each commune
   counted once. Allocate each EPCI total to communes nationally, then let area

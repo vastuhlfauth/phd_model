@@ -29,7 +29,7 @@ from mobgrid.layers.gridgraph import (
 from mobgrid.layers.national_car_checks import component_membership
 from mobgrid.layers.national_car_trunk import load_config
 from mobgrid.layers.national_transit import _check_marker, load_files
-from mobgrid.osm.config import load_network_config
+from mobgrid.osm.config import car_period_files, load_network_config
 
 
 def validate_unique_keys(table: pa.Table, names: tuple[str, ...]) -> None:
@@ -231,7 +231,7 @@ def assemble(
     ):
         raise ValueError("national graph scenario must be baseline or cap45")
     settings = network.gridgraph
-    periods = tuple(sorted(settings.car_grid_period_files))
+    periods = tuple(sorted(car_period_files(network, "national")))
     national = root / pilot.paths["base"] / "national" / str(state)
     work = root / pilot.paths["interim"] / config.pilot_directory / str(state)
     target = work if pilot_only else national

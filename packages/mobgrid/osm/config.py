@@ -35,6 +35,14 @@ BikeReportFamily = Literal[
     "bus_lane",
     "low_speed",
 ]
+NationalCarPeriod = Literal[
+    "am_school_term_weekday",
+    "am_school_holiday_weekday",
+    "interpeak_school_term_weekday",
+    "interpeak_school_holiday_weekday",
+    "pm_school_term_weekday",
+    "pm_school_holiday_weekday",
+]
 
 
 class AccessRule(BaseModel):
@@ -576,8 +584,37 @@ class NetworkConfig(BaseModel):
     radar_speeds: RadarSpeedConfig
     speed_features: SpeedFeaturesConfig
     gridgraph: GridGraphConfig
+    national_car_periods: tuple[NationalCarPeriod, ...] = (
+        "am_school_term_weekday",
+    )
     avatar: AvatarConfig | None = None
     tile_size_m: int = Field(gt=0)
+
+    @model_validator(mode="after")
+    def validate_national_car_periods(self) -> "NetworkConfig":
+        if (
+            not self.national_car_periods
+            or len(set(self.national_car_periods)) != len(self.national_car_periods)
+            or not set(self.national_car_periods).issubset(
+                self.gridgraph.car_grid_period_files
+            )
+        ):
+            raise ValueError(
+                "national car periods must be unique configured grid periods"
+            )
+        return self
+
+
+def car_period_files(network: NetworkConfig, area: str) -> dict[str, str]:
+    """Return all pilot periods or the configured national subset."""
+    if area == "pilot":
+        return dict(network.gridgraph.car_grid_period_files)
+    if area not in {"national", "scenario=cap45"}:
+        raise ValueError(f"unsupported car-period scope: {area!r}")
+    return {
+        period: network.gridgraph.car_grid_period_files[period]
+        for period in network.national_car_periods
+    }
 
 
 def load_network_config(path: str | Path) -> NetworkConfig:

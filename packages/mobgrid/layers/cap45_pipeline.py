@@ -27,7 +27,11 @@ from mobgrid.layers.trunk import (
     run_trunk_links,
 )
 from mobgrid.od.atlas_compare import check_reduced_speeds
-from mobgrid.osm.config import GridGraphConfig, load_network_config
+from mobgrid.osm.config import (
+    GridGraphConfig,
+    car_period_files,
+    load_network_config,
+)
 
 _LAYER_MARKER = ".cap45_layers.checkpoint.json"
 
@@ -92,9 +96,11 @@ def _combined_fingerprint(
 
 def _layer_snapshot(
     root: Path, state: int, base: Path, interim: Path,
-    settings: GridGraphConfig, summary: Path,
+    settings: GridGraphConfig, summary: Path, area: str,
 ) -> str:
     config = _load_cap45_config(root / "config" / "cap45.yaml")
+    network = load_network_config(root / "config" / "network.yaml")
+    scope = "pilot" if area == "pilot" else "scenario=cap45"
     stages = _stage_files(base, interim, settings)
     for name, (marker, *outputs) in stages.items():
         data = json.loads(marker.read_text(encoding="utf-8"))
@@ -115,7 +121,9 @@ def _layer_snapshot(
         base / config.files.split_edges,
         base / config.files.split_edge_costs,
         base / config.files.car_local_graph,
-        *(base / name for name in settings.car_grid_period_files.values()),
+        *(
+            base / name for name in car_period_files(network, scope).values()
+        ),
         base / settings.points_1000m_pattern,
         *(
             root / "config" / name
@@ -150,7 +158,9 @@ def validate_cap45_layers(root: Path, state: int, area: str) -> None:
             or not record["summary"].endswith(f"_cap45_layers_{state}_summary.md")
             or "- Status: complete\n" not in summary.read_text(encoding="utf-8")
             or record.get("fingerprint")
-            != _layer_snapshot(root, state, base, interim, settings, summary)
+            != _layer_snapshot(
+                root, state, base, interim, settings, summary, area
+            )
         ):
             raise ValueError("incomplete or stale cap45 layer build")
     except (OSError, KeyError, TypeError, ValueError) as exc:
@@ -191,7 +201,11 @@ def run_pilot_layers(
     prefix = f"{date.today().isoformat()}_cap45_layers_{state}"
     log = log_dir / f"{prefix}.log"
     summary = log_dir / f"{prefix}_summary.md"
-    periods = tuple(settings.car_grid_period_files)
+    periods = tuple(
+        car_period_files(
+            network, "pilot" if area == "pilot" else scenario_area
+        )
+    )
     details: list[str] = []
     started = time.perf_counter()
     status = "failed"
@@ -389,7 +403,9 @@ def run_pilot_layers(
         )
     if status == "complete":
         try:
-            fingerprint = _layer_snapshot(root, state, base, interim, settings, summary)
+            fingerprint = _layer_snapshot(
+                root, state, base, interim, settings, summary, area
+            )
         except (OSError, ValueError, TypeError, KeyError) as exc:
             summary.write_text(
                 summary.read_text(encoding="utf-8").replace(

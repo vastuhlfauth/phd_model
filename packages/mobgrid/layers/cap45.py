@@ -32,9 +32,11 @@ from mobgrid.graph.csr import (
     save_graph,
     validate_edge_cost_join,
 )
-from mobgrid.osm.config import GridGraphConfig, load_network_config
-
-_EXPECTED_PERIOD_COUNT = 6
+from mobgrid.osm.config import (
+    GridGraphConfig,
+    car_period_files,
+    load_network_config,
+)
 
 
 def _relative_path(value: str, *, filename_only: bool = False) -> str:
@@ -218,10 +220,8 @@ def _network_directory(
 
 
 def _validate_period_files(period_files: dict[str, str]) -> dict[str, str]:
-    if len(period_files) != _EXPECTED_PERIOD_COUNT:
-        raise ValueError(
-            f"expected six configured car period files, found {len(period_files)}"
-        )
+    if not period_files:
+        raise ValueError("at least one configured car period file is required")
     if len(set(period_files.values())) != len(period_files):
         raise ValueError("configured car period paths must be unique")
     for period, filename in period_files.items():
@@ -765,7 +765,9 @@ def prepare_cap45(
     network = load_network_config(network_path)
     if state not in pilot.years or state not in network.states:
         raise ValueError(f"unsupported cap45 state: {state}")
-    period_files = _validate_period_files(network.gridgraph.car_grid_period_files)
+    period_files = _validate_period_files(
+        car_period_files(network, config.source_area)
+    )
     source = _network_directory(
         root, config, pilot.paths["base"], state, config.source_area
     )

@@ -109,9 +109,8 @@ def test_national_assembly_reads_core_layers_and_resumes(
     monkeypatch.setattr(
         national_car_graph, "area_root", lambda *args: tmp_path / "area"
     )
-    settings = national_car_graph.load_network_config(
-        configs / "network.yaml"
-    ).gridgraph
+    network = national_car_graph.load_network_config(configs / "network.yaml")
+    settings = network.gridgraph
     files = national_car_graph.load_files(tmp_path)
     config = national_car_graph.load_config(tmp_path)
     national = tmp_path / "data" / "base" / "national" / "2021"
@@ -125,7 +124,7 @@ def test_national_assembly_reads_core_layers_and_resumes(
     target.mkdir(parents=True, exist_ok=True)
     base.mkdir(parents=True)
     interim.mkdir(parents=True)
-    periods = tuple(sorted(settings.car_grid_period_files))
+    periods = tuple(sorted(network.national_car_periods))
 
     def layer(table, values):
         table = table.append_column("distance_m", pa.array(values, type=pa.float32()))

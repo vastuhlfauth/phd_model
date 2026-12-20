@@ -140,6 +140,25 @@ def test_connector_direction_neighbours_both_and_cutoff():
     assert missing.to_pylist() == [
         {"node_id": 13, "direction": "entry", "reason": "unreached_within_cutoff"}
     ]
+    selected_periods = ("am_school_term_weekday",)
+    selected_times = np.tile(graph.weights["time_s"][:, None] * 2, (1, 1))
+    selected_connectors, selected_missing = _make_connectors(
+        graph, points, nodes, selected_times, 600,
+        period_names=selected_periods,
+    )
+    assert "time_am_school_term_weekday_s" in selected_connectors.column_names
+    assert "time_pm_school_term_weekday_s" not in selected_connectors.column_names
+    bridges = _make_bridge_links(
+        graph,
+        nodes,
+        selected_missing,
+        selected_times,
+        np.full(len(graph.indices), 1000.0),
+        600,
+        period_names=selected_periods,
+    )
+    assert "time_am_school_term_weekday_s" in bridges.column_names
+    assert "time_pm_school_term_weekday_s" not in bridges.column_names
 
 
 def test_block5_connectors_preserve_own_cell_and_remove_corner_ramp_detour():

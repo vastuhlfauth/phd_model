@@ -2,6 +2,11 @@
 
 Read this file at the start of every task and update it at the end.
 
+## Current network work
+
+- National atlas car stages are configured for free-flow and AM school-term
+  weekday costs only; the Gironde pilot remains six-period.
+
 ## Where the history is
 
 This file holds the current state only. Search the history for your step; don't read it whole.
