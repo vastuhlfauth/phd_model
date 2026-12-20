@@ -1688,6 +1688,10 @@ def build_market(
     national_controls: Path | None = None,
 ) -> Path:
     """Build restricted market jobs with validation and signature-based resume."""
+    if national_controls is not None:
+        from landgrid.jobs.national_keys import allocate_area_keys
+
+        return allocate_area_keys(root, year, groups, "market", national_controls)
     root = root.resolve()
     config = load_jobs_config(root / "config" / "jobs.yaml")
     if year not in config.premises.vintages:
@@ -2358,6 +2362,10 @@ def build_public(
     national_controls: Path | None = None,
 ) -> Path:
     """Compare or allocate public keys to restricted 200 m jobs (7.1, 7.2)."""
+    if national_controls is not None:
+        from landgrid.jobs.national_keys import allocate_area_keys
+
+        return allocate_area_keys(root, year, groups, "public", national_controls)
     root = root.resolve()
     config = load_jobs_config(root / "config" / "jobs.yaml")
     settings = _public_config(root, config)

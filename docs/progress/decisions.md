@@ -1,5 +1,13 @@
 ## Decisions taken while coding
 
+- 2026-12-20, N1 jobs national fitting (user approval): area comparisons export
+  raw core-commune keys and observations only. Assemble complete metropolitan
+  EPCIs before fitting or normalization; score fitted candidates using
+  leave-one-EPCI-out coefficients. Persist final all-EPCI coefficients in the
+  national choice and apply them in areas without local fitting. No
+  single-EPCI fitting fallback. Publish the Gironde comparison report before
+  the national choice; verify commune coverage and conserve every EPCI.
+
 - 2026-12-20, N2b overnight run sequence: keep raw AVATAR files until the
   national model succeeds and is verified; retain N1 jobs checkpoints until
   both national assembly outputs pass validation. Run each area's graph, grid,

@@ -7,6 +7,7 @@ import hashlib
 import json
 import logging
 import math
+import os
 import shutil
 import tempfile
 import time
@@ -224,6 +225,8 @@ class ReportConfig(BaseModel):
     """Configured interim products and numerical/reporting thresholds."""
 
     model_config = ConfigDict(extra="forbid")
+    national_inputs_pattern: str
+    national_candidates_pattern: str
     output_directory: str
     national_directory: str
     national_choice_report: str
@@ -1313,7 +1316,7 @@ def _write_control_members(
 
 def _file_signatures(paths: list[Path], root: Path) -> dict[str, list[int]]:
     return {
-        str(path.relative_to(root)): [path.stat().st_size, path.stat().st_mtime_ns]
+        os.path.relpath(path, root): [path.stat().st_size, path.stat().st_mtime_ns]
         for path in paths
         if path.is_file()
     }

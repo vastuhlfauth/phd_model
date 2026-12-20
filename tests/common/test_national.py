@@ -48,7 +48,7 @@ def test_jobs_comparison_runs_checkpointed_key_prerequisites() -> None:
         "landgrid.jobs.ff_premises", "landgrid.jobs.agriculture",
         "landgrid.jobs.public_sites",
     ]
-    assert all("--ignore-choice" in command for command in commands[5:])
+    assert commands[5][2] == "landgrid.jobs.national_keys"
 
 
 def test_build_steps_order_and_social_stage():

@@ -201,6 +201,8 @@ noise_size_classes_jobs:
     min: 5000
     max: null
 report:
+  national_inputs_pattern: jobs_{year}_national_inputs.parquet
+  national_candidates_pattern: jobs_{year}_national_candidates.parquet
   output_directory: data/interim/landgrid
   national_directory: data/interim/landgrid/jobs_national
   national_choice_report: docs/data/jobs_national_choice.md

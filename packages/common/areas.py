@@ -160,6 +160,12 @@ def prepare_area(spec: AreaSpec, repo_root: Path) -> Path:
             continue
         if relative.endswith("jobs_market_key_choice.json"):
             payload = json.loads(source.read_text(encoding="utf-8"))
+            if payload.get("national_fit_version") == 1:
+                target.parent.mkdir(parents=True, exist_ok=True)
+                content = json.dumps(payload, indent=2, sort_keys=True) + "\n"
+                if not target.is_file() or target.read_text("utf-8") != content:
+                    target.write_text(content, encoding="utf-8")
+                continue
             if payload.get("scope") == "national_core_communes":
                 area_scores = payload.get("area_score_files", {}).get(spec.name)
                 if not isinstance(area_scores, dict):

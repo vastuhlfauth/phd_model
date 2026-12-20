@@ -71,13 +71,19 @@ def test_prepare_area_generates_config_and_links_raw(tmp_path):
     (tmp_path / "data" / "raw" / "x.txt").write_text("x", encoding="utf-8")
     seed = tmp_path / "data/interim/landgrid/jobs_market_key_choice.json"
     seed.parent.mkdir(parents=True)
-    seed.write_text("{}", encoding="utf-8")
+    seed.write_text(
+        '{"national_fit_version": 1, "chosen_methods": {}}', encoding="utf-8"
+    )
 
     root = prepare_area(resolve_area("d90", tmp_path), tmp_path)
     pilot_file = root / "config" / "pilot.yaml"
     before = pilot_file.stat().st_mtime_ns
+    local_choice = root / "data/interim/landgrid/jobs_market_key_choice.json"
+    choice_before = local_choice.stat().st_mtime_ns
     prepare_area(resolve_area("d90", tmp_path), tmp_path)
     assert pilot_file.stat().st_mtime_ns == before
+    assert local_choice.stat().st_mtime_ns == choice_before
+    assert json.loads(local_choice.read_text()) == json.loads(seed.read_text())
 
     generated = yaml.safe_load((root / "config" / "pilot.yaml").read_text("utf-8"))
     assert generated["department"] == "90"

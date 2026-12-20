@@ -210,6 +210,10 @@ def build_national_allocation_targets(root: Path = Path(".")) -> list[Path]:
     config = load_jobs_config(root / "config" / "jobs.yaml")
     choice_path = root / config.report.output_directory / config.market.choice_file
     choice = json.loads(choice_path.read_text(encoding="utf-8"))
+    if choice.get("national_fit_version") == 1:
+        from landgrid.jobs.national_keys import write_raw_targets
+
+        return write_raw_targets(root)
     selected = choice.get("chosen_methods")
     if not isinstance(selected, dict) or set(selected) != set(config.job_groups):
         raise ValueError("national choice is missing one or more job groups")
@@ -395,6 +399,14 @@ def build_national_choice(root: Path = Path(".")) -> tuple[Path, Path]:
     """Choose one national key per group and write the Gironde comparison first."""
     root = root.resolve()
     config = load_jobs_config(root / "config" / "jobs.yaml")
+    first = area_root(resolve_area(f"d{metropolitan_departments()[0]}", root), root)
+    first_input = first / config.report.output_directory / (
+        config.report.national_inputs_pattern.format(year=min(config.premises.vintages))
+    )
+    if first_input.is_file():
+        from landgrid.jobs.national_keys import build_raw_choice
+
+        return build_raw_choice(root)
     years = sorted(config.premises.vintages)
     directory = root / config.report.output_directory
     areas = [f"d{code}" for code in metropolitan_departments()]

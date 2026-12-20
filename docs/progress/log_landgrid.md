@@ -1,5 +1,30 @@
 # Landgrid origins
 
+## 2026-12-20 - Raw core keys and once-national jobs fitting
+
+- Replace area fitted comparisons with checkpointed raw commune keys and
+  observations. Missing key prerequisites still run; completed keys remain.
+- Assemble complete metropolitan EPCIs before candidate normalization or
+  fitting; score leave-one-EPCI-out weights and persist all-EPCI coefficients.
+  Area allocation applies them without fitting; no Paris-specific fallback.
+- Preserve existing fallback chains and standalone Gironde allocation.
+  Publish the Gironde comparison report before the national choice JSON.
+- Validate raw observations against national commune controls, target
+  uniqueness/coverage, EPCI totals, hashes and cell-to-commune conservation.
+  Reuse unchanged allocation checkpoints; copying the same choice keeps mtime.
+- Real raw exports, 2021: d02 91.03 s; d15 47.47 s; d75 103.53 s, all passed.
+  Paris's earlier runner trial was stopped at 120 s; direct export succeeded.
+  Raw-export-only extrapolation: 0.84-1.84 h for 192 area-states/3 workers;
+  prerequisite rebuilds, national fitting and final allocation are additional,
+  unmeasured. No national comparison/allocation run was started.
+- Audit all 96 dated area logs (historical repeated occurrences, not distinct
+  failures): typeact 51; missing FF 11; centres 6; residences 7; ambiguous
+  passages 5; absent passages 2; public commune mapping 1; single-EPCI fit 1;
+  legacy missing market scores 102. These score files are no longer consumed.
+  Original choice summary remains 74 failed area-states (51/11/6/6).
+- Tests: 114 distinct focused tests passed; Ruff clean. Run controls_refresh
+  for all areas, choose-jobs, jobs/destinations, then assembly 2021 and 2023.
+
 ## 2026-12-20 - National comparison sample and prerequisite repairs
 
 - Pool coded FF typeact samples nationally once per vintage, with input/config

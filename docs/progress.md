@@ -4,14 +4,22 @@ Read this file at the start of every task and update it at the end.
 
 ## Current landgrid jobs work
 
-- National key comparisons use core-commune score parts; the national report
-  compares selected keys with Gironde before final allocation starts.
+- Area key comparisons export raw core-commune surfaces, areas, individuals
+  and observed jobs, with no local fitting or EPCI-fragment normalization.
+- National comparison assembles complete metropolitan EPCIs, scores fitted
+  candidates with leave-one-EPCI-out coefficients, and saves full national
+  coefficients. The report compares selected keys with Gironde before choice
+  publication and final allocation.
 - For each EPCI/group, the selected method's commune shares become one
   national target table. Area allocations apply each core commune target to its
   cells using the same key; EPCI-spanning communes are not duplicated.
-- Runner, target provenance and commune/EPCI conservation checks are in place.
-  No national comparison or allocation run has been started; review the
-  generated national choice report before the allocation command in the chain.
+- Runner prerequisites preserve completed key checkpoints; raw exports and
+  final allocations resume only when input/output provenance still matches.
+- Real 2021 raw exports passed for d02 (91 s), d15 (47 s), d75 (104 s).
+  National choice and allocation remain unrun; synthetic integration checks
+  cover full coefficients, target coverage and EPCI/commune conservation.
+- Run controls refresh, choose-jobs, jobs/destinations, then assembly for each
+  state. The generated report is `docs/data/jobs_national_choice.md`.
 
 ## Current network work
 

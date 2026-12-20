@@ -1156,6 +1156,10 @@ def build_farm_allocation(
     national_controls: Path | None = None,
 ) -> Path:
     """Compare or allocate restricted 200 m agriculture jobs (sections 7.1, 7.2)."""
+    if national_controls is not None:
+        from landgrid.jobs.national_keys import allocate_area_keys
+
+        return allocate_area_keys(root, year, ["AZ"], "agriculture", national_controls)
     from landgrid.jobs.allocate import (
         _apply_choices,
         _centres,

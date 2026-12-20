@@ -256,13 +256,10 @@ def _jobs_commands(
 def _jobs_comparison_commands(
     state: int, national_dir: Path | None = None,
 ) -> tuple[tuple[str, ...], ...]:
-    """Run score-only key comparisons for one area and state."""
+    """Run missing key prerequisites, then export raw core commune evidence."""
     year = ("--year", state)
-    return _jobs_commands(state, national_dir)[:5] + tuple(
-        _module(
-            "landgrid.jobs.allocate", *year, "--groups", groups, "--ignore-choice"
-        )
-        for groups in _JOBS_GROUPS
+    return _jobs_commands(state, national_dir)[:5] + (
+        _module("landgrid.jobs.national_keys", *year),
     )
 
 
@@ -628,7 +625,7 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def _choose_jobs(args: argparse.Namespace) -> int:
-    """Run core-only key comparisons, then persist the national choice/report."""
+    """Export raw core keys, then fit and choose over complete national EPCIs."""
     repo_root = args.repo_root.resolve()
     jobs_config = yaml.safe_load(
         (repo_root / "config" / "jobs.yaml").read_text(encoding="utf-8")
@@ -690,8 +687,8 @@ def _choose_jobs(args: argparse.Namespace) -> int:
         build_national_controls,
     )
 
-    choice, report = build_national_choice(repo_root)
     controls = build_national_controls(repo_root)
+    choice, report = build_national_choice(repo_root)
     targets = build_national_allocation_targets(repo_root)
     print(f"National choice: {choice}")
     print(f"Choice report: {report}")
