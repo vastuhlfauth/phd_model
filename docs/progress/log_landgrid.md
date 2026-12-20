@@ -1,5 +1,18 @@
 # Landgrid origins
 
+## 2026-12-20 - All-null split successors in controls
+
+- Ignore census rows only when every employment value is null for a current
+  identity-mapped successor in a same-EPCI pre-split union. Keep the missing
+  control-commune guard, so a control with no usable observations still fails.
+- Report excluded codes by classification and bump the controls checkpoint
+  signature so prior successful summaries cannot bypass this validation.
+- d60 and d85 2021 controls now conserve their NA38/NA5 totals and pass
+  cross-classification checks (7.14 s and 6.66 s). Their failed runs had not
+  produced prior 2021 Parquets, so no previous-file comparison is available.
+- Synthetic controls tests: 18 passed; Ruff clean. The all-area refresh and
+  dependent farm-land checks remain to be run with the prepared command.
+
 ## 2026-12-20 - Current COG successor controls and comparison tolerance
 
 - Map a current census commune absent from the source-vintage passage column

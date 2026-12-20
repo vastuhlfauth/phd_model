@@ -987,16 +987,55 @@ def _register_config(
         _insert_mapping_rows(connection, name, rows)
 
 
+def _all_null_identity_communes(
+    connection: duckdb.DuckDBPyConnection,
+    raw: str,
+    identity_codes: set[str],
+) -> set[str]:
+    """Find selected split successors represented only by all-null placeholders."""
+    if not identity_codes:
+        return set()
+    connection.execute(
+        "CREATE OR REPLACE TEMP TABLE _identity_codes(commune VARCHAR)"
+    )
+    connection.executemany(
+        "INSERT INTO _identity_codes VALUES (?)",
+        [(code,) for code in sorted(identity_codes)],
+    )
+    return {
+        row[0]
+        for row in connection.sql(
+            f"""
+            SELECT r.commune FROM {raw} r
+            JOIN _identity_codes i USING (commune)
+            GROUP BY r.commune
+            HAVING count(*) = count(*) FILTER (WHERE r.jobs IS NULL)
+            """
+        ).fetchall()
+    }
+
+
 def _scope_observations(
     connection: duckdb.DuckDBPyConnection,
     raw: str,
     name: str,
+    empty_identity_communes: set[str] | None = None,
 ) -> None:
+    empty_identity_communes = empty_identity_communes or set()
+    connection.execute(
+        "CREATE OR REPLACE TEMP TABLE _empty_identity_communes(commune VARCHAR)"
+    )
+    if empty_identity_communes:
+        connection.executemany(
+            "INSERT INTO _empty_identity_communes VALUES (?)",
+            [(code,) for code in sorted(empty_identity_communes)],
+        )
     connection.execute(
         f"CREATE TEMP TABLE {name} AS "
         f"SELECT p.commune, m.epci, r.sector, r.jobs FROM {raw} r "
         "JOIN passage p ON r.commune = p.native "
-        "JOIN members m ON p.commune = m.commune"
+        "JOIN members m ON p.commune = m.commune "
+        "ANTI JOIN _empty_identity_communes e ON r.commune = e.commune"
     )
     invalid = connection.sql(
         f"SELECT count(*) FROM {name} "
@@ -1354,7 +1393,7 @@ def build_controls(
             ],
         )
     ]
-    signature = {"version": 5, "inputs": _file_signatures(inputs, root)}
+    signature = {"version": 6, "inputs": _file_signatures(inputs, root)}
     with logged_job(
         root / settings.logs_directory,
         f"jobs_controls_{year}",
@@ -1460,11 +1499,37 @@ def build_controls(
                     "LEFT JOIN passage p ON r.commune = p.native "
                     "ANTI JOIN members m ON p.commune = m.commune"
                 ).fetchone()[0]
+                identity_codes = {
+                    str(item["source"])
+                    for item in geography.rules
+                    if item["rule"] == "current_cog_2026_identity"
+                }
+                split_successors = {
+                    str(successor)
+                    for item in geography.rules
+                    if item["rule"] == "pre_split_union"
+                    for successor in item["successors"]
+                    if str(successor) != str(item["source"])
+                }
+                identity_codes.intersection_update(split_successors)
+                empty_identity_communes = {
+                    classification: _all_null_identity_communes(
+                        connection, raw[classification], identity_codes
+                    )
+                    for classification in ("na38", "na5")
+                }
                 for classification in ("na38", "na5"):
+                    empty_codes = empty_identity_communes[classification]
+                    if empty_codes:
+                        job.warnings.append(
+                            f"{classification}: all-null current-code placeholders "
+                            f"excluded: {sorted(empty_codes)}"
+                        )
                     _scope_observations(
                         connection,
                         raw[classification],
                         f"scoped_{classification}",
+                        empty_codes,
                     )
                 logger.warning(
                     "Scoped census observations in %.2f seconds",
@@ -1503,6 +1568,11 @@ def build_controls(
                     "unmapped_commune_count": len(unmapped),
                     "unmapped_communes": unmapped,
                     "commune_mapping_rules": list(geography.rules),
+                    "all_null_current_communes": {
+                        classification: sorted(codes)
+                        for classification, codes
+                        in empty_identity_communes.items()
+                    },
                     **statistics,
                     "code_compatibility": compatibility,
                     "warnings": job.warnings.copy(),
@@ -1534,6 +1604,12 @@ def build_controls(
                     "selected_member_communes": summary["selected_epci_member_count"],
                     "outside_scope_communes": outside,
                     "unmapped_communes": len(unmapped),
+                    "all_null_current_communes_na38": len(
+                        empty_identity_communes["na38"]
+                    ),
+                    "all_null_current_communes_na5": len(
+                        empty_identity_communes["na5"]
+                    ),
                     "small_epci_group_cells": statistics["epci_group_cells_below_50"],
                 }
                 job.outputs = [

@@ -11,10 +11,12 @@ import pyarrow.parquet as pq
 import pytest
 import yaml
 from landgrid.jobs.controls import (
+    _all_null_identity_communes,
     _noise,
     _read_epci_members,
     _read_passage,
     _resolve_control_geography,
+    _scope_observations,
     aggregate_epci,
     build_controls,
     load_jobs_config,
@@ -513,6 +515,57 @@ def test_section_7_2_null_pilot_observation_is_not_zero(tmp_path: Path) -> None:
 
     with pytest.raises(ValueError, match="missing or invalid"):
         build_controls(2023, tmp_path)
+
+
+def test_all_null_current_split_successor_is_excluded_from_controls() -> None:
+    with duckdb.connect() as connection:
+        connection.execute("""
+            CREATE TABLE raw (
+                commune VARCHAR,
+                sector VARCHAR,
+                jobs DOUBLE
+            )
+        """)
+        connection.execute("""
+            INSERT INTO raw VALUES
+                ('60054', 'A', 12.0),
+                ('60694', 'A', NULL),
+                ('60694', 'B', NULL)
+        """)
+        connection.execute("""
+            CREATE TABLE passage AS
+            SELECT * FROM (VALUES
+                ('60054', '60054'),
+                ('60694', '60054')
+            ) AS t(native, commune)
+        """)
+        connection.execute("""
+            CREATE TABLE members AS
+            SELECT * FROM (VALUES ('60054', 'EPCI')) AS t(commune, epci)
+        """)
+
+        empty = _all_null_identity_communes(connection, "raw", {"60694"})
+        _scope_observations(connection, "raw", "scoped", empty)
+
+        assert empty == {"60694"}
+        assert connection.sql(
+            "SELECT commune, epci, sector, jobs FROM scoped"
+        ).fetchall() == [("60054", "EPCI", "A", 12.0)]
+        connection.execute("""
+            INSERT INTO raw VALUES
+                ('60695', 'A', 3.0),
+                ('60695', 'B', NULL)
+        """)
+        connection.execute(
+            "INSERT INTO passage VALUES ('60695', '60054')"
+        )
+        assert _all_null_identity_communes(
+            connection, "raw", {"60694", "60695"}
+        ) == {"60694"}
+        with pytest.raises(ValueError, match="missing or invalid"):
+            _scope_observations(
+                connection, "raw", "scoped_partial", {"60694"}
+            )
 
 
 def test_section_7_2_fractional_size_classes_have_no_gap() -> None:
