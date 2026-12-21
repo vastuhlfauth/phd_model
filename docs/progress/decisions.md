@@ -1,5 +1,10 @@
 ## Decisions taken while coding
 
+- 2026-12-21, early national assembly: allow selected origins/social layers
+  before destinations exist. For absent destination flags or cells, use the
+  same 2026 contour and centre predicate as `inside_core`; keep the 2021
+  Filosofi comparison and leave unselected layer outputs untouched.
+
 - 2026-12-21, N1 choice ownership: the national jobs choice is stored only
   under `data/interim/landgrid/jobs_national/`. The pilot choice remains
   separate; the file overwritten by the previous national run must be

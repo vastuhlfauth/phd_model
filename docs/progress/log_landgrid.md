@@ -1,5 +1,19 @@
 # Landgrid origins
 
+## 2026-12-21 - Early national origins and social assembly
+
+- `--layers` selects outputs independently of jobs and destinations; checks
+  selected inputs exist in each area before writing. Unselected existing
+  national output files are not changed.
+- Missing destination files or unflagged cells use the existing destination
+  membership test: 2026 commune contours, EPSG:3035 cell centre, `ST_Covers`.
+  The 2021 Filosofi natural totals and outside-cell check remain in the report.
+- Real d01/d69 2021: 2,650 shared 200 m input cells and 106 shared 1 km
+  input cells; zero core duplicates at either resolution (4.52 s total).
+- All 96 areas have all four selected layers for both states and a 2021
+  natural-level reference. National assembly was not run.
+- Tests: 8 passed, 0 failed; Ruff clean.
+
 ## 2026-12-21 - PLM jobs keys, d60 conservation and national choice path
 
 - Compose configured PLM parents through passage before staging FF/public

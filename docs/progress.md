@@ -4,6 +4,11 @@ Read this file at the start of every task and update it at the end.
 
 ## Current landgrid jobs work
 
+- Origins and social can be assembled independently with `--layers`; missing
+  destination flags use the same 2026 contour centre test as `inside_core`.
+  The 2021 Filosofi totals check remains active. All 96 area inputs for these
+  four layers and the 2021 natural-level reference are present; assembly
+  itself remains to be run.
 - Area key comparisons export raw core-commune surfaces, areas, individuals
   and observed jobs, with no local fitting or EPCI-fragment normalization.
 - National comparison assembles complete metropolitan EPCIs, scores fitted

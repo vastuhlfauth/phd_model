@@ -3,7 +3,7 @@
 ``python -m landgrid.national_assembly --state 2021`` reads
 ``data/areas/dXX/data/interim/landgrid`` for every area, keeps the cells whose
 EPSG:3035 centre lies in the area's own département (the ``inside_core`` flag of
-``destinations``, so each cell appears once)
+``destinations``, or the same contour test when destinations are unavailable)
 and writes ``data/base/national/{state}/{layer}.parquet`` with a ``department``
 column. It then writes the checks of ``docs/data/national_landgrid_check.md``.
 """
@@ -14,8 +14,12 @@ import argparse
 from pathlib import Path
 
 import duckdb
+from acquire.manifest import load_manifest
 from common.areas import AREAS_DIR
 from common.duckdb_io import open_connection
+
+from landgrid import destinations
+from landgrid.nature.pipeline import _find_source, _source_path
 
 MIN_COUNT = 50
 INTERIM = Path("data") / "interim" / "landgrid"
@@ -60,19 +64,55 @@ _DEPARTMENT_SQL = (
 
 
 def create_core_cells(
-    connection: duckdb.DuckDBPyConnection, root: Path, state: int
+    connection: duckdb.DuckDBPyConnection,
+    root: Path,
+    state: int,
+    layer_files: list[Path],
+    resolution: int,
+    contours: Path | None = None,
 ) -> None:
-    """Create temp table ``core`` of (department, res, cell_id) core cells."""
-    files = area_files(root, LAYERS["destinations"][0], state)
-    listing = ", ".join(f"'{_sql_path(file)}'" for file in files)
+    """Create core cell IDs using destinations or identical centre tests (7.6)."""
+    files = {
+        path.parents[3].name: path
+        for path in area_files(root, LAYERS["destinations"][0], state)
+    }
     connection.execute(
-        f"""
-        CREATE OR REPLACE TEMP TABLE core AS
-        SELECT DISTINCT {_DEPARTMENT_SQL} AS department, res, cell_id
-        FROM read_parquet([{listing}], filename = true, union_by_name = true)
-        WHERE inside_core
-        """
+        "CREATE OR REPLACE TEMP TABLE core "
+        "(department VARCHAR, res INTEGER, cell_id BIGINT)"
     )
+    for path in layer_files:
+        area = path.parents[3].name
+        department = area[1:]
+        source = (
+            f"SELECT DISTINCT {resolution} AS res, cell_id "
+            f"FROM read_parquet('{_sql_path(path)}')"
+        )
+        if area in files:
+            connection.execute(
+                "INSERT INTO core SELECT DISTINCT ?, res, cell_id "
+                "FROM read_parquet(?) WHERE inside_core AND res = ?",
+                [department, str(files[area]), resolution],
+            )
+            source = (
+                f"SELECT s.res, s.cell_id FROM ({source}) s ANTI JOIN "
+                f"read_parquet('{_sql_path(files[area])}') d "
+                "ON s.res = d.res AND s.cell_id = d.cell_id"
+            )
+        if connection.execute(f"SELECT EXISTS ({source})").fetchone()[0]:
+            if contours is None:
+                config = destinations.load_config(root / "config" / "destinations.yaml")
+                contour_source = _find_source(
+                    load_manifest(root / "config" / "sources.yaml"),
+                    config.contours_source,
+                )
+                contours = _source_path(root, contour_source)
+            destinations._create_boundary(connection, contours, department)
+            destinations._create_membership(connection, source)
+            connection.execute(
+                "INSERT INTO core SELECT ?, res, cell_id FROM cell_membership "
+                "WHERE inside_core",
+                [department],
+            )
 
 
 def assemble_layer(
@@ -81,6 +121,7 @@ def assemble_layer(
     state: int,
     name: str,
     output_dir: Path,
+    contours: Path | None = None,
 ) -> int:
     """Write one national layer from the areas' files; return its row count."""
     pattern, resolution = LAYERS[name]
@@ -88,7 +129,7 @@ def assemble_layer(
     if not files:
         return 0
     if resolution is not None:
-        create_core_cells(connection, root, state)
+        create_core_cells(connection, root, state, files, resolution, contours)
     listing = ", ".join(f"'{_sql_path(file)}'" for file in files)
     source = (
         f"SELECT *, {_DEPARTMENT_SQL} AS department FROM read_parquet([{listing}], "
@@ -205,17 +246,43 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="landgrid.national_assembly")
     parser.add_argument("--state", type=int, required=True)
     parser.add_argument("--root", type=Path, default=Path.cwd())
-    parser.add_argument("--contours", type=Path,
-                        help="commune contours, needed once for exact départements")
+    parser.add_argument(
+        "--contours", type=Path,
+        help="override configured 2026 commune contours for core membership",
+    )
+    parser.add_argument(
+        "--layers", help="comma-separated layer names (default: all layers)"
+    )
     parser.add_argument("--report", type=Path,
                         default=Path("docs/data/national_landgrid_check.md"))
     args = parser.parse_args(argv)
     root = args.root.resolve()
+    selected = list(LAYERS) if args.layers is None else args.layers.split(",")
+    if not selected or any(name not in LAYERS for name in selected):
+        parser.error(f"--layers must contain names from: {', '.join(LAYERS)}")
+    if len(set(selected)) != len(selected):
+        parser.error("--layers must not contain duplicates")
+    if args.layers is not None:
+        areas = {
+            path.name for path in (root / AREAS_DIR).glob("d*") if path.is_dir()
+        }
+        if not areas:
+            raise ValueError(f"no area directories found under {root / AREAS_DIR}")
+        for name in selected:
+            present = {path.parents[3].name for path in area_files(
+                root, LAYERS[name][0], args.state
+            )}
+            missing = sorted(areas - present)
+            if missing:
+                raise ValueError(f"{name} missing for areas: {', '.join(missing)}")
+    contours = args.contours
+    if contours is not None and not contours.is_absolute():
+        contours = root / contours
     connection = open_connection()
     output_dir = root / "data" / "base" / "national" / str(args.state)
     counts = {
-        name: assemble_layer(connection, root, args.state, name, output_dir)
-        for name in LAYERS
+        name: assemble_layer(connection, root, args.state, name, output_dir, contours)
+        for name in selected
     }
     lines = [f"# National landgrid check, state {args.state}", "",
              "Core cells only: a cell belongs to the département that contains "
@@ -227,7 +294,7 @@ def main(argv: list[str] | None = None) -> int:
         dup = duplicate_cells(connection, target) if rows else 0
         lines.append(f"| {name} | {suppress(rows)} | {suppress(dup)} |")
     origins = output_dir / "origins_200m.parquet"
-    if counts["origins_200m"] and args.state == 2021:
+    if counts.get("origins_200m", 0) and args.state == 2021:
         natural = area_files(root, "filosofi_2021_natural", 2021)
         lines += ["", "## Origins against Filosofi 2021 (natural level)", "",
                   "Reference: the areas' Filosofi 2021 natural files, "
@@ -240,7 +307,7 @@ def main(argv: list[str] | None = None) -> int:
         lines += ["", f"Core cells outside every natural-level cell: {suppress(cells)}"
                   f" ({ind:,.0f} individuals)."]
     jobs = output_dir / "jobs_200m.parquet"
-    if counts["jobs_200m"]:
+    if counts.get("jobs_200m", 0):
         lines += ["", "## Jobs against the census controls (NA5)", "",
                   "| département | assembled | control | difference |",
                   "|---|---:|---:|---:|"]
