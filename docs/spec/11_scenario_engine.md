@@ -73,6 +73,8 @@ _Figure 6. Scenario pipeline for network edits. Level 1 edits skip the tile rebu
 
 Land-use edits: `jobs_totals` (growth by sector, zone and year), `jobs_add` (project geometry, sector, jobs), `services_edit` (open or close an equipment type at a location), `nature_add` (polygon and class), `population_update` (totals by zone and year, or new dwellings). They change the tables of sections 6 and 7 and trigger searches only for new cells (section 11.3).
 
+**Exception: the 45 km/h car variant** (decision of 18 December 2026). The atlas variant `cap45` limits every car edge to the lower of its speed and 45 km/h (intermediate vehicles). As a level-1 `road_speed` edit of grid edges and trunk links it would be inexact, because capping changes both segment speeds and paths inside reduced edges. It is therefore applied to the underlying road edges, and the local car grid, trunk links, connectors, bridges and national car graph are rebuilt under `scenario=cap45`; unchanged baseline files are referenced, not copied. Reduced edges still take their period times along their free-flow path, so a few origins can gain slightly under the cap: in Gironde, at most 3 of 6,883 origins per measure, against 36% fewer jobs and 49% fewer nature sites within 30 minutes (`docs/data/atlas_cap45_results.md`).
+
 ## 11.5 Linearisation and bounds
 
 - **Land use:** linear interpolation between two years is exact for accessibility at fixed costs.
