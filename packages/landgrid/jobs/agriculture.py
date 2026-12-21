@@ -1173,7 +1173,6 @@ def build_farm_allocation(
     )
     from landgrid.jobs.controls import (
         _read_passage,
-        national_allocation_targets_path,
         register_control_views,
     )
 
@@ -1206,7 +1205,7 @@ def build_farm_allocation(
         if national_controls is not None else (None, None)
     )
     national_targets_path = (
-        national_allocation_targets_path(config.report, national_controls, year)
+        national_controls / config.report.allocation_targets_pattern.format(year=year)
         if use_choice and national_controls is not None else None
     )
     contours = root / _source_path(sources, config.market.contours_source)

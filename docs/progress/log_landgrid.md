@@ -1,5 +1,19 @@
 # Landgrid origins
 
+## 2026-12-21 - Jobs output national target path
+
+- National output resolves the targets directly in `--national-controls`, as
+  does `allocate_area_keys`; the three legacy allocation paths do the same.
+  Their national branches already return early through `allocate_area_keys`.
+- Record external national input paths relative to the area root in output
+  logs, matching the existing checkpoint signatures.
+- d33/2021 real `landgrid.jobs.outputs` passed in 14.20 s; all three allocation
+  Parquets and checkpoints retained their sizes and timestamps. Its summary
+  reports completed, 129,914 200 m cells, 8,233 1 km cells and no warnings.
+- Resume the jobs/destinations runner without `--force`. Do not rerun the
+  choice step: it rewrites national inputs and invalidates allocations.
+- Tests: 8 passed, 0 failed; Ruff clean.
+
 ## 2026-12-21 - Early national origins and social assembly
 
 - `--layers` selects outputs independently of jobs and destinations; checks

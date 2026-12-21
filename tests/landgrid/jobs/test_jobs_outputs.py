@@ -13,9 +13,11 @@ from landgrid.jobs.outputs import (
 )
 
 
+@pytest.mark.parametrize("with_national_controls", [False, True])
 def test_outputs_reuse_legacy_checkpoint_after_report_change(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, with_national_controls: bool
 ) -> None:
+    root = tmp_path / "area"
     config = load_jobs_config()
     public = outputs._public_config(Path.cwd(), config)
     farm = outputs._allocation_config(Path.cwd())
@@ -30,7 +32,7 @@ def test_outputs_reuse_legacy_checkpoint_after_report_change(
         ),
         validation=SimpleNamespace(eurostat_resolution_m=1000),
     )
-    directory = tmp_path / config.report.output_directory
+    directory = root / config.report.output_directory
     directory.mkdir(parents=True)
     year = 2021
     products = [
@@ -46,8 +48,8 @@ def test_outputs_reuse_legacy_checkpoint_after_report_change(
     products += [
         directory / origins.report.ff_cell_communes_pattern.format(vintage=2022),
         directory / origins.report.metadata_pattern.format(vintage=2022),
-        tmp_path / "passage.zip",
-        tmp_path / "contours.geojson",
+        root / "passage.zip",
+        root / "contours.geojson",
     ]
     for path in products:
         path.write_text("synthetic", encoding="utf-8")
@@ -57,6 +59,17 @@ def test_outputs_reuse_legacy_checkpoint_after_report_change(
         encoding="utf-8",
     )
     inputs = products[:3] + products[3:6] + products[6:8] + [choice] + products[8:]
+    national_controls = None
+    if with_national_controls:
+        national_controls = tmp_path / "national"
+        national_controls.mkdir()
+        for pattern in (
+            config.report.commune_pattern, config.report.epci_pattern,
+            config.report.allocation_targets_pattern,
+        ):
+            path = national_controls / pattern.format(year=year)
+            path.write_text("synthetic", encoding="utf-8")
+            inputs.append(path)
     output_200m = directory / config.outputs.output_200m_pattern.format(year=year)
     output_1km = directory / config.outputs.output_1km_pattern.format(year=year)
     report = directory / config.outputs.validation_pattern.format(year=year)
@@ -65,7 +78,7 @@ def test_outputs_reuse_legacy_checkpoint_after_report_change(
         path.write_text("synthetic", encoding="utf-8")
     signature = {
         "version": 2,
-        "inputs": _file_signatures(inputs, tmp_path),
+        "inputs": _file_signatures(inputs, root),
         "configuration": {
             "groups": config.job_groups,
             "na5": config.na5,
@@ -80,7 +93,7 @@ def test_outputs_reuse_legacy_checkpoint_after_report_change(
     }
     checkpoint.write_text(json.dumps({
         "signature": signature,
-        "outputs": _file_signatures([output_200m, output_1km, report], tmp_path),
+        "outputs": _file_signatures([output_200m, output_1km, report], root),
     }), encoding="utf-8")
     report.write_text("changed report", encoding="utf-8")
     monkeypatch.setattr(outputs, "load_jobs_config", lambda _: config)
@@ -97,11 +110,13 @@ def test_outputs_reuse_legacy_checkpoint_after_report_change(
         outputs, "open_restricted_connection",
         lambda *_: pytest.fail("the data checkpoint should be reused"),
     )
-    assert outputs.build_jobs_outputs(year, tmp_path) == report
+    assert outputs.build_jobs_outputs(
+        year, root, national_controls=national_controls
+    ) == report
     saved = json.loads(checkpoint.read_text(encoding="utf-8"))["outputs"]
     output_1km.write_text("changed data", encoding="utf-8")
     assert not outputs._data_outputs_match(
-        saved, [output_200m, output_1km], report, tmp_path
+        saved, [output_200m, output_1km], report, root
     )
 
 

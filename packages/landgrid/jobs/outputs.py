@@ -6,6 +6,7 @@ import argparse
 import hashlib
 import json
 import math
+import os
 import re
 from pathlib import Path
 from typing import Any, Literal
@@ -26,7 +27,6 @@ from landgrid.jobs.controls import (
     _source_path,
     _stage_config_signature,
     load_jobs_config,
-    national_allocation_targets_path,
     register_control_views,
 )
 from landgrid.origins.fichiers_fonciers import load_origins_config
@@ -557,7 +557,7 @@ def build_jobs_outputs(
         if national_controls is not None else (None, None)
     )
     national_targets_path = (
-        national_allocation_targets_path(config.report, national_controls, year)
+        national_controls / config.report.allocation_targets_pattern.format(year=year)
         if national_controls is not None else None
     )
     choice_path = directory / config.market.choice_file
@@ -661,7 +661,7 @@ def build_jobs_outputs(
     with logged_job(
         root / config.report.logs_directory,
         f"jobs_{year}_outputs",
-        [str(path.relative_to(root)) for path in inputs],
+        [os.path.relpath(path, root) for path in inputs],
         config.report.small_count_threshold,
     ) as job:
         if all(path.is_file() for path in (output_200m, output_1km, checkpoint)):
