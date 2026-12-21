@@ -629,6 +629,70 @@ def test_centre_fallback_maps_arrondissements_and_resolves_overlap(
         assert con.sql("SELECT * FROM centres").fetchall() == [(1000005, "75056")]
 
 
+def test_coastal_centres_use_largest_cell_overlap_then_bounded_nearest(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with duckdb.connect() as con:
+        con.execute("LOAD spatial")
+        con.execute("""
+            CREATE TABLE contours AS SELECT code,
+                ST_Transform(ST_GeomFromText(wkt), 'EPSG:3035', 'EPSG:4326', true) geom
+            FROM (VALUES
+                ('A','POLYGON((1000 2000,1020 2000,1020 2200,1000 2200,1000 2000))'),
+                ('B','POLYGON((1120 2000,1200 2000,1200 2200,1120 2200,1120 2000))'),
+                ('C','POLYGON((1300 2000,1400 2000,1400 2200,1300 2200,1300 2000))')
+            ) t(code,wkt)
+        """)
+        monkeypatch.setattr(allocate, "contours_table", lambda *_: "contours")
+        con.execute("""
+            CREATE TABLE origins AS SELECT cell_id,20.0 ind FROM
+                (VALUES (1000005::BIGINT),(1000008::BIGINT),(1000011::BIGINT))
+                t(cell_id);
+            CREATE TABLE residences(cell_id BIGINT,idcom VARCHAR,main_residences DOUBLE)
+        """)
+        allocate._centres(con, Path("unused"), 200, max_distance_m=200)
+        assert con.sql("SELECT * FROM centres ORDER BY cell_id").fetchall() == [
+            (1000005, "B")
+        ]
+        # Cell 8 is 300 m from C, and cell 11 is farther: both must stay unmatched.
+        assert con.sql("SELECT count(*) FROM centres").fetchone()[0] == 1
+        assert con.sql("SELECT * FROM population_centre_counts").fetchone() == (
+            0, 1, 0, 2
+        )
+        con.execute("CREATE TABLE passage(native VARCHAR,commune VARCHAR)")
+        with pytest.raises(ValueError, match="must match exactly one commune"):
+            split_population(con, 1e-9)
+
+
+@pytest.mark.parametrize("west", [1250, 1300])
+def test_coastal_nearest_within_200m_preserves_population(
+    monkeypatch: pytest.MonkeyPatch, west: int,
+) -> None:
+    with duckdb.connect() as con:
+        con.execute("LOAD spatial")
+        con.execute("""
+            CREATE TABLE contours AS SELECT 'A' code,
+                ST_Transform(ST_MakeEnvelope(?,2000,1400,2200),
+                             'EPSG:3035','EPSG:4326',true) geom
+        """, [west])
+        con.execute("""
+            CREATE TABLE origins AS SELECT 1000005::BIGINT cell_id,20.0 ind;
+            CREATE TABLE residences(
+                cell_id BIGINT,idcom VARCHAR,main_residences DOUBLE
+            );
+            CREATE TABLE passage(native VARCHAR,commune VARCHAR)
+        """)
+        monkeypatch.setattr(allocate, "contours_table", lambda *_: "contours")
+        allocate._centres(con, Path("unused"), 200, max_distance_m=200)
+        split_population(con, 1e-9)
+        assert con.sql("SELECT commune,individuals FROM population_all").fetchall() == [
+            ("A", 20.0)
+        ]
+        assert con.sql(
+            "SELECT centre_nearest FROM population_centre_counts"
+        ).fetchone() == (1,)
+
+
 def test_allocation_fallbacks_and_epci_totals() -> None:
     con = duckdb.connect()
     _empty_typeact_tables(con)

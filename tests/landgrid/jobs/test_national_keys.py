@@ -32,6 +32,42 @@ def _raw_rows() -> list[tuple[str, str, str, str, float]]:
     return rows
 
 
+def test_population_passage_uses_other_vintages_and_control_units(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config = load_jobs_config()
+
+    def workbook(_path, _sheet, _range, query):
+        columns = query.split(" FROM")[0].removeprefix("SELECT ").split(", ")
+        records = [
+            {2021: "old", 2022: "old", 2023: "new", 2024: "new", 2026: "new"},
+            {2021: "split", 2022: "split", 2023: "left", 2024: "left", 2026: "left"},
+            {2021: "split", 2022: "split", 2023: "right", 2024: "right", 2026: "right"},
+            {2021: "merged", 2022: None, 2023: "new", 2024: "new", 2026: "new"},
+            {2021: "69123", 2022: "69123", 2023: "69123", 2024: "69123", 2026: "69123"},
+        ]
+        return [
+            tuple(row.get(int(col.removeprefix("CODGEO_"))) for col in columns)
+            for row in records
+        ]
+
+    monkeypatch.setattr(national_keys, "_read_workbook", workbook)
+    passage = national_keys._population_passage(
+        Path("unused"),
+        config,
+        2023,
+        2024,
+        {"new": "E", "left": "E", "right": "E", "69123": "L"},
+        {"E", "L"},
+        {"69381": "69123", "75101": "75056", "13201": "13055"},
+    )
+    assert passage["merged"] == passage["old"] == "new"
+    assert passage["left"] == passage["right"] == passage["split"] == "split"
+    assert passage["69381"] == "69123"
+    assert passage["75101"] == "75056"
+    assert passage["13201"] == "13055"
+
+
 def test_section_7_1_fits_and_normalizes_whole_epcis() -> None:
     config = load_jobs_config()
     config.job_groups = {g: config.job_groups[g] for g in ("AZ", "BE", "FZ")}
@@ -97,6 +133,14 @@ def test_core_export_does_not_fit(
             "SELECT method,weight FROM read_parquet(?) ORDER BY method",
             [str(output)],
         ).fetchall() == [("_observed", 100.0), ("all premises", 2.0)]
+    before = output.stat().st_mtime_ns
+    monkeypatch.setattr(
+        national_keys,
+        "stage_cell_keys",
+        lambda *_: pytest.fail("completed raw export must not be recomputed"),
+    )
+    assert national_keys.export_core_keys(2021, tmp_path) == output
+    assert output.stat().st_mtime_ns == before
 
 
 def test_area_uses_persisted_full_coefficients_and_checks_provenance(

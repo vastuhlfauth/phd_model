@@ -1,3 +1,4 @@
 halo_km: 50
 halo_km_by_department: {}
 network_halo_km: 20
+population_centre_max_distance_m: 200

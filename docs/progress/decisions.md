@@ -1,5 +1,12 @@
 ## Decisions taken while coding
 
+- 2026-12-21, N1 jobs population fallback (user decision): preserve centre
+  containment with interior/lowest-code ties. When no contour covers the
+  centre, use the commune with the largest cell intersection, else the nearest
+  commune within 200 m (configured); fail beyond that distance. Map residence
+  and contour codes to the same census control geography, including PLM
+  parents and pre-split units. Report fallback and unmatched counts.
+
 - 2026-12-20, N1 jobs national fitting (user approval): area comparisons export
   raw core-commune keys and observations only. Assemble complete metropolitan
   EPCIs before fitting or normalization; score fitted candidates using

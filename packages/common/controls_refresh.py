@@ -284,6 +284,18 @@ def _run_area_controls(
             for name, saved in previous.items()
         }
         result.controls[year] = comparisons
+        from landgrid.jobs.controls import _file_signatures
+
+        for name, comparison in comparisons.items():
+            saved = previous[name]
+            if saved is not None and not comparison.changed:
+                shutil.copy2(saved, outputs[year][name])
+        summary["output_signatures"] = _file_signatures(
+            list(outputs[year].values()), root
+        )
+        summary_path.write_text(
+            json.dumps(summary, indent=2) + "\n", encoding="utf-8"
+        )
         if not any(
             comparisons[name].changed for name in ("commune", "epci")
         ):

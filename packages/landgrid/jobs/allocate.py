@@ -522,7 +522,15 @@ def split_population(connection: duckdb.DuckDBPyConnection, tolerance: float) ->
         ANTI JOIN passage p ON r.idcom = p.native WHERE r.main_residences > 0
     """).fetchone()[0]
     if invalid or unmapped:
-        raise ValueError("invalid or unmapped cell-commune residences")
+        codes = connection.sql("""
+            SELECT DISTINCT r.idcom FROM residences r JOIN origins o USING(cell_id)
+            ANTI JOIN passage p ON r.idcom=p.native
+            WHERE r.main_residences>0 ORDER BY r.idcom
+        """).fetchall()
+        raise ValueError(
+            f"invalid or unmapped cell-commune residences: invalid={invalid}, "
+            f"unmapped={unmapped}, codes={[r[0] for r in codes]}"
+        )
     connection.execute("""
         CREATE TEMP TABLE population_centre_fallback AS
         SELECT o.cell_id, o.ind FROM origins o
@@ -1023,8 +1031,9 @@ def _build_typeact_imputations(
 def _centres(
     connection: duckdb.DuckDBPyConnection, contours: Path, resolution: int,
     arrondissements: dict[str, str] | None = None,
+    *, max_distance_m: float | None = None,
 ) -> None:
-    """Assign unsupported positive-population cells to 2026 contour centres."""
+    """Assign cells by centre, overlap, then optional bounded distance in m (6.3)."""
     connection.execute("CREATE TEMP TABLE centres(cell_id BIGINT, commune VARCHAR)")
     count = connection.sql("""
         SELECT count(*) FROM origins o LEFT JOIN (
@@ -1045,9 +1054,8 @@ def _centres(
             connection, "centre_arrondissements", list(arrondissements.items())
         )
     connection.execute(
-        f"""
-        INSERT INTO centres
-        WITH missing AS (
+        """
+        CREATE TEMP TABLE missing_population_centres AS
             SELECT o.cell_id,
                 ST_Point((o.cell_id % 100000) * ? + ? / 2.0,
                          floor(o.cell_id / 100000) * ? + ? / 2.0) AS point
@@ -1056,20 +1064,81 @@ def _centres(
                 FROM residences GROUP BY cell_id
             ) r USING (cell_id)
             WHERE o.ind > 0 AND coalesce(r.residences, 0) = 0
-        ), polygons AS (
+        """, [resolution, resolution, resolution, resolution],
+    )
+    connection.execute(
+        f"""
+        CREATE TEMP TABLE population_centre_polygons AS
             SELECT coalesce(a.commune, c.code) AS commune,
                    ST_Transform(geom, 'EPSG:4326', 'EPSG:3035', true) AS geom
             FROM {source} c LEFT JOIN centre_arrondissements a ON c.code=a.native
-        )
-        SELECT m.cell_id, p.commune FROM missing m JOIN polygons p
+        """
+    )
+    connection.execute("""
+        INSERT INTO centres
+        SELECT m.cell_id, p.commune
+        FROM missing_population_centres m JOIN population_centre_polygons p
           ON ST_Covers(p.geom, m.point)
         QUALIFY row_number() OVER (
             PARTITION BY m.cell_id
             ORDER BY ST_Contains(p.geom, m.point) DESC, p.commune
         ) = 1
-    """,
-        [resolution, resolution, resolution, resolution],
+    """)
+    point_count = connection.sql("SELECT count(*) FROM centres").fetchone()[0]
+    overlap_count = nearest_count = 0
+    if max_distance_m is not None:
+        connection.execute("""
+            CREATE TEMP TABLE unmatched_population_cells AS
+            SELECT m.*, ST_MakeEnvelope(
+                ST_X(point)-?/2.0,ST_Y(point)-?/2.0,
+                ST_X(point)+?/2.0,ST_Y(point)+?/2.0
+            ) AS geom
+            FROM missing_population_centres m ANTI JOIN centres USING(cell_id)
+        """, [resolution] * 4)
+        connection.execute("""
+            INSERT INTO centres
+            WITH cell_intersections AS (
+                SELECT m.cell_id,p.commune,
+                    sum(ST_Area(ST_Intersection(m.geom,p.geom))) AS area
+                FROM unmatched_population_cells m JOIN population_centre_polygons p
+                  ON ST_Intersects(m.geom,p.geom)
+                GROUP BY m.cell_id,p.commune
+            )
+            SELECT cell_id,commune FROM cell_intersections WHERE area>0
+            QUALIFY row_number() OVER (
+                PARTITION BY cell_id ORDER BY area DESC,commune
+            )=1
+        """)
+        overlap_count = connection.sql(
+            "SELECT count(*) FROM centres"
+        ).fetchone()[0] - point_count
+        connection.execute("""
+            INSERT INTO centres
+            SELECT m.cell_id,p.commune
+            FROM (SELECT m.* FROM unmatched_population_cells m
+                  ANTI JOIN centres USING(cell_id)) m
+            JOIN population_centre_polygons p ON ST_DWithin(m.point,p.geom,?)
+            QUALIFY row_number() OVER (
+                PARTITION BY m.cell_id
+                ORDER BY ST_Distance(m.point,p.geom),p.commune
+            )=1
+        """, [max_distance_m])
+        nearest_count = connection.sql(
+            "SELECT count(*) FROM centres"
+        ).fetchone()[0] - point_count - overlap_count
+    logger.warning(
+        "Population centre assignments: point=%s, cell_overlap=%s, nearest=%s, "
+        "unmatched=%s", point_count, overlap_count, nearest_count,
+        count - point_count - overlap_count - nearest_count,
     )
+    connection.execute("""
+        CREATE TEMP TABLE population_centre_counts AS
+        SELECT ?::BIGINT AS centre_point, ?::BIGINT AS centre_cell_overlap,
+               ?::BIGINT AS centre_nearest, ?::BIGINT AS centre_unmatched
+    """, [
+        point_count, overlap_count, nearest_count,
+        count - point_count - overlap_count - nearest_count,
+    ])
     logger.warning(
         "Assigned contour centres in %.2f seconds", time.monotonic() - started
     )

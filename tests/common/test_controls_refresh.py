@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pyarrow as pa
 import pyarrow.parquet as pq
+import pytest
 from common import controls_refresh
 from common.controls_refresh import compare_parquet_rows
 
@@ -63,9 +64,11 @@ def test_control_comparison_ignores_configured_relative_float_noise(
     assert compare_parquet_rows(before, after, 1e-9).changed
 
 
+@pytest.mark.parametrize("changed", [False, True])
 def test_refresh_snapshots_prior_controls_until_report_and_reruns_farm_land(
     tmp_path: Path,
     monkeypatch,
+    changed: bool,
 ) -> None:
     config = tmp_path / "config"
     config.mkdir()
@@ -81,6 +84,8 @@ def test_refresh_snapshots_prior_controls_until_report_and_reruns_farm_land(
     for path in outputs.values():
         path.parent.mkdir(parents=True, exist_ok=True)
         _parquet(path, [("33001", 1.0)])
+    before = {name: (p.read_bytes(), p.stat().st_mtime_ns)
+              for name, p in outputs.items()}
 
     calls = []
 
@@ -96,7 +101,7 @@ def test_refresh_snapshots_prior_controls_until_report_and_reruns_farm_land(
             previous = snapshots[0] / "d90" / "2021" / outputs["commune"].name
             assert previous.is_file()
             for path in outputs.values():
-                _parquet(path, [("33001", 2.0)])
+                _parquet(path, [("33001", 2.0 if changed else 1.0)])
             summary_path = (
                 cwd / "data" / "interim" / "landgrid"
                 / "jobs_controls_2021_summary.json"
@@ -114,12 +119,27 @@ def test_refresh_snapshots_prior_controls_until_report_and_reruns_farm_land(
         ["d90"], [2021], repo_root=tmp_path, workers=1, runner=run
     )
 
-    assert results[0].changed_states() == {2021}
-    assert results[0].farm_status[2021] == "done"
+    assert results[0].changed_states() == ({2021} if changed else set())
+    assert results[0].farm_status[2021] == ("done" if changed else "not needed")
     assert results[0].rules_by_state[2021] == (
         "pre_split_union:33001->33001,33002",
     )
-    assert calls == ["landgrid.jobs.controls", "landgrid.jobs.agriculture"]
+    assert calls == (
+        ["landgrid.jobs.controls", "landgrid.jobs.agriculture"]
+        if changed else ["landgrid.jobs.controls"]
+    )
+    if not changed:
+        assert {name: (p.read_bytes(), p.stat().st_mtime_ns)
+                for name, p in outputs.items()} == before
+    from landgrid.jobs.controls import _file_signatures
+
+    summary = json.loads(
+        (area_root / "data" / "interim" / "landgrid"
+         / "jobs_controls_2021_summary.json").read_text()
+    )
+    assert summary["output_signatures"] == _file_signatures(
+        list(outputs.values()), area_root
+    )
     assert "d90" in report.read_text(encoding="utf-8")
     assert not list(
         (tmp_path / "data" / "interim" / "landgrid").glob(

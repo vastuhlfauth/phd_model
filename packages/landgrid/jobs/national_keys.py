@@ -13,9 +13,11 @@ from typing import Any, Literal
 import duckdb
 import numpy as np
 import pyarrow as pa
+import yaml
 from acquire.manifest import load_manifest
 from common.config import load_pilot_config
 from common.fileio import replace_with_retry
+from pydantic import BaseModel, ConfigDict, Field
 
 from landgrid.jobs.agriculture import _LAND_KINDS, _allocation_config, fit_farm_weights
 from landgrid.jobs.allocate import (
@@ -31,7 +33,8 @@ from landgrid.jobs.controls import (
     _file_signatures,
     _insert_mapping_rows,
     _read_epci_members,
-    _read_passage,
+    _read_workbook,
+    _resolve_control_geography,
     _source_path,
     _stage_config_signature,
     load_jobs_config,
@@ -40,6 +43,80 @@ from landgrid.jobs.ff_premises import national_typeact_samples
 from landgrid.jobs.public_sites import _stage_contours
 from landgrid.origins.fichiers_fonciers import load_origins_config
 from landgrid.origins.job import logged_job, open_restricted_connection
+
+
+class PopulationAreaConfig(BaseModel):
+    """Maximum coastal population-centre fallback distance, in metres (6.3)."""
+
+    model_config = ConfigDict(extra="ignore")
+    population_centre_max_distance_m: float = Field(gt=0, allow_inf_nan=False)
+
+
+def _population_passage(
+    path: Path,
+    config: JobsConfig,
+    year: int,
+    source_year: int,
+    current: dict[str, str],
+    selected_epcis: set[str],
+    arrondissements: dict[str, str],
+) -> dict[str, str]:
+    """Map FF vintages to the census's 2026 control units, including creations."""
+    other_years = sorted(
+        (
+            set(config.census)
+            | set(config.premises.vintages.values())
+            | {v - 1 for v in config.premises.vintages.values()}
+            | {source_year}
+        )
+        - {year, config.geography.target_year}
+    )
+    columns = [year, config.geography.target_year, *other_years]
+    rows = _read_workbook(
+        path,
+        "COM",
+        config.geography.passage_range,
+        f"SELECT {', '.join(f'CODGEO_{y}' for y in columns)} "
+        "FROM cog_workbook WHERE NIVGEO = 'COM'",
+    )
+    geography = _resolve_control_geography(
+        [(r[0], r[1]) for r in rows],
+        current,
+        selected_epcis,
+        [
+            (r[i], r[1])
+            for r in rows
+            for i, y in enumerate(columns)
+            if y in config.census and y != year
+        ],
+    )
+    if any(r["rule"] == "key_weighted_epci_split" for r in geography.rules):
+        raise ValueError("population commune passage crosses EPCIs")
+    targets: dict[str, set[str]] = {}
+    for row in rows:
+        if not row[1]:
+            continue
+        target = str(row[1]).strip()
+        control = geography.member_to_control.get(target, target)
+        for i, native in enumerate(row):
+            if i != 1 and native:
+                targets.setdefault(str(native).strip(), set()).add(control)
+    passage = {
+        native: next(iter(controls))
+        for native, controls in targets.items()
+        if len(controls) == 1
+    }
+    passage.update(geography.source_to_control)
+    passage.update(geography.member_to_control)
+    for commune in current:
+        passage.setdefault(commune, commune)
+    passage.update(
+        {
+            native: passage.get(commune, commune)
+            for native, commune in arrondissements.items()
+        }
+    )
+    return passage
 
 
 def _signatures(paths: list[Path], root: Path) -> dict[str, list[int]]:
@@ -107,10 +184,10 @@ def stage_cell_keys(
     epci_path = root / _source_path(sources, config.geography.epci_source)
     passage_path = root / _source_path(sources, config.geography.passage_source)
     current = _read_epci_members(epci_path, None, config.geography)
-    member_codes = {
+    selected_epcis = {
         row[0]
         for row in con.sql(
-            "SELECT DISTINCT commune FROM commune_controls_input"
+            "SELECT DISTINCT epci FROM commune_controls_input"
         ).fetchall()
     }
     metadata = (
@@ -121,16 +198,23 @@ def stage_cell_keys(
     source_year = int(
         json.loads(metadata.read_text(encoding="utf-8"))["cog"]["source_year"]
     )
-    passage = _read_passage(
+    passage = _population_passage(
         passage_path,
+        config,
+        year,
         source_year,
-        config.geography,
-        selected_communes=member_codes,
-        epci_by_commune=current,
+        current,
+        selected_epcis,
+        origins.cog_arrondissements,
     )
-    passage.update(origins.cog_arrondissements)
     con.execute("CREATE TEMP TABLE passage(native VARCHAR, commune VARCHAR)")
     _insert_mapping_rows(con, "passage", list(passage.items()))
+    mapped = con.sql("""
+        SELECT DISTINCT r.idcom,p.commune FROM residences r
+        JOIN origins o USING(cell_id) JOIN passage p ON r.idcom=p.native
+        WHERE r.main_residences>0 AND r.idcom<>p.commune ORDER BY ALL
+    """).fetchall()
+    logging.getLogger(__name__).warning("Residence control-unit mappings: %s", mapped)
     department = load_pilot_config(root / "config" / "pilot.yaml").department
     con.execute(
         """
@@ -141,8 +225,16 @@ def stage_cell_keys(
         [department],
     )
     contours = root / _source_path(sources, config.market.contours_source)
+    area_config = root / "config" / "areas.yaml"
+    population_config = PopulationAreaConfig.model_validate(
+        yaml.safe_load(area_config.read_text(encoding="utf-8"))
+    )
     _centres(
-        con, contours, origins.downscale.cell_resolution_m, origins.cog_arrondissements
+        con,
+        contours,
+        origins.downscale.cell_resolution_m,
+        passage,
+        max_distance_m=population_config.population_centre_max_distance_m,
     )
     split_population(con, config.report.conservation_relative_tolerance)
     con.execute("""
@@ -266,6 +358,7 @@ def stage_cell_keys(
         passage_path,
         metadata,
         contours,
+        area_config,
         pool,
         *(
             root / "config" / name
@@ -302,6 +395,9 @@ def export_core_keys(year: int, root: Path = Path(".")) -> Path:
         con, spill = open_restricted_connection(directory)
         try:
             inputs = stage_cell_keys(con, root, config, year)
+            if ("population_centre_counts",) in con.sql("SHOW TABLES").fetchall():
+                counts = con.sql("SELECT * FROM population_centre_counts")
+                job.counts.update(zip(counts.columns, counts.fetchone(), strict=True))
             con.execute(
                 """
                 CREATE TEMP TABLE raw_core_keys AS

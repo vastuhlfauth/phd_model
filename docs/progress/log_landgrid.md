@@ -1,5 +1,30 @@
 # Landgrid origins
 
+## 2026-12-21 - Jobs residence geography and coastal centre repairs
+
+- Read all configured FF/grid-year COG passages once; reuse controls' 2026
+  successor/pre-split resolution, and compose PLM parent mappings through it.
+  Log distinct residence-to-control mappings; unknown codes still fail.
+- Previously unmapped codes -> 2026 successors (area/state):
+  d25/2021: 25134->25185, 25628->25375; d26/2021: 26219->26216.
+  d44/2023 halo and d49/2023: 49321->49160; d64/2023: 64541->64300.
+  d69/2023: 69152->69149; d79/2023 halo and d86/2023: 86231->86247.
+  d85/2021: 85307->85001; d85/2023: 85041,85271->85292.
+- Fresh d49/2023 also resolves 49069->49126; fresh d85/2021 resolves
+  85021->85076, 85037/85053->85289, 85041/85271->85292,
+  85233->85223, 85307->85001. No missing Lyon arrondissement was observed;
+  configured Paris/Lyon/Marseille parents remain covered by synthetic tests.
+- Preserve centre/interior/lowest-code selection; otherwise choose largest
+  cell intersection, then nearest commune within config/areas.yaml's 200 m.
+  Counts are logged and included in raw-export summaries; fail beyond 200 m.
+- Fresh real staging: d17/2021 90.66 s (one cell-overlap assignment, no
+  unmatched); d49/2023 36.78 s; d85/2021 30.73 s. All passed, no cached staging.
+- Preserve bytes/mtime of unchanged controls after forced comparison, updating
+  control summary signatures; the full prior command block remains reusable.
+  All 183 existing raw-export checkpoints validate; completed exports skip.
+- Tests: 39 passed, zero failed; Ruff clean. Original tracked line endings
+  restored; normal and --ignore-cr-at-eol diff statistics agree.
+
 ## 2026-12-20 - Raw core keys and once-national jobs fitting
 
 - Replace area fitted comparisons with checkpointed raw commune keys and

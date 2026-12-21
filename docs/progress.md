@@ -16,7 +16,15 @@ Read this file at the start of every task and update it at the end.
 - Runner prerequisites preserve completed key checkpoints; raw exports and
   final allocations resume only when input/output provenance still matches.
 - Real 2021 raw exports passed for d02 (91 s), d15 (47 s), d75 (104 s).
-  National choice and allocation remain unrun; synthetic integration checks
+- User's national comparison completed 180/192 area-states. Geography repairs
+  now map historical residence codes through the census control units and PLM
+  parents. Unmatched centres use largest cell overlap, then nearest within
+  the configured 200 m, failing beyond it.
+- Fresh geography staging passed: d17 2021 (91 s), d49 2023 (37 s), d85 2021
+  (31 s). All 183 existing raw export checkpoints validate; no completed key
+  outputs were invalidated. Unchanged forced controls refreshes preserve
+  original Parquet bytes/timestamps so the same command block reuses them.
+- National choice and allocation remain pending; synthetic integration checks
   cover full coefficients, target coverage and EPCI/commune conservation.
 - Run controls refresh, choose-jobs, jobs/destinations, then assembly for each
   state. The generated report is `docs/data/jobs_national_choice.md`.
