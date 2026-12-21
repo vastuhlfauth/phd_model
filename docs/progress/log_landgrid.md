@@ -1,5 +1,31 @@
 # Landgrid origins
 
+## 2026-12-21 - PLM jobs keys, d60 conservation and national choice path
+
+- Compose configured PLM parents through passage before staging FF/public
+  premises; map OSM commune contours too, restoring parent EPCI memberships.
+  This covers public, farm and construction paths using the shared contours.
+  Only PLM key signatures change; preserve unrelated completed key steps.
+- Reject zero all-premises weights for communes at the configured 500-job
+  census size boundary. Validate reused raw keys, not just their file stats.
+- d60: controls record 60054/60694 as a pre-split union in EPCI 246000582,
+  not a cross-EPCI split. Old typeact keys remained under 60694; normalization
+  included their weights, but the final join discarded their predictions.
+  Remap/reaggregate intact cached weights through the controls crosswalk.
+  Reject unobserved positive keys and check every candidate's EPCI totals
+  before writing national candidates. Never rescale a short target table.
+- Real d60/2023 repaired raw keys passed in 54.16 s; 79 candidate/group
+  totals differ from EPCI controls by at most 1.82e-12, no unobserved keys.
+  A subsequent full export retry was stopped at two minutes; no national run.
+- Real FF/raw timings: d75/2021 48.72/44.64 s; d13/2021 32.78/47.30 s;
+  d69/2023 22.09/100.53 s. Their parent premises/typeact/footprint keys are
+  positive. d75 public sites also passed in 51.56 s with matching reused.
+- National choice reads/writes jobs_national/jobs_market_key_choice.json;
+  area seeding and runner checks use it. Preserve pilot file on future writes.
+  The already-overwritten pilot choice MUST be regenerated before pilot jobs.
+- Tests: 139 passed, zero failed; Ruff clean. Same ordered block is valid;
+  it rebuilds remaining PLM key outputs and regenerates candidates/targets.
+
 ## 2026-12-21 - Jobs residence geography and coastal centre repairs
 
 - Read all configured FF/grid-year COG passages once; reuse controls' 2026

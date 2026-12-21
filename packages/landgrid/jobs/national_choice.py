@@ -208,7 +208,7 @@ def build_national_allocation_targets(root: Path = Path(".")) -> list[Path]:
     """Write one chosen-key EPCI-to-commune allocation for each census year."""
     root = root.resolve()
     config = load_jobs_config(root / "config" / "jobs.yaml")
-    choice_path = root / config.report.output_directory / config.market.choice_file
+    choice_path = root / config.report.national_directory / config.market.choice_file
     choice = json.loads(choice_path.read_text(encoding="utf-8"))
     if choice.get("national_fit_version") == 1:
         from landgrid.jobs.national_keys import write_raw_targets
@@ -466,9 +466,11 @@ def build_national_choice(root: Path = Path(".")) -> tuple[Path, Path]:
         root, years, scores, input_hashes, area_score_hashes,
         area_config_signatures,
     )
-    output = directory / config.market.choice_file
+    output = root / config.report.national_directory / config.market.choice_file
+    output.parent.mkdir(parents=True, exist_ok=True)
+    reference = output if output.is_file() else directory / config.market.choice_file
     previous = (
-        json.loads(output.read_text(encoding="utf-8")) if output.is_file() else {}
+        json.loads(reference.read_text(encoding="utf-8")) if reference.is_file() else {}
     )
     gironde = previous.get("gironde_choice", previous.get("chosen_methods"))
     if not isinstance(gironde, dict) or set(gironde) != set(config.job_groups):

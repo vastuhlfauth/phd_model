@@ -470,6 +470,10 @@ def build_premises(year: int, root: Path = Path(".")) -> Path:
         passage_path, vintage, geo, selected_communes=set(members),
         epci_by_commune=members,
     )
+    passage.update({
+        native: passage.get(commune, commune)
+        for native, commune in origins.cog_arrondissements.items()
+    })
     departments = sorted({commune[:2] for commune in members})
     pattern = origins.vintages[vintage].parquet_pattern
     inputs = [epci, passage_path]

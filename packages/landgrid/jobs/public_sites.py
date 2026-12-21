@@ -27,6 +27,7 @@ from landgrid.jobs.controls import (
     PublicSitesConfig,
     _data_outputs_match,
     _file_signatures,
+    _insert_mapping_rows,
     _read_epci_members,
     _read_passage,
     _source_path,
@@ -761,6 +762,24 @@ def _stage_contours(
         FROM {source} c LEFT JOIN members m ON c.code = m.commune
         WHERE {scope}
     """)
+    arrondissements = load_origins_config(
+        Path("config") / "origins.yaml"
+    ).cog_arrondissements
+    connection.execute(
+        "CREATE TEMP TABLE site_arrondissements(native VARCHAR,commune VARCHAR)"
+    )
+    if arrondissements:
+        _insert_mapping_rows(
+            connection, "site_arrondissements", list(arrondissements.items())
+        )
+    connection.execute("""
+        UPDATE site_contours SET commune=a.commune
+        FROM site_arrondissements a WHERE site_contours.commune=a.native
+    """)
+    connection.execute("""
+        UPDATE site_contours SET epci=m.epci
+        FROM members m WHERE site_contours.commune=m.commune
+    """)
     missing = connection.sql("""
         SELECT count(*) FROM members m ANTI JOIN site_contours c USING (commune)
     """).fetchone()[0]
@@ -1055,6 +1074,10 @@ def build_public_sites(
         passage_path, vintage, config.geography, selected_communes=set(members),
         epci_by_commune=members,
     )
+    passage.update({
+        native: passage.get(commune, commune)
+        for native, commune in origins.cog_arrondissements.items()
+    })
     departments = sorted({commune[:2] for commune in members})
     ff_pattern = origins.vintages[vintage].parquet_pattern
     paths = [

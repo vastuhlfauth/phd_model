@@ -156,6 +156,18 @@ def prepare_area(spec: AreaSpec, repo_root: Path) -> Path:
     _link_directory(root / contours_shared, repo_root / contours_shared)
     for relative in SEED_FILES:
         source, target = repo_root / relative, root / relative
+        if (relative.endswith("jobs_market_key_choice.json")
+                and (repo_root / "config" / "jobs.yaml").is_file()):
+            jobs = yaml.safe_load(
+                (repo_root / "config" / "jobs.yaml").read_text(encoding="utf-8")
+            )
+            if isinstance(jobs, dict) and "report" in jobs:
+                national_choice = (
+                    repo_root / jobs["report"]["national_directory"]
+                    / jobs["market"]["choice_file"]
+                )
+                if national_choice.is_file():
+                    source = national_choice
         if not source.exists():
             continue
         if relative.endswith("jobs_market_key_choice.json"):

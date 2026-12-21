@@ -727,7 +727,7 @@ def main(argv: list[str] | None = None) -> int:
             (repo_root / "config" / "jobs.yaml").read_text(encoding="utf-8")
         )
         choice_path = (
-            repo_root / jobs_config["report"]["output_directory"]
+            repo_root / jobs_config["report"]["national_directory"]
             / jobs_config["market"]["choice_file"]
         )
         national_controls = repo_root / jobs_config["report"]["national_directory"]

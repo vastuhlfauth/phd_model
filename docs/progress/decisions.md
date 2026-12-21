@@ -1,5 +1,15 @@
 ## Decisions taken while coding
 
+- 2026-12-21, N1 choice ownership: the national jobs choice is stored only
+  under `data/interim/landgrid/jobs_national/`. The pilot choice remains
+  separate; the file overwritten by the previous national run must be
+  regenerated before any pilot jobs rerun. Areas receive the national choice.
+- 2026-12-21, N1 d60 conservation: 60054 and 60694 belong to the same EPCI
+  in the controls crosswalk. Preserve that pre-split control unit for all
+  candidate keys; reject keys without observed units and conserve every
+  candidate's EPCI totals before publishing. Do not discard successor shares
+  or mask the loss by renormalizing a final short target table.
+
 - 2026-12-21, N1 jobs population fallback (user decision): preserve centre
   containment with interior/lowest-code ties. When no contour covers the
   centre, use the commune with the largest cell intersection, else the nearest

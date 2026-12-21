@@ -236,7 +236,7 @@ def test_jobs_stage_requires_national_commune_targets(repo, capsys):
         (repo / "config/jobs.yaml").read_text(encoding="utf-8")
     )
     choice_path = (
-        repo / config["report"]["output_directory"]
+        repo / config["report"]["national_directory"]
         / config["market"]["choice_file"]
     )
     choice_path.parent.mkdir(parents=True, exist_ok=True)
@@ -244,7 +244,7 @@ def test_jobs_stage_requires_national_commune_targets(repo, capsys):
         '{"scope":"national_core_communes"}', encoding="utf-8"
     )
     national_dir = repo / config["report"]["national_directory"]
-    national_dir.mkdir(parents=True)
+    national_dir.mkdir(parents=True, exist_ok=True)
     for kind in ("commune", "epci"):
         (national_dir / config["report"][f"{kind}_pattern"].format(year=2021)).touch()
 

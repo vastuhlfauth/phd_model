@@ -219,7 +219,7 @@ def test_national_targets_apply_each_selected_key_once_per_core_commune(
             "jobs": [10.0] * len(config.job_groups),
         }), control_dir / config.report.epci_pattern.format(year=year))
 
-    choice_path = root / config.report.output_directory / config.market.choice_file
+    choice_path = root / config.report.national_directory / config.market.choice_file
     choice_path.parent.mkdir(parents=True, exist_ok=True)
     choice_path.write_text(json.dumps({
         "chosen_methods": selected,

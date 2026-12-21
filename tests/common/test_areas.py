@@ -91,6 +91,22 @@ def test_prepare_area_generates_config_and_links_raw(tmp_path):
     assert (root / "data" / "raw" / "x.txt").read_text("utf-8") == "x"
     assert (root / "data/interim/landgrid/jobs_market_key_choice.json").exists()
     assert prepare_area(resolve_area("pilot", tmp_path), tmp_path) == tmp_path
+    (tmp_path / "config" / "jobs.yaml").write_text(
+        yaml.safe_dump({
+            "report": {"national_directory": "data/interim/landgrid/jobs_national"},
+            "market": {"choice_file": "jobs_market_key_choice.json"},
+        }), encoding="utf-8",
+    )
+    national = (tmp_path / "data/interim/landgrid/jobs_national"
+                / "jobs_market_key_choice.json")
+    national.parent.mkdir(parents=True)
+    national.write_text(
+        '{"national_fit_version": 1, "chosen_methods": {"BE": "market"}}',
+        encoding="utf-8",
+    )
+    prepare_area(resolve_area("d90", tmp_path), tmp_path)
+    assert json.loads(local_choice.read_text()) == json.loads(national.read_text())
+    assert json.loads(seed.read_text())["chosen_methods"] == {}
 
 
 def test_prepare_area_refreshes_national_choice_with_local_score_provenance(tmp_path):

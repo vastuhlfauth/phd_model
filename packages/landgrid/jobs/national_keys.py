@@ -126,6 +126,53 @@ def _signatures(paths: list[Path], root: Path) -> dict[str, list[int]]:
     }
 
 
+def _check_premises_coverage(
+    con: duckdb.DuckDBPyConnection, config: JobsConfig, table: str,
+) -> None:
+    """Reject missing premises weights in large census communes (section 7.2)."""
+    minimum_jobs = next(
+        size.min for size in config.noise_size_classes_jobs
+        if size.name == "500_to_4999"
+    )
+    missing = con.execute(f"""
+        SELECT o.commune FROM (
+            SELECT commune,sum(weight) jobs FROM {table}
+            WHERE method='_observed' GROUP BY commune
+        ) o LEFT JOIN (
+            SELECT commune,sum(weight) weight FROM {table}
+            WHERE method='all premises' GROUP BY commune
+        ) k USING(commune)
+        WHERE o.jobs>=? AND coalesce(k.weight,0)=0 ORDER BY o.commune
+    """, [minimum_jobs]).fetchall()
+    if missing:
+        raise ValueError(f"large census communes have zero premises keys: {missing}")
+
+
+def _check_key_controls(con: duckdb.DuckDBPyConnection, table: str) -> None:
+    missing = con.sql(f"""
+        SELECT DISTINCT k.commune,k.epci FROM {table} k ANTI JOIN (
+            SELECT * FROM {table} WHERE method='_observed'
+        ) o USING(commune,epci,sector) WHERE k.weight>0
+    """).fetchall()
+    if missing:
+        raise ValueError(f"keys belong to unobserved control units: {missing}")
+
+
+def _remap_cached_control_keys(
+    con: duckdb.DuckDBPyConnection, table: str, members_path: Path,
+) -> None:
+    """Reaggregate intact cached key weights through the controls crosswalk (7.1)."""
+    con.read_parquet(str(members_path)).create_view("cached_control_members")
+    con.execute(f"""
+        CREATE TEMP TABLE remapped_core_keys AS
+        SELECT coalesce(m.control_commune,k.commune) commune,
+               coalesce(m.epci,k.epci) epci,k.sector,k.method,sum(k.weight) weight
+        FROM {table} k LEFT JOIN cached_control_members m ON k.commune=m.commune
+        GROUP BY ALL
+    """)
+    _check_key_controls(con, "remapped_core_keys")
+
+
 def _write_table(con: duckdb.DuckDBPyConnection, table: str, path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(".tmp.parquet")
@@ -390,8 +437,38 @@ def export_core_keys(year: int, root: Path = Path(".")) -> Path:
                 and inputs == _signatures([root / p for p in inputs], root)
                 and saved.get("output") == _signatures([output], root)
             ):
-                job.outputs = [str(output.relative_to(root))]
-                return output
+                with duckdb.connect() as check:
+                    check.read_parquet(str(output)).create_view("saved_raw_keys")
+                    try:
+                        _check_premises_coverage(check, config, "saved_raw_keys")
+                        try:
+                            _check_key_controls(check, "saved_raw_keys")
+                        except ValueError as error:
+                            logging.getLogger(__name__).warning(
+                                "Remapping cached control keys: %s", error
+                            )
+                            members_path = directory / (
+                                config.report.commune_members_pattern.format(year=year)
+                            )
+                            _remap_cached_control_keys(
+                                check, "saved_raw_keys", members_path
+                            )
+                            _check_premises_coverage(
+                                check, config, "remapped_core_keys"
+                            )
+                            _write_table(check, "remapped_core_keys", output)
+                            saved["inputs"].update(_signatures([members_path], root))
+                            saved["output"] = _signatures([output], root)
+                            checkpoint.write_text(
+                                json.dumps(saved, indent=2) + "\n", encoding="utf-8"
+                            )
+                    except ValueError as error:
+                        logging.getLogger(__name__).warning(
+                            "Rebuilding keys: %s", error
+                        )
+                    else:
+                        job.outputs = [str(output.relative_to(root))]
+                        return output
         con, spill = open_restricted_connection(directory)
         try:
             inputs = stage_cell_keys(con, root, config, year)
@@ -411,6 +488,8 @@ def export_core_keys(year: int, root: Path = Path(".")) -> Path:
             """,
                 [department, department],
             )
+            _check_premises_coverage(con, config, "raw_core_keys")
+            _check_key_controls(con, "raw_core_keys")
             _write_table(con, "raw_core_keys", output)
             checkpoint.write_text(
                 json.dumps(
@@ -578,6 +657,7 @@ def allocate_national_candidates(
     config: JobsConfig,
 ) -> None:
     """Normalize all candidate keys over complete EPCIs, never over area fragments."""
+    _check_key_controls(con, "raw_keys")
     con.execute("""
         CREATE OR REPLACE TEMP TABLE candidate_options(
             sector VARCHAR, method VARCHAR, key_method VARCHAR, priority INTEGER)
@@ -642,6 +722,20 @@ def allocate_national_candidates(
         WHERE o.method='_observed'
         GROUP BY o.commune,o.epci,o.sector,c.method,s.key_method
     """)
+    errors = con.execute("""
+        SELECT count(*) FROM (
+            SELECT epci,sector,sum(weight) jobs FROM raw_keys
+            WHERE method='_observed' GROUP BY ALL
+        ) o JOIN (
+            SELECT epci,sector,method,sum(jobs) jobs FROM national_predictions
+            GROUP BY ALL
+        ) p USING(epci,sector)
+        WHERE abs(o.jobs-p.jobs)>?*greatest(1,abs(o.jobs))
+    """, [config.report.conservation_relative_tolerance]).fetchone()[0]
+    if errors:
+        raise ValueError(
+            f"candidate predictions do not conserve EPCI controls: {errors}"
+        )
 
 
 def _check_raw_inputs(path: Path, area: Path) -> None:
@@ -693,6 +787,7 @@ def build_raw_choice(root: Path) -> tuple[Path, Path]:
             """).fetchone()[0]
             if duplicate:
                 raise ValueError(f"duplicate raw core keys: {duplicate}")
+            _check_premises_coverage(con, config, "raw_keys")
             controls = directory / config.report.commune_pattern.format(year=year)
             con.read_parquet(str(controls)).create_view("national_commune_controls")
             errors = con.execute(
@@ -780,8 +875,11 @@ def build_raw_choice(root: Path) -> tuple[Path, Path]:
             "margin_to_next",
         ):
             payload[field].update(selected[field])
-    choice = root / config.report.output_directory / config.market.choice_file
-    old = json.loads(choice.read_text(encoding="utf-8"))
+    choice = root / config.report.national_directory / config.market.choice_file
+    previous = choice if choice.is_file() else (
+        root / config.report.output_directory / config.market.choice_file
+    )
+    old = json.loads(previous.read_text(encoding="utf-8"))
     gironde = old.get("gironde_choice", old["chosen_methods"])
     payload.update(
         {
@@ -828,7 +926,7 @@ def build_raw_choice(root: Path) -> tuple[Path, Path]:
 def write_raw_targets(root: Path) -> list[Path]:
     """Select final national predictions, conserving each EPCI once (section 7.1)."""
     config = load_jobs_config(root / "config" / "jobs.yaml")
-    choice_path = root / config.report.output_directory / config.market.choice_file
+    choice_path = root / config.report.national_directory / config.market.choice_file
     choice = json.loads(choice_path.read_text(encoding="utf-8"))
     outputs = []
     for year in choice["years"]:

@@ -700,6 +700,10 @@ def _stage_config_signature(
             (root / "config" / "pilot.yaml").read_text(encoding="utf-8")
         )
         origin_values["pilot_department"] = pilot["department"]
+        municipal = origin.get("cog", {}).get("municipal_arrondissements", [])
+        if any(str(item["first"]).startswith(pilot["department"])
+               for item in municipal):
+            origin_values["municipal_arrondissements"] = municipal
         if stage == "public_sites":
             origin_values["halo_km"] = pilot["halo_km"]
         source_ids = [config.geography.epci_source]

@@ -100,6 +100,69 @@ def test_section_7_1_fits_and_normalizes_whole_epcis() -> None:
             )
 
 
+def test_candidates_reject_unobserved_split_successor_keys() -> None:
+    config = load_jobs_config()
+    config.job_groups = {"BE": config.job_groups["BE"]}
+    with duckdb.connect() as con:
+        con.execute("""
+            CREATE TABLE raw_keys AS SELECT * FROM (VALUES
+                ('60054','E','BE','_observed',100.0),
+                ('60054','E','BE','individuals',1.0),
+                ('60054','E','BE','all premises',1.0),
+                ('60694','E','BE','all premises',1.0)
+            ) t(commune,epci,sector,method,weight);
+            CREATE TABLE fitted_keys AS SELECT * FROM raw_keys WHERE false
+        """)
+        with pytest.raises(ValueError, match="unobserved"):
+            national_keys.allocate_national_candidates(con, config)
+
+
+def test_cached_split_keys_reaggregate_without_losing_epci_jobs(tmp_path: Path) -> None:
+    config = load_jobs_config()
+    config.job_groups = {"BE": config.job_groups["BE"]}
+    members = tmp_path / "members.parquet"
+    pq.write_table(pa.table({
+        "commune": ["60054", "60694"],
+        "control_commune": ["60054", "60054"], "epci": ["E", "E"],
+    }), members)
+    with duckdb.connect() as con:
+        con.execute("""
+            CREATE TABLE cached AS SELECT * FROM (VALUES
+                ('60054','E','BE','_observed',100.0),
+                ('60054','E','BE','individuals',1.0),
+                ('60054','E','BE','all premises',1.0),
+                ('60694','E','BE','all premises',3.0)
+            ) t(commune,epci,sector,method,weight)
+        """)
+        national_keys._remap_cached_control_keys(con, "cached", members)
+        con.execute("""
+            CREATE TABLE raw_keys AS SELECT * FROM remapped_core_keys;
+            CREATE TABLE fitted_keys AS SELECT * FROM raw_keys WHERE false
+        """)
+        national_keys.allocate_national_candidates(con, config)
+        assert con.sql("""
+            SELECT min(jobs),max(jobs) FROM national_predictions
+        """).fetchone() == (100.0, 100.0)
+        assert con.sql("""
+            SELECT weight FROM raw_keys WHERE method='all premises'
+        """).fetchone() == (4.0,)
+
+
+def test_large_control_communes_require_a_premises_key() -> None:
+    config = load_jobs_config()
+    with duckdb.connect() as con:
+        con.execute("""
+            CREATE TABLE raw_keys AS SELECT * FROM (VALUES
+                ('75056','E','BE','_observed',500.0),
+                ('75056','E','BE','all premises',0.0)
+            ) t(commune,epci,sector,method,weight)
+        """)
+        with pytest.raises(ValueError, match="75056"):
+            national_keys._check_premises_coverage(con, config, "raw_keys")
+        con.execute("UPDATE raw_keys SET weight=1 WHERE method='all premises'")
+        national_keys._check_premises_coverage(con, config, "raw_keys")
+
+
 def test_core_export_does_not_fit(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -276,11 +339,13 @@ def test_national_choice_report_targets_and_complete_epcis(
         "_public_config",
         lambda *_: SimpleNamespace(groups=list(config.public_sites.amenity)),
     )
-    choice = tmp_path / config.report.output_directory / config.market.choice_file
-    choice.parent.mkdir(parents=True)
-    choice.write_text(
+    pilot_choice = tmp_path / config.report.output_directory / config.market.choice_file
+    pilot_choice.parent.mkdir(parents=True)
+    pilot_choice.write_text(
         json.dumps({"chosen_methods": {g: "individuals" for g in config.job_groups}})
     )
+    pilot_bytes = pilot_choice.read_bytes()
+    choice = tmp_path / config.report.national_directory / config.market.choice_file
     rows = []
     for i in range(6):
         commune, epci = f"{1 + i % 2:02d}{i:03d}", f"E{i // 2}"
@@ -375,6 +440,7 @@ def test_national_choice_report_targets_and_complete_epcis(
 
     monkeypatch.setattr(national_keys, "replace_with_retry", publish)
     national_keys.build_raw_choice(tmp_path)
+    assert pilot_choice.read_bytes() == pilot_bytes
     payload = json.loads(choice.read_text())
     assert set(payload["chosen_methods"]) == set(config.job_groups)
     assert set(

@@ -743,6 +743,27 @@ def test_national_median_cache_build_and_early_validation(
     assert len(match_calls) == 2
 
 
+@pytest.mark.parametrize(
+    ("native", "commune"), [("75101", "75056"), ("69381", "69123"), ("13201", "13055")]
+)
+def test_osm_contours_map_municipal_arrondissements(
+    monkeypatch: pytest.MonkeyPatch, native: str, commune: str,
+) -> None:
+    with duckdb.connect() as con:
+        con.execute("LOAD spatial")
+        con.execute("""
+            CREATE TABLE contours AS SELECT ? code,? departement,
+                ST_MakeEnvelope(0,0,1,1) geom;
+        """, [native, native[:2]])
+        con.execute("CREATE TABLE members(commune VARCHAR,epci VARCHAR)")
+        con.execute("INSERT INTO members VALUES (?, 'E')", [commune])
+        monkeypatch.setattr(public_sites, "contours_table", lambda *_: "contours")
+        public_sites._stage_contours(con, Path("unused"))
+        assert con.sql("SELECT commune,epci FROM site_contours").fetchall() == [
+            (commune, "E")
+        ]
+
+
 def test_public_build_from_files_and_resume(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -805,6 +826,7 @@ def test_public_build_from_files_and_resume(
     monkeypatch.setattr(public_sites, "load_jobs_config", lambda _: config)
     monkeypatch.setattr(
         public_sites, "load_origins_config", lambda _: SimpleNamespace(
+            cog_arrondissements={},
             vintages={2022: SimpleNamespace(parquet_pattern="ff_{department}.parquet")},
             downscale=SimpleNamespace(cell_resolution_m=200),
         )

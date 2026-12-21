@@ -26,6 +26,19 @@ Read this file at the start of every task and update it at the end.
   original Parquet bytes/timestamps so the same command block reuses them.
 - National choice and allocation remain pending; synthetic integration checks
   cover full coefficients, target coverage and EPCI/commune conservation.
+- National choice now belongs in `data/interim/landgrid/jobs_national/`;
+  the previous run overwrote the pilot choice, which must be regenerated
+  before any pilot jobs rerun.
+- PLM FF/public/OSM keys map municipal arrondissements before joins; changed
+  PLM key checkpoints rebuild, while other areas retain their signatures.
+  Raw exports reject zero premises keys for census communes at the configured
+  500-job size-class boundary and reject keys without observed control units.
+- d60's 60054/60694 split is within one EPCI, not cross-EPCI: reaggregate
+  cached keys to 60054 through the controls crosswalk. Real 2023 candidate
+  totals conserve EPCI 246000582 to 1.82e-12 across 79 method/group checks.
+- Real PLM checks passed for d75/2021, d13/2021 and d69/2023. A later full
+  d60 export retry was stopped at two minutes; its repaired cached keys and
+  conservation were verified separately. Relaunch the unchanged command block.
 - Run controls refresh, choose-jobs, jobs/destinations, then assembly for each
   state. The generated report is `docs/data/jobs_national_choice.md`.
 

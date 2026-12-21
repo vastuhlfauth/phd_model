@@ -306,7 +306,7 @@ def test_build_and_resume_premises_with_synthetic_inputs(
             pa.Table.from_pylist(
                 [
                     {
-                        "idcom": f"{department}001",
+                        "idcom": "33999" if department == "33" else f"{department}001",
                         "X": 1000.0,
                         "Y": 2000.0,
                         "dteloc": "4",
@@ -359,6 +359,7 @@ def test_build_and_resume_premises_with_synthetic_inputs(
         ff_premises,
         "load_origins_config",
         lambda _: SimpleNamespace(
+            cog_arrondissements={"33999": "33001"},
             vintages={2022: SimpleNamespace(parquet_pattern="ff_{department}.parquet")},
             downscale=SimpleNamespace(cell_resolution_m=200),
         ),
