@@ -37,6 +37,7 @@ from mobgrid.osm import (
 )
 from mobgrid.osm.config import AvatarConfig, NetworkConfig, load_network_config
 from mobgrid.osm.costs import _file_signature, _prepare_unfitted_costs
+from mobgrid.osm.speeds import _sql_text
 
 logger = logging.getLogger(__name__)
 
@@ -520,10 +521,26 @@ def _copy_query(
     output.parent.mkdir(parents=True, exist_ok=True)
     temporary = output.with_suffix(".tmp.parquet")
     con.execute(
-        f"COPY ({query}) TO ? (FORMAT PARQUET, COMPRESSION ZSTD)",
-        [*parameters, str(temporary)],
+        f"COPY ({query}) TO {_sql_text(str(temporary))} "
+        "(FORMAT PARQUET, COMPRESSION ZSTD)",
+        parameters,
     )
     replace_with_retry(temporary, output)
+
+
+def _resume_failed_copy(output: Path, signature: dict[str, object]) -> None:
+    """Refresh only the interrupted pre-COPY-fix signature; rebuild its output."""
+    pending = output.with_suffix(".pending.json")
+    if not pending.is_file() or output.with_suffix(".checkpoint.json").exists():
+        return
+    old = json.loads(pending.read_text(encoding="utf-8"))
+    if old.get("orchestration") != (
+        "ff478b701373b65371367467c7490b9cc5e9919ee236f682b85d484e6fee15cd"
+    ):
+        return
+    if {**old, "orchestration": signature["orchestration"]} == signature:
+        logger.info("resuming interrupted COPY stage with corrected target: %s", output)
+        _write_json(pending, signature)
 
 
 def _area_periods(
@@ -818,6 +835,7 @@ def run(
             )
             ids = owned["count_point_id"].to_pylist()
             placeholders = ",".join("?" for _ in ids)
+            _resume_failed_copy(measures, signature)
             national_radar_prepare._stage(
                 measures,
                 signature,
@@ -895,9 +913,11 @@ def run(
         if not candidate_paths:
             raise ValueError("no national peak-model candidates")
         pooled = output / "candidates.parquet"
+        pooled_signature = _signature(candidate_paths, network, settings)
+        _resume_failed_copy(pooled, pooled_signature)
         national_radar_prepare._stage(
             pooled,
-            _signature(candidate_paths, network, settings),
+            pooled_signature,
             lambda: _copy_query(
                 con,
                 "SELECT * FROM read_parquet(?) ORDER BY "
