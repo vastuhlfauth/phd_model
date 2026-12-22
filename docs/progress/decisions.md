@@ -1,5 +1,12 @@
 ## Decisions taken while coding
 
+- 2026-12-22, national assembly (user decision, exception to section 7.6):
+  sum jobs from all area files per cell. For every other layer, keep the core
+  value; if its centre is outside all department contours, choose the nearest
+  department's value, falling back to the next nearest area with that row.
+  Never merge or average non-jobs rows. Count missing cells; the user will
+  update the specification.
+
 - 2026-12-21, early national assembly: allow selected origins/social layers
   before destinations exist. For absent destination flags or cells, use the
   same 2026 contour and centre predicate as `inside_core`; keep the 2021

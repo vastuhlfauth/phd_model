@@ -1,5 +1,20 @@
 # Landgrid origins
 
+## 2026-12-22 - National assembly boundary contributions
+
+- Sum all area job allocations by cell, including border and offshore cells.
+  Other layers take the core row or, outside all department contours, the
+  closest area with the required row; never combine overlapping values.
+- Exact 2026 commune-contour distances use expanding spatial windows; report
+  outside cells, fallback rows and missing cells among selected layers.
+- A bounded d90/2021 origins 1 km ownership check took 31.69 s: 179 uncovered
+  centres examined, 29 outside all contours. No national outputs were read.
+- National assembly was not run: corrected totals and census/Filosofi checks
+  remain pending. The 2021 Filosofi values are only a baseline for 2023.
+- Per-department jobs differences can reflect cross-border cell ownership;
+  the national total includes every summed job cell.
+- Tests: 12 passed, 0 failed; Ruff clean.
+
 ## 2026-12-22 - Shared jobs population geography
 
 - National raw keys, market, public, agriculture and outputs share one

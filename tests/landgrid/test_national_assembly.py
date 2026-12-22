@@ -66,8 +66,9 @@ def test_main_writes_report_with_jobs_check(tmp_path: Path) -> None:
     _fixture(tmp_path)
     assert na.main(["--state", "2021", "--root", str(tmp_path)]) == 0
     report = (tmp_path / "docs/data/national_landgrid_check.md").read_text("utf-8")
-    assert "| 01 | 2 | 1 | 1 |" in report
-    assert "| 02 | 1 | 2 | -1 |" in report
+    assert "| 01 | 3 | 1 | 2 |" in report
+    assert "| 02 | 3 | 2 | 1 |" in report
+    assert "| National | 6 | 3 | 3 |" in report
 
 
 @pytest.mark.parametrize("with_one_destination", [False, True])
@@ -173,3 +174,105 @@ def test_existing_destinations_do_not_cover_all_origin_cells(
         con, tmp_path, 2021, "origins_200m", tmp_path / "out", tmp_path / "contours"
     )
     assert rows == 2
+
+
+@pytest.mark.parametrize(
+    ("layer", "cells"),
+    [
+        ("jobs_200m", (1500020000, 1500020005, 1500020010)),
+        ("jobs_1km", (300004000, 300004001, 300004002)),
+    ],
+)
+def test_jobs_sum_area_contributions_and_keep_outside_centres(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, layer: str, cells: tuple[int, ...],
+) -> None:
+    con = duckdb.connect()
+    con.execute("LOAD spatial")
+    con.execute("""
+        CREATE TABLE contours AS
+        SELECT department AS departement,
+            ST_Transform(ST_MakeEnvelope(x,2999000,x+1000,3001000),
+                         'EPSG:3035','EPSG:4326',true) AS geom
+        FROM (VALUES ('01',4000000),('02',4001000)) t(department,x)
+    """)
+    monkeypatch.setattr(destinations, "contours_table", lambda *_: "contours")
+    for code, values in (
+        ("01", f"({cells[0]},2.0,1.0),({cells[1]},3.0,2.0),"
+               f"({cells[2]},5.0,4.0)"),
+        ("02", f"({cells[1]},7.0,6.0),({cells[2]},11.0,10.0)"),
+    ):
+        base = tmp_path / "data" / "areas" / f"d{code}" / INTERIM
+        _write(con, base / f"jobs_2021_{layer.removeprefix('jobs_')}.parquet", f"""
+            SELECT * FROM (VALUES {values}) t(cell_id,jobs,jobs_az)""")
+    out = tmp_path / "out"
+    assert na.assemble_layer(
+        con, tmp_path, 2021, layer, out, tmp_path / "contours"
+    ) == 3
+    assert con.execute(
+        "SELECT cell_id,department,jobs,jobs_az FROM read_parquet(?) ORDER BY cell_id",
+        [str(out / f"{layer}.parquet")],
+    ).fetchall() == [
+        (cells[0], "01", 2.0, 1.0),
+        (cells[1], "02", 10.0, 8.0),
+        (cells[2], "02", 16.0, 14.0),
+    ]
+
+
+def test_outside_services_use_nearest_available_area_per_group(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    con = duckdb.connect()
+    con.execute("LOAD spatial")
+    con.execute("""
+        CREATE TABLE contours AS
+        SELECT department AS departement,
+            ST_Transform(ST_MakeEnvelope(x,2999000,x+1000,3001000),
+                         'EPSG:3035','EPSG:4326',true) AS geom
+        FROM (VALUES ('01',4000000),('02',4001000)) t(department,x)
+    """)
+    monkeypatch.setattr(destinations, "contours_table", lambda *_: "contours")
+    for code, values in (
+        ("01", "('a',100),('b',200)"),
+        ("02", "('a',300)"),
+    ):
+        base = tmp_path / "data" / "areas" / f"d{code}" / INTERIM
+        _write(con, base / "services_2021_200m.parquet", f"""
+            SELECT 1500020010 AS cell_id, g AS "group", n AS "count"
+            FROM (VALUES {values}) t(g,n)""")
+    out = tmp_path / "out"
+    assert na.assemble_layer(
+        con, tmp_path, 2021, "services_200m", out, tmp_path / "contours"
+    ) == 2
+    assert con.execute(
+        'SELECT "group",department,"count" FROM read_parquet(?) ORDER BY "group"',
+        [str(out / "services_200m.parquet")],
+    ).fetchall() == [("a", "02", 300), ("b", "01", 200)]
+    assert con.sql("SELECT fallback_rows FROM _assembly_stats").fetchone() == (1,)
+
+
+def test_outside_destinations_use_nearest_area_without_merging(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    con = duckdb.connect()
+    con.execute("LOAD spatial")
+    con.execute("""
+        CREATE TABLE contours AS
+        SELECT department AS departement,
+            ST_Transform(ST_MakeEnvelope(x,2999000,x+1000,3001000),
+                         'EPSG:3035','EPSG:4326',true) AS geom
+        FROM (VALUES ('01',4000000),('02',4001000)) t(department,x)
+    """)
+    monkeypatch.setattr(destinations, "contours_table", lambda *_: "contours")
+    for code, flags in (("01", 1), ("02", 2)):
+        base = tmp_path / "data" / "areas" / f"d{code}" / INTERIM
+        _write(con, base / "destinations_2021.parquet", f"""
+            SELECT 2021 AS year, 's' AS scenario, 200 AS res,
+                   1500020010 AS cell_id, {flags} AS flags, false AS inside_core""")
+    out = tmp_path / "out"
+    assert na.assemble_layer(
+        con, tmp_path, 2021, "destinations", out, tmp_path / "contours"
+    ) == 1
+    assert con.execute(
+        "SELECT department, flags FROM read_parquet(?)",
+        [str(out / "destinations.parquet")],
+    ).fetchall() == [("02", 2)]
