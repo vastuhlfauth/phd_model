@@ -1,5 +1,23 @@
 # Landgrid origins
 
+## 2026-12-22 - Shared jobs population geography
+
+- National raw keys, market, public, agriculture and outputs share one
+  population staging function: census-year COG successors, pre-split control
+  units, PLM parents, and centre/overlap/nearest within configured 200 m.
+- Outputs map all-premises keys to control units before checking membership;
+  unmatched keys remain errors. No output or allocation signatures were changed.
+- Reviewed landgrid commune mappings: FF/public input preprocessing maps source
+  features into 2026 geography before later control-unit staging; origins
+  temporal/FF use growth units, and services use BPE-vintage commune placement.
+  These have distinct roles and were not replaced by jobs control units.
+- Real outputs: d15/2021 9.05 s, d17/2021 10.84 s, d60/2021 9.84 s,
+  d85/2023 10.33 s; each passed with allocation files/checkpoints unchanged.
+  d33/2021 output reused in 5.98 s. Of 192 area-states, 179 existing outputs
+  have matching input/output file signatures, 13 have no output checkpoint.
+- Tests: 65 passed, 0 failed; Ruff clean. Resume jobs/destinations unchanged,
+  without force or re-running national choice.
+
 ## 2026-12-21 - Jobs output national target path
 
 - National output resolves the targets directly in `--national-controls`, as

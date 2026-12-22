@@ -193,6 +193,23 @@ def test_aggregate_jobs_conserves_core_commune_targets_with_partial_epci() -> No
                        target_relation="local_allocation_targets")
 
 
+def test_premises_use_control_units_before_membership_check() -> None:
+    con = duckdb.connect()
+    con.execute("""
+        CREATE TABLE premises_input AS
+        SELECT 1 AS cell_id, '60694' AS commune, 3.0 AS weight;
+        CREATE TABLE passage AS SELECT '60694' AS native, '60054' AS commune;
+        CREATE TABLE members AS SELECT '60054' AS commune, 'E' AS epci
+    """)
+    outputs._stage_premises_for_controls(con)
+    assert con.sql("SELECT commune, weight FROM premises_mapped").fetchall() == [
+        ("60054", 3.0)
+    ]
+    con.execute("INSERT INTO premises_input VALUES (2, 'unknown', 1.0)")
+    with pytest.raises(ValueError, match="outside controls"):
+        outputs._stage_premises_for_controls(con)
+
+
 def test_rejects_bad_input_or_control_totals() -> None:
     con = _connection()
     con.execute("UPDATE controls SET jobs = 21 WHERE sector = 'AZ'")

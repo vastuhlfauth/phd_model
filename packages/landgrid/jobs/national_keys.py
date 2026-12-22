@@ -119,6 +119,55 @@ def _population_passage(
     return passage
 
 
+def _stage_population_geography(
+    con: duckdb.DuckDBPyConnection,
+    root: Path,
+    config: JobsConfig,
+    year: int,
+    *,
+    epci_relation: str = "members",
+) -> None:
+    """Stage shared COG control-unit population geography (sections 6.3, 7.1)."""
+    origins = load_origins_config(root / "config" / "origins.yaml")
+    sources = load_manifest(root / "config" / "sources.yaml")
+    epci_path = root / _source_path(sources, config.geography.epci_source)
+    passage_path = root / _source_path(sources, config.geography.passage_source)
+    current = _read_epci_members(epci_path, None, config.geography)
+    selected_epcis = {
+        row[0]
+        for row in con.sql(f"SELECT DISTINCT epci FROM {epci_relation}").fetchall()
+    }
+    metadata = (
+        root / origins.report.output_directory
+        / origins.report.metadata_pattern.format(vintage=config.premises.vintages[year])
+    )
+    source_year = int(
+        json.loads(metadata.read_text(encoding="utf-8"))["cog"]["source_year"]
+    )
+    passage = _population_passage(
+        passage_path, config, year, source_year, current, selected_epcis,
+        origins.cog_arrondissements,
+    )
+    con.execute("CREATE TEMP TABLE passage(native VARCHAR, commune VARCHAR)")
+    _insert_mapping_rows(con, "passage", list(passage.items()))
+    mapped = con.sql("""
+        SELECT DISTINCT r.idcom,p.commune FROM residences r
+        JOIN origins o USING(cell_id) JOIN passage p ON r.idcom=p.native
+        WHERE r.main_residences>0 AND r.idcom<>p.commune ORDER BY ALL
+    """).fetchall()
+    logging.getLogger(__name__).warning("Residence control-unit mappings: %s", mapped)
+    contours = root / _source_path(sources, config.market.contours_source)
+    area_config = root / "config" / "areas.yaml"
+    population_config = PopulationAreaConfig.model_validate(
+        yaml.safe_load(area_config.read_text(encoding="utf-8"))
+    )
+    _centres(
+        con, contours, origins.downscale.cell_resolution_m, passage,
+        max_distance_m=population_config.population_centre_max_distance_m,
+    )
+    split_population(con, config.report.conservation_relative_tolerance)
+
+
 def _signatures(paths: list[Path], root: Path) -> dict[str, list[int]]:
     return {
         os.path.relpath(path, root): [path.stat().st_size, path.stat().st_mtime_ns]
@@ -230,38 +279,11 @@ def stage_cell_keys(
     con.execute("CREATE TEMP VIEW residences AS SELECT * FROM residences_input")
     epci_path = root / _source_path(sources, config.geography.epci_source)
     passage_path = root / _source_path(sources, config.geography.passage_source)
-    current = _read_epci_members(epci_path, None, config.geography)
-    selected_epcis = {
-        row[0]
-        for row in con.sql(
-            "SELECT DISTINCT epci FROM commune_controls_input"
-        ).fetchall()
-    }
     metadata = (
-        root
-        / origins.report.output_directory
+        root / origins.report.output_directory
         / origins.report.metadata_pattern.format(vintage=config.premises.vintages[year])
     )
-    source_year = int(
-        json.loads(metadata.read_text(encoding="utf-8"))["cog"]["source_year"]
-    )
-    passage = _population_passage(
-        passage_path,
-        config,
-        year,
-        source_year,
-        current,
-        selected_epcis,
-        origins.cog_arrondissements,
-    )
-    con.execute("CREATE TEMP TABLE passage(native VARCHAR, commune VARCHAR)")
-    _insert_mapping_rows(con, "passage", list(passage.items()))
-    mapped = con.sql("""
-        SELECT DISTINCT r.idcom,p.commune FROM residences r
-        JOIN origins o USING(cell_id) JOIN passage p ON r.idcom=p.native
-        WHERE r.main_residences>0 AND r.idcom<>p.commune ORDER BY ALL
-    """).fetchall()
-    logging.getLogger(__name__).warning("Residence control-unit mappings: %s", mapped)
+    area_config = root / "config" / "areas.yaml"
     department = load_pilot_config(root / "config" / "pilot.yaml").department
     con.execute(
         """
@@ -272,18 +294,9 @@ def stage_cell_keys(
         [department],
     )
     contours = root / _source_path(sources, config.market.contours_source)
-    area_config = root / "config" / "areas.yaml"
-    population_config = PopulationAreaConfig.model_validate(
-        yaml.safe_load(area_config.read_text(encoding="utf-8"))
+    _stage_population_geography(
+        con, root, config, year, epci_relation="commune_controls_input"
     )
-    _centres(
-        con,
-        contours,
-        origins.downscale.cell_resolution_m,
-        passage,
-        max_distance_m=population_config.population_centre_max_distance_m,
-    )
-    split_population(con, config.report.conservation_relative_tolerance)
     con.execute("""
         CREATE TEMP TABLE population AS
         SELECT p.*, m.epci FROM population_all p JOIN members m USING (commune)

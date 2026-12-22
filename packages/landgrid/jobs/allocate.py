@@ -31,8 +31,6 @@ from landgrid.jobs.controls import (
     _data_outputs_match,
     _file_signatures,
     _insert_mapping_rows,
-    _read_epci_members,
-    _read_passage,
     _source_path,
     _stage_config_signature,
     load_jobs_config,
@@ -1843,8 +1841,6 @@ def build_market(
         root,
     ):
         raise ValueError("premises outputs changed; rebuild the premises stage")
-    metadata = json.loads(residence_metadata.read_text(encoding="utf-8"))
-    source_year = int(metadata["cog"]["source_year"])
     output = directory / config.market.output_pattern.format(year=year)
     report = directory / config.market.validation_pattern.format(year=year)
     scores_path = directory / config.market.scores_pattern.format(year=year)
@@ -1992,29 +1988,9 @@ def build_market(
             """).fetchone()[0]
             if invalid_members:
                 raise ValueError("commune controls have inconsistent EPCI membership")
-            member_codes = {
-                r[0] for r in connection.sql("SELECT commune FROM members").fetchall()
-            }
-            passage = _read_passage(
-                passage_path,
-                source_year,
-                config.geography,
-                selected_communes=member_codes,
-                epci_by_commune=_read_epci_members(
-                    root / _source_path(sources, config.geography.epci_source),
-                    None, config.geography,
-                ),
-            )
-            passage.update(origin_config.cog_arrondissements)
-            connection.execute(
-                "CREATE TEMP TABLE passage(native VARCHAR, commune VARCHAR)"
-            )
-            _insert_mapping_rows(connection, "passage", list(passage.items()))
-            _centres(
-                connection, contours, origin_config.downscale.cell_resolution_m,
-                origin_config.cog_arrondissements,
-            )
-            split_population(connection, config.report.conservation_relative_tolerance)
+            from landgrid.jobs.national_keys import _stage_population_geography
+
+            _stage_population_geography(connection, root, config, year)
             connection.execute("""
                 CREATE TEMP TABLE population AS
                 SELECT p.cell_id, p.commune, m.epci, p.individuals
@@ -2591,32 +2567,9 @@ def build_public(
                                       HAVING count(*) <> 1)
             """).fetchone()[0]:
                 raise ValueError("commune controls have inconsistent EPCI membership")
-            member_codes = {
-                r[0] for r in connection.sql("SELECT commune FROM members").fetchall()
-            }
-            source_year = int(
-                json.loads(metadata.read_text(encoding="utf-8"))["cog"]["source_year"]
-            )
-            passage = _read_passage(
-                passage_path,
-                source_year,
-                config.geography,
-                selected_communes=member_codes,
-                epci_by_commune=_read_epci_members(
-                    root / _source_path(sources, config.geography.epci_source),
-                    None, config.geography,
-                ),
-            )
-            passage.update(origin_config.cog_arrondissements)
-            connection.execute(
-                "CREATE TEMP TABLE passage(native VARCHAR, commune VARCHAR)"
-            )
-            _insert_mapping_rows(connection, "passage", list(passage.items()))
-            _centres(
-                connection, contours, origin_config.downscale.cell_resolution_m,
-                origin_config.cog_arrondissements,
-            )
-            split_population(connection, config.report.conservation_relative_tolerance)
+            from landgrid.jobs.national_keys import _stage_population_geography
+
+            _stage_population_geography(connection, root, config, year)
             connection.execute("""
                 CREATE TEMP TABLE population AS
                 SELECT p.cell_id, p.commune, m.epci, p.individuals

@@ -68,6 +68,61 @@ def test_population_passage_uses_other_vintages_and_control_units(
     assert passage["13201"] == "13055"
 
 
+def test_shared_population_geography_maps_residences_and_centres(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config = load_jobs_config()
+    origins = SimpleNamespace(
+        report=SimpleNamespace(
+            output_directory="inputs", metadata_pattern="metadata_{vintage}.json"
+        ),
+        downscale=SimpleNamespace(cell_resolution_m=200),
+        cog_arrondissements={"75101": "75056"},
+    )
+    (tmp_path / "inputs").mkdir()
+    (tmp_path / "inputs" / "metadata_2022.json").write_text(
+        '{"cog":{"source_year":2021}}', encoding="utf-8"
+    )
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config" / "areas.yaml").write_text(
+        "population_centre_max_distance_m: 200\n", encoding="utf-8"
+    )
+    monkeypatch.setattr(national_keys, "load_origins_config", lambda _: origins)
+    monkeypatch.setattr(national_keys, "load_manifest", lambda _: [])
+    monkeypatch.setattr(national_keys, "_source_path", lambda _, name: Path(name))
+    monkeypatch.setattr(
+        national_keys, "_read_epci_members", lambda *_: {"60694": "E", "75056": "P"}
+    )
+    passage = {"60694": "60054", "75101": "75056", "75056": "75056"}
+    monkeypatch.setattr(national_keys, "_population_passage", lambda *_: passage)
+    centre_calls = []
+
+    def centres(con, contours, resolution, mapping, *, max_distance_m):
+        centre_calls.append((resolution, mapping, max_distance_m))
+        con.execute("CREATE TABLE centres AS SELECT 2 AS cell_id, '60054' AS commune")
+
+    monkeypatch.setattr(national_keys, "_centres", centres)
+    with duckdb.connect() as con:
+        con.execute("""
+            CREATE TABLE origins AS SELECT * FROM (VALUES (1, 10.0), (2, 5.0))
+                t(cell_id, ind);
+            CREATE TABLE residences AS
+                SELECT 1 AS cell_id, '75101' AS idcom, 1.0 AS main_residences;
+            CREATE TABLE members AS SELECT * FROM (
+                VALUES ('60054', 'E'), ('75056', 'P')
+            )
+                t(commune, epci)
+        """)
+        national_keys._stage_population_geography(con, tmp_path, config, 2021)
+        assert con.sql(
+            "SELECT cell_id,commune,individuals FROM population_all ORDER BY cell_id"
+        ).fetchall() == [(1, "75056", 10.0), (2, "60054", 5.0)]
+        assert centre_calls == [(200, passage, 200)]
+        assert con.sql(
+            "SELECT commune FROM passage WHERE native='60694'"
+        ).fetchone() == ("60054",)
+
+
 def test_section_7_1_fits_and_normalizes_whole_epcis() -> None:
     config = load_jobs_config()
     config.job_groups = {g: config.job_groups[g] for g in ("AZ", "BE", "FZ")}

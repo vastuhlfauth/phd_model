@@ -1309,19 +1309,20 @@ def test_market_build_report_and_resume(
             else "passage.zip"
         ),
     )
-    monkeypatch.setattr(
-        allocate, "_read_passage", lambda *_, **__: {"old": "A", "B": "B"}
-    )
-    monkeypatch.setattr(allocate, "_read_epci_members", lambda *_: {"A": "E1"})
-
-    def centres(
-        con: duckdb.DuckDBPyConnection, path: Path, resolution: int,
-        arrondissements: dict[str, str] | None = None,
+    def stage_population(
+        con: duckdb.DuckDBPyConnection, root: Path, cfg: object, year: int,
     ) -> None:
+        con.execute("""
+            CREATE TABLE passage(native VARCHAR, commune VARCHAR);
+            INSERT INTO passage VALUES ('old', 'A'), ('B', 'B')
+        """)
         con.execute("CREATE TABLE centres(cell_id BIGINT, commune VARCHAR)")
         con.execute("INSERT INTO centres VALUES (2, 'A')")
+        split_population(con, 1e-9)
 
-    monkeypatch.setattr(allocate, "_centres", centres)
+    monkeypatch.setattr(
+        "landgrid.jobs.national_keys._stage_population_geography", stage_population
+    )
     monkeypatch.setattr(
         "landgrid.jobs.public_sites._stage_contours",
         lambda con, path: con.execute(

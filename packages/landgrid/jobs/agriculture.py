@@ -24,7 +24,6 @@ from landgrid.jobs.controls import (
     JobsConfig,
     _data_outputs_match,
     _file_signatures,
-    _insert_mapping_rows,
     _read_epci_members,
     _source_path,
     _stage_config_signature,
@@ -1162,19 +1161,14 @@ def build_farm_allocation(
         return allocate_area_keys(root, year, ["AZ"], "agriculture", national_controls)
     from landgrid.jobs.allocate import (
         _apply_choices,
-        _centres,
         _choice_provenance,
         _core_score_payload,
         _market_scores,
         _reallocate_chosen_by_commune_targets,
         _write_text_atomic,
-        split_population,
         write_allocation_product,
     )
-    from landgrid.jobs.controls import (
-        _read_passage,
-        register_control_views,
-    )
+    from landgrid.jobs.controls import register_control_views
 
     root = root.resolve()
     config = load_jobs_config(root / "config" / "jobs.yaml")
@@ -1318,30 +1312,9 @@ def build_farm_allocation(
                                       HAVING count(*)<>1)
             """).fetchone()[0]:
                 raise ValueError("commune controls have inconsistent EPCI membership")
-            member_codes = {
-                r[0] for r in connection.sql("SELECT commune FROM members").fetchall()
-            }
-            source_year = int(
-                json.loads(metadata.read_text(encoding="utf-8"))["cog"]["source_year"]
-            )
-            passage = _read_passage(
-                passage_path, source_year, config.geography,
-                selected_communes=member_codes,
-                epci_by_commune=_read_epci_members(
-                    root / _source_path(sources, config.geography.epci_source),
-                    None, config.geography,
-                ),
-            )
-            passage.update(origins.cog_arrondissements)
-            connection.execute(
-                "CREATE TEMP TABLE passage(native VARCHAR, commune VARCHAR)"
-            )
-            _insert_mapping_rows(connection, "passage", list(passage.items()))
-            _centres(
-                connection, contours, origins.downscale.cell_resolution_m,
-                origins.cog_arrondissements,
-            )
-            split_population(connection, config.report.conservation_relative_tolerance)
+            from landgrid.jobs.national_keys import _stage_population_geography
+
+            _stage_population_geography(connection, root, config, year)
             connection.execute("""
                 CREATE TEMP TABLE population AS
                 SELECT p.cell_id, p.commune, m.epci, p.individuals

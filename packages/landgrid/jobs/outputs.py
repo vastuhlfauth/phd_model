@@ -17,13 +17,11 @@ from common.config import load_pilot_config
 from common.fileio import replace_with_retry
 
 from landgrid.jobs.agriculture import _allocation_config
-from landgrid.jobs.allocate import _centres, _public_config, split_population
+from landgrid.jobs.allocate import _public_config
 from landgrid.jobs.controls import (
     JobsConfig,
     _data_outputs_match,
     _file_signatures,
-    _insert_mapping_rows,
-    _read_passage,
     _source_path,
     _stage_config_signature,
     load_jobs_config,
@@ -519,6 +517,20 @@ def _build_benchmark_forecasts(
         raise ValueError("benchmark allocations do not conserve EPCI totals")
 
 
+def _stage_premises_for_controls(connection: duckdb.DuckDBPyConnection) -> None:
+    """Resolve FF premises to control communes for benchmark weights (7.2)."""
+    connection.execute("""
+        CREATE OR REPLACE TEMP VIEW premises_mapped AS
+        SELECT p.* REPLACE (coalesce(g.commune, p.commune) AS commune)
+        FROM premises_input p LEFT JOIN passage g ON p.commune=g.native
+    """)
+    outside = connection.sql("""
+        SELECT count(*) FROM premises_mapped p ANTI JOIN members m USING (commune)
+    """).fetchone()[0]
+    if outside:
+        raise ValueError("all-premises key contains communes outside controls")
+
+
 def build_jobs_outputs(
     year: int,
     root: Path = Path("."),
@@ -723,39 +735,10 @@ def build_jobs_outputs(
             """).fetchone()[0]
             if inconsistent_members:
                 raise ValueError("commune controls have inconsistent EPCI membership")
-            outside_premises = connection.sql("""
-                SELECT count(*) FROM premises_input p
-                ANTI JOIN members m USING (commune)
-            """).fetchone()[0]
-            if outside_premises:
-                raise ValueError("all-premises key contains communes outside controls")
+            from landgrid.jobs.national_keys import _stage_population_geography
 
-            metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
-            source_year = int(metadata["cog"]["source_year"])
-            member_codes = {
-                row[0]
-                for row in connection.sql(
-                    "SELECT commune FROM members ORDER BY commune"
-                ).fetchall()
-            }
-            passage = _read_passage(
-                passage_path,
-                source_year,
-                config.geography,
-                selected_communes=member_codes,
-            )
-            connection.execute(
-                "CREATE TEMP TABLE passage(native VARCHAR, commune VARCHAR)"
-            )
-            _insert_mapping_rows(connection, "passage", list(passage.items()))
-            _centres(
-                connection,
-                contours_path,
-                origins_config.downscale.cell_resolution_m,
-            )
-            split_population(
-                connection, config.report.conservation_relative_tolerance
-            )
+            _stage_population_geography(connection, root, config, year)
+            _stage_premises_for_controls(connection)
             connection.execute("""
                 CREATE TEMP TABLE population AS
                 SELECT p.cell_id, p.commune, m.epci, p.individuals
@@ -764,7 +747,7 @@ def build_jobs_outputs(
             connection.execute("""
                 CREATE TEMP TABLE premises_all AS
                 SELECT p.cell_id, p.commune, m.epci, p.weight
-                FROM premises_input p JOIN members m USING (commune)
+                FROM premises_mapped p JOIN members m USING (commune)
             """)
             _build_benchmark_forecasts(
                 connection, config.report.conservation_relative_tolerance

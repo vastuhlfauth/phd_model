@@ -29,10 +29,12 @@ Read this file at the start of every task and update it at the end.
   (31 s). All 183 existing raw export checkpoints validate; no completed key
   outputs were invalidated. Unchanged forced controls refreshes preserve
   original Parquet bytes/timestamps so the same command block reuses them.
-- National choice and allocations completed; the user reports that all 192
-  jobs output steps failed on a duplicated national target path. The path and
-  logging are fixed; d33/2021 outputs passed and preserved all three allocation
-  products and checkpoints. Resume jobs and destinations without force.
+- National choice and allocations completed. The output path fix was followed
+  by 17 area-state failures on historical commune geography; jobs population
+  staging now shares the national COG/control-unit and coastal-centre rules.
+  d15/2021, d17/2021, d60/2021 and d85/2023 outputs passed without changing
+  allocation products or checkpoints. Existing output signatures still match.
+  Resume jobs and destinations without force.
 - Do not repeat `choose-jobs` for this restart: it rewrites national controls,
   candidates and targets, invalidating completed allocation signatures.
 - National choice now belongs in `data/interim/landgrid/jobs_national/`;

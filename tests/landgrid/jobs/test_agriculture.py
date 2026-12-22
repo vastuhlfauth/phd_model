@@ -519,15 +519,18 @@ def test_two_year_farm_workflow_and_full_fit(
     monkeypatch.setattr(agriculture, "_source_path", lambda _, source: Path(
         "contours.geojson" if source == config.market.contours_source else "passage.zip"
     ))
-    monkeypatch.setattr("landgrid.jobs.controls._read_passage", lambda *_, **__: {
-        commune: commune for commune, _ in members
-    })
+    def stage_population(con, *_):
+        con.execute("CREATE TABLE passage(native VARCHAR, commune VARCHAR)")
+        con.executemany(
+            "INSERT INTO passage VALUES (?, ?)",
+            [(commune, commune) for commune, _ in members],
+        )
+        con.execute("CREATE TABLE centres(cell_id BIGINT, commune VARCHAR)")
+        allocate.split_population(con, config.report.conservation_relative_tolerance)
+
     monkeypatch.setattr(
-        agriculture, "_read_epci_members", lambda *_: dict(members)
+        "landgrid.jobs.national_keys._stage_population_geography", stage_population
     )
-    monkeypatch.setattr(allocate, "_centres", lambda con, *_: con.execute(
-        "CREATE TABLE centres(cell_id BIGINT, commune VARCHAR)"
-    ))
     monkeypatch.setattr(
         "landgrid.jobs.controls._stage_config_signature", lambda *_: {"synthetic": True}
     )
