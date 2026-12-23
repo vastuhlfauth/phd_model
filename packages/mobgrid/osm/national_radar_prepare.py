@@ -27,34 +27,56 @@ logger = logging.getLogger(__name__)
 
 
 def _stage(output: Path, signature: dict, build: Callable[[], None]) -> None:
-    """Reuse verified outputs or resume a specifically identified interrupted stage."""
+    """Reuse verified outputs or rebuild stale/interrupted stages safely."""
     checkpoint = output.with_suffix(".checkpoint.json")
     pending = output.with_suffix(".pending.json")
+    previous = output.with_suffix(".previous.parquet")
     if _checkpoint_matches(checkpoint, signature, output):
+        pending.unlink(missing_ok=True)
+        previous.unlink(missing_ok=True)
         logger.info("reusing %s", output)
         return
     if checkpoint.exists():
-        raise ValueError(f"stale checkpoint: {checkpoint}")
+        old = json.loads(checkpoint.read_text(encoding="utf-8"))
+        logger.warning(
+            "rebuilding stale checkpoint %s: old=%s new=%s",
+            checkpoint, json.dumps(old.get("signature"), sort_keys=True),
+            json.dumps(signature, sort_keys=True),
+        )
     if pending.exists():
-        if json.loads(pending.read_text(encoding="utf-8")) != signature:
-            raise ValueError(f"stale pending stage: {pending}")
-        output.unlink(missing_ok=True)
-        output.with_suffix(".tmp.parquet").unlink(missing_ok=True)
-    elif output.exists():
-        raise FileExistsError(f"unverified stage output: {output}")
-    else:
-        temporary = pending.with_suffix(".tmp.json")
-        try:
-            temporary.write_text(
-                json.dumps(signature, sort_keys=True), encoding="utf-8"
+        old = json.loads(pending.read_text(encoding="utf-8"))
+        if old != signature:
+            logger.warning(
+                "rebuilding stale pending stage %s: old=%s new=%s",
+                pending, json.dumps(old, sort_keys=True),
+                json.dumps(signature, sort_keys=True),
             )
-            replace_with_retry(temporary, pending)
-        finally:
-            temporary.unlink(missing_ok=True)
+    elif output.exists() and not checkpoint.exists():
+        raise FileExistsError(f"unverified stage output: {output}")
+    temporary = pending.with_suffix(".tmp.json")
+    try:
+        temporary.write_text(json.dumps(signature, sort_keys=True), encoding="utf-8")
+        replace_with_retry(temporary, pending)
+    finally:
+        temporary.unlink(missing_ok=True)
+    if output.exists():
+        if previous.exists():
+            output.unlink()
+        else:
+            replace_with_retry(output, previous)
+    output.with_suffix(".tmp.parquet").unlink(missing_ok=True)
     logger.info("building %s", output)
-    build()
-    _save_checkpoint(checkpoint, signature, output)
+    complete = False
+    try:
+        build()
+        _save_checkpoint(checkpoint, signature, output)
+        complete = True
+    finally:
+        if not complete and previous.exists():
+            output.unlink(missing_ok=True)
+            replace_with_retry(previous, output)
     pending.unlink()
+    previous.unlink(missing_ok=True)
 
 
 def _write_cores(

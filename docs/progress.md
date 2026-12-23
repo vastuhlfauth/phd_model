@@ -57,12 +57,12 @@ Read this file at the start of every task and update it at the end.
 
 ## Current network work
 
-- Radar has 189 completed area-states; d59 2021/2023 and d62 2021 need a
-  no-force rerun. Invalid maxspeed tags now use class/context defaults;
-  area summaries report their directed-car-edge count from source ways.
-- The running national AVATAR process retains its already-imported matching
-  code. Its separate station-edge maxspeed reader still needs the same invalid
-  limit handling after that process has finished.
+- Radar checkpoint audit selected d01-d06 in both states, d59 in both states
+  and d62 2021. The d04 2021 check has completed; 14 remain for a no-force
+  rerun. Unchanged matching and unfitted car costs are retained when only
+  national activity inputs changed.
+- The national AVATAR peak model completed; its separate station-edge
+  maxspeed reader still needs invalid-limit handling.
 - National atlas car stages are configured for free-flow and AM school-term
   weekday costs only; the Gironde pilot remains six-period.
 - Persisted graph split edges omit elevation profiles after climb and grade

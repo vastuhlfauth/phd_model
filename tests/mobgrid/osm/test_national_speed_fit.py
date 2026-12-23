@@ -26,6 +26,27 @@ from mobgrid.osm.national_speed_fit import (
 ROOT = Path(__file__).parents[3]
 
 
+def test_stale_stage_rebuilds_and_recovers_from_failed_build(tmp_path, caplog):
+    output = tmp_path / "avatar.parquet"
+    old = {"input": "old"}
+    new = {"input": "new"}
+    national_radar_prepare._stage(output, old, lambda: output.write_text("old"))
+
+    def fail():
+        output.write_text("partial")
+        raise RuntimeError("interrupted")
+
+    with pytest.raises(RuntimeError, match="interrupted"):
+        national_radar_prepare._stage(output, new, fail)
+    assert output.read_text() == "old"
+    national_radar_prepare._stage(output, new, lambda: output.write_text("new"))
+    assert output.read_text() == "new"
+    assert "old" in caplog.text and "new" in caplog.text
+    national_radar_prepare._stage(
+        output, new, lambda: pytest.fail("valid checkpoint should be reused")
+    )
+
+
 def test_discover_area_radar_inputs_uses_national_assembly(tmp_path: Path) -> None:
     from common.areas import resolve_area
 
@@ -163,6 +184,17 @@ def test_area_inputs_match_owned_points_and_build_features(tmp_path: Path) -> No
             network=network,
         )
         assert features.stat().st_mtime_ns == stamp
+        match_stamp = matches.stat().st_mtime_ns
+        pq.write_table(pa.table({
+            "cell_id": [cell], "ind": [101], "department": ["25"],
+        }), origins)
+        national_radar_area.prepare_area(
+            con, department="25", state=2021, owners=owners, edges=edges, nodes=nodes,
+            costs=costs, origins=origins, jobs=jobs, output=tmp_path / "area",
+            network=network,
+        )
+        assert matches.stat().st_mtime_ns == match_stamp
+        assert features.stat().st_mtime_ns != stamp
         empty_matches, empty_features = national_radar_area.prepare_area(
             con, department="39", state=2021, owners=owners, edges=edges, nodes=nodes,
             costs=costs, origins=origins, jobs=jobs, output=tmp_path / "empty",
@@ -241,11 +273,11 @@ def test_prepare_national_inputs_resumes_and_preserves_owners(tmp_path: Path) ->
     csv.write_text(csv.read_text(encoding="utf-8") + "\n", encoding="utf-8")
     with duckdb.connect() as con:
         con.execute("LOAD spatial")
-        with pytest.raises(ValueError, match="stale"):
-            national_radar_prepare.prepare_inputs(con, **kwargs)
+        assert national_radar_prepare.prepare_inputs(con, **kwargs) == owners
+    assert pq.read_table(owners).sort_by("point_id").equals(result)
 
 
-def test_radar_stage_resumes_only_matching_pending_output(tmp_path: Path) -> None:
+def test_radar_stage_rebuilds_stale_pending_output(tmp_path: Path) -> None:
     output = tmp_path / "stage.parquet"
     signature = {"input": "fixture"}
 
@@ -255,9 +287,9 @@ def test_radar_stage_resumes_only_matching_pending_output(tmp_path: Path) -> Non
 
     with pytest.raises(RuntimeError, match="interrupted"):
         national_radar_prepare._stage(output, signature, interrupted)
-    with pytest.raises(ValueError, match="stale"):
-        national_radar_prepare._stage(output, {"input": "changed"}, lambda: None)
-    national_radar_prepare._stage(output, signature, lambda: output.write_bytes(b"ok"))
+    national_radar_prepare._stage(
+        output, {"input": "changed"}, lambda: output.write_bytes(b"ok")
+    )
     assert output.read_bytes() == b"ok"
 
 

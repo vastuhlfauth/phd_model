@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import inspect
+import json
 import logging
 import tempfile
 import time as clock
@@ -28,10 +30,43 @@ from mobgrid.osm import (
     speed_fit,
 )
 from mobgrid.osm.config import NetworkConfig, load_network_config
-from mobgrid.osm.costs import _file_signature, _prepare_unfitted_costs
+from mobgrid.osm.costs import (
+    _checkpoint_matches,
+    _file_signature,
+    _prepare_unfitted_costs,
+    _save_checkpoint,
+)
 from mobgrid.osm.speeds import _valid_maxspeed_sql
 
 logger = logging.getLogger(__name__)
+
+# The pre-9318a65 matcher differs only in its handling of invalid limits.
+_PRE_MAXSPEED_RADAR_SHA256 = (
+    "0a396ac5b1482abad5239ca7b956067fbff527958610027af6307ad147b282ee"
+)
+_MAXSPEED_RADAR_SHA256 = (
+    "cf9a80aa62754e8634ab74c26ad984c302f940e60c54c7b63492303cdee5da81"
+)
+_LEGACY_LOGIC_PAIRS = {
+    (
+        "ee7e4b6915988424895f2fbb38dd01ded5ed9e726d463a04ff8d8298a15c24d6",
+        "02c91f370318ecd1e79a245806b90e34dc08ae5a4af7cb67db4a2dc2d3e77d80",
+    ),
+    (
+        "f25706c3504ded2f8e0ca1a1cdca2d654b3606c01eb20168bf814a15faf8f1d2",
+        "02c91f370318ecd1e79a245806b90e34dc08ae5a4af7cb67db4a2dc2d3e77d80",
+    ),
+    (
+        "5163f1eff87f03102462bf16d8823ce9986b5afa09832266aaeaf2f4d46d8ae9",
+        "97b4b08fbf9bbbd08cf787e8344499ba90e1b56e5318289640bd031f5a8d90a4",
+    ),
+}
+_LEGACY_COMPATIBLE_AREA_FUNCTION = (
+    "fc9b978c09a6ad9de6ce4f205c85a87027e09f4dd7669f84453b5018f1f55817"
+)
+_LEGACY_COMPATIBLE_STAGE_FUNCTION = (
+    "e5e325de867d9f9a1d999e400fe1b2796e79ab8cfd90b2d63c6d9cfc076783f7"
+)
 
 
 def count_invalid_maxspeeds(
@@ -90,6 +125,134 @@ def _write_table(table: pa.Table, output: Path) -> None:
         temporary.unlink(missing_ok=True)
 
 
+def _logic_signature() -> dict[str, str]:
+    logic = {
+        module.__name__: hashlib.sha256(Path(module.__file__).read_bytes()).hexdigest()
+        for module in (
+            national_radar_prepare, national_speed_fit, radar_speeds, speed_fit
+        )
+    }
+    logic["area"] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+    return logic
+
+
+def _legacy_logic_compatible(old: dict, new: dict) -> bool:
+    """Recognize only the pre-split matcher and the maxspeed repair."""
+    digest = lambda function: hashlib.sha256(  # noqa: E731
+        inspect.getsource(function).encode("utf-8")
+    ).hexdigest()
+    return (
+        (old.get("area"), old.get("mobgrid.osm.national_radar_prepare"))
+        in _LEGACY_LOGIC_PAIRS
+        and old.get("mobgrid.osm.radar_speeds")
+        in (_PRE_MAXSPEED_RADAR_SHA256, _MAXSPEED_RADAR_SHA256)
+        and new.get("mobgrid.osm.radar_speeds") == _MAXSPEED_RADAR_SHA256
+        and all(
+            old.get(key) == new.get(key)
+            for key in ("mobgrid.osm.national_speed_fit", "mobgrid.osm.speed_fit")
+        )
+        and digest(prepare_area) == _LEGACY_COMPATIBLE_AREA_FUNCTION
+        and digest(national_radar_prepare._stage) == _LEGACY_COMPATIBLE_STAGE_FUNCTION
+    )
+
+
+def _retain_matches_for_activity_change(
+    connection: duckdb.DuckDBPyConnection,
+    matches: Path,
+    signature: dict,
+    edges: Path,
+) -> None:
+    """Keep verified matching when only feature activity inputs changed (8.1)."""
+    marker = matches.with_suffix(".checkpoint.json")
+    if not marker.is_file() or matches.with_suffix(".pending.json").exists():
+        return
+    old = json.loads(marker.read_text(encoding="utf-8"))["signature"]
+    if (
+        not _checkpoint_matches(marker, old, matches)
+        or any(old.get(k) != signature[k] for k in ("department", "state", "network"))
+        or len(old.get("inputs", [])) != 7
+        or old["inputs"][:5] != signature["inputs"][:5]
+        or old["inputs"][-2:] == signature["inputs"][-2:]
+    ):
+        return
+    old_logic, new_logic = old.get("logic", {}), signature["logic"]
+    for key in ("mobgrid.osm.national_speed_fit", "mobgrid.osm.speed_fit"):
+        if old_logic.get(key) != new_logic[key]:
+            return
+    if old_logic != new_logic:
+        if not _legacy_logic_compatible(old_logic, new_logic):
+            return
+        old_radar = old_logic.get("mobgrid.osm.radar_speeds")
+        if old_radar != new_logic["mobgrid.osm.radar_speeds"]:
+            if (
+                old_radar != _PRE_MAXSPEED_RADAR_SHA256
+                or new_logic["mobgrid.osm.radar_speeds"] != _MAXSPEED_RADAR_SHA256
+            ):
+                return
+            invalid = connection.execute(
+                f"SELECT count(*) FROM read_parquet(?) WHERE mode = 'car' "
+                f"AND maxspeed_kmh IS NOT NULL "
+                f"AND {_valid_maxspeed_sql('maxspeed_kmh')} IS NULL",
+                [str(edges)],
+            ).fetchone()[0]
+            if invalid:
+                return
+    logger.info("retaining matches %s; only activity inputs changed", matches)
+    _save_checkpoint(marker, signature, matches)
+
+
+def area_checkpoint_current(repo_root: Path, spec: AreaSpec, state: int) -> bool:
+    """Verify the saved radar inputs and outputs before reusing a runner marker."""
+    network = load_network_config(repo_root / "config" / "network.yaml")
+    pilot = load_pilot_config(repo_root / "config" / "pilot.yaml")
+    paths = discover_area_inputs(
+        repo_root, spec, state=state, base_path=Path(pilot.paths["base"]),
+        radar_output=Path(network.radar_speeds.output_directory),
+    )
+    matches = paths["output"] / "matches.parquet"
+    marker = matches.with_suffix(".checkpoint.json")
+    if not marker.is_file() or matches.with_suffix(".pending.json").exists():
+        return False
+    metadata = json.loads(marker.read_text(encoding="utf-8"))
+    signature = metadata["signature"]
+    costs = paths["output"] / "unfitted" / "car_costs.parquet"
+    inputs = [
+        paths["owners"], paths["edges"], paths["nodes"], costs,
+        costs.parent / "car.json", paths["origins"], paths["jobs"],
+    ]
+    current_logic = _logic_signature()
+    if (
+        not _checkpoint_matches(marker, signature, matches)
+        or signature.get("department") != spec.department
+        or signature.get("state") != state
+        or signature.get("network") != network.model_dump(mode="json")
+        or (
+            signature.get("logic") != current_logic
+            and not _legacy_logic_compatible(signature.get("logic", {}), current_logic)
+        )
+        or not all(path.is_file() for path in inputs)
+        or signature.get("inputs") != [_file_signature(path) for path in inputs]
+    ):
+        return False
+    features = paths["output"] / "features.parquet"
+    feature_marker = features.with_suffix(".checkpoint.json")
+    if features.with_suffix(".pending.json").exists():
+        return False
+    if features.exists() or feature_marker.exists():
+        return _checkpoint_matches(
+            feature_marker, {**signature, "matches": _file_signature(matches)}, features
+        )
+    with duckdb.connect() as connection:
+        eligible = connection.execute(
+            """SELECT count(*) FROM (
+                SELECT segment FROM read_parquet(?) WHERE segment IS NOT NULL
+                GROUP BY segment HAVING median(mesure) > 0
+            )""",
+            [str(matches)],
+        ).fetchone()[0]
+    return not eligible
+
+
 def prepare_area(
     connection: duckdb.DuckDBPyConnection,
     *,
@@ -122,15 +285,8 @@ def prepare_area(
             raise FileNotFoundError(path)
     radar_speeds._validate_unfitted_baseline_costs(edges, costs, checkpoint, network)
     output.mkdir(parents=True, exist_ok=True)
-    logic = {
-        module.__name__: hashlib.sha256(Path(module.__file__).read_bytes()).hexdigest()
-        for module in (
-            national_radar_prepare, national_speed_fit, radar_speeds, speed_fit
-        )
-    }
-    logic["area"] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
     signature = {
-        "department": department, "state": state, "logic": logic,
+        "department": department, "state": state, "logic": _logic_signature(),
         "network": network.model_dump(mode="json"),
         "inputs": [_file_signature(path) for path in inputs],
     }
@@ -158,6 +314,7 @@ def prepare_area(
         )
         _write_table(matched, matches)
 
+    _retain_matches_for_activity_change(connection, matches, signature, edges)
     national_radar_prepare._stage(matches, signature, build_matches)
     matched_count = connection.execute(
         "SELECT count(*) FROM read_parquet(?) WHERE edge_key IS NOT NULL",

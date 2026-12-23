@@ -3,6 +3,20 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Radar checkpoint and stale-stage recovery (2026-12-23)
+
+- Shared radar/AVATAR stages log old and new signatures, rebuild stale outputs,
+  restore the previous output on failure and resume interrupted work.
+- Radar runner markers now validate checkpoint inputs, outputs, model settings
+  and compatible code provenance. Matching is retained when only national
+  origins/jobs changed; features are rebuilt when eligible.
+- Read-only audit selected 15 area-states: d01-d06 in both states, d59 in both
+  states and d62 2021. Real d04 2021 completed in 4.9 s with its existing
+  match and unfitted costs unchanged; it has no eligible matched features.
+- Final-code isolated d04 activity-change check passed in 0.4 s. The remaining
+  selection is 14 area-states. No AVATAR computation or output was rerun.
+- Validation: 70 focused synthetic tests passed; Ruff clean.
+
 ### Radar invalid maxspeed fallback (2026-12-23)
 
 - Non-positive, nonfinite or unparsable limits use the untagged French

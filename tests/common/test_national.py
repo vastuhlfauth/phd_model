@@ -69,7 +69,7 @@ def test_build_steps_order_and_social_stage():
         national.build_steps([2021], ["bogus"], None)
 
 
-def test_costs_stage_follows_radar_and_rechecks_its_checkpoint(repo):
+def test_costs_stage_follows_radar_and_rechecks_its_checkpoint(repo, monkeypatch):
     steps = national.build_steps([2021], ["elevation", "radar", "costs"], None)
     assert _names(steps) == ["elevation_2021", "radar_2021", "costs_2021"]
     assert steps[-1].commands[0][2] == "mobgrid.osm.costs"
@@ -77,6 +77,7 @@ def test_costs_stage_follows_radar_and_rechecks_its_checkpoint(repo):
 
     spec = resolve_area("d90", repo)
     calls = []
+    monkeypatch.setattr(national, "_radar_marker_current", lambda *args: True)
 
     def run(command, cwd, log):
         calls.append(command[2])
@@ -88,6 +89,11 @@ def test_costs_stage_follows_radar_and_rechecks_its_checkpoint(repo):
     assert result.steps["elevation_2021"].status == "reused"
     assert result.steps["radar_2021"].status == "reused"
     assert calls == ["mobgrid.osm.costs"]
+    monkeypatch.setattr(national, "_radar_marker_current", lambda *args: False)
+    calls.clear()
+    result = national.run_area(spec, repo, steps, runner=run)
+    assert result.steps["radar_2021"].status == "done"
+    assert calls == ["mobgrid.osm.national_radar_area", "mobgrid.osm.costs"]
     result = national.run_area(
         spec, repo, steps,
         runner=lambda command, cwd, log: int(command[2] == "mobgrid.osm.costs"),

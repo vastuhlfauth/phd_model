@@ -420,6 +420,9 @@ def test_section12_area_periods_resume_without_rewriting_references(
         first = national_avatar._area_periods(con, **kwargs)
         am = next(r for r in first.to_pylist() if r["period"] == "AM peak")
         assert am["factor"] == pytest.approx(1.5)
+        kwargs["signature"] = {"input": "changed"}
+        rebuilt = national_avatar._area_periods(con, **kwargs)
+        assert rebuilt.equals(first)
         outputs = [
             tmp_path / avatar_factors.REFERENCES_FILE,
             tmp_path / "period_factors.parquet",

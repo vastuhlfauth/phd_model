@@ -424,6 +424,12 @@ def _marker(root: Path, step: Step) -> Path:
     return root / "logs" / "_runner" / f"{step.key}.done.json"
 
 
+def _radar_marker_current(repo_root: Path, spec: AreaSpec, state: int) -> bool:
+    from mobgrid.osm.national_radar_area import area_checkpoint_current
+
+    return area_checkpoint_current(repo_root, spec, state)
+
+
 def _out_of_memory(code: int, log: Path, offset: int) -> bool:
     """Recognise explicit memory failures from this command, not older log lines."""
     if code & 0xFFFFFFFF == 0xC0000017:
@@ -477,9 +483,13 @@ def run_area(
         if marker.exists() and not force and step.stage not in (
             "costs", "points", "transit_points", "graphs", "grids", "trunk",
             "connectors", "atlas", "cap45", "jobs_compare", "jobs"
+        ) and (
+            step.stage != "radar" or _radar_marker_current(repo_root, spec, step.state)
         ):
             result.steps[step.key] = StepResult("reused")
             continue
+        if step.stage == "radar":
+            marker.unlink(missing_ok=True)
         if step.stage in (
             "costs", "points", "transit_points", "graphs", "grids", "trunk",
             "connectors", "atlas", "cap45", "jobs_compare", "jobs"
