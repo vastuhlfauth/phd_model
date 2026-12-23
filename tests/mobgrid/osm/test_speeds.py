@@ -185,6 +185,43 @@ def test_class_context_default_is_used_only_when_maxspeed_is_null(tmp_path):
     assert dict(summary.urban_length_share_by_class)["trunk"] == 0
 
 
+def test_invalid_limits_use_same_cost_as_missing_limits(tmp_path):
+    edges = tmp_path / "edges.parquet"
+    costs = tmp_path / "car_costs.parquet"
+    _write_edges(
+        edges,
+        [
+            _record(str(index), f"LINESTRING ({index * 10000} 0, "
+                    f"{index * 10000 + 100} 0)", maxspeed_kmh=value)
+            for index, value in enumerate([None, 0.0, -5.0, float("nan"), 30.0])
+        ],
+    )
+    with duckdb.connect() as connection:
+        build_car_costs(connection, edges, costs, config=_config())
+        times = dict(connection.execute(
+            "SELECT split_part(edge_key, ':', 1), time_s FROM read_parquet(?)",
+            [str(costs)],
+        ).fetchall())
+    for key in ("1", "2", "3"):
+        assert times[key] == pytest.approx(times["0"])
+    assert times["4"] == pytest.approx(12.0)
+
+
+def test_unparseable_stored_limit_uses_missing_limit_default(tmp_path):
+    edges = tmp_path / "edges.parquet"
+    costs = tmp_path / "car_costs.parquet"
+    _write_edges(edges, [
+        _record("missing", "LINESTRING (0 0, 100 0)"),
+        _record("invalid", "LINESTRING (10000 0, 10100 0)", maxspeed_kmh="bad"),
+    ])
+    with duckdb.connect() as connection:
+        build_car_costs(connection, edges, costs, config=_config())
+        times = connection.execute(
+            "SELECT time_s FROM read_parquet(?)", [str(costs)]
+        ).fetchall()
+    assert [row[0] for row in times] == pytest.approx([7.2, 7.2])
+
+
 def test_each_control_adds_one_delay_and_junction_delay_is_smaller(tmp_path):
     edges = tmp_path / "edges.parquet"
     costs = tmp_path / "car_costs.parquet"

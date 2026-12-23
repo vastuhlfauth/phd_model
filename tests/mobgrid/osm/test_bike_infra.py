@@ -89,6 +89,9 @@ def test_bike_class_table_and_directional_cycleway_tags(
         ("unknown", None),
         ("80 mph", 128.74752),
         ("30 km/h", 30.0),
+        ("0", None),
+        ("-1", None),
+        ("invalid", None),
     ],
 )
 def test_maxspeed_is_parsed_to_km_per_hour(value, expected) -> None:
@@ -111,6 +114,7 @@ def test_vectorized_bike_class_sql_matches_directional_classifier() -> None:
         ({"cycleway:both": "lane"}, False, True),
         ({"busway": "lane"}, True, True),
         ({"maxspeed": "FR:zone30"}, True, True),
+        ({"maxspeed": "0"}, True, True),
         ({"highway": "residential"}, True, False),
     ]
 

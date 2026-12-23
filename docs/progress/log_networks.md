@@ -3,6 +3,23 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Radar invalid maxspeed fallback (2026-12-23)
+
+- Non-positive, nonfinite or unparsable limits use the untagged French
+  class/context default in car costs and radar matching. New edge parsing
+  also treats invalid limits as missing for cycling classification.
+- Radar area summaries count invalid tagged directed car edges by joining the
+  source ways; absent tags are not included. Direct invocations without ways
+  explicitly report the count unavailable.
+- d59 2021: both zero-limit directed edges matched missing-limit cost results
+  in an isolated 1.5 s real-data check. Source-tag count was 94 including
+  other unparsable tags. No radar outputs were rewritten.
+- The 192 runner markers have exactly three missing: d59 2021/2023 and d62
+  2021. A no-force radar rerun reuses the other 189.
+- The running AVATAR process was left untouched. Its station-edge reader
+  still needs the invalid-limit fallback after the process finishes.
+- Validation: 68 focused synthetic tests passed; Ruff clean.
+
 ### N2b overnight command sequence (2026-12-20)
 
 - Added fail-fast PowerShell phase blocks from post-landgrid assembly through

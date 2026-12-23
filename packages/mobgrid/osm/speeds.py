@@ -562,6 +562,12 @@ def _default_speed_expression(config: CarSpeedConfig) -> str:
     )
 
 
+def _valid_maxspeed_sql(column: str) -> str:
+    """Return positive finite speed in km/h, otherwise NULL (section 8.1)."""
+    value = f"try_cast({column} AS DOUBLE)"
+    return f"CASE WHEN isfinite({value}) AND {value} > 0 THEN {value} END"
+
+
 def _realism_factor_expression(config: CarSpeedConfig) -> str:
     cases = " ".join(
         f"WHEN {_sql_text(highway)} THEN {factor!r}"
@@ -694,19 +700,6 @@ def _check_car_classes(
             "car highway classes lack realism factors in config/network.yaml: "
             + ", ".join(missing)
         )
-    invalid_limits = connection.execute(
-        f"""
-        SELECT count(*)
-        FROM read_parquet('{_sql_path(edges_path)}')
-        WHERE mode = 'car' AND maxspeed_kmh <= 0
-        """
-    ).fetchone()[0]
-    if invalid_limits:
-        raise ValueError(
-            f"{invalid_limits} car edges have a non-positive maxspeed_kmh"
-        )
-
-
 def build_car_costs(
     connection: duckdb.DuckDBPyConnection,
     edges_path: str | Path,
@@ -732,7 +725,8 @@ def build_car_costs(
         WITH geometries AS (
             SELECT edge_key, way_id, is_forward,
                    try_cast(split_part(edge_key, ':', 2) AS BIGINT) AS segment_index,
-                   highway, maxspeed_kmh, speed_context, length_m, oneway,
+                   highway, {_valid_maxspeed_sql("maxspeed_kmh")} AS maxspeed_kmh,
+                   speed_context, length_m, oneway,
                    to_node_id,
                    signal_count, stop_count, give_way_count, crossing_count,
                    mini_roundabout_count, to_degree,

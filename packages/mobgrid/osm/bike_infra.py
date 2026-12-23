@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Mapping
 
@@ -21,12 +22,16 @@ def parse_maxspeed_kmh(
         key.casefold(): speed for key, speed in config.maxspeed_tokens_kmh.items()
     }
     if text in tokens:
-        return tokens[text]
+        speed = tokens[text]
+        return (
+            speed if speed is not None and math.isfinite(speed) and speed > 0 else None
+        )
     match = re.fullmatch(r"(\d+(?:\.\d+)?)\s*(mph|km/?h)?", text)
     if match is None:
         return None
     speed = float(match.group(1))
-    return speed * config.mph_to_kmh if match.group(2) == "mph" else speed
+    speed = speed * config.mph_to_kmh if match.group(2) == "mph" else speed
+    return speed if math.isfinite(speed) and speed > 0 else None
 
 
 def maxspeed_sql(tags_expression: str, config: NetworkConfig) -> str:
@@ -47,11 +52,12 @@ def maxspeed_sql(tags_expression: str, config: NetworkConfig) -> str:
         "'^[[:space:]]*([0-9]+([.][0-9]+)?)[[:space:]]*"
         "(mph|km/?h)?[[:space:]]*$', 1) AS DOUBLE)"
     )
-    return (
+    parsed = (
         f"CASE {symbolic} WHEN {numeric} THEN {number} * "
         f"CASE WHEN ends_with({speed}, 'mph') THEN {config.mph_to_kmh} "
         "ELSE 1 END ELSE NULL END"
     )
+    return f"CASE WHEN isfinite(({parsed})) AND ({parsed}) > 0 THEN ({parsed}) END"
 
 
 def _side_applies(key: str, forward: bool) -> bool:

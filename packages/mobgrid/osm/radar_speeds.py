@@ -36,6 +36,7 @@ from mobgrid.osm.speeds import (
     _realism_factor_expression,
     _sql_path,
     _sql_text,
+    _valid_maxspeed_sql,
 )
 
 logger = logging.getLogger(__name__)
@@ -218,7 +219,8 @@ def load_segments(
                    e.highway, e.length_m, e.geometry_wkb, e.is_forward,
                    e.from_node_id, e.to_node_id, e.to_degree, e.lanes,
                    e.oneway, e.motorroad, e.mean_grade,
-                   e.maxspeed_kmh, e.speed_context, c.is_urban,
+                   {_valid_maxspeed_sql("e.maxspeed_kmh")} AS maxspeed_kmh,
+                   e.speed_context, c.is_urban,
                 CASE WHEN e.speed_context IN ('urban', 'rural', 'zone30', 'motorway')
                      THEN e.speed_context
                      WHEN c.is_urban THEN 'urban' ELSE 'rural' END AS resolved_context

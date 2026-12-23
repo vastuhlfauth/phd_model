@@ -29,8 +29,30 @@ from mobgrid.osm import (
 )
 from mobgrid.osm.config import NetworkConfig, load_network_config
 from mobgrid.osm.costs import _file_signature, _prepare_unfitted_costs
+from mobgrid.osm.speeds import _valid_maxspeed_sql
 
 logger = logging.getLogger(__name__)
+
+
+def count_invalid_maxspeeds(
+    connection: duckdb.DuckDBPyConnection, edges: Path, ways: Path
+) -> int:
+    """Count directed car edges with a present but invalid maxspeed tag (8.1)."""
+    missing, invalid = connection.execute(
+        f"""
+        SELECT count(*) FILTER (WHERE w.way_id IS NULL),
+               count(*) FILTER (
+                   WHERE w.tags['maxspeed'] IS NOT NULL
+                     AND {_valid_maxspeed_sql("e.maxspeed_kmh")} IS NULL
+               )
+        FROM read_parquet(?) e LEFT JOIN read_parquet(?) w USING (way_id)
+        WHERE e.mode = 'car'
+        """,
+        [str(edges), str(ways)],
+    ).fetchone()
+    if missing:
+        raise ValueError(f"{missing} car edges have no source way in {ways}")
+    return int(invalid)
 
 
 def discover_area_inputs(
@@ -199,6 +221,7 @@ def main(argv: list[str] | None = None) -> int:
         "--costs", type=Path,
         help="verified unfitted costs; omit to build them in the output directory",
     )
+    parser.add_argument("--ways", type=Path, help="source ways for invalid-tag counts")
     parser.add_argument("--output-directory", type=Path)
     parser.add_argument(
         "--network-config", type=Path, default=Path("config/network.yaml")
@@ -223,6 +246,11 @@ def main(argv: list[str] | None = None) -> int:
         for key in ("owners", "edges", "nodes", "origins", "jobs"):
             setattr(args, key, paths[key])
         args.output_directory = paths["output"]
+        if args.ways is None:
+            args.ways = (
+                area_root(spec, repo_root) / pilot.paths["interim"] / "osm"
+                / str(args.state) / "national_roads" / "ways.parquet"
+            )
     elif args.repo_root is not None or any(
         getattr(args, key) is None
         for key in ("department", "owners", "edges", "nodes", "origins", "jobs",
@@ -256,6 +284,12 @@ def main(argv: list[str] | None = None) -> int:
             owned, matched = connection.execute(
                 "SELECT count(*), count(edge_key) FROM read_parquet(?)", [str(matches)]
             ).fetchone()
+            invalid_limits = (
+                count_invalid_maxspeeds(connection, args.edges, args.ways)
+                if args.ways is not None else None
+            )
+            if invalid_limits is None:
+                logger.warning("invalid maxspeed tag count unavailable without --ways")
         costs_path = (
             args.costs or args.output_directory / "unfitted" / "car_costs.parquet"
         )
@@ -264,6 +298,8 @@ def main(argv: list[str] | None = None) -> int:
             f"Inputs: {args.owners}, {args.edges}, {args.nodes}, {costs_path}, "
             f"{args.origins}, {args.jobs}\n\n"
             f"Owned: {owned}; matched: {matched}; unmatched: {owned - matched}\n\n"
+            f"Directed car edges with invalid maxspeed tags: "
+            f"{invalid_limits if invalid_limits is not None else 'unavailable'}\n\n"
             f"Warnings: {'no eligible features' if features is None else 'none'}\n\n"
             f"Elapsed: {clock.monotonic() - started:.1f} s\n\n"
             f"Outputs: {matches}, {features}\n", encoding="utf-8",
