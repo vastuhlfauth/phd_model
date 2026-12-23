@@ -57,6 +57,12 @@ Read this file at the start of every task and update it at the end.
 
 ## Current network work
 
+- National cost features now use model-selected terms and reusable activity and
+  junction indexes; batch checkpoints rebuild after the algorithm change.
+  d90/d33 samples match saved radar and peak calculations for both states.
+  Warm-cache feature benchmarks are 2.1/3.3 s (d90) and 7.2/7.7 s (d33),
+  2021/2023 respectively; these exclude output writes and full cost stages.
+  National costs still need the resumed run and end-to-end timings.
 - Radar checkpoint audit selected d01-d06 in both states, d59 in both states
   and d62 2021. The d04 2021 check has completed; 14 remain for a no-force
   rerun. Unchanged matching and unfitted car costs are retained when only

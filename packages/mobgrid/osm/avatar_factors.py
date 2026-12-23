@@ -760,6 +760,9 @@ def _prepare_activity_arrays(
     )
 
 
+_INBOUND_SHIFT_M = 2000.0
+
+
 def _inbound_feature_arrays(
     *,
     station_x_m: float,
@@ -771,8 +774,8 @@ def _inbound_feature_arrays(
     radius_m: int,
 ) -> float:
     bearing = math.radians(float(bearing_deg))
-    dx = math.sin(bearing) * 2000.0
-    dy = math.cos(bearing) * 2000.0
+    dx = math.sin(bearing) * _INBOUND_SHIFT_M
+    dy = math.cos(bearing) * _INBOUND_SHIFT_M
 
     def density(point_x: float, point_y: float) -> float:
         inside = (
@@ -2942,11 +2945,18 @@ def build_applied_peak_factors(
     cfg: PeakFactorsConfig,
     boundary,
     periods: Sequence[tuple[str, str]] | None = None,
+    inbound_values: np.ndarray | None = None,
 ) -> tuple[pa.Table, dict[str, int | float]]:
     """Build edge-period factors for selected directed national-class edges."""
-    activity_arrays = _prepare_activity_arrays(
-        activity_cells,
-        network.radar_speeds.fit.activity_grid_cell_m,
+    if inbound_values is not None and (
+        len(inbound_values) != len(edges) or not np.isfinite(inbound_values).all()
+    ):
+        raise ValueError("invalid indexed inbound features")
+    activity_arrays = (
+        _prepare_activity_arrays(
+            activity_cells, network.radar_speeds.fit.activity_grid_cell_m
+        )
+        if inbound_values is None else None
     )
     models = peak_model["models"]
     if not isinstance(models, dict):
@@ -3029,9 +3039,13 @@ def build_applied_peak_factors(
             "activity_density_4km_log": density_log,
         }
         geometry_wkb = edge.get("geometry_wkb")
-        inbound = 0.0
-        if geometry_wkb is not None and not shapely.is_missing(
-            midpoints[edge_index]
+        inbound = (
+            float(inbound_values[edge_index]) if inbound_values is not None else 0.0
+        )
+        if (
+            activity_arrays is not None
+            and geometry_wkb is not None
+            and not shapely.is_missing(midpoints[edge_index])
         ):
             try:
                 line = geometries[edge_index]

@@ -910,6 +910,8 @@ def _national_activity_and_features(
     *,
     paths: NationalCostPaths,
     unfitted: Path,
+    fit: Path,
+    peak: Path,
     network: NetworkConfig,
     margin_m: int,
 ) -> tuple[Path, Path, Path]:
@@ -921,8 +923,12 @@ def _national_activity_and_features(
         raise ValueError("national activity margin is smaller than the fit radius")
     signature = {
         "inputs": [_file_signature(path) for path in (
-            paths.edges, paths.nodes, unfitted, paths.origins, paths.jobs,
+            paths.edges, paths.nodes, unfitted, paths.origins, paths.jobs, fit, peak,
         )],
+        "models_sha256": {
+            str(path.resolve()): hashlib.sha256(path.read_bytes()).hexdigest()
+            for path in (fit, peak)
+        },
         "network": network.model_dump(mode="json"),
         "margin_m": margin_m,
         "logic": {
@@ -970,9 +976,40 @@ def _national_activity_and_features(
         return origins, jobs, output
 
     table, _ = load_segments()
-    speed_fit._create_activity_cells(
+    activity = speed_fit.build_activity_cells(
         connection, origins_path=origins, jobs_path=jobs, network=network,
         table_name="_national_cost_activity",
+    )
+    requirements = speed_features.model_feature_requirements(
+        json.loads(fit.read_text(encoding="utf-8")),
+        json.loads(peak.read_text(encoding="utf-8")),
+        tuple("|".join(_NATIONAL_CAR_PERIODS[name])
+              for name in network.national_car_periods),
+    )
+    connection.register("_national_cost_limits", table.select(["segment", "edge_keys"]))
+    try:
+        precise_limits = connection.execute(
+            """SELECT s.segment,
+                      first(d.model_limit_kmh ORDER BY d.edge_key)::DOUBLE
+                          AS model_limit
+               FROM _national_cost_limits s
+               CROSS JOIN UNNEST(s.edge_keys) u(edge_key)
+               JOIN radar_directions d ON d.edge_key = u.edge_key
+               GROUP BY s.segment ORDER BY s.segment"""
+        ).to_arrow_table()
+    finally:
+        connection.unregister("_national_cost_limits")
+    if not precise_limits["segment"].equals(table["segment"]):
+        raise ValueError("car segments have missing or duplicate model speed limits")
+    model_limits = precise_limits["model_limit"].to_numpy()
+    if not np.isfinite(model_limits).all():
+        raise ValueError("car segments have invalid model speed limits")
+    activity_index = speed_features.ActivityDiscIndex(activity)
+    junction_tree = (
+        speed_features.build_junction_index(connection, paths.edges, paths.nodes)
+        if any("intersection_density_400m" in requirements[group]
+               for group in ("A", "B50", "B70+"))
+        else None
     )
     parts = paths.cache / "feature_parts"
     parts.mkdir(parents=True, exist_ok=True)
@@ -984,10 +1021,11 @@ def _national_activity_and_features(
             **signature, "start": start, "count": min(size, len(table) - start),
         }
         if not _checkpoint_matches(part.with_suffix(".json"), part_signature, part):
-            batch = speed_features.compute_batch(
-                connection, paths.edges, paths.nodes, origins, jobs, table, network,
-                parts / f"{start:012d}.targets.tmp.parquet",
-                table.slice(start, size), activity_table="_national_cost_activity",
+            batch = speed_features.compute_selected_features(
+                connection, paths.edges, paths.nodes, table.slice(start, size),
+                network, requirements, activity,
+                activity_index=activity_index, junction_tree=junction_tree,
+                model_limits=model_limits[start:start + size],
             )
             temporary = part.with_suffix(".tmp.parquet")
             try:
@@ -1060,7 +1098,7 @@ def _national_peak_costs(
     network: NetworkConfig,
 ) -> None:
     """Apply the selected peak model to area car edges, in seconds (section 12)."""
-    from mobgrid.osm import avatar_factors, speed_fit
+    from mobgrid.osm import avatar_factors, speed_features, speed_fit
 
     if network.avatar is None or network.avatar.peak_factors is None:
         raise ValueError("avatar.peak_factors configuration is required")
@@ -1087,7 +1125,13 @@ def _national_peak_costs(
         )],
         "network": network.model_dump(mode="json"),
         "provisional": provisional,
-        "logic": hashlib.sha256(Path(avatar_factors.__file__).read_bytes()).hexdigest(),
+        "peak_sha256": hashlib.sha256(peak.read_bytes()).hexdigest(),
+        "logic": {
+            module.__name__: hashlib.sha256(
+                Path(module.__file__).read_bytes()
+            ).hexdigest()
+            for module in (avatar_factors, speed_features)
+        },
         "orchestration": hashlib.sha256(
             inspect.getsource(_national_peak_costs).encode("utf-8")
         ).hexdigest(),
@@ -1105,6 +1149,15 @@ def _national_peak_costs(
             connection, origins_path=origins, jobs_path=jobs, network=network,
             table_name="_national_peak_activity",
         )
+        selected_terms = {
+            term["term"]
+            for period, day in selected_periods
+            for term in models[f"{period}|{day}"]["coefficients"]
+        }
+        activity_index = (
+            speed_features.ActivityDiscIndex(activity)
+            if "inbound" in selected_terms else None
+        )
         parts = paths.cache / "peak_parts"
         parts.mkdir(parents=True, exist_ok=True)
         size = network.speed_features.batch_segments
@@ -1115,11 +1168,23 @@ def _national_peak_costs(
                 **signature, "start": start, "count": min(size, len(edges) - start),
             }
             if not _checkpoint_matches(part.with_suffix(".json"), part_signature, part):
+                batch_edges = edges.slice(start, size)
+                inbound = (
+                    speed_features.indexed_inbound(
+                        shapely.from_wkb(batch_edges["geometry_wkb"].to_pylist()),
+                        activity_index,
+                        network.avatar.bearing_half_window_m,
+                        network.radar_speeds.fit.activity_density_radii_m[1],
+                    )
+                    if activity_index is not None
+                    else np.zeros(len(batch_edges), dtype=np.float64)
+                )
                 result, _ = avatar_factors.build_applied_peak_factors(
-                    edges=edges.slice(start, size),
+                    edges=batch_edges,
                     edge_features=edge_features.slice(start, size),
                     activity_cells=activity, peak_model=model, network=network,
                     cfg=cfg, boundary=None, periods=selected_periods,
+                    inbound_values=inbound,
                 )
                 temporary = part.with_suffix(".tmp.parquet")
                 try:
@@ -1252,7 +1317,7 @@ def _run_national_area(
             )
             origins, jobs, features = _national_activity_and_features(
                 connection, paths=paths, unfitted=unfitted, network=network,
-                margin_m=avatar_settings.activity_subset_margin_m,
+                fit=fit, peak=peak, margin_m=avatar_settings.activity_subset_margin_m,
             )
             fitted = network.model_copy(update={
                 "car_speed": network.car_speed.model_copy(update={

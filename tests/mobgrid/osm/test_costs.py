@@ -8,6 +8,7 @@ from shutil import copyfile
 import duckdb
 import numpy as np
 import pyarrow as pa
+import pyarrow.compute as pc
 import pyarrow.parquet as pq
 import pytest
 import yaml
@@ -140,7 +141,8 @@ def test_national_area_costs_use_models_and_refresh_provisional_peak(
             COPY (SELECT * FROM (VALUES
               (1::BIGINT, map {'highway': 'motorway', 'oneway': 'no'},
                [1,2]::BIGINT[]),
-              (2::BIGINT, map {'highway': 'residential'}, [2,3]::BIGINT[])
+              (2::BIGINT, map {'highway': 'unclassified', 'maxspeed': '50'},
+               [2,3]::BIGINT[])
             ) t(way_id, tags, refs)) TO ? (FORMAT PARQUET)
         """, [str(interim / "ways.parquet")])
         con.execute("""
@@ -152,6 +154,16 @@ def test_national_area_costs_use_models_and_refresh_provisional_peak(
             con, interim / "ways.parquet", interim / "nodes.parquet", base,
             config=load_network_config(area / "config" / "network.yaml"),
         )
+    edge_path = base / "edges.parquet"
+    edge_table = pq.read_table(edge_path)
+    edge_table = edge_table.set_column(
+        edge_table.schema.get_field_index("maxspeed_kmh"), "maxspeed_kmh",
+        pc.if_else(
+            pc.equal(edge_table["highway"], "unclassified"), 69.999999,
+            edge_table["maxspeed_kmh"],
+        ),
+    )
+    pq.write_table(edge_table, edge_path)
     monkeypatch.setattr(
         elevation, "sample_elevations", lambda paths, x, y: np.zeros(len(x))
     )
@@ -184,7 +196,14 @@ def test_national_area_costs_use_models_and_refresh_provisional_peak(
         ),
         "groups": {
             "A": {"status": "fitted", "intercept": math.log(0.8), "coefficients": []},
-            "B50": {"status": "factor_one"}, "B70+": {"status": "factor_one"},
+            "B50": {
+                "status": "fitted", "intercept": 0.0, "coefficients": [{
+                    "term": "activity_density_400m_log", "coefficient": -0.05,
+                    "mean": 0.0, "scale": 1.0, "impute": 0.0,
+                    "training_min": 0.0, "training_max": 20.0,
+                }],
+            },
+            "B70+": {"status": "factor_one"},
         },
     }), encoding="utf-8")
     fit_signature = {
@@ -229,6 +248,11 @@ def test_national_area_costs_use_models_and_refresh_provisional_peak(
     assert any(row["time_s"] > unfitted_times[row["edge_key"]] for row in car)
     cache = area / "data" / "interim" / "osm" / "2021" / "national" / "costs"
     assert len(list((cache / "feature_parts").glob("*.parquet"))) == 2
+    feature_rows = pq.read_table(cache / "edge_features.parquet").to_pylist()
+    assert any(
+        row["group_name"] == "B" and row["activity_density_400m_log"] is not None
+        for row in feature_rows
+    )
     am = base / "car_costs_am_school-term-weekday.parquet"
     baseline = pq.read_table(am).to_pylist()
     car_times = {row["edge_key"]: row["time_s"] for row in car}

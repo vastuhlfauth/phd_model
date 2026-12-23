@@ -3,6 +3,25 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### National cost feature acceleration (2026-12-23)
+
+- Compute only the terms selected by each national speed model; retain the
+  2023 B50 activity term. Peak features apply only to motorway/trunk classes
+  and links, retaining the 4 km taper and directional inbound calculation.
+- Reuse an exact activity-disc index and a junction spatial index per area.
+  Algorithm and model signatures invalidate stale batches; new batches resume.
+  Unsupported model terms fail explicitly.
+- d90/d33, both states: 411-455 sampled radar segments matched the saved
+  densities within 2.2e-14; 30 sampled peak directions per area-state matched
+  the scalar model. Speed factors differed by at most 2.3e-16 and peak
+  factors by at most 2.7e-15.
+- Warm-cache full physical-feature calculations, including input loading,
+  exact speed limits and one peak-inbound direction, but excluding Parquet
+  writes and cost stages: d90 2.1/3.3 s; d33 7.2/7.7 s (2021/2023).
+  End-to-end cost time is unknown.
+- Validation: 56 focused synthetic tests passed; Ruff clean.
+- Resume with `python -m common.national run --stages costs --workers 3`.
+
 ### Radar checkpoint and stale-stage recovery (2026-12-23)
 
 - Shared radar/AVATAR stages log old and new signatures, rebuild stale outputs,

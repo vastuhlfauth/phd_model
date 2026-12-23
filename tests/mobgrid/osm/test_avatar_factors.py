@@ -444,6 +444,51 @@ def test_apply_costs_match_slow_reference_on_synthetic_network(tmp_path):
         assert set(factors["F"].to_pylist()) == {1.5}
         assert summary == {"halo_edge_count": 1, "halo_length_m": 1200.0}
 
+        indexed, indexed_summary = avatar_factors.build_applied_peak_factors(
+            edges=edges,
+            edge_features=features,
+            activity_cells=pa.Table.from_pylist([]),
+            peak_model={"models": models},
+            network=network_config,
+            cfg=cfg,
+            boundary=shapely.box(-0.1, -0.1, 0.6, 0.1),
+            inbound_values=np.zeros(len(edges)),
+        )
+        assert indexed.equals(factors)
+        assert indexed_summary == summary
+
+        from mobgrid.osm.speed_features import ActivityDiscIndex, indexed_inbound
+
+        model = models["AM peak|school-term-weekday"]
+        model["coefficients"] = [{
+            "term": "inbound", "mean": 0.0, "scale": 1.0, "impute": 0.0,
+            "training_min": -10.0, "training_max": 10.0,
+        }]
+        model["coefficient_values"] = [model["intercept"], 0.1]
+        activity = pa.table({
+            "x": [-4500.0, 4500.0], "y": [0.0, 0.0],
+            "activity": [10.0, 100000.0],
+        })
+        geometry = shapely.from_wkb(edges["geometry_wkb"].to_numpy())
+        inbound = indexed_inbound(
+            geometry, ActivityDiscIndex(activity),
+            network_config.avatar.bearing_half_window_m,
+            network_config.radar_speeds.fit.activity_density_radii_m[1],
+        )
+        kwargs = dict(
+            edges=edges, edge_features=features, activity_cells=activity,
+            peak_model={"models": models}, network=network_config, cfg=cfg,
+            boundary=None, periods=[("AM peak", "school-term-weekday")],
+        )
+        slow, _ = avatar_factors.build_applied_peak_factors(**kwargs)
+        fast, _ = avatar_factors.build_applied_peak_factors(
+            **kwargs, inbound_values=inbound,
+        )
+        assert fast["F"].to_pylist() == pytest.approx(slow["F"].to_pylist())
+        assert any(value > 1.5 for value in slow["F"].to_pylist())
+        model["coefficients"] = []
+        model["coefficient_values"] = []
+
         for model in models.values():
             model["duan_smearing_factor"] = 2.0
         smeared, _ = avatar_factors.build_applied_peak_factors(

@@ -5,11 +5,12 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import duckdb
+import numpy as np
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
 import shapely
-from mobgrid.osm import speed_features, speed_fit
+from mobgrid.osm import avatar, avatar_factors, speed_features, speed_fit
 from mobgrid.osm.config import load_network_config
 from mobgrid.osm.costs import (
     _checkpoint_matches,
@@ -18,6 +19,109 @@ from mobgrid.osm.costs import (
     _unfitted_cost_signature,
 )
 from shapely import LineString
+
+
+def test_activity_disc_index_matches_exact_centred_discs():
+    cells = pa.table({
+        "x": [100.0, 300.0, 500.0, 100.0, 300.0, 500.0],
+        "y": [100.0, 100.0, 100.0, 300.0, 300.0, 500.0],
+        "activity": [10.0, 3.0, 8.0, 2.0, 15.0, 7.0],
+    })
+    index = speed_features.ActivityDiscIndex(cells)
+    points = np.array([
+        [100.0, 100.0], [300.0, 100.0], [200.0, 200.0],
+        [500.0, 500.0], [-1000.0, -1000.0],
+    ])
+    for radius in (200.0, 400.0):
+        x = cells["x"].to_numpy()
+        y = cells["y"].to_numpy()
+        weights = cells["activity"].to_numpy()
+        expected = np.array([
+            weights[(x - a) ** 2 + (y - b) ** 2 <= radius**2].sum()
+            for a, b in points
+        ])
+        assert index.disc_sums(points[:, 0], points[:, 1], radius) == pytest.approx(
+            expected
+        )
+
+
+def test_activity_disc_index_includes_only_exact_boundary_cells():
+    cells = pa.table({
+        "x": [4100000.0, 4100300.0, 4100300.0, 4100300.000000001],
+        "y": [3000000.0, 3000400.0, 2999600.0, 3000400.0],
+        "activity": [1.0, 2.0, 4.0, 8.0],
+    })
+    index = speed_features.ActivityDiscIndex(cells)
+    centers = np.array([4100000.0, 4100000.000000001])
+    ys = np.array([3000000.0, 3000000.0])
+    expected = []
+    for x, y in zip(centers, ys, strict=True):
+        cx = cells["x"].to_numpy()
+        cy = cells["y"].to_numpy()
+        weights = cells["activity"].to_numpy()
+        expected.append(weights[(cx - x) ** 2 + (cy - y) ** 2 <= 500.0**2].sum())
+    assert index.disc_sums(centers, ys, 500.0) == pytest.approx(expected)
+    index = speed_features.ActivityDiscIndex(pa.table({
+        "x": [4100100.0], "y": [3000100.0], "activity": [1.0],
+    }))
+    assert index.disc_sums(
+        np.array([4097312.513311699]), np.array([2997231.216640709]), 4000.0,
+    )[0] == 0.0
+
+
+def test_indexed_inbound_matches_directional_reference():
+    cells = pa.table({
+        "x": [100.0, 300.0, 500.0, 100.0, 300.0, 500.0],
+        "y": [100.0, 100.0, 100.0, 300.0, 300.0, 500.0],
+        "activity": [10.0, 3.0, 8.0, 2.0, 15.0, 7.0],
+    })
+    lines = np.array([
+        LineString([(100, 100), (300, 100), (300, 300)]),
+        LineString([(300, 300), (300, 100), (100, 100)]),
+        LineString([(100, 100), (100, 100)]),
+    ])
+    index = speed_features.ActivityDiscIndex(cells)
+    got = speed_features.indexed_inbound(lines, index, 200, 400)
+    expected = []
+    for line in lines:
+        midpoint = shapely.line_interpolate_point(line, 0.5, normalized=True)
+        bearing = avatar.bearing_at(line, midpoint, 200)
+        expected.append(
+            0.0 if bearing is None else avatar_factors.compute_inbound_feature(
+                station_x_m=midpoint.x, station_y_m=midpoint.y, bearing_deg=bearing,
+                activity_cells=cells, grid_cell_m=200, radius_m=400,
+            )
+        )
+    assert got == pytest.approx(expected, abs=1e-12)
+    assert got[0] == pytest.approx(-got[1], abs=1e-12)
+
+
+def test_model_feature_requirements_follow_each_group():
+    fitted = {
+        "groups": {
+            "A": {"coefficients": []},
+            "B50": {"coefficients": [{"term": "activity_density_400m_log"}]},
+            "B70+": {"coefficients": [
+                {"term": "intersection_density_400m"}, {"term": "context"},
+            ]},
+        },
+    }
+    peak = {"models": {"AM peak|school-term-weekday": {
+        "coefficients": [{"term": "inbound"}],
+    }}}
+    periods = ("AM peak|school-term-weekday",)
+    requirements = speed_features.model_feature_requirements(fitted, peak, periods)
+    assert requirements["A"] == set()
+    assert requirements["B50"] == {"activity_density_400m_log"}
+    assert requirements["B70+"] == {"intersection_density_400m", "context"}
+    assert requirements["peak"] == {"inbound", "activity_density_4km_log"}
+    fitted["groups"]["A"]["coefficients"] = [{"term": "not_computed"}]
+    with pytest.raises(ValueError, match="not_computed"):
+        speed_features.model_feature_requirements(fitted, peak, periods)
+    fitted["groups"]["A"]["coefficients"] = []
+    peak["models"][periods[0]]["coefficients"] = [{"term": "not_computed_peak"}]
+    with pytest.raises(ValueError, match="not_computed_peak"):
+        speed_features.model_feature_requirements(fitted, peak, periods)
 
 
 def test_compare_feature_files_requires_exact_keyed_values(tmp_path):
@@ -172,6 +276,63 @@ def test_all_edge_features_match_fit_and_spatial_reference_values(
         tmp_path / "cached_targets.parquet", activity_table="_shared_activity",
     )
     assert cached.equals(actual)
+    requirements = {
+        "A": set(), "B50": {"activity_density_400m_log"},
+        "B70+": {"intersection_density_400m", "context"},
+        "peak": {"activity_density_4km_log", "inbound"},
+    }
+    activity = con.execute(
+        "SELECT x, y, activity FROM _shared_activity"
+    ).to_arrow_table()
+    optimized = speed_features.compute_selected_features(
+        con, edges, nodes, segments, network, requirements, activity,
+    )
+    expected = actual.to_pylist()
+    selected = optimized.to_pylist()
+    for before, after in zip(expected, selected, strict=True):
+        assert after["group_name"] == before["group_name"]
+        assert after["context"] == before["context"]
+        assert after["intersection_density_400m"] == pytest.approx(
+            before["intersection_density_400m"]
+        )
+    assert all(row["activity_density_400m_log"] is None for row in selected)
+    mixed = segments.set_column(
+        segments.schema.get_field_index("highway"), "highway",
+        pa.array(["motorway", "unclassified", "unclassified", "footway"]),
+    ).set_column(
+        segments.schema.get_field_index("model_limit_kmh"), "model_limit_kmh",
+        pa.array([130.0, 50.0, 80.0, 30.0]),
+    )
+    mixed_reference = speed_features.compute_batch(
+        con, edges, nodes, origins, jobs, mixed, network,
+        tmp_path / "mixed_targets.parquet", activity_table="_shared_activity",
+    ).to_pylist()
+    mixed_selected = speed_features.compute_selected_features(
+        con, edges, nodes, mixed, network, requirements, activity,
+    ).to_pylist()
+    assert [row["group_name"] for row in mixed_selected] == ["A", "B", "B", "C"]
+    assert mixed_selected[0]["activity_density_4km_log"] == pytest.approx(
+        mixed_reference[0]["activity_density_4km_log"]
+    )
+    assert mixed_selected[1]["activity_density_400m_log"] == pytest.approx(
+        mixed_reference[1]["activity_density_400m_log"]
+    )
+    assert mixed_selected[2]["intersection_density_400m"] == pytest.approx(
+        mixed_reference[2]["intersection_density_400m"]
+    )
+    assert mixed_selected[1]["intersection_density_400m"] is None
+    assert mixed_selected[2]["activity_density_400m_log"] is None
+    assert mixed_selected[3]["intersection_density_400m"] is None
+    boundary = mixed.set_column(
+        mixed.schema.get_field_index("model_limit_kmh"), "model_limit_kmh",
+        pa.array([130.0, 70.0, 80.0, 30.0], type=pa.float32()),
+    )
+    precise = speed_features.compute_selected_features(
+        con, edges, nodes, boundary, network, requirements, activity,
+        model_limits=np.array([130.0, 69.999999, 80.0, 30.0]),
+    ).to_pylist()
+    assert precise[1]["activity_density_400m_log"] is not None
+    assert precise[1]["intersection_density_400m"] is None
     rows = actual.to_pylist()
     assert rows[1]["group_name"] == "B"
     assert rows[1]["intersection_spacing_m"] == pytest.approx(100)

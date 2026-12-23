@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import logging
+import math
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import date
@@ -16,9 +17,12 @@ import numpy as np
 import pyarrow as pa
 import pyarrow.compute as pc
 import pyarrow.parquet as pq
+import shapely
 from common.config import load_pilot_config
 from common.duckdb_io import open_connection
 from common.fileio import replace_with_retry
+from numba import njit
+from scipy.spatial import cKDTree
 
 from mobgrid.osm import radar_speeds, speed_fit, speeds
 from mobgrid.osm.config import NetworkConfig, load_network_config
@@ -59,6 +63,282 @@ _NUMERIC = set(_FEATURES) - {
     "context",
     "tile_id",
 }
+
+
+@njit(cache=True)
+def _activity_disc_sums(
+    row_y: np.ndarray,
+    offsets: np.ndarray,
+    cell_x: np.ndarray,
+    prefix: np.ndarray,
+    x: np.ndarray,
+    y: np.ndarray,
+    radius: float,
+) -> np.ndarray:
+    totals = np.zeros(len(x), dtype=np.float64)
+    for i in range(len(x)):
+        first = np.searchsorted(
+            row_y, np.nextafter(y[i] - radius, -np.inf), side="left"
+        )
+        last = np.searchsorted(
+            row_y, np.nextafter(y[i] + radius, np.inf), side="right"
+        )
+        for row in range(first, last):
+            dy = row_y[row] - y[i]
+            remaining = radius * radius - dy * dy
+            if remaining < 0:
+                continue
+            width = np.sqrt(remaining)
+            start = offsets[row]
+            end = offsets[row + 1]
+            left = start + np.searchsorted(
+                cell_x[start:end], np.nextafter(x[i] - width, -np.inf), side="left"
+            )
+            right = start + np.searchsorted(
+                cell_x[start:end], np.nextafter(x[i] + width, np.inf), side="right"
+            )
+            while left < right:
+                dx = cell_x[left] - x[i]
+                if dx * dx + dy * dy <= radius * radius:
+                    break
+                left += 1
+            while left < right:
+                dx = cell_x[right - 1] - x[i]
+                if dx * dx + dy * dy <= radius * radius:
+                    break
+                right -= 1
+            if left < right:
+                value = prefix[right - 1]
+                if left > start:
+                    value -= prefix[left - 1]
+                totals[i] += value
+    return totals
+
+
+class ActivityDiscIndex:
+    """Exact centroid-centred activity disc sums in EPSG:3035 metres (8.1, 12)."""
+
+    def __init__(self, cells: pa.Table) -> None:
+        x = (
+            cells["x"].combine_chunks().to_numpy(zero_copy_only=False)
+            .astype(np.float64)
+        )
+        y = (
+            cells["y"].combine_chunks().to_numpy(zero_copy_only=False)
+            .astype(np.float64)
+        )
+        values = (
+            cells["activity"].combine_chunks().to_numpy(zero_copy_only=False)
+            .astype(np.float64)
+        )
+        if not (np.isfinite(x).all() and np.isfinite(y).all()
+                and np.isfinite(values).all()):
+            raise ValueError("activity cells must have finite coordinates and values")
+        order = np.lexsort((x, y))
+        self.x = x[order]
+        ordered_y = y[order]
+        values = values[order]
+        self.y, starts = np.unique(ordered_y, return_index=True)
+        self.offsets = np.append(starts, len(values)).astype(np.int64)
+        self.prefix = np.empty_like(values)
+        for start, end in zip(self.offsets[:-1], self.offsets[1:], strict=True):
+            self.prefix[start:end] = np.cumsum(values[start:end])
+
+    def disc_sums(self, x: np.ndarray, y: np.ndarray, radius: float) -> np.ndarray:
+        """Return activity sums in exact inclusive discs of radius metres."""
+        x = np.asarray(x, dtype=np.float64)
+        y = np.asarray(y, dtype=np.float64)
+        if (x.ndim != 1 or x.shape != y.shape or radius <= 0
+                or not np.isfinite(radius) or not np.isfinite(x).all()
+                or not np.isfinite(y).all()):
+            raise ValueError("disc centres and radius must be finite and valid")
+        return _activity_disc_sums(
+            self.y, self.offsets, self.x, self.prefix, x, y, radius
+        )
+
+
+def indexed_inbound(
+    geometries: np.ndarray,
+    activity: ActivityDiscIndex,
+    half_window_m: float,
+    radius_m: float,
+) -> np.ndarray:
+    """Evaluate the directional peak predictor at line midpoints (section 12)."""
+    from mobgrid.osm.avatar_factors import _INBOUND_SHIFT_M
+
+    midpoint = shapely.line_interpolate_point(geometries, 0.5, normalized=True)
+    position = shapely.line_locate_point(geometries, midpoint)
+    lengths = shapely.length(geometries)
+    start = shapely.line_interpolate_point(
+        geometries, np.maximum(position - half_window_m, 0.0),
+    )
+    end = shapely.line_interpolate_point(
+        geometries, np.minimum(position + half_window_m, lengths),
+    )
+    dx = shapely.get_x(end) - shapely.get_x(start)
+    dy = shapely.get_y(end) - shapely.get_y(start)
+    x = shapely.get_x(midpoint)
+    y = shapely.get_y(midpoint)
+    valid = (lengths > 0) & np.isfinite(x) & np.isfinite(y) & ((dx != 0) | (dy != 0))
+    result = np.zeros(len(geometries), dtype=np.float64)
+    if not valid.any():
+        return result
+    bearing = np.deg2rad(np.degrees(np.arctan2(dx[valid], dy[valid])) % 360.0)
+    sx = np.sin(bearing) * _INBOUND_SHIFT_M
+    sy = np.cos(bearing) * _INBOUND_SHIFT_M
+    area = math.pi * (radius_m / 1000.0) ** 2
+    ahead = activity.disc_sums(x[valid] + sx, y[valid] + sy, radius_m) / area
+    behind = activity.disc_sums(x[valid] - sx, y[valid] - sy, radius_m) / area
+    result[valid] = np.log1p(np.maximum(ahead, 0)) - np.log1p(np.maximum(behind, 0))
+    return result
+
+
+def model_feature_requirements(
+    speed_model: dict[str, Any],
+    peak_model: dict[str, Any],
+    periods: tuple[str, ...],
+) -> dict[str, set[str]]:
+    """Validate selected speed and peak terms; density taper is always required."""
+    groups = speed_model["groups"]
+    models = peak_model["models"]
+    result: dict[str, set[str]] = {}
+    speed_supported = {
+        "intersection_density_400m", "context", "activity_density_400m_log",
+    }
+    for group in ("A", "B50", "B70+"):
+        if groups[group].get("status") == "factor_one":
+            result[group] = set()
+            continue
+        coefficients = groups[group]["coefficients"]
+        result[group] = {term["term"] for term in coefficients}
+        unknown = result[group] - speed_supported
+        if unknown:
+            raise ValueError(
+                f"unsupported selected model feature(s): {sorted(unknown)}"
+            )
+    result["peak"] = {"activity_density_4km_log"}
+    for period in periods:
+        result["peak"].update(term["term"] for term in models[period]["coefficients"])
+    unknown = result["peak"] - {"inbound", "activity_density_4km_log"}
+    if unknown:
+        raise ValueError(f"unsupported selected model feature(s): {sorted(unknown)}")
+    return result
+
+
+def compute_selected_features(
+    con: duckdb.DuckDBPyConnection,
+    edges: Path,
+    nodes: Path,
+    segments: pa.Table,
+    network: NetworkConfig,
+    requirements: dict[str, set[str]],
+    activity: pa.Table,
+    *,
+    activity_index: ActivityDiscIndex | None = None,
+    junction_tree: cKDTree | None = None,
+    model_limits: np.ndarray | None = None,
+) -> pa.Table:
+    """Compute selected segment predictors at EPSG:3035 centroids (8.1, 12)."""
+    from mobgrid.osm.avatar_factors import _NATIONAL_PEAK_HIGHWAYS
+
+    fit = network.radar_speeds.fit
+    classes = segments["highway"]
+    limits = (
+        segments["model_limit_kmh"].combine_chunks().to_numpy()
+        if model_limits is None else np.asarray(model_limits, dtype=np.float64)
+    )
+    if limits.shape != (len(segments),) or not np.isfinite(limits).all():
+        raise ValueError("car segments have invalid model speed limits")
+    urban = segments["is_urban"].combine_chunks().to_numpy(zero_copy_only=False)
+    group_a = pc.is_in(classes, value_set=pa.array(fit.class_groups["A"])).to_numpy()
+    group_b = pc.is_in(classes, value_set=pa.array(fit.class_groups["B"])).to_numpy()
+    masks = {
+        "A": group_a,
+        "B50": group_b & (limits < fit.group_b_regime_boundary_kmh),
+        "B70+": group_b & (limits >= fit.group_b_regime_boundary_kmh),
+    }
+    peak = pc.is_in(classes, value_set=pa.array(_NATIONAL_PEAK_HIGHWAYS)).to_numpy()
+    lines = shapely.from_wkb(segments["geometry_wkb"].to_numpy())
+    centers = shapely.centroid(lines)
+    x = shapely.get_x(centers)
+    y = shapely.get_y(centers)
+    if not np.isfinite(x).all() or not np.isfinite(y).all():
+        raise ValueError("car segments have invalid geometry centroids")
+
+    fields: dict[str, pa.Array | pa.ChunkedArray] = {
+        "segment": segments["segment"],
+        "group_name": pa.array(np.where(group_a, "A", np.where(group_b, "B", "C"))),
+        "road_class": pc.fill_null(classes, "(unknown)"),
+        "context": pa.array(np.where(urban, "urban", "rural")),
+        "urban": segments["is_urban"],
+        "model_limit_kmh": segments["model_limit_kmh"],
+    }
+    for name in _FEATURES:
+        if name not in fields:
+            kind = (
+                pa.string() if name == "model_speed_limit_class"
+                else pa.int64() if name == "tile_id"
+                else pa.bool_() if name == "dual_carriageway"
+                else pa.float64()
+            )
+            fields[name] = pa.nulls(len(segments), type=kind)
+    for feature in ("intersection_density_400m", "activity_density_400m_log"):
+        mask = np.zeros(len(segments), dtype=bool)
+        for group, group_mask in masks.items():
+            if feature in requirements[group]:
+                mask |= group_mask
+        if not mask.any():
+            continue
+        radius = (
+            fit.intersection_density_radius_m
+            if feature == "intersection_density_400m"
+            else fit.activity_density_radii_m[0]
+        )
+        if feature == "intersection_density_400m":
+            if junction_tree is None:
+                junction_tree = build_junction_index(con, edges, nodes)
+            values = junction_tree.query_ball_point(
+                np.column_stack((x[mask], y[mask])), radius, return_length=True,
+            ) / (math.pi * (radius / 1000.0) ** 2)
+        else:
+            if activity_index is None:
+                activity_index = ActivityDiscIndex(activity)
+            sums = activity_index.disc_sums(x[mask], y[mask], radius)
+            values = np.log1p(np.maximum(
+                sums / (math.pi * (radius / 1000.0) ** 2), 0.0,
+            ))
+        result = np.zeros(len(segments), dtype=np.float64)
+        result[mask] = values
+        fields[feature] = pa.array(result, mask=~mask)
+    if peak.any():
+        radius = fit.activity_density_radii_m[1]
+        if activity_index is None:
+            activity_index = ActivityDiscIndex(activity)
+        sums = activity_index.disc_sums(x[peak], y[peak], radius)
+        result = np.zeros(len(segments), dtype=np.float64)
+        result[peak] = np.log1p(np.maximum(
+            sums / (math.pi * (radius / 1000.0) ** 2), 0.0,
+        ))
+        fields["activity_density_4km_log"] = pa.array(result, mask=~peak)
+    return pa.table({name: fields[name] for name in ("segment", *_FEATURES)})
+
+
+def build_junction_index(
+    con: duckdb.DuckDBPyConnection, edges: Path, nodes: Path,
+) -> cKDTree:
+    """Index car junctions of degree at least three, in metres (section 8.1)."""
+    junctions = con.execute(
+        """SELECT n.x, n.y FROM read_parquet(?) n JOIN (
+            SELECT to_node_id AS node_id, max(to_degree) AS degree
+            FROM read_parquet(?) WHERE mode = 'car' GROUP BY to_node_id
+        ) d USING (node_id) WHERE d.degree >= 3""",
+        [str(nodes), str(edges)],
+    ).to_arrow_table()
+    coordinates = np.column_stack((
+        junctions["x"].combine_chunks().to_numpy(zero_copy_only=False),
+        junctions["y"].combine_chunks().to_numpy(zero_copy_only=False),
+    ))
+    return cKDTree(coordinates)
 
 
 def compute_batch(
