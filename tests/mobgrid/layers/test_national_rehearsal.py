@@ -3,7 +3,7 @@ from pathlib import Path
 
 import pytest
 from common.config import load_pilot_config
-from mobgrid.layers import national_rehearsal
+from mobgrid.layers import national_graphs, national_rehearsal
 
 
 def _copy_rehearsal_config(input_root: Path) -> None:
@@ -22,6 +22,16 @@ def test_rehearsal_routes_consumers_and_report_to_output_root(
     _copy_rehearsal_config(input_root)
     states = load_pilot_config(input_root / "config" / "pilot.yaml").years
     calls = []
+
+    def graph_check(state, *, root, repo_root, check_only):
+        assert root in {
+            input_root / "data" / "areas" / "d90",
+            input_root / "data" / "areas" / "d70",
+        }
+        assert repo_root == input_root and check_only
+        return {"status": "current"}
+
+    monkeypatch.setattr(national_graphs, "run", graph_check)
 
     def consumer(*args, **kwargs):
         assert kwargs["root"] == output_root
@@ -64,6 +74,25 @@ def test_rehearsal_routes_consumers_and_report_to_output_root(
     assert summary.is_relative_to(output_root)
     assert summary.is_file()
     assert calls
+    assert not list(input_root.rglob("*.md"))
+
+
+def test_rehearsal_rejects_stale_graphs_without_touching_inputs(tmp_path, monkeypatch):
+    input_root = tmp_path / "input"
+    output_root = tmp_path / "output"
+    _copy_rehearsal_config(input_root)
+    states = load_pilot_config(input_root / "config" / "pilot.yaml").years
+    monkeypatch.setattr(national_graphs, "run", lambda *args, **kwargs: {
+        "status": "stale"
+    })
+    with pytest.raises(ValueError, match="stale"):
+        national_rehearsal.run_rehearsal(
+            input_root, output_root, states=states,
+            departments=("90", "70"), scenarios=("baseline", "cap45"),
+        )
+    assert "Status: failed" in (
+        output_root / "logs" / "national_rehearsal_summary.md"
+    ).read_text()
     assert not list(input_root.rglob("*.md"))
 
 

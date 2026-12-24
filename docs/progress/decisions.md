@@ -1,5 +1,15 @@
 ## Decisions taken while coding
 
+- 2026-12-24, merged network checkpoints: do not reuse a completed cap45
+  chain or run the isolated rehearsal when its source graph inputs are stale.
+  Preserve existing scenarios and fail explicitly; cap45 preparation does not
+  yet support automatically replacing a stale completed scenario.
+
+- 2026-12-24, national points (user direction): use the assembled national
+  cell-to-department assignment for area activity points and graph core flags.
+  Routing-only empty cells without an assembled owner use contour membership;
+  transit candidates must exclude the national activity and dropped union.
+
 - 2026-12-24, partial national rehearsal: run only d90/d70 for both configured
   states and baseline/cap45. Read national/area inputs from the source tree,
   keep it read-only, and route all derived layers, atlas products,

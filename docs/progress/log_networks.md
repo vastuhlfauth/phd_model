@@ -3,6 +3,20 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Merge cleanup and point ownership (2026-12-24)
+
+- Merged the national points fixes into the cleanup/rehearsal branch.
+  Graph checkpoints retain only persistent point and graph outputs while
+  clipping marks core from the area's canonical point and transit files.
+- Reuse a completed cap45 chain only when the graph's inputs still match.
+  If they do not, fail without modifying the existing scenario; cap45
+  preparation cannot automatically overwrite a stale scenario.
+- The isolated rehearsal preflights all selected graph checkpoints before
+  running consumers and leaves source inputs unchanged.
+- Validation: 166 targeted tests passed; Ruff clean. The full gridgraph
+  test file was run in two batches after an initial combined run timed out
+  at 110 seconds. No real-data rehearsal was run.
+
 ### Isolated national rehearsal (2026-12-24)
 
 - Added an opt-in d90/d70 rehearsal for both configured states and baseline
@@ -46,6 +60,35 @@ Newest entry first. Add yours at the top.
   lists against their producers; none depend on cleaned split files.
 - Added the d90 both-state smoke commands to `docs/data/step09_points_national.md`.
 - Validation: 53 focused tests passed; Ruff clean. No real-data runs performed.
+
+### National point ownership (2026-12-24)
+
+- Use assembled origin, jobs and destination departments for activity cells;
+  reject conflicting owners and include assigned cells outside the contour.
+  Graphs mark core from each area's point and transit files, not its contour.
+- Transit candidates exclude national activity and dropped cells; otherwise
+  empty cells without an assembled owner retain geometric core membership.
+- d90 2021 points completed in 63.3 s. Both states' required d90
+  cells are covered at both resolutions, with no duplicate cells.
+- Restart 43 required-cell owners and 46 additional positive-job owners;
+  the latter are a conservative superset of outside-cell owners. Do not
+  rerun the remaining areas' points solely because the fingerprint changed.
+- Some assembled jobs >= 1 lack a destination row; N1 needs to audit this.
+  The national point union's existing coverage and duplicate checks remain.
+- Validation: 136 focused synthetic tests passed; Ruff clean.
+- Commands and the restart lists are in `docs/data/step09_points_national.md`.
+
+### Points commune geography (2026-12-24)
+
+- Use the jobs EPCI-aware passage resolver and compose configured PLM parents
+  through the passage before staging FF premises; retain exact reconciliation.
+- Real d27 premises reconciled in 0.85/0.95 s for 2021/2023; its full 2021
+  points attempt was terminated at 110 s during nature processing. Real d75
+  premises reconciled for both years; d15 code 15141 resolved in both vintages.
+- Points fingerprints include `run_points` source and change for all areas.
+  Existing outputs of the 89 passing areas remain untouched, but an all-area
+  points rerun would rebuild them; re-run only the seven failed areas.
+- Tests: 91 passed, 0 failed; Ruff clean.
 
 ### National cost feature acceleration (2026-12-23)
 

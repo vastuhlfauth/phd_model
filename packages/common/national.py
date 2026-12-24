@@ -344,11 +344,12 @@ def build_steps(
         if "points" in wanted:
             steps.append(Step("points", state, (_module(
                 "mobgrid.layers.gridgraph", "points", "--state", state,
-                "--area", "national", "--core-only",
+                "--area", "national", "--core-only", "--repo-root", "{repo_root}",
             ),)))
         if "transit_points" in wanted:
             steps.append(Step("transit_points", state, (_module(
                 "mobgrid.layers.national_transit", "area", "--state", state,
+                "--repo-root", "{repo_root}",
             ),)))
         if "graphs" in wanted:
             steps.append(Step("graphs", state, (_module(
@@ -486,6 +487,18 @@ def _cleaned_national_layers_current(root: Path, state: int) -> bool:
     return True
 
 
+def _graph_checkpoint_current(root: Path, repo_root: Path, state: int) -> bool:
+    """Validate current graph inputs as well as persistent outputs."""
+    from mobgrid.layers import national_graphs
+
+    try:
+        return national_graphs.run(
+            state, root=root, repo_root=repo_root, check_only=True
+        )["status"] == "current"
+    except (OSError, ValueError):
+        return False
+
+
 def _out_of_memory(code: int, log: Path, offset: int) -> bool:
     """Recognise explicit memory failures from this command, not older log lines."""
     if code & 0xFFFFFFFF == 0xC0000017:
@@ -541,16 +554,26 @@ def run_area(
         if step.stage in ("graphs", "grids", "trunk", "connectors", "cap45") \
                 and not force:
             if step.state not in cap45_snapshots:
-                cap45_snapshots[step.state] = _cap45_layer_snapshot_current(
+                snapshot_current = _cap45_layer_snapshot_current(
                     root, step.state
                 )
+                if snapshot_current and not _graph_checkpoint_current(
+                    root, repo_root, step.state
+                ):
+                    raise ValueError(
+                        f"area {spec.name} state {step.state}: completed cap45 "
+                        "snapshot has stale or unavailable graph inputs; restore "
+                        "matching inputs or rebuild in a separate area tree. "
+                        "Existing products were preserved."
+                    )
+                cap45_snapshots[step.state] = snapshot_current
             cap45_snapshot_was_current = cap45_snapshots[step.state]
             if step.stage == "cap45":
-                if step.state not in cleaned_layers:
+                if cap45_snapshot_was_current and step.state not in cleaned_layers:
                     cleaned_layers[step.state] = _cleaned_national_layers_current(
                         root, step.state
                     )
-                if cleaned_layers[step.state]:
+                if cap45_snapshot_was_current and cleaned_layers[step.state]:
                     result.steps[step.key] = StepResult("reused")
                     continue
             elif cap45_snapshot_was_current:

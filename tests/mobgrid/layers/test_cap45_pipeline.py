@@ -4,10 +4,11 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import pyarrow as pa
+import pyarrow.parquet as pq
 import pytest
 from common import national
 from common.areas import resolve_area
-from mobgrid.layers import cap45_pipeline, national_car_trunk
+from mobgrid.layers import cap45_pipeline, national_car_trunk, national_graphs
 from mobgrid.layers.gridgraph import write_point_checkpoint
 from mobgrid.osm.config import car_period_files, load_network_config
 
@@ -48,7 +49,8 @@ def _national_completion_fixture(tmp_path, monkeypatch):
     config.mkdir()
     for name in (
         "pilot.yaml", "network.yaml", "energy.yaml", "cap45.yaml",
-        "national_car.yaml", "resources.yaml", "resources_network.yaml",
+        "national_car.yaml", "national_network.yaml", "resources.yaml",
+        "resources_network.yaml", "areas.yaml",
     ):
         shutil.copyfile(repo / "config" / name, config / name)
     pilot = cap45_pipeline.load_pilot_config(config / "pilot.yaml")
@@ -111,6 +113,57 @@ def _national_completion_fixture(tmp_path, monkeypatch):
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(b"baseline output")
         write_point_checkpoint(marker, "baseline", outputs)
+
+    national_dir = tmp_path / pilot.paths["base"] / "national" / str(state)
+    core = baseline_base / "core"
+    national_dir.mkdir(parents=True)
+    core.mkdir()
+    point_names = (
+        settings.points_200m_pattern, settings.points_1000m_pattern,
+        settings.points_200m_dropped_pattern, settings.points_1000m_dropped_pattern,
+    )
+    for directory, marker_name in (
+        (national_dir, ".national_points.checkpoint.json"),
+        (core, settings.checkpoint_pattern),
+    ):
+        point_files = [directory / name for name in point_names]
+        for path in point_files:
+            pq.write_table(pa.table({"cell_id": [1], "core": [True]}), path)
+        write_point_checkpoint(directory / marker_name, "points", point_files)
+        transit_file = directory / "transit_points_1000m.parquet"
+        pq.write_table(pa.table({"cell_id": [2], "core": [True]}), transit_file)
+        transit_marker = (
+            ".national_transit_points.checkpoint.json"
+            if directory == national_dir else ".transit_points.checkpoint.json"
+        )
+        write_point_checkpoint(directory / transit_marker, "transit", [transit_file])
+    (tmp_path / "contours.parquet").touch()
+    monkeypatch.setattr(national_graphs, "load_manifest", lambda _: [])
+    monkeypatch.setattr(
+        national_graphs, "load_nature_config",
+        lambda _: SimpleNamespace(contours_source="test"),
+    )
+    monkeypatch.setattr(
+        national_graphs, "_find_source",
+        lambda *_: SimpleNamespace(local_path="contours.parquet"),
+    )
+    monkeypatch.setattr(national_graphs, "_create_boundary", lambda *_: None)
+    monkeypatch.setattr(
+        national_graphs.gridgraph, "_build_point_pilot_halo", lambda *_: None
+    )
+    monkeypatch.setattr(
+        national_graphs, "_clip_points",
+        lambda _con, source, output, _resolution, *, own: shutil.copyfile(
+            source, output
+        ),
+    )
+    monkeypatch.setattr(
+        national_graphs, "_merge_points",
+        lambda _con, points, _transit, output: shutil.copyfile(points, output),
+    )
+    monkeypatch.setattr(national_graphs.graph_build, "main", lambda _args: 0)
+    assert national_graphs.run(state, root=tmp_path, repo_root=tmp_path)["status"] \
+        == "written"
 
     def write_stage(marker, outputs, fingerprint):
         for path in outputs:
@@ -502,6 +555,44 @@ def test_national_completion_reuses_runner_after_real_part_creation(
     )
     assert all(item.status == "reused" for item in runner_result.steps.values())
     assert calls == []
+
+
+def test_changed_core_points_after_cleanup_preserves_network_chain(
+    tmp_path, monkeypatch
+):
+    root, pilot, state, spec = _national_completion_fixture(tmp_path, monkeypatch)
+    cap45_pipeline.run_pilot_layers(
+        state, root=root, scenario="cap45", speed_kmh=45.0, area="national"
+    )
+    settings = load_network_config(root / "config" / "network.yaml").gridgraph
+    core = root / pilot.paths["base"] / "network" / str(state) / "national" / "core"
+    point_files = [
+        core / name
+        for name in (
+            settings.points_200m_pattern, settings.points_1000m_pattern,
+            settings.points_200m_dropped_pattern, settings.points_1000m_dropped_pattern,
+        )
+    ]
+    pq.write_table(pa.table({"cell_id": [1, 3], "core": [True, True]}), point_files[1])
+    write_point_checkpoint(core / settings.checkpoint_pattern, "changed", point_files)
+    assert national._cap45_layer_snapshot_current(root, state)
+    assert not national._graph_checkpoint_current(root, root, state)
+    marker = (
+        root / pilot.paths["interim"] / "network" / str(state) / "scenario=cap45"
+        / cap45_pipeline._LAYER_MARKER
+    )
+    monkeypatch.setattr(national, "prepare_area", lambda _spec, _repo: root)
+    steps = national.build_steps(
+        [state], ["graphs", "grids", "trunk", "connectors", "cap45"], None
+    )
+    calls = []
+    before = marker.read_bytes()
+    with pytest.raises(ValueError, match="stale or unavailable graph inputs"):
+        national.run_area(
+            spec, root, steps, runner=lambda command, *_: calls.append(command) or 0
+        )
+    assert not calls
+    assert marker.read_bytes() == before
 
 
 def test_national_completion_recovers_after_record_before_parts(

@@ -31,17 +31,16 @@ def _clip_points(
     source: Path,
     output: Path,
     resolution: int,
+    *,
+    own: Path,
 ) -> None:
-    """Clip cells to the halo and mark core membership by their centres in metres."""
+    """Clip to the halo and mark membership from the area's canonical points."""
     connection.execute(f"""
         COPY (
             SELECT p.* EXCLUDE (core),
                    EXISTS (
-                       SELECT 1 FROM department_boundary d
-                       WHERE ST_Covers(d.geom, ST_Point(
-                           ((p.cell_id % {_CELL_ID_BASE}) + 0.5) * {resolution},
-                           ((p.cell_id // {_CELL_ID_BASE}) + 0.5) * {resolution}
-                       ))
+                       SELECT 1 FROM read_parquet('{gridgraph._sql_path(own)}') o
+                       WHERE o.cell_id = p.cell_id AND o.core
                    ) AS core
             FROM read_parquet('{gridgraph._sql_path(source)}') p
             WHERE EXISTS (
@@ -50,6 +49,9 @@ def _clip_points(
                     ((p.cell_id % {_CELL_ID_BASE}) + 0.5) * {resolution},
                     ((p.cell_id // {_CELL_ID_BASE}) + 0.5) * {resolution}
                 ))
+            ) OR EXISTS (
+                SELECT 1 FROM read_parquet('{gridgraph._sql_path(own)}') o
+                WHERE o.cell_id = p.cell_id AND o.core
             )
             ORDER BY p.cell_id
         ) TO '{gridgraph._sql_path(output)}' (FORMAT PARQUET, COMPRESSION ZSTD)
@@ -125,6 +127,7 @@ def run(
     *,
     root: Path = Path("."),
     repo_root: Path,
+    check_only: bool = False,
 ) -> dict[str, object]:
     """Build checkpointed area graphs from national points and complete costs."""
     from mobgrid.layers.national_transit import _check_marker, load_files
@@ -162,6 +165,13 @@ def run(
     transit = national / files.transit_points_file
     transit_marker = national / files.national_transit_checkpoint
     _check_marker(transit_marker, [transit])
+    core = base / "core"
+    local_points = [core / name for name in (*point_names, *dropped_names)]
+    local_point_marker = core / settings.checkpoint_pattern
+    _check_marker(local_point_marker, local_points)
+    local_transit = core / files.transit_points_file
+    local_transit_marker = core / files.area_transit_checkpoint
+    _check_marker(local_transit_marker, [local_transit])
     cost_metadata = base / "car_peak_model.json"
     if not cost_metadata.is_file():
         raise FileNotFoundError(f"area costs metadata missing: {cost_metadata}")
@@ -183,6 +193,10 @@ def run(
         national_marker,
         transit_marker,
         transit,
+        local_point_marker,
+        *local_points,
+        local_transit_marker,
+        local_transit,
         *national_outputs,
         root / "config" / "pilot.yaml",
         root / "config" / "network.yaml",
@@ -203,6 +217,14 @@ def run(
         *(base / "graph" / f"{mode}.npz" for mode in GRAPH_MODES),
     ]
     marker = base / "graph" / ".national_graphs.checkpoint.json"
+    if check_only:
+        return {
+            "status": (
+                "current"
+                if gridgraph.checkpoint_matches(marker, fingerprint, outputs)
+                else "stale"
+            )
+        }
     logs = root / settings.car_grid_log_directory
     logs.mkdir(parents=True, exist_ok=True)
     log = logs / f"{date.today()}_national_graphs_{state}.log"
@@ -226,10 +248,18 @@ def run(
                     )
                     child = work / point_names[0]
                     parent = work / point_names[1]
-                    _clip_points(connection, national / point_names[0], child, 200)
-                    _clip_points(connection, national / point_names[1], parent, 1000)
+                    _clip_points(
+                        connection, national / point_names[0], child, 200,
+                        own=local_points[0],
+                    )
+                    _clip_points(
+                        connection, national / point_names[1], parent, 1000,
+                        own=local_points[1],
+                    )
                     clipped_transit = work / files.transit_points_file
-                    _clip_points(connection, transit, clipped_transit, 1000)
+                    _clip_points(
+                        connection, transit, clipped_transit, 1000, own=local_transit
+                    )
                     combined = work / f"transit_{point_names[1]}"
                     _merge_points(connection, parent, clipped_transit, combined)
                     replace_with_retry(combined, parent)

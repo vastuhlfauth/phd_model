@@ -115,7 +115,7 @@ def test_core_points_stage_is_additive_and_rechecks_checkpoint(repo):
     assert _names(steps) == ["road_edges_2021", "points_2021"]
     assert steps[-1].commands[0][2:] == (
         "mobgrid.layers.gridgraph", "points", "--state", "2021",
-        "--area", "national", "--core-only",
+        "--area", "national", "--core-only", "--repo-root", "{repo_root}",
     )
     spec = resolve_area("d90", repo)
     calls = []
@@ -422,6 +422,10 @@ def test_finished_cap45_chain_is_reused_without_running_area_stages(repo, monkey
         lambda root, state: checked_snapshot.append((root.name, state)) or True,
     )
     monkeypatch.setattr(
+        national, "_graph_checkpoint_current", lambda root, repo_root, state: True,
+        raising=False,
+    )
+    monkeypatch.setattr(
         national, "_cleaned_national_layers_current",
         lambda root, state: checked_clean.append((root.name, state)) or True,
     )
@@ -479,6 +483,10 @@ def test_stale_cleaned_layers_force_area_stages_on_next_invocation(
         national, "_cap45_layer_snapshot_current",
         lambda root, state: next(snapshot_results),
     )
+    monkeypatch.setattr(
+        national, "_graph_checkpoint_current", lambda root, repo_root, state: True,
+        raising=False,
+    )
 
     def stale_layers(root, state):
         raise national_car_trunk.StaleCleanedTrunkPartError(
@@ -506,6 +514,34 @@ def test_stale_cleaned_layers_force_area_stages_on_next_invocation(
     )
     assert all(step.status == "done" for step in result.steps.values())
     assert len(calls) == sum(len(step.commands) for step in steps)
+
+
+def test_changed_point_ownership_preserves_cleaned_network_chain(repo, monkeypatch):
+    steps = national.build_steps(
+        [2021], ["graphs", "grids", "trunk", "connectors", "cap45"], None
+    )
+    monkeypatch.setattr(national, "_cap45_layer_snapshot_current", lambda *_: True)
+    monkeypatch.setattr(
+        national, "_graph_checkpoint_current", lambda *_: False, raising=False
+    )
+    monkeypatch.setattr(national, "_cleaned_national_layers_current", lambda *_: True)
+    calls = []
+    spec = resolve_area("d90", repo)
+    root = national.prepare_area(spec, repo)
+    pilot = yaml.safe_load((root / "config" / "pilot.yaml").read_text())
+    marker = (
+        root / pilot["paths"]["interim"] / "network" / "2021"
+        / "scenario=cap45" / ".cap45_layers.checkpoint.json"
+    )
+    marker.parent.mkdir(parents=True)
+    marker.write_text("stale")
+    with pytest.raises(ValueError, match="stale or unavailable graph inputs"):
+        national.run_area(
+            spec, repo, steps,
+            runner=lambda command, cwd, log: calls.append(command) or 0,
+        )
+    assert calls == []
+    assert marker.read_text() == "stale"
 
 
 def test_network_stage_memory_is_separate_and_old_stages_do_not_read_it(repo):

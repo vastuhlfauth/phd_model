@@ -39,7 +39,14 @@ def test_graph_checkpoint_and_consumers_survive_split_cleanup(tmp_path, monkeypa
     for resolution in (200, 1000):
         for suffix in ("", "_dropped"):
             path = national / f"points_{resolution}m{suffix}.parquet"
-            pq.write_table(pa.table({"cell_id": [1], "core": [True]}), path)
+            cells = [] if suffix else [0, 1]
+            pq.write_table(
+                pa.table({
+                    "cell_id": pa.array(cells, type=pa.int64()),
+                    "core": pa.array([True] * len(cells), type=pa.bool_()),
+                }),
+                path,
+            )
             point_outputs.append(path)
     write_point_checkpoint(
         national / ".national_points.checkpoint.json", "x", point_outputs
@@ -48,6 +55,28 @@ def test_graph_checkpoint_and_consumers_survive_split_cleanup(tmp_path, monkeypa
     pq.write_table(pa.table({"cell_id": [2], "core": [True]}), transit)
     write_point_checkpoint(
         national / ".national_transit_points.checkpoint.json", "x", [transit]
+    )
+    core = area / "core"
+    core.mkdir()
+    local_points = []
+    for source in point_outputs:
+        target = core / source.name
+        cells = [] if "_dropped" in source.name else [1]
+        pq.write_table(
+            pa.table({
+                "cell_id": pa.array(cells, type=pa.int64()),
+                "core": pa.array([True] * len(cells), type=pa.bool_()),
+            }),
+            target,
+        )
+        local_points.append(target)
+    write_point_checkpoint(
+        core / ".gridgraph_points.checkpoint.json", "x", local_points
+    )
+    local_transit = core / transit.name
+    shutil.copyfile(transit, local_transit)
+    write_point_checkpoint(
+        core / ".transit_points.checkpoint.json", "x", [local_transit]
     )
     monkeypatch.setattr(national_graphs, "load_manifest", lambda _: [])
     monkeypatch.setattr(
@@ -59,16 +88,16 @@ def test_graph_checkpoint_and_consumers_survive_split_cleanup(tmp_path, monkeypa
         lambda *_: type("Source", (), {"local_path": "contours.parquet"})(),
     )
     monkeypatch.setattr(national_graphs, "_create_boundary", lambda *_: None)
+    def build_halo(connection, *_args):
+        connection.execute("""
+            CREATE TEMP TABLE pilot_halo AS
+            SELECT ST_GeomFromText(
+                'POLYGON ((0 0,1000 0,1000 1000,0 1000,0 0))'
+            ) geom
+        """)
+
     monkeypatch.setattr(
-        national_graphs.gridgraph, "_build_point_pilot_halo", lambda *args: None
-    )
-    monkeypatch.setattr(
-        national_graphs, "_clip_points",
-        lambda _con, source, output, _resolution: shutil.copyfile(source, output),
-    )
-    monkeypatch.setattr(
-        national_graphs, "_merge_points",
-        lambda _con, points, _transit, output: shutil.copyfile(points, output),
+        national_graphs.gridgraph, "_build_point_pilot_halo", build_halo
     )
 
     def build(_args):
@@ -84,6 +113,10 @@ def test_graph_checkpoint_and_consumers_survive_split_cleanup(tmp_path, monkeypa
 
     monkeypatch.setattr(national_graphs.graph_build, "main", build)
     assert national_graphs.run(2021, root=root, repo_root=repo)["status"] == "written"
+    graph_points = pq.read_table(area / "points_1000m.parquet").to_pylist()
+    assert [(row["cell_id"], row["core"]) for row in graph_points] == [
+        (0, False), (1, True), (2, True),
+    ]
 
     cap_split = (
         root / "data" / "base" / "network" / "2021" / "scenario=cap45" / "_split"
@@ -104,11 +137,27 @@ def test_graph_checkpoint_and_consumers_survive_split_cleanup(tmp_path, monkeypa
     monkeypatch.setattr(national_atlas, "area_root", lambda spec, _root: spec)
     national_atlas._check_area_graph(root, 2021, "33", "walk")
     assert national_graphs.run(2021, root=root, repo_root=repo)["status"] == "skipped"
+    assert national_graphs.run(
+        2021, root=root, repo_root=repo, check_only=True
+    )["status"] == "current"
+    pq.write_table(
+        pa.table({"cell_id": [0, 1], "core": [True, True]}),
+        core / "points_1000m.parquet",
+    )
+    write_point_checkpoint(
+        core / ".gridgraph_points.checkpoint.json", "changed", local_points
+    )
+    assert national_graphs.run(
+        2021, root=root, repo_root=repo, check_only=True
+    )["status"] == "stale"
+    assert not (area / "_split" / "edges.parquet").exists()
 
 
 def test_clip_points_uses_cell_centres_and_marks_area_core(tmp_path):
     source = tmp_path / "national.parquet"
     output = tmp_path / "clipped.parquet"
+    own = tmp_path / "own.parquet"
+    pq.write_table(pa.table({"cell_id": [0], "core": [True]}), own)
     pq.write_table(
         pa.table(
             {
@@ -133,7 +182,7 @@ def test_clip_points_uses_cell_centres_and_marks_area_core(tmp_path):
                 'POLYGON ((0 0, 2500 0, 2500 1000, 0 1000, 0 0))'
             ) AS geom
         """)
-        national_graphs._clip_points(connection, source, output, 1000)
+        national_graphs._clip_points(connection, source, output, 1000, own=own)
     rows = pq.read_table(output).to_pylist()
     assert [(row["cell_id"], row["core"]) for row in rows] == [
         (0, True),
@@ -159,7 +208,7 @@ def test_clipped_transit_keeps_owner_location_and_rejects_activity_collision(tmp
             SELECT ST_GeomFromText('POLYGON ((0 0,3000 0,3000 1000,0 1000,0 0))') geom
         """)
         clipped = tmp_path / "clipped.parquet"
-        national_graphs._clip_points(connection, transit, clipped, 1000)
+        national_graphs._clip_points(connection, transit, clipped, 1000, own=activity)
         national_graphs._merge_points(connection, activity, clipped, output)
         rows = pq.read_table(output).to_pylist()
         assert [(r["cell_id"], r["x"], r["core"]) for r in rows] == [
@@ -167,6 +216,22 @@ def test_clipped_transit_keeps_owner_location_and_rejects_activity_collision(tmp
         ]
         with pytest.raises(ValueError, match="both activity and transit"):
             national_graphs._merge_points(connection, transit, clipped, output)
+
+
+def test_clip_points_uses_canonical_area_ownership_outside_boundary(tmp_path):
+    source = tmp_path / "national.parquet"
+    own = tmp_path / "own.parquet"
+    output = tmp_path / "clipped.parquet"
+    pq.write_table(pa.table({"cell_id": [0, 1, 2], "core": [True] * 3}), source)
+    pq.write_table(pa.table({"cell_id": [1, 2], "core": [True, True]}), own)
+    with duckdb.connect() as connection:
+        connection.execute("LOAD spatial")
+        connection.execute("""
+            CREATE TEMP TABLE pilot_halo AS
+            SELECT ST_GeomFromText('POLYGON ((0 0,2000 0,2000 1000,0 1000,0 0))') geom
+        """)
+        national_graphs._clip_points(connection, source, output, 1000, own=own)
+    assert pq.read_table(output)["core"].to_pylist() == [False, True, True]
 
 
 def test_transit_points_are_generated_only_for_empty_core_cells(tmp_path):
@@ -254,6 +319,19 @@ def test_graph_stage_reuses_checkpoints_and_refreshes_costs(tmp_path, monkeypatc
     write_point_checkpoint(
         national / ".national_transit_points.checkpoint.json", "x", [transit]
     )
+    core = area / "core"
+    core.mkdir()
+    core_outputs = [core / path.name for path in outputs]
+    for source, target in zip(outputs, core_outputs, strict=True):
+        shutil.copyfile(source, target)
+    write_point_checkpoint(
+        core / ".gridgraph_points.checkpoint.json", "x", core_outputs
+    )
+    core_transit = core / transit.name
+    shutil.copyfile(transit, core_transit)
+    write_point_checkpoint(
+        core / ".transit_points.checkpoint.json", "x", [core_transit]
+    )
     monkeypatch.setattr(national_graphs, "load_manifest", lambda _: [])
     monkeypatch.setattr(
         national_graphs, "load_nature_config",
@@ -271,7 +349,9 @@ def test_graph_stage_reuses_checkpoints_and_refreshes_costs(tmp_path, monkeypatc
     )
     monkeypatch.setattr(
         national_graphs, "_clip_points",
-        lambda _con, source, output, _resolution: shutil.copyfile(source, output),
+        lambda _con, source, output, _resolution, *, own: shutil.copyfile(
+            source, output
+        ),
     )
     monkeypatch.setattr(
         national_graphs, "_merge_points",

@@ -8,7 +8,7 @@ from collections.abc import Sequence
 from datetime import date
 from pathlib import Path
 
-from common.areas import metropolitan_departments
+from common.areas import area_root, metropolitan_departments, resolve_area
 from common.config import load_pilot_config
 
 from mobgrid.layers import (
@@ -16,6 +16,7 @@ from mobgrid.layers import (
     national_car_checks,
     national_car_graph,
     national_car_trunk,
+    national_graphs,
 )
 from mobgrid.od import national_atlas, national_atlas_report
 from mobgrid.od.config import load_od_config
@@ -195,6 +196,17 @@ def run_rehearsal(
         )
 
     try:
+        for state in states:
+            for department in departments:
+                area = area_root(resolve_area(f"d{department}", input_root), input_root)
+                graph = national_graphs.run(
+                    state, root=area, repo_root=input_root, check_only=True
+                )
+                if graph["status"] != "current":
+                    raise ValueError(
+                        f"area d{department} state {state} graph is stale; "
+                        "rehearsal inputs were left unchanged"
+                    )
         for state in states:
             for scenario in scenarios:
                 bridge = national_bridges.assemble(
