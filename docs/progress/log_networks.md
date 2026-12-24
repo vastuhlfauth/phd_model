@@ -3,6 +3,18 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Points commune geography (2026-12-24)
+
+- Use the jobs EPCI-aware passage resolver and compose configured PLM parents
+  through the passage before staging FF premises; retain exact reconciliation.
+- Real d27 premises reconciled in 0.85/0.95 s for 2021/2023; its full 2021
+  points attempt was terminated at 110 s during nature processing. Real d75
+  premises reconciled for both years; d15 code 15141 resolved in both vintages.
+- Points fingerprints include `run_points` source and change for all areas.
+  Existing outputs of the 89 passing areas remain untouched, but an all-area
+  points rerun would rebuild them; re-run only the seven failed areas.
+- Tests: 91 passed, 0 failed; Ruff clean.
+
 ### National cost feature acceleration (2026-12-23)
 
 - Compute only the terms selected by each national speed model; retain the

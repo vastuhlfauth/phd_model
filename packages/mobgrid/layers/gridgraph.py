@@ -3598,9 +3598,15 @@ def run_points(
             jobs.premises.vintages[year],
             jobs.geography,
             selected_communes=set(members),
+            epci_by_commune=members,
         )
         for year in years
     }
+    for passage in passages.values():
+        passage.update({
+            native: passage.get(commune, commune)
+            for native, commune in origins.cog_arrondissements.items()
+        })
     premise_sources = {
         year: [
             _rooted_path(

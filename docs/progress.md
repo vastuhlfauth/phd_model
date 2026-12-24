@@ -57,6 +57,13 @@ Read this file at the start of every task and update it at the end.
 
 ## Current network work
 
+- Points use the jobs EPCI-aware passage and configured arrondissement
+  mappings before reconciling premises. d27 and d75 premises reconciled for
+  both years; d15's split passage resolved for both vintages. The d27 full
+  points attempt was stopped at 110 s before completion.
+- The points logic fingerprint changes for every area. Run only the seven
+  failed areas to retain the other 89 existing outputs; a later all-area
+  points invocation will rebuild those checkpoints.
 - National cost features now use model-selected terms and reusable activity and
   junction indexes; batch checkpoints rebuild after the algorithm change.
   d90/d33 samples match saved radar and peak calculations for both states.

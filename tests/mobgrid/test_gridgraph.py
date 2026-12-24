@@ -3271,6 +3271,7 @@ def test_points_command_builds_outputs_and_honours_checkpoint(
             for year in (2022, 2024)
         },
         downscale=SimpleNamespace(ff_vintage=2022),
+        cog_arrondissements={"75101": "75056"},
     )
     jobs = SimpleNamespace(
         geography=SimpleNamespace(epci_source="epci", passage_source="passage"),
@@ -3335,7 +3336,12 @@ def test_points_command_builds_outputs_and_honours_checkpoint(
         "_read_epci_members",
         lambda *_: {"01001": "01001"},
     )
-    monkeypatch.setattr(gridgraph, "_read_passage", lambda *_args, **_kwargs: {})
+    def read_passage(*_args, **kwargs):
+        assert kwargs["selected_communes"] == {"01001"}
+        assert kwargs["epci_by_commune"] == {"01001": "01001"}
+        return {"75056": "75055"}
+
+    monkeypatch.setattr(gridgraph, "_read_passage", read_passage)
     monkeypatch.setattr(
         gridgraph,
         "_point_cell_inputs",
@@ -3343,6 +3349,7 @@ def test_points_command_builds_outputs_and_honours_checkpoint(
     )
 
     def stage_premises(temporary_directory, year, *_args):
+        assert _args[1]["75101"] == "75055"
         path = temporary_directory / f"premises_{year}.parquet"
         x_values = [1100.0] if year == 2021 else []
         pq.write_table(

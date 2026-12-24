@@ -6,10 +6,20 @@ cell centre and the same département boundary as destination flags. The halo
 network supplies candidate nodes, not halo-cell weights. Each area generates
 transit points separately, only for empty core cells.
 
+After the 2026-12-24 commune-geography repair, restart only the seven failed
+areas to retain the 89 completed outputs:
+
+```powershell
+python -m common.national run --states 2021 2023 --stages points --areas d13 d15 d27 d60 d69 d75 d85 --workers 3
+```
+
+The repair changes every points fingerprint; an all-area points rerun would
+rebuild completed areas. Once the seven areas succeed,
+continue with the national unions and transit points.
+
 After all areas' points and N1 national origins and destinations are complete:
 
 ```powershell
-python -m common.national run --states 2021 2023 --stages points --workers 3
 python -m mobgrid.layers.national_points --state 2021
 python -m mobgrid.layers.national_points --state 2023
 python -m common.national run --states 2021 2023 --stages transit_points --workers 3
