@@ -3,6 +3,23 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### National point ownership (2026-12-24)
+
+- Use assembled origin, jobs and destination departments for activity cells;
+  reject conflicting owners and include assigned cells outside the contour.
+  Graphs mark core from each area's point and transit files, not its contour.
+- Transit candidates exclude national activity and dropped cells; otherwise
+  empty cells without an assembled owner retain geometric core membership.
+- d90 2021 points completed in 63.3 s. Both states' required d90
+  cells are covered at both resolutions, with no duplicate cells.
+- Restart 43 required-cell owners and 46 additional positive-job owners;
+  the latter are a conservative superset of outside-cell owners. Do not
+  rerun the remaining areas' points solely because the fingerprint changed.
+- Some assembled jobs >= 1 lack a destination row; N1 needs to audit this.
+  The national point union's existing coverage and duplicate checks remain.
+- Validation: 136 focused synthetic tests passed; Ruff clean.
+- Commands and the restart lists are in `docs/data/step09_points_national.md`.
+
 ### Points commune geography (2026-12-24)
 
 - Use the jobs EPCI-aware passage resolver and compose configured PLM parents

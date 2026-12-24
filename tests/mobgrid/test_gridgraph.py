@@ -1,5 +1,6 @@
 import json
 import os
+import shutil
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -3523,8 +3524,47 @@ def test_points_command_builds_outputs_and_honours_checkpoint(
         """)
 
     monkeypatch.setattr(gridgraph, "_create_boundary", create_core)
+    shutil.copyfile("config/destinations.yaml", root / "config" / "destinations.yaml")
+    for year in (2021, 2023):
+        national = root / "data" / "base" / "national" / str(year)
+        national.mkdir(parents=True)
+        for resolution, suffix in ((200, "200m"), (1000, "1km")):
+            for kind in ("origins", "jobs"):
+                table = pq.read_table(inputs[year][resolution][kind])
+                owners = [
+                    "01" if (cell % 100000 + 0.5) * resolution <= 2600 else "02"
+                    for cell in table["cell_id"].to_pylist()
+                ]
+                table = table.append_column(
+                    "department", pa.array(owners, type=pa.string())
+                )
+                if year == 2021 and kind == "origins":
+                    outside = 3000 // resolution
+                    table = pa.concat_tables([
+                        table,
+                        pa.table({
+                            "cell_id": pa.array([outside], type=pa.int64()),
+                            "ind" if resolution == 200 else "individuals": [1.0],
+                            "department": ["01"],
+                        }),
+                    ])
+                pq.write_table(
+                    table,
+                    national / f"{kind}_{suffix}.parquet",
+                )
+        pq.write_table(
+            pa.table({
+                "res": pa.array([], type=pa.int32()),
+                "cell_id": pa.array([], type=pa.int64()),
+                "department": pa.array([], type=pa.string()),
+                "flags": pa.array([], type=pa.int64()),
+                "scenario": pa.array([], type=pa.string()),
+            }),
+            national / "destinations.parquet",
+        )
     assert main(
-        ["points", "--state", "2021", "--area", "pilot", "--core-only"], root=root
+        ["points", "--state", "2021", "--area", "pilot", "--core-only",
+         "--repo-root", str(root)], root=root
     ) == 0
     assert nature_halos[-1] == 0.05
     capsys.readouterr()
@@ -3535,12 +3575,16 @@ def test_points_command_builds_outputs_and_honours_checkpoint(
         assert all(core["core"])
         assert all(
             (cell % 100000) * resolution + resolution / 2 <= 2600
+            or cell == 3000 // resolution
             for cell in core["cell_id"]
         )
         if resolution == 1000:
             assert "transit" not in core["role"]
         for cell, node in zip(core["cell_id"], core["node_id"], strict=True):
-            assert node == pilot_points["node_id"][pilot_points["cell_id"].index(cell)]
+            if cell != 3000 // resolution:
+                assert node == pilot_points["node_id"][
+                    pilot_points["cell_id"].index(cell)
+                ]
         dropped = pq.read_table(
             root
             / f"data/base/network/2021/pilot/core/points_{resolution}m_dropped.parquet"
@@ -3548,5 +3592,7 @@ def test_points_command_builds_outputs_and_honours_checkpoint(
         assert all(dropped["core"])
         assert all(
             (cell % 100000) * resolution + resolution / 2 <= 2600
+            or cell == 3000 // resolution
             for cell in dropped["cell_id"]
         )
+        assert 3000 // resolution in core["cell_id"] + dropped["cell_id"]

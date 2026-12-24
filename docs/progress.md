@@ -57,13 +57,23 @@ Read this file at the start of every task and update it at the end.
 
 ## Current network work
 
+- National core points use the assembled cell owners across both states;
+  area graphs preserve point and transit ownership. Transit excludes national
+  activity and dropped cells. The point union coverage check is unchanged.
+- Restart the 43 areas with missing required cells plus 46 additional areas
+  with missing positive-job cells, then rebuild both unions and all transit
+  points. The additional list is a conservative audit, not a count of outside
+  cells. See `docs/data/step09_points_national.md`.
+- Open: some national jobs >= 1 have no national destination row (for example
+  2021 cell 1444518826); N1 must check destinations after the jobs assembly.
+- d90 2021 real points completed; both years' required d90 cells are present
+  at both resolutions, with no duplicates.
 - Points use the jobs EPCI-aware passage and configured arrondissement
   mappings before reconciling premises. d27 and d75 premises reconciled for
   both years; d15's split passage resolved for both vintages. The d27 full
   points attempt was stopped at 110 s before completion.
-- The points logic fingerprint changes for every area. Run only the seven
-  failed areas to retain the other 89 existing outputs; a later all-area
-  points invocation will rebuild those checkpoints.
+- The points logic fingerprint changes for every area; retain checkpoints for
+  areas outside the selected restart rather than invoking all-area points.
 - National cost features now use model-selected terms and reusable activity and
   junction indexes; batch checkpoints rebuild after the algorithm change.
   d90/d33 samples match saved radar and peak calculations for both states.

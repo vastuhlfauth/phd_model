@@ -1,5 +1,10 @@
 ## Decisions taken while coding
 
+- 2026-12-24, national points (user direction): use the assembled national
+  cell-to-department assignment for area activity points and graph core flags.
+  Routing-only empty cells without an assembled owner use contour membership;
+  transit candidates must exclude the national activity and dropped union.
+
 - 2026-12-22, national assembly (user decision, exception to section 7.6):
   sum jobs from all area files per cell. For every other layer, keep the core
   value; if its centre is outside all department contours, choose the nearest

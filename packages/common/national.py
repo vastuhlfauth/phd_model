@@ -344,11 +344,12 @@ def build_steps(
         if "points" in wanted:
             steps.append(Step("points", state, (_module(
                 "mobgrid.layers.gridgraph", "points", "--state", state,
-                "--area", "national", "--core-only",
+                "--area", "national", "--core-only", "--repo-root", "{repo_root}",
             ),)))
         if "transit_points" in wanted:
             steps.append(Step("transit_points", state, (_module(
                 "mobgrid.layers.national_transit", "area", "--state", state,
+                "--repo-root", "{repo_root}",
             ),)))
         if "graphs" in wanted:
             steps.append(Step("graphs", state, (_module(

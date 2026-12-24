@@ -115,7 +115,7 @@ def test_core_points_stage_is_additive_and_rechecks_checkpoint(repo):
     assert _names(steps) == ["road_edges_2021", "points_2021"]
     assert steps[-1].commands[0][2:] == (
         "mobgrid.layers.gridgraph", "points", "--state", "2021",
-        "--area", "national", "--core-only",
+        "--area", "national", "--core-only", "--repo-root", "{repo_root}",
     )
     spec = resolve_area("d90", repo)
     calls = []

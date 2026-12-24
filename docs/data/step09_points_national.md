@@ -2,30 +2,42 @@
 
 The per-area `points` stage writes core-only point and dropped-cell files under
 each area's `data/base/network/{state}/national/core/`. Membership uses the
-cell centre and the same département boundary as destination flags. The halo
-network supplies candidate nodes, not halo-cell weights. Each area generates
-transit points separately, only for empty core cells.
+assembled national origin, jobs and destination owners, including outside
+cells, with contour membership for cells without an assembled assignment.
+The halo network supplies candidate nodes. Graphs preserve the activity and
+transit owners from the area files. Transit uses the national points and
+dropped union as occupied cells; empty cells without a national assignment use
+contour membership.
 
-After the 2026-12-24 commune-geography repair, restart only the seven failed
-areas to retain the 89 completed outputs:
-
-```powershell
-python -m common.national run --states 2021 2023 --stages points --areas d13 d15 d27 d60 d69 d75 d85 --workers 3
-```
-
-The repair changes every points fingerprint; an all-area points rerun would
-rebuild completed areas. Once the seven areas succeed,
-continue with the national unions and transit points.
-
-After all areas' points and N1 national origins and destinations are complete:
+The 2026-12-24 repair changes every point fingerprint. The first list below
+contains the 43 owners with missing inhabited or flagged cells. A further
+46 owners have missing positive-job cells; this conservative audit includes
+cells not necessarily outside a contour and includes the previously failed
+areas. Rerun both lists, not all areas. National inputs for both states must be
+complete and unchanged throughout the run.
 
 ```powershell
+$required = 'd01 d02 d04 d05 d06 d08 d09 d11 d13 d14 d17 d22 d25 d29 d2A d2B d30 d31 d33 d34 d35 d39 d40 d44 d50 d54 d55 d56 d57 d59 d62 d64 d65 d66 d67 d68 d73 d74 d76 d80 d83 d85 d90'.Split(' ')
+$additional = 'd03 d07 d10 d12 d15 d16 d18 d19 d21 d23 d24 d26 d27 d28 d32 d36 d37 d38 d41 d42 d45 d46 d47 d48 d49 d51 d52 d53 d58 d60 d61 d63 d69 d70 d72 d75 d77 d79 d81 d82 d86 d87 d88 d89 d91 d93'.Split(' ')
+python -m common.national run --states 2021 2023 --stages points --areas $required --workers 3
+if ($LASTEXITCODE -ne 0) { throw 'required area points failed' }
+python -m common.national run --states 2021 2023 --stages points --areas $additional --workers 3
+if ($LASTEXITCODE -ne 0) { throw 'additional area points failed' }
 python -m mobgrid.layers.national_points --state 2021
+if ($LASTEXITCODE -ne 0) { throw '2021 points union failed' }
 python -m mobgrid.layers.national_points --state 2023
+if ($LASTEXITCODE -ne 0) { throw '2023 points union failed' }
 python -m common.national run --states 2021 2023 --stages transit_points --workers 3
+if ($LASTEXITCODE -ne 0) { throw 'area transit points failed' }
 python -m mobgrid.layers.national_transit assemble --state 2021
+if ($LASTEXITCODE -ne 0) { throw '2021 transit union failed' }
 python -m mobgrid.layers.national_transit assemble --state 2023
+if ($LASTEXITCODE -ne 0) { throw '2023 transit union failed' }
 ```
+
+The audit also found national jobs >= 1 without a destination row (e.g.
+2021 cell 1444518826). The point union does not check this landgrid
+consistency; have N1 check destination flags against assembled jobs.
 
 Assembly requires all 96 areas and valid area point checkpoints. It writes
 `points_200m.parquet`, `points_1000m.parquet`, and their corresponding
@@ -45,8 +57,9 @@ python -m mobgrid.layers.national_bridges --state 2021
 python -m mobgrid.layers.national_bridges --state 2023
 ```
 
-Each graph stage clips national activity and transit points to the halo and
-rebuilds point-enabled graphs. Grid searches use core origins and retain
+Each graph stage clips national activity and transit points to the halo,
+retains its own points outside that halo, and rebuilds point-enabled graphs.
+Grid searches use core origins and retain
 halo destinations. Trunk links use the area network; connectors search from
 core ramps, while bridge targets include halo ramps. Areas with no trunk or no
 core ramps produce empty layers.

@@ -63,7 +63,9 @@ def _check_marker(marker: Path, outputs: Sequence[Path]) -> None:
         raise ValueError(f"checkpoint incomplete or stale: {marker}")
 
 
-def area(state: int, *, root: Path = Path(".")) -> dict[str, object]:
+def area(
+    state: int, *, root: Path = Path("."), repo_root: Path
+) -> dict[str, object]:
     """Generate transit points only in empty core cells using the halo network."""
     root = root.resolve()
     pilot = load_pilot_config(root / "config" / "pilot.yaml")
@@ -95,6 +97,10 @@ def area(state: int, *, root: Path = Path(".")) -> dict[str, object]:
     inputs: list[Path] = []
     try:
         _check_marker(point_marker, point_outputs)
+        national = repo_root.resolve() / pilot.paths["base"] / "national" / str(state)
+        national_points = [national / path.name for path in point_outputs]
+        national_marker = national / ".national_points.checkpoint.json"
+        _check_marker(national_marker, national_points)
         manifest_path = root / "config" / "sources.yaml"
         nature_path = root / "config" / "nature.yaml"
         manifest = load_manifest(manifest_path)
@@ -107,6 +113,8 @@ def area(state: int, *, root: Path = Path(".")) -> dict[str, object]:
             contours,
             point_marker,
             *point_outputs,
+            national_marker,
+            *national_points,
             manifest_path,
             nature_path,
             root / "config" / "pilot.yaml",
@@ -134,10 +142,16 @@ def area(state: int, *, root: Path = Path(".")) -> dict[str, object]:
                     _create_boundary(connection, contours, pilot.department)
                     point_path = gridgraph._sql_path(point_outputs[1])
                     dropped_path = gridgraph._sql_path(point_outputs[3])
+                    national_point_path = gridgraph._sql_path(national_points[1])
+                    national_dropped_path = gridgraph._sql_path(national_points[3])
                     occupied_path = gridgraph._sql_path(occupied)
                     connection.execute(f"""
                         COPY (SELECT cell_id FROM read_parquet('{point_path}')
-                              UNION SELECT cell_id FROM read_parquet('{dropped_path}'))
+                              UNION SELECT cell_id FROM read_parquet('{dropped_path}')
+                              UNION SELECT cell_id
+                                    FROM read_parquet('{national_point_path}')
+                              UNION SELECT cell_id
+                                    FROM read_parquet('{national_dropped_path}'))
                         TO '{occupied_path}' (FORMAT PARQUET)
                     """)
                     national_graphs._build_core_transit(
@@ -318,9 +332,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("command", choices=("area", "assemble"))
     parser.add_argument("--state", type=int, required=True)
     parser.add_argument("--root", type=Path, default=Path.cwd())
+    parser.add_argument("--repo-root", type=Path)
     args = parser.parse_args(argv)
+    if args.command == "area" and args.repo_root is None:
+        parser.error("area requires --repo-root")
     result = (
-        area(args.state, root=args.root)
+        area(args.state, root=args.root, repo_root=args.repo_root)
         if args.command == "area"
         else assemble(args.state, root=args.root)
     )

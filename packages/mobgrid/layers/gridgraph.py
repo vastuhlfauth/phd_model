@@ -31,6 +31,7 @@ from common.config import load_pilot_config
 from common.fileio import replace_with_retry
 from common.grid import _CELL_ID_BASE, NEIGHBOUR_OFFSETS
 from landgrid.destinations import _create_boundary
+from landgrid.destinations import load_config as load_destinations_config
 from landgrid.jobs.controls import (
     PremisesConfig,
     _read_epci_members,
@@ -1838,6 +1839,132 @@ def _point_cell_inputs(
     return result
 
 
+def _national_point_inputs(
+    national: Path, years: tuple[int, ...], resolution: int
+) -> dict[int, dict[str, Path]]:
+    """Return the assembled landgrid files defining national cell ownership."""
+    from landgrid.national_assembly import LAYERS
+
+    layers = {
+        kind: next(
+            name for name, (_, size) in LAYERS.items()
+            if name.startswith(f"{kind}_") and size == resolution
+        )
+        for kind in ("origins", "jobs")
+    }
+    layers["destinations"] = "destinations"
+    return {
+        year: {kind: national / str(year) / f"{name}.parquet"
+               for kind, name in layers.items()}
+        for year in years
+    }
+
+
+def _apply_national_point_ownership(
+    connection: duckdb.DuckDBPyConnection,
+    national: Path,
+    years: tuple[int, ...],
+    resolution: int,
+    department: str,
+    scenario: str,
+    *,
+    jobs_mask: int,
+    service_mask: int,
+    nature_mask: int,
+) -> None:
+    """Use assembled owners for core points, including outside cells (7.6)."""
+    paths = _national_point_inputs(national, years, resolution)
+    residents_column = "ind" if resolution == 200 else "individuals"
+    rows = []
+    for year in years:
+        origins = _sql_path(paths[year]["origins"])
+        jobs = _sql_path(paths[year]["jobs"])
+        destinations = _sql_path(paths[year]["destinations"])
+        safe_scenario = scenario.replace("'", "''")
+        rows.extend((
+            f"""SELECT cell_id, department, {year} AS year, TRUE residents,
+                       FALSE jobs_ge1, FALSE jobs_lt1, FALSE services, FALSE nature
+                FROM read_parquet('{origins}')
+                WHERE coalesce({residents_column}, 0) > 0""",
+            f"""SELECT cell_id, department, {year} AS year, FALSE residents,
+                       jobs >= 1 jobs_ge1, jobs < 1 jobs_lt1,
+                       FALSE services, FALSE nature
+                FROM read_parquet('{jobs}') WHERE jobs > 0""",
+            f"""SELECT cell_id, department, {year} AS year, FALSE residents,
+                       (flags & {jobs_mask}) != 0 jobs_ge1, FALSE jobs_lt1,
+                       (flags & {service_mask}) != 0 services,
+                       (flags & {nature_mask}) != 0 nature
+                FROM read_parquet('{destinations}')
+                WHERE res = {resolution} AND scenario = '{safe_scenario}'
+                    AND flags != 0""",
+        ))
+    connection.execute(
+        "CREATE OR REPLACE TEMP VIEW _national_point_rows AS "
+        + " UNION ALL ".join(rows)
+    )
+    connection.execute(f"""
+        CREATE OR REPLACE TEMP TABLE _point_owners AS
+        SELECT cell_id, min(department) department,
+               count(DISTINCT department) owner_count,
+               count(*) FILTER (WHERE department IS NULL) missing_owners
+        FROM _national_point_rows
+        WHERE cell_id IN (SELECT cell_id FROM _point_cells_{resolution})
+           OR cell_id IN (
+               SELECT cell_id FROM _national_point_rows WHERE department = ?
+           )
+        GROUP BY cell_id
+    """, [department])
+    invalid = connection.execute(
+        "SELECT count(*) FROM _point_owners "
+        "WHERE owner_count != 1 OR missing_owners != 0"
+    ).fetchone()[0]
+    if invalid:
+        raise ValueError(f"{invalid} cells have conflicting or missing national owners")
+    connection.execute(f"""
+        CREATE OR REPLACE TEMP TABLE _point_cells_{resolution} AS
+        SELECT cell_id, bool_or(residents) residents, bool_or(jobs_ge1) jobs_ge1,
+               bool_or(jobs_lt1) AND NOT bool_or(jobs_ge1) jobs_lt1_only,
+               bool_or(services) services, bool_or(nature) nature,
+               min(source_year)::INTEGER source_year,
+               (cell_id % {_CELL_ID_BASE}) * {resolution}::DOUBLE lower_x,
+               (cell_id // {_CELL_ID_BASE}) * {resolution}::DOUBLE lower_y
+        FROM (
+            SELECT c.cell_id, residents, jobs_ge1, jobs_lt1_only jobs_lt1,
+                   services, nature, source_year
+            FROM _point_cells_{resolution} c
+            LEFT JOIN _point_owners o USING (cell_id)
+            WHERE coalesce(o.department = ?, EXISTS (
+                SELECT 1 FROM department_boundary d
+                WHERE ST_Covers(d.geom, ST_Point(
+                    c.lower_x + {resolution} / 2.0,
+                    c.lower_y + {resolution} / 2.0
+                ))
+            ))
+            UNION ALL
+            SELECT r.cell_id, r.residents, r.jobs_ge1, r.jobs_lt1,
+                   r.services, r.nature, r.year
+            FROM _national_point_rows r
+            JOIN _point_owners o USING (cell_id)
+            WHERE o.department = ? AND NOT EXISTS (
+                SELECT 1 FROM department_boundary d
+                WHERE ST_Covers(d.geom, ST_Point(
+                    ((r.cell_id % {_CELL_ID_BASE}) + 0.5) * {resolution},
+                    ((r.cell_id // {_CELL_ID_BASE}) + 0.5) * {resolution}
+                ))
+            )
+        )
+        GROUP BY cell_id
+        HAVING bool_or(residents) OR bool_or(jobs_ge1) OR bool_or(jobs_lt1)
+            OR bool_or(services) OR bool_or(nature)
+    """, [department, department])
+    connection.execute(f"""
+        CREATE OR REPLACE TEMP TABLE _point_cells_geom_{resolution} AS
+        SELECT *, ST_MakeEnvelope(
+            lower_x, lower_y, lower_x + {resolution}, lower_y + {resolution}
+        ) geom FROM _point_cells_{resolution}
+    """)
+
+
 def _build_point_cell_universe(
     connection: duckdb.DuckDBPyConnection,
     years: tuple[int, ...],
@@ -3550,6 +3677,7 @@ def run_points(
     force: bool = False,
     root: Path = Path("."),
     core_only: bool = False,
+    repo_root: Path | None = None,
 ) -> dict[str, object]:
     """Build EPSG:3035 representative points in bounded cell blocks (4.2)."""
     root = root.resolve()
@@ -3674,6 +3802,21 @@ def run_points(
     ]
     if core_only:
         config_paths.append(root / "config" / "areas.yaml")
+        config_paths.append(root / "config" / "destinations.yaml")
+        if repo_root is None:
+            raise ValueError("core-only points require --repo-root")
+        national = repo_root.resolve() / pilot.paths["base"] / "national"
+        destination_config = load_destinations_config(
+            root / "config" / "destinations.yaml"
+        )
+        names = destination_config.bit_names()
+        jobs_mask = 1 << names.index("jobs")
+        service_mask = sum(
+            1 << names.index(name) for name in destination_config.service_groups
+        )
+        nature_mask = sum(
+            1 << names.index(name) for name in destination_config.nature_classes
+        )
     fingerprint_inputs = [
         *config_paths,
         epci_path,
@@ -3694,6 +3837,13 @@ def run_points(
             for path in landgrid_inputs[year][resolution].values()
         ),
     ]
+    if core_only:
+        fingerprint_inputs.extend(
+            path
+            for resolution in resolutions
+            for sources in _national_point_inputs(national, years, resolution).values()
+            for path in sources.values()
+        )
     fingerprint_inputs = sorted(set(fingerprint_inputs))
     missing = [path for path in fingerprint_inputs if not path.is_file()]
     if missing:
@@ -3740,7 +3890,13 @@ def run_points(
         for function in logic_functions
     )
     if core_only:
-        logic += b"\ncore-only\n" + inspect.getsource(_create_boundary).encode("utf-8")
+        logic += b"\ncore-only\n" + b"\n".join(
+            inspect.getsource(function).encode("utf-8")
+            for function in (
+                _create_boundary, _national_point_inputs,
+                _apply_national_point_ownership,
+            )
+        )
     fingerprint = point_fingerprint(fingerprint_inputs, logic)
     log_directory = _rooted_path(root, jobs.report.logs_directory)
     run_date = date.today().isoformat()
@@ -3771,6 +3927,7 @@ def run_points(
             "summary": summary_path,
         }
 
+    marker.unlink(missing_ok=True)
     interim_directory = _rooted_path(root, pilot.paths["interim"])
     interim_directory.mkdir(parents=True, exist_ok=True)
     output_directory.mkdir(parents=True, exist_ok=True)
@@ -3797,25 +3954,19 @@ def run_points(
             )
             timings["cell universe"] = elapsed
             if core_only:
-                _create_boundary(connection, contours_path, pilot.department)
-                for resolution in resolutions:
-                    connection.execute(f"""
-                        DELETE FROM _point_cells_{resolution} c
-                        WHERE NOT EXISTS (
-                            SELECT 1 FROM department_boundary d
-                            WHERE ST_Covers(
-                                d.geom,
-                                ST_Point(c.lower_x + {resolution} / 2.0,
-                                         c.lower_y + {resolution} / 2.0)
-                            )
+                def apply_core_ownership() -> None:
+                    _create_boundary(connection, contours_path, pilot.department)
+                    for resolution in resolutions:
+                        _apply_national_point_ownership(
+                            connection, national, years, resolution, pilot.department,
+                            services.scenario, jobs_mask=jobs_mask,
+                            service_mask=service_mask, nature_mask=nature_mask,
                         )
-                    """)
-                    connection.execute(f"""
-                        DELETE FROM _point_cells_geom_{resolution}
-                        WHERE cell_id NOT IN (
-                            SELECT cell_id FROM _point_cells_{resolution}
-                        )
-                    """)
+
+                _, elapsed = _run_point_stage(
+                    log_path, "national core ownership", apply_core_ownership
+                )
+                timings["national core ownership"] = elapsed
 
             def build_candidates() -> CandidatePointData:
                 car_from, car_to, highways, motorroad = _edge_arrays(
@@ -4065,6 +4216,8 @@ def run_points(
                             (FORMAT PARQUET, COMPRESSION ZSTD)
                         """)
                         replace_with_retry(flagged, path)
+                if point_fingerprint(fingerprint_inputs, logic) != fingerprint:
+                    raise ValueError("point inputs changed during construction")
                 for resolution in resolutions:
                     replace_with_retry(
                         temporary_outputs[resolution], outputs[resolution],
@@ -5538,6 +5691,7 @@ def main(argv: list[str] | None = None, *, root: Path | None = None) -> int:
     points.add_argument("--area", required=True)
     points.add_argument("--force", action="store_true")
     points.add_argument("--core-only", action="store_true")
+    points.add_argument("--repo-root", type=Path)
     car_edges = commands.add_parser("car-edges", help="build car-local grid edges")
     car_edges.add_argument("--state", type=int, required=True)
     car_edges.add_argument("--area", required=True)
@@ -5617,7 +5771,7 @@ def main(argv: list[str] | None = None, *, root: Path | None = None) -> int:
     if args.command == "points":
         result = run_points(
             args.state, args.area, force=args.force, root=root or Path.cwd(),
-            core_only=args.core_only,
+            core_only=args.core_only, repo_root=args.repo_root,
         )
         status = "skipped" if result["skipped"] else "written"
         for resolution, (count, outside, dropped) in sorted(

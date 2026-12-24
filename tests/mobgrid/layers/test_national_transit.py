@@ -90,6 +90,6 @@ def test_area_transit_excludes_point_and_dropped_cells(tmp_path, monkeypatch):
         pq.write_table(pa.table({"cell_id": [3], "core": [True]}), output)
 
     monkeypatch.setattr(national_transit.national_graphs, "_build_core_transit", build)
-    assert national_transit.area(2021, root=root)["status"] == "written"
-    assert len(calls) == 1 and set(calls[0]) == {1, 2}
-    assert national_transit.area(2021, root=root)["status"] == "skipped"
+    assert national_transit.area(2021, root=root, repo_root=root)["status"] == "written"
+    assert len(calls) == 1 and set(calls[0]) == {1, 2, 100}
+    assert national_transit.area(2021, root=root, repo_root=root)["status"] == "skipped"
