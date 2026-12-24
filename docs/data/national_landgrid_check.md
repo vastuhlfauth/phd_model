@@ -1,28 +1,120 @@
-# National landgrid check
+# National landgrid check, state 2023
 
-Not yet generated: it needs every area to be finished. The assembly overwrites
-this file with row and duplicate counts per layer, the national totals of
-individuals, households and income against the Filosofi 2021 natural-level
-file (with the count of core cells outside every natural-level cell), and jobs
-per département against the census NA5 controls. Counts below 50 are suppressed.
+Core cells only: a cell belongs to the département that contains its EPSG:3035 centre. Counts below 50 are suppressed.
 
-```
-python -m landgrid.national_assembly --state 2021
-python -m landgrid.national_assembly --state 2023
-```
+## Rows and duplicates
 
-Output: `data/base/national/{state}/` (one parquet per layer, core cells only).
-The second run overwrites this report, so keep a copy of the 2021 one if needed.
+| layer | rows | duplicate keys |
+|---|---:|---:|
+| origins_200m | 12,822,009 | 0 |
+| origins_1km | 513,502 | 0 |
+| services_200m | 327,468 | 0 |
+| services_1km | 220,957 | 0 |
+| nature_200m | 4,868,775 | 0 |
+| nature_1km | 476,590 | 0 |
+| social_200m | 2,348,534 | 0 |
+| social_1km | 377,642 | 0 |
+| jobs_200m | 8,972,874 | 0 |
+| jobs_1km | 488,740 | 0 |
+| destinations | 5,911,694 | 0 |
 
-Origins and social can be assembled before jobs and destinations:
+## Jobs against the census controls (NA5)
 
-```
-python -m landgrid.national_assembly --state 2021 --layers origins_200m,origins_1km,social_200m,social_1km --report docs/data/national_landgrid_check_2021_partial.md
-python -m landgrid.national_assembly --state 2023 --layers origins_200m,origins_1km,social_200m,social_1km --report docs/data/national_landgrid_check_2023_partial.md
-```
-
-Every selected layer must exist for every area directory. The assembly uses
-existing destination flags where available and otherwise tests cell centres
-against the configured 2026 commune contours, as for `inside_core`. The 2021
-report still compares origins with the deduplicated Filosofi natural files.
-Unselected output files are left untouched and are not listed in these reports.
+| département | assembled | control | difference |
+|---|---:|---:|---:|
+| 01 | 235,274 | 235,346 | -73 |
+| 02 | 174,869 | 174,889 | -20 |
+| 03 | 123,948 | 123,987 | -39 |
+| 04 | 61,151 | 62,972 | -1,822 |
+| 05 | 61,902 | 60,908 | 994 |
+| 06 | 440,071 | 447,281 | -7,210 |
+| 07 | 114,618 | 115,506 | -888 |
+| 08 | 91,973 | 91,983 | -10 |
+| 09 | 58,918 | 58,930 | -13 |
+| 10 | 118,590 | 118,600 | -10 |
+| 11 | 135,180 | 135,176 | 4 |
+| 12 | 114,196 | 114,719 | -523 |
+| 13 | 872,951 | 888,890 | -15,939 |
+| 14 | 296,835 | 296,698 | 136 |
+| 15 | 59,162 | 59,124 | 38 |
+| 16 | 146,307 | 146,337 | -30 |
+| 17 | 250,393 | 251,434 | -1,041 |
+| 18 | 113,055 | 113,026 | 29 |
+| 19 | 97,676 | 97,919 | -243 |
+| 21 | 241,488 | 241,720 | -232 |
+| 22 | 231,333 | 231,380 | -47 |
+| 23 | 43,637 | 43,455 | 182 |
+| 24 | 153,663 | 153,561 | 102 |
+| 25 | 217,548 | 217,699 | -151 |
+| 26 | 229,663 | 228,972 | 690 |
+| 27 | 204,387 | 204,882 | -495 |
+| 28 | 151,848 | 152,343 | -495 |
+| 29 | 376,167 | 379,291 | -3,124 |
+| 2A | 71,109 | 71,649 | -540 |
+| 2B | 73,015 | 73,622 | -607 |
+| 30 | 266,110 | 265,726 | 384 |
+| 31 | 708,885 | 709,228 | -343 |
+| 32 | 72,483 | 72,188 | 295 |
+| 33 | 761,815 | 762,346 | -531 |
+| 34 | 484,453 | 484,758 | -305 |
+| 35 | 514,641 | 516,131 | -1,490 |
+| 36 | 82,286 | 82,295 | -9 |
+| 37 | 258,170 | 258,196 | -27 |
+| 38 | 525,771 | 528,079 | -2,308 |
+| 39 | 97,850 | 97,898 | -48 |
+| 40 | 162,433 | 162,791 | -358 |
+| 41 | 125,327 | 125,232 | 95 |
+| 42 | 296,249 | 296,089 | 159 |
+| 43 | 84,502 | 84,519 | -17 |
+| 44 | 683,721 | 684,895 | -1,174 |
+| 45 | 280,494 | 280,598 | -104 |
+| 46 | 69,086 | 68,736 | 350 |
+| 47 | 129,995 | 130,015 | -20 |
+| 48 | 32,755 | 32,563 | 192 |
+| 49 | 354,264 | 354,202 | 62 |
+| 50 | 202,476 | 203,565 | -1,088 |
+| 51 | 246,086 | 245,800 | 285 |
+| 52 | 68,419 | 68,688 | -269 |
+| 53 | 129,303 | 129,308 | -5 |
+| 54 | 267,348 | 266,926 | 422 |
+| 55 | 63,299 | 63,264 | 35 |
+| 56 | 303,843 | 306,030 | -2,187 |
+| 57 | 359,212 | 360,257 | -1,044 |
+| 58 | 74,173 | 74,062 | 111 |
+| 59 | 1,057,503 | 1,057,251 | 252 |
+| 60 | 279,528 | 279,811 | -283 |
+| 61 | 104,992 | 106,569 | -1,577 |
+| 62 | 507,096 | 509,650 | -2,553 |
+| 63 | 280,095 | 280,233 | -138 |
+| 64 | 298,449 | 299,039 | -590 |
+| 65 | 90,593 | 90,654 | -61 |
+| 66 | 168,832 | 169,937 | -1,105 |
+| 67 | 504,264 | 504,378 | -114 |
+| 68 | 289,076 | 289,171 | -95 |
+| 69 | 968,948 | 967,738 | 1,210 |
+| 70 | 79,049 | 79,155 | -105 |
+| 71 | 215,911 | 216,049 | -137 |
+| 72 | 227,374 | 226,023 | 1,351 |
+| 73 | 206,219 | 206,235 | -16 |
+| 74 | 322,743 | 323,377 | -634 |
+| 75 | 1,588,278 | 1,811,126 | -222,848 |
+| 76 | 514,304 | 514,625 | -321 |
+| 77 | 534,221 | 511,983 | 22,238 |
+| 78 | 549,565 | 550,258 | -693 |
+| 79 | 161,421 | 161,478 | -57 |
+| 80 | 220,149 | 220,806 | -657 |
+| 81 | 142,050 | 141,908 | 142 |
+| 82 | 95,915 | 96,042 | -128 |
+| 83 | 400,973 | 403,777 | -2,804 |
+| 84 | 227,209 | 227,483 | -275 |
+| 85 | 289,423 | 290,446 | -1,024 |
+| 86 | 176,935 | 176,966 | -31 |
+| 87 | 148,030 | 148,109 | -80 |
+| 88 | 136,377 | 136,528 | -151 |
+| 89 | 121,227 | 121,420 | -194 |
+| 90 | 53,072 | 53,237 | -165 |
+| 91 | 496,726 | 483,723 | 13,003 |
+| 92 | 1,086,762 | 1,078,989 | 7,773 |
+| 93 | 713,474 | 653,362 | 60,113 |
+| 94 | 650,789 | 557,476 | 93,313 |
+| 95 | 423,499 | 440,450 | -16,951 |

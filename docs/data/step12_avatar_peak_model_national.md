@@ -1,93 +1,37 @@
-# National AVATAR peak model (N2a item 4, section 12)
+# National AVATAR peak model (section 12)
 
-## Status
+Same estimator, candidate features, site folds and Duan rule as Gironde.
+Measured 2023-11-01 to 2024-10-31; one model applies to both states.
 
-Implementation and synthetic checks only. No national catalogue, series,
-station matching or model fit has been run by the agent. Numerical national
-results are pending; the `model` command replaces this page with observed/OOF
-means, Duan smearing and relative errors for all stations and for Gironde,
-plus the existing Gironde pilot comparison. Missing pilot observations are
-reported as unavailable, never inferred from predictions.
+## national out-of-fold results
 
-## Download and duration
+| Period | Day type | Stations | Mean observed | Mean OOF predicted | Mean OOF with Duan | Duan | OOF relative error (%) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| AM peak | school-holiday-weekday | 762 | 1.089 | 1.075 | 1.089 | 1.012 | 5.897 |
+| AM peak | school-term-weekday | 762 | 1.356 | 1.276 | 1.350 | 1.058 | 16.762 |
+| PM peak | school-holiday-weekday | 762 | 1.245 | 1.201 | 1.243 | 1.035 | 13.871 |
+| PM peak | school-term-weekday | 762 | 1.397 | 1.312 | 1.394 | 1.062 | 20.297 |
+| interpeak | school-holiday-weekday | 762 | 1.088 | 1.078 | 1.088 | 1.010 | 5.837 |
+| interpeak | school-term-weekday | 762 | 1.086 | 1.079 | 1.086 | 1.006 | 5.308 |
 
-```powershell
-python -m mobgrid.osm.national_avatar download
-```
+## National fit on Gironde stations
 
-The configured period and filters are those of the pilot: 1 November 2023
-through 31 October 2024, original A-D values only, reconstructed values excluded.
-The download itself retains quality flags; cleaning applies the same speed and
-flow usability rules as the pilot.
+| Period | Day type | Stations | Mean observed | Mean OOF predicted | Mean OOF with Duan | Duan | OOF relative error (%) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| AM peak | school-holiday-weekday | 145 | 1.129 | 1.075 | 1.088 | 1.012 | 5.529 |
+| AM peak | school-term-weekday | 145 | 1.568 | 1.274 | 1.348 | 1.058 | 22.176 |
+| PM peak | school-holiday-weekday | 145 | 1.479 | 1.269 | 1.314 | 1.035 | 24.740 |
+| PM peak | school-term-weekday | 145 | 1.625 | 1.351 | 1.435 | 1.062 | 23.784 |
+| interpeak | school-holiday-weekday | 145 | 1.170 | 1.094 | 1.104 | 1.010 | 7.894 |
+| interpeak | school-term-weekday | 145 | 1.143 | 1.079 | 1.086 | 1.006 | 4.767 |
 
-One cached `GET /operators?limit=0&include_count_points=true` discovers every
-operator, not a hard-coded DIR list. The response shape and unlimited catalogue
-query are verified against the public
-[AVATAR Swagger documentation](https://avatar.cerema.fr/api/swagger.json).
-Points are restricted to the 96 metropolitan cores in the shared 2026
-department partition. All their corrected series are requested, including
-flow-only points: current capability is not proof of historical speed absence.
+## Gironde pilot comparison
 
-Using the previously documented 9,787 catalogue points gives 245 batches of
-40 points per month, 2,940 CSV requests. At five requests/minute with the
-existing 0.5-second safety margin, pacing alone is about **10.2 hours**.
-Allow **12-24 hours** for transfer time and retries; this is a planning range,
-not a measured runtime. The actual metropolitan count and remaining-request
-estimate are logged before CSV downloading starts.
-
-The catalogue snapshot is retained on restart, preserving chunk identities.
-Completed CSV/query/size sidecars are skipped. Each CSV is atomically promoted;
-metadata promotion is atomic too. Interrupted/incomplete metadata is logged
-and that request is downloaded again. CSV truncation at the API row limit
-still fails explicitly. The same limiter covers catalogue and CSV requests.
-Do not run another AVATAR downloader concurrently under the same public quota.
-
-## Subsequent commands
-
-Run expensive matching/model stages after the current road/elevation reruns
-and N1 national origins/jobs assembly are complete:
-
-```powershell
-python -m mobgrid.osm.national_avatar clean
-python -m mobgrid.osm.national_avatar calendar
-python -m mobgrid.osm.national_avatar match
-python -m mobgrid.osm.national_avatar model
-```
-
-- Cleaning is checkpointed per calendar month, not one national in-memory table.
-- Point ownership uses EPSG:3035 core containment; shared-boundary ties choose
-  one department deterministically. Matching reads that owner's whole halo
-  network, with unchanged directional, positional and slip-road preferences.
-  Matching can run before the CSV download finishes.
-- Operator IDs namespace site names, so identically named sites of different
-  operators are not merged in conflicts or cross-validation.
-- School day types use local zones A/B/C and the separate Corse calendar.
-  The pilot's Bordeaux parser defaults remain unchanged.
-- Only station-edge predictors are built, using existing section 8.1 helpers.
-  Activity comes from N1 national tables, including neighbouring owners; the
-  subset extends 6 km to cover the 2 km shifted, 4 km inbound kernels.
-- Verified unfitted car costs are checkpointed under AVATAR's own area outputs
-  for matching; no existing road, elevation or pilot cost file is rewritten.
-- References, period factors, area candidates, pooling and the national fit
-  are checkpointed. The fit retains the pilot's features, five site folds,
-  forward-selection stopping rule and Duan smearing. It requires all six
-  period/day-type models and complete OOF predictions. Non-estimable selection
-  diagnostics are explicitly logged and stored as null, not invalid JSON.
-- The one fit uses the pilot's configured network state and the measured
-  2023-2024 series; its payload records application to both configured states.
-
-## Outputs and provisional costs
-
-Settings are in `config/avatar_national.yaml`; pilot settings remain in
-`config/network.yaml`. Outputs stay under `data/interim/avatar/national`,
-raw snapshots/series under `data/raw/avatar/national`, with dated
-`logs/{date}_avatar_national_{step}.log` and corresponding `_summary.md`
-(status, inputs, counts, elapsed time, warnings and output directory).
-
-`select_peak_model` returns the Gironde model with `provisional=True` and a
-warning when the national fit is absent. An invalid national model fails
-explicitly rather than silently falling back. The N2a `costs` runner stage uses
-this selection, marks each area's peak outputs in `car_peak_model.json`, and
-rechecks them when a national model becomes available. An incomplete download
-prevents a partial national fit, not provisional Gironde costs. See
-`step06_speed_fit_national.md` for cost prerequisites and the runner command.
+| Period | Day type | Stations | Mean observed | Mean OOF predicted | Mean OOF with Duan | Duan | OOF relative error (%) |
+| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| AM peak | school-holiday-weekday | 145 | 1.129 | 1.113 | 1.129 | 1.014 | 7.783 |
+| AM peak | school-term-weekday | 145 | 1.568 | 1.463 | 1.560 | 1.066 | 23.102 |
+| PM peak | school-holiday-weekday | 145 | 1.479 | 1.404 | 1.482 | 1.055 | 23.443 |
+| PM peak | school-term-weekday | 145 | 1.625 | 1.498 | 1.625 | 1.085 | 23.171 |
+| interpeak | school-holiday-weekday | 145 | 1.170 | 1.155 | 1.170 | 1.013 | 8.603 |
+| interpeak | school-term-weekday | 145 | 1.143 | 1.136 | 1.143 | 1.006 | 5.820 |
