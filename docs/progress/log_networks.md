@@ -10,12 +10,16 @@ Newest entry first. Add yours at the top.
   from those parts.
 - Graph producer and consumers now agree on the persistent point/graph output
   set; corrected the atlas area graph check to use the same set.
-- Completed cap45 validation binds the baseline graph/grid/trunk/connector
-  checkpoints and short-circuits resumed stages without deleted split inputs.
+- Keep the bike-grid checkpoint in the baseline snapshot, not cap45's own
+  stage list. The cap45 combined graph is built under `scenario=cap45`.
+- The runner skips upstream stages on a valid cap45 snapshot, but only skips
+  cap45 after both trunk parts validate and split cleanup is confirmed.
+- A valid cap45 record with cleanup pending reuses upstream outputs and runs
+  cap45's completion path to create missing parts and finish cleanup.
 - Audited national bridges, car graph/checks, transit, and atlas marker output
   lists against their producers; none depend on cleaned split files.
 - Added the d90 both-state smoke commands to `docs/data/step09_points_national.md`.
-- Validation: 51 focused tests passed; Ruff clean. No real-data runs performed.
+- Validation: 53 focused tests passed; Ruff clean. No real-data runs performed.
 
 ### National cost feature acceleration (2026-12-23)
 

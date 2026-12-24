@@ -414,11 +414,16 @@ def test_finished_cap45_chain_is_reused_without_running_area_stages(repo, monkey
     steps = national.build_steps(
         [2021], ["graphs", "grids", "trunk", "connectors", "cap45"], None
     )
-    checked = []
+    checked_snapshot = []
+    checked_clean = []
     calls = []
     monkeypatch.setattr(
+        national, "_cap45_layer_snapshot_current",
+        lambda root, state: checked_snapshot.append((root.name, state)) or True,
+    )
+    monkeypatch.setattr(
         national, "_cleaned_national_layers_current",
-        lambda root, state: checked.append((root.name, state)) or True,
+        lambda root, state: checked_clean.append((root.name, state)) or True,
     )
     spec = resolve_area("d90", repo)
 
@@ -427,7 +432,8 @@ def test_finished_cap45_chain_is_reused_without_running_area_stages(repo, monkey
         runner=lambda command, cwd, log: calls.append(command) or 0,
     )
     assert all(step.status == "reused" for step in result.steps.values())
-    assert checked == [("d90", 2021)]
+    assert checked_snapshot == [("d90", 2021)]
+    assert checked_clean == [("d90", 2021)]
     assert calls == []
 
     forced = national.run_area(

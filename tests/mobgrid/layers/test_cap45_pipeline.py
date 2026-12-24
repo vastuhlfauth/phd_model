@@ -1,8 +1,15 @@
 import json
+import shutil
+from pathlib import Path
 from types import SimpleNamespace
 
+import pyarrow as pa
 import pytest
-from mobgrid.layers import cap45_pipeline
+from common import national
+from common.areas import resolve_area
+from mobgrid.layers import cap45_pipeline, national_car_trunk
+from mobgrid.layers.gridgraph import write_point_checkpoint
+from mobgrid.osm.config import car_period_files, load_network_config
 
 
 def _settings():
@@ -33,6 +40,168 @@ def _settings():
         car_grid_period_files={"am": "am.parquet"},
         points_1000m_pattern="points.parquet",
     )
+
+
+def _national_completion_fixture(tmp_path, monkeypatch):
+    repo = Path(__file__).resolve().parents[3]
+    config = tmp_path / "config"
+    config.mkdir()
+    for name in (
+        "pilot.yaml", "network.yaml", "energy.yaml", "cap45.yaml",
+        "national_car.yaml", "resources.yaml", "resources_network.yaml",
+    ):
+        shutil.copyfile(repo / "config" / name, config / name)
+    pilot = cap45_pipeline.load_pilot_config(config / "pilot.yaml")
+    network = load_network_config(config / "network.yaml")
+    settings = network.gridgraph
+    state = 2021
+    state_base = tmp_path / pilot.paths["base"] / "network" / str(state)
+    state_interim = tmp_path / pilot.paths["interim"] / "network" / str(state)
+    baseline_base = state_base / "national"
+    baseline_interim = state_interim / "national"
+    cap45_base = state_base / "scenario=cap45"
+
+    for base in (baseline_base, cap45_base):
+        for name in (
+            "edges.parquet", "edge_costs.parquet", "nodes.parquet",
+            "car_costs.parquet", "points_200m.parquet",
+            settings.points_1000m_pattern,
+        ):
+            path = base / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"input")
+        for filename in car_period_files(network, "national").values():
+            path = base / filename
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"period")
+        (base / "car_peak_model.json").write_text(
+            json.dumps({
+                "status": "complete",
+                "speed_fit": {"path": "fit"},
+                "peak_model": {"path": "peak"},
+                "provisional": True,
+            }),
+            encoding="utf-8",
+        )
+        split = base / "_split"
+        split.mkdir(parents=True, exist_ok=True)
+        for name in (
+            "edges.parquet", "edge_costs.parquet", "nodes_car.parquet",
+            "nodes_bike.parquet", "nodes_foot.parquet",
+        ):
+            (split / name).write_bytes(b"split")
+
+    cap45_config = cap45_pipeline._load_cap45_config(config / "cap45.yaml")
+    for filename in (
+        cap45_config.files.checkpoint,
+        cap45_config.files.edges,
+        cap45_config.files.edge_costs,
+        cap45_config.files.car_costs,
+        cap45_config.files.car_local_graph,
+        *car_period_files(network, "scenario=cap45").values(),
+    ):
+        path = cap45_base / filename
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"cap45 input")
+
+    for marker, *outputs in cap45_pipeline._baseline_stage_files(
+        baseline_base, baseline_interim, settings
+    ).values():
+        for path in outputs:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"baseline output")
+        write_point_checkpoint(marker, "baseline", outputs)
+
+    def write_stage(marker, outputs, fingerprint):
+        for path in outputs:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"cap45 output")
+        write_point_checkpoint(marker, fingerprint, outputs)
+
+    def trunk_links(state, area, *, root, **kwargs):
+        base = root / pilot.paths["base"] / "network" / str(state) / area
+        outputs = (
+            base / settings.trunk_links_pattern,
+            base / settings.trunk_nodes_pattern,
+        )
+        write_stage(
+            base / settings.trunk_checkpoint_pattern, outputs, "trunk"
+        )
+        return SimpleNamespace(status="written")
+
+    def car_edges(state, area, *, root, **kwargs):
+        base = root / pilot.paths["base"] / "network" / str(state) / area
+        interim = root / pilot.paths["interim"] / "network" / str(state) / area
+        outputs = (
+            base / settings.car_grid_edges_pattern,
+            base / settings.car_grid_splits_pattern,
+            base / settings.car_grid_unreached_pattern,
+        )
+        write_stage(
+            interim / settings.car_grid_checkpoint_pattern, outputs, "grid"
+        )
+        return {"status": "written"}
+
+    def connectors(state, area, *, variant, root, **kwargs):
+        base = root / pilot.paths["base"] / "network" / str(state) / area
+        interim = root / pilot.paths["interim"] / "network" / str(state) / area
+        if variant == "own_cell":
+            outputs = (
+                base / settings.trunk_connectors_pattern,
+                base / settings.trunk_connector_unreached_pattern,
+                base / settings.trunk_bridges_pattern,
+            )
+            marker = interim / settings.trunk_connector_checkpoint_pattern
+        else:
+            outputs = (
+                base / settings.trunk_connectors_block5_transit_pattern,
+                base / settings.trunk_connector_unreached_block5_transit_pattern,
+            )
+            marker = (
+                interim / settings.trunk_connector_checkpoint_block5_transit_pattern
+            )
+        write_stage(marker, outputs, variant)
+        return "written", tmp_path
+
+    def combined(state, area, *, root, **kwargs):
+        base = root / pilot.paths["base"] / "network" / str(state) / area
+        interim = root / pilot.paths["interim"] / "network" / str(state) / area
+        outputs = (
+            base / "graph" / settings.combined_car_graph_block5_transit_pattern,
+            base / settings.combined_car_nodes_block5_transit_pattern,
+            base / settings.combined_car_outside_block5_transit_pattern,
+            base / settings.combined_car_before_bridges_outside_block5_transit_pattern,
+        )
+        fingerprint = cap45_pipeline._combined_fingerprint(
+            root, state, base, settings
+        )
+        write_stage(
+            interim / settings.combined_car_checkpoint_block5_transit_pattern,
+            outputs,
+            fingerprint,
+        )
+        return "written", tmp_path
+
+    monkeypatch.setattr(cap45_pipeline, "run_trunk_links", trunk_links)
+    monkeypatch.setattr(cap45_pipeline, "run_car_edges", car_edges)
+    monkeypatch.setattr(cap45_pipeline, "run_trunk_connectors", connectors)
+    monkeypatch.setattr(cap45_pipeline, "run_combined_car", combined)
+    monkeypatch.setattr(
+        cap45_pipeline, "correct_checkpoint_roundoff", lambda *args: False
+    )
+    monkeypatch.setattr(
+        cap45_pipeline, "check_reduced_speeds", lambda *args, **kwargs: 1
+    )
+    monkeypatch.setattr(
+        national_car_trunk,
+        "_prepare_car_edges",
+        lambda *args, **kwargs: (
+            None,
+            pa.table({"edge_key": pa.array([], type=pa.string())}),
+            pa.table({"node_id": pa.array([], type=pa.int64())}),
+        ),
+    )
+    return tmp_path, pilot, state, resolve_area("d33", tmp_path)
 
 
 @pytest.mark.parametrize(
@@ -100,7 +269,9 @@ def test_scenario_layers_run_in_order_and_validate_each_checkpoint(
     monkeypatch.setattr(
         cap45_pipeline,
         "run_combined_car",
-        lambda *a, **k: events.append("combined") or ("written", tmp_path),
+        lambda state, area, **kwargs: (
+            events.append(("combined", area)) or ("written", tmp_path)
+        ),
     )
     monkeypatch.setattr(
         cap45_pipeline,
@@ -129,7 +300,7 @@ def test_scenario_layers_run_in_order_and_validate_each_checkpoint(
         ".own.json",
         ("block5_transit", core_only),
         ".transit.json",
-        "combined",
+        ("combined", "scenario=cap45"),
         ".combined.json",
     ]
     if area == "national":
@@ -295,6 +466,96 @@ def test_complete_national_cap45_skips_and_cleans_without_split_inputs(
         "summary": tmp_path / "logs" / "done_summary.md",
     }
     assert cleanups == ["grid", "trunk parts", "split"]
+
+
+def test_national_completion_reuses_runner_after_real_part_creation(
+    tmp_path, monkeypatch
+):
+    root, pilot, state, spec = _national_completion_fixture(tmp_path, monkeypatch)
+    result = cap45_pipeline.run_pilot_layers(
+        state, root=root, scenario="cap45", speed_kmh=45.0, area="national"
+    )
+    assert result["status"] == "complete"
+    cap45_pipeline.validate_cap45_layers(root, state, area="national")
+
+    base = root / pilot.paths["base"] / "network" / str(state)
+    assert not any(
+        (base / area / "_split" / name).exists()
+        for area in ("national", "scenario=cap45")
+        for name in (
+            "edges.parquet", "edge_costs.parquet", "nodes_car.parquet",
+            "nodes_bike.parquet", "nodes_foot.parquet",
+        )
+    )
+    for scenario in ("baseline", "cap45"):
+        outputs = national_car_trunk._area_part_paths(root, state, scenario)
+        assert all(path.is_file() for path in outputs)
+        assert outputs[2].with_name(".trunk_part_clean.checkpoint.json").is_file()
+
+    monkeypatch.setattr(national, "prepare_area", lambda _spec, _repo: root)
+    steps = national.build_steps(
+        [state], ["graphs", "grids", "trunk", "connectors", "cap45"], None
+    )
+    calls = []
+    runner_result = national.run_area(
+        spec, root, steps, runner=lambda command, *_: calls.append(command) or 0
+    )
+    assert all(item.status == "reused" for item in runner_result.steps.values())
+    assert calls == []
+
+
+def test_national_completion_recovers_after_record_before_parts(
+    tmp_path, monkeypatch
+):
+    root, pilot, state, spec = _national_completion_fixture(tmp_path, monkeypatch)
+    prepare_parts = cap45_pipeline._prepare_national_trunk_parts
+
+    def interrupt_after_record(*_args):
+        raise RuntimeError("simulated interruption after cap45 record")
+
+    monkeypatch.setattr(
+        cap45_pipeline, "_prepare_national_trunk_parts", interrupt_after_record
+    )
+    with pytest.raises(RuntimeError, match="after cap45 record"):
+        cap45_pipeline.run_pilot_layers(
+            state, root=root, scenario="cap45", speed_kmh=45.0, area="national"
+        )
+    cap45_pipeline.validate_cap45_layers(root, state, area="national")
+    base = root / pilot.paths["base"] / "network" / str(state)
+    assert (base / "national" / "_split" / "edges.parquet").is_file()
+    for scenario in ("baseline", "cap45"):
+        outputs = national_car_trunk._area_part_paths(root, state, scenario)
+        assert not outputs[2].exists()
+
+    monkeypatch.setattr(
+        cap45_pipeline, "_prepare_national_trunk_parts", prepare_parts
+    )
+    monkeypatch.setattr(national, "prepare_area", lambda _spec, _repo: root)
+    steps = national.build_steps(
+        [state], ["graphs", "grids", "trunk", "connectors", "cap45"], None
+    )
+    calls = []
+
+    def resume_cap45(command, cwd, _log):
+        calls.append(command)
+        assert command[2] == "mobgrid.layers.cap45_pipeline"
+        result = cap45_pipeline.run_pilot_layers(
+            state, root=cwd, scenario="cap45", speed_kmh=45.0, area="national"
+        )
+        assert result["status"] == "skipped"
+        return 0
+
+    runner_result = national.run_area(
+        spec, root, steps, runner=resume_cap45
+    )
+    assert all(item.status == "reused" for item in runner_result.steps.values())
+    assert len(calls) == 1
+    assert calls[0][2] == "mobgrid.layers.cap45_pipeline"
+    assert not (base / "national" / "_split" / "edges.parquet").exists()
+    for scenario in ("baseline", "cap45"):
+        outputs = national_car_trunk._area_part_paths(root, state, scenario)
+        assert all(path.is_file() for path in outputs)
+        assert outputs[2].with_name(".trunk_part_clean.checkpoint.json").is_file()
 
 
 def test_national_split_provenance_survives_cleanup(tmp_path, monkeypatch):

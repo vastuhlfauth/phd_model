@@ -65,11 +65,6 @@ def _stage_files(
             base / settings.car_grid_splits_pattern,
             base / settings.car_grid_unreached_pattern,
         ),
-        "bike_grid": (
-            interim / settings.bike_grid_checkpoint_pattern,
-            base / settings.bike_grid_edges_pattern,
-            base / settings.bike_grid_unreached_pattern,
-        ),
         "own": (
             interim / settings.trunk_connector_checkpoint_pattern,
             base / settings.trunk_connectors_pattern,
@@ -489,7 +484,7 @@ def run_pilot_layers(
 
         stage = time.perf_counter()
         combined_status, _ = run_combined_car(
-            state, area, variant="block5_transit", root=root
+            state, scenario_area, variant="block5_transit", root=root
         )
         combined_paths = (
             base / "graph" / settings.combined_car_graph_block5_transit_pattern,

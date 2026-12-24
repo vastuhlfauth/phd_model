@@ -79,8 +79,9 @@ Read this file at the start of every task and update it at the end.
   cap45 layer snapshot validates; pilot split files remain for comparisons.
 - Graph checkpoints now retain only graph and point outputs; the national car
   trunk consumes checkpointed baseline/cap45 area parts written before cleanup.
-- A validated cap45 snapshot now lets resumed area chains reuse all completed
-  graph/grid/trunk/connector/cap45 stages without touching deleted split files.
+- A validated cap45 snapshot lets resumed graph/grid/trunk/connector stages
+  reuse their outputs; cap45 is reused only after both durable trunk parts
+  validate and split cleanup is confirmed.
 - National atlas graph checks use the graph producer's complete persistent
   output set; a d90 post-cleanup smoke sequence is documented.
 - The post-landgrid N2b run order and cleanup points are documented in

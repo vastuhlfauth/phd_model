@@ -2,8 +2,10 @@
 
 - 2026-12-24, national split cleanup: retain baseline and cap45 `_split`
   deletion. Persist one checkpointed trunk part per area and scenario before
-  cleanup; national trunk assembly consumes those durable parts. Reuse the
-  complete cap45 layer snapshot to validate already-cleaned per-area stages.
+  cleanup; national trunk assembly consumes those durable parts. Reuse
+  graph/grid/trunk/connector outputs from a valid cap45 snapshot, but rerun
+  cap45's completion path unless both durable parts validate and splits are
+  absent.
 
 - 2026-12-22, national assembly (user decision, exception to section 7.6):
   sum jobs from all area files per cell. For every other layer, keep the core

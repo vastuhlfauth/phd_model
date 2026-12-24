@@ -430,8 +430,8 @@ def _radar_marker_current(repo_root: Path, spec: AreaSpec, state: int) -> bool:
     return area_checkpoint_current(repo_root, spec, state)
 
 
-def _cleaned_national_layers_current(root: Path, state: int) -> bool:
-    """Check whether cap45 proves the area chain complete after split cleanup."""
+def _cap45_layer_snapshot_current(root: Path, state: int) -> bool:
+    """Check whether cap45 proves the area's scenario layers complete."""
     if not all(
         (root / "config" / name).is_file()
         for name in ("pilot.yaml", "network.yaml", "cap45.yaml")
@@ -442,6 +442,41 @@ def _cleaned_national_layers_current(root: Path, state: int) -> bool:
     try:
         validate_cap45_layers(root, state, area="national")
     except ValueError:
+        return False
+    return True
+
+
+def _cleaned_national_layers_current(root: Path, state: int) -> bool:
+    """Check cap45, both durable trunk parts, and completed split cleanup."""
+    if not _cap45_layer_snapshot_current(root, state):
+        return False
+    from mobgrid.layers.cap45 import _load_cap45_config
+    from mobgrid.layers.national_car_trunk import prepare_area_part
+
+    from common.config import load_pilot_config
+
+    pilot = load_pilot_config(root / "config" / "pilot.yaml")
+    cap45 = _load_cap45_config(root / "config" / "cap45.yaml")
+    state_root = root / pilot.paths["base"] / "network" / str(state)
+    split_names = (
+        cap45.files.split_edges,
+        cap45.files.split_edge_costs,
+        "_split/nodes_car.parquet",
+        "_split/nodes_bike.parquet",
+        "_split/nodes_foot.parquet",
+    )
+    if any(
+        (state_root / area / name).exists()
+        for area in ("national", "scenario=cap45")
+        for name in split_names
+    ):
+        return False
+    try:
+        for scenario in ("baseline", "cap45"):
+            prepare_area_part(
+                root, state, str(pilot.department), scenario=scenario
+            )
+    except (FileNotFoundError, ValueError):
         return False
     return True
 
@@ -482,6 +517,7 @@ def run_area(
     (root / "logs" / "_runner").mkdir(parents=True, exist_ok=True)
     log = root / "logs" / f"{date.today().isoformat()}_national_{spec.name}.log"
     failed: set[tuple[str, int]] = set()
+    cap45_snapshots: dict[int, bool] = {}
     cleaned_layers: dict[int, bool] = {}
     for step in steps:
         blockers = [
@@ -496,18 +532,26 @@ def run_area(
             result.steps[step.key] = StepResult("skipped", detail=f"after {blockers}")
             failed.add((step.stage, step.state))
             continue
-        if (
-            step.stage in ("graphs", "grids", "trunk", "connectors", "cap45")
-            and not force
-        ):
-            if step.state not in cleaned_layers:
-                cleaned_layers[step.state] = _cleaned_national_layers_current(
+        cap45_snapshot_was_current = False
+        if step.stage in ("graphs", "grids", "trunk", "connectors", "cap45") \
+                and not force:
+            if step.state not in cap45_snapshots:
+                cap45_snapshots[step.state] = _cap45_layer_snapshot_current(
                     root, step.state
                 )
-            if cleaned_layers[step.state]:
+            cap45_snapshot_was_current = cap45_snapshots[step.state]
+            if step.stage == "cap45":
+                if step.state not in cleaned_layers:
+                    cleaned_layers[step.state] = _cleaned_national_layers_current(
+                        root, step.state
+                    )
+                if cleaned_layers[step.state]:
+                    result.steps[step.key] = StepResult("reused")
+                    continue
+            elif cap45_snapshot_was_current:
                 result.steps[step.key] = StepResult(
                     "reused",
-                    detail="validated complete cap45 layers after split cleanup",
+                    detail="validated complete cap45 layer snapshot",
                 )
                 continue
         marker = _marker(root, step)
@@ -555,8 +599,16 @@ def run_area(
                         detail = f"exit {code}: {' '.join(command[2:5])}"
                         break
             if not failure_code:
-                status = "done"
-                detail = ""
+                status = (
+                    "reused"
+                    if step.stage == "cap45" and cap45_snapshot_was_current
+                    else "done"
+                )
+                detail = (
+                    "reused cap45 layers; finalized trunk parts and split cleanup"
+                    if status == "reused" and step.stage == "cap45"
+                    else ""
+                )
                 break
             if retry_memory is None or not _out_of_memory(
                 failure_code, log, failure_offset
