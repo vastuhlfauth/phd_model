@@ -41,6 +41,9 @@ from mobgrid.osm.config import (
     load_network_config,
 )
 
+# Bump when the per-area trunk-part outputs or their derivation change.
+TRUNK_PART_VERSION = 1
+
 
 class NationalCarConfig(BaseModel):
     """Names for independent national and Gironde verification products."""
@@ -213,31 +216,38 @@ def _area_part_paths(
     )
 
 
+class StaleCleanedTrunkPartError(RuntimeError):
+    """A cleaned area part is stale and its source splits must be rebuilt."""
+
+
 def _area_part_persistent_fingerprint(
-    area_root_path: Path,
     state: int,
     department: str,
     scenario: str,
     source: TrunkInputs,
-    metadata: Path,
-    graph_marker: Path | None,
-    cap45_marker: Path | None,
+    settings: GridGraphConfig,
 ) -> str:
-    """Fingerprint trunk inputs that remain available after split cleanup."""
+    """Fingerprint surviving trunk data, settings, and explicitly versioned logic."""
     inputs = [
         source.nodes,
         source.car_costs,
         *source.period_costs.values(),
-        area_root_path / "config" / "network.yaml",
-        area_root_path / "config" / "national_car.yaml",
-        Path(inspect.getfile(_prepare_car_edges)),
-        Path(__file__),
-        metadata,
-        *(() if graph_marker is None else (graph_marker,)),
-        *(() if cap45_marker is None else (cap45_marker,)),
     ]
+    logic = json.dumps(
+        {
+            "version": TRUNK_PART_VERSION,
+            "state": state,
+            "department": department,
+            "scenario": scenario,
+            "period_names": tuple(sorted(source.period_costs)),
+            "capacity_per_lane_vph": settings.capacity_per_lane_vph,
+            "car_grid_resolution_m": settings.car_grid_resolution_m,
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
     return point_fingerprint(
-        inputs, f"trunk-part-clean:{state}:{department}:{scenario}".encode()
+        inputs, b"trunk-part-clean:" + logic
     )
 
 
@@ -263,13 +273,17 @@ def prepare_area_part(
     area_interim = (
         area_root_path / pilot.paths["interim"] / "network" / str(state)
     )
-    graph_marker = None
+    baseline_source, baseline_network = _inputs(area_root_path, state, "national")
+    graph_marker = _validate_area_graph(
+        baseline_source.base, baseline_network.gridgraph
+    )
+    cap45_record_marker = (
+        area_interim / "scenario=cap45" / ".cap45_layers.checkpoint.json"
+    )
     cap45_marker = None
-    if scenario == "baseline":
-        graph_marker = _validate_area_graph(source.base, settings)
-    else:
+    if scenario == "cap45":
         validate_cap45_layers(area_root_path, state, "national")
-        cap45_marker = area_interim / "scenario=cap45" / ".cap45_layers.checkpoint.json"
+        cap45_marker = cap45_record_marker
     details = json.loads(metadata.read_text(encoding="utf-8"))
     if (
         details.get("status") != "complete"
@@ -284,7 +298,7 @@ def prepare_area_part(
         area_root_path / "config" / "network.yaml",
         area_root_path / "config" / "national_car.yaml",
         Path(inspect.getfile(_prepare_car_edges)), Path(__file__), metadata,
-        *(() if graph_marker is None else (graph_marker,)),
+        graph_marker,
         *(() if cap45_marker is None else (cap45_marker,)),
     ]
     missing = [path for path in inputs if not path.is_file()]
@@ -303,8 +317,7 @@ def prepare_area_part(
     clean_marker = part_marker.with_name(".trunk_part_clean.checkpoint.json")
     part_outputs = (part_edges, part_nodes)
     persistent_fingerprint = _area_part_persistent_fingerprint(
-        area_root_path, state, department, scenario, source, metadata,
-        graph_marker, cap45_marker,
+        state, department, scenario, source, settings,
     )
     if missing_splits == split_inputs:
         if checkpoint_matches(clean_marker, persistent_fingerprint, part_outputs):
@@ -312,8 +325,16 @@ def prepare_area_part(
                 "status": "skipped", "edges": part_edges, "nodes": part_nodes,
                 "marker": part_marker,
             }
-        raise FileNotFoundError(
-            f"area {department} trunk part cannot be validated after split cleanup"
+        for marker in (
+            part_marker, clean_marker, graph_marker, cap45_record_marker
+        ):
+            if marker is not None:
+                marker.unlink(missing_ok=True)
+        raise StaleCleanedTrunkPartError(
+            f"area d{department} {scenario} trunk part is stale after split "
+            "cleanup; its graph and cap45 checkpoints were invalidated. "
+            "Rerun the per-area network chain to recreate split inputs and "
+            "the durable trunk part."
         )
     fingerprint = point_fingerprint(
         inputs, f"trunk-part:{state}:{department}:{scenario}".encode()

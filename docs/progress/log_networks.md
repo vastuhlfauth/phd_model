@@ -3,6 +3,18 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Durable trunk-part invalidation (2026-12-24)
+
+- Clean part fingerprints now include surviving input data, trunk-relevant
+  settings, and `TRUNK_PART_VERSION`; edits to assembly code and unrelated
+  config no longer stale cleaned area parts.
+- When a cleaned part is stale, invalidate its durable part markers, baseline
+  graph checkpoint, and cap45 record, then fail with a rebuild instruction.
+- The runner propagates this failure; the next invocation no longer trusts the
+  cap45 snapshot and replays the network stages. Tests cover both scenarios,
+  marker invalidation, and retry behavior.
+- Validation: 39 focused network/runner tests passed; Ruff clean.
+
 ### National split-cleanup consumers (2026-12-24)
 
 - Keep national baseline and cap45 split cleanup; checkpoint durable area trunk

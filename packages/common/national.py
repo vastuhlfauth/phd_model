@@ -451,7 +451,10 @@ def _cleaned_national_layers_current(root: Path, state: int) -> bool:
     if not _cap45_layer_snapshot_current(root, state):
         return False
     from mobgrid.layers.cap45 import _load_cap45_config
-    from mobgrid.layers.national_car_trunk import prepare_area_part
+    from mobgrid.layers.national_car_trunk import (
+        StaleCleanedTrunkPartError,
+        prepare_area_part,
+    )
 
     from common.config import load_pilot_config
 
@@ -476,6 +479,8 @@ def _cleaned_national_layers_current(root: Path, state: int) -> bool:
             prepare_area_part(
                 root, state, str(pilot.department), scenario=scenario
             )
+    except StaleCleanedTrunkPartError:
+        raise
     except (FileNotFoundError, ValueError):
         return False
     return True

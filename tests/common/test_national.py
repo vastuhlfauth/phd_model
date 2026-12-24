@@ -444,6 +444,70 @@ def test_finished_cap45_chain_is_reused_without_running_area_stages(repo, monkey
     assert len(calls) == sum(len(step.commands) for step in steps)
 
 
+def test_stale_cleaned_trunk_part_failure_is_not_swallowed(repo, monkeypatch):
+    from mobgrid.layers import national_car_trunk
+
+    source = Path(__file__).resolve().parents[2]
+    shutil.copyfile(source / "config" / "cap45.yaml", repo / "config" / "cap45.yaml")
+    monkeypatch.setattr(
+        national, "_cap45_layer_snapshot_current", lambda root, state: True
+    )
+
+    def stale_part(*args, **kwargs):
+        raise national_car_trunk.StaleCleanedTrunkPartError(
+            "stale after split cleanup"
+        )
+
+    monkeypatch.setattr(national_car_trunk, "prepare_area_part", stale_part)
+    with pytest.raises(
+        national_car_trunk.StaleCleanedTrunkPartError,
+        match="stale after split cleanup",
+    ):
+        national._cleaned_national_layers_current(repo, 2021)
+
+
+def test_stale_cleaned_layers_force_area_stages_on_next_invocation(
+    repo, monkeypatch
+):
+    from mobgrid.layers import national_car_trunk
+
+    steps = national.build_steps(
+        [2021], ["graphs", "grids", "trunk", "connectors", "cap45"], None
+    )
+    snapshot_results = iter((True, False))
+    monkeypatch.setattr(
+        national, "_cap45_layer_snapshot_current",
+        lambda root, state: next(snapshot_results),
+    )
+
+    def stale_layers(root, state):
+        raise national_car_trunk.StaleCleanedTrunkPartError(
+            "stale after split cleanup"
+        )
+
+    monkeypatch.setattr(
+        national, "_cleaned_national_layers_current", stale_layers
+    )
+    calls = []
+    spec = resolve_area("d90", repo)
+    with pytest.raises(national_car_trunk.StaleCleanedTrunkPartError):
+        national.run_area(
+            spec, repo, steps,
+            runner=lambda command, cwd, log: calls.append(command) or 0,
+        )
+    assert calls == []
+
+    monkeypatch.setattr(
+        national, "_cleaned_national_layers_current", lambda root, state: False
+    )
+    result = national.run_area(
+        spec, repo, steps,
+        runner=lambda command, cwd, log: calls.append(command) or 0,
+    )
+    assert all(step.status == "done" for step in result.steps.values())
+    assert len(calls) == sum(len(step.commands) for step in steps)
+
+
 def test_network_stage_memory_is_separate_and_old_stages_do_not_read_it(repo):
     resources = national.load_resources(repo / "config" / "resources.yaml")
     network_path = repo / "config" / "resources_network.yaml"

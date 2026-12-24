@@ -6,6 +6,7 @@ from types import SimpleNamespace
 import pyarrow as pa
 import pyarrow.parquet as pq
 import pytest
+import yaml
 from mobgrid.layers import national_car_trunk
 from mobgrid.layers.national_car_trunk import contract_trunk, merge_parts
 
@@ -117,10 +118,13 @@ def test_national_trunk_producer_checkpoints_area_parts(
             sources[(root, area_name)] = SimpleNamespace(
                 base=base, period_costs=period_paths, **paths
             )
-    monkeypatch.setattr(
-        national_car_trunk, "_inputs",
-        lambda root, state, area: (sources[(root, area)], network),
-    )
+    def area_inputs(root, state, area):
+        return (
+            sources[(root, area)],
+            national_car_trunk.load_network_config(root / "config" / "network.yaml"),
+        )
+
+    monkeypatch.setattr(national_car_trunk, "_inputs", area_inputs)
     from mobgrid.layers import cap45_pipeline
 
     monkeypatch.setattr(
@@ -161,9 +165,44 @@ def test_national_trunk_producer_checkpoints_area_parts(
     changed = json.loads(metadata.read_text(encoding="utf-8"))
     changed["provisional"] = False
     metadata.write_text(json.dumps(changed), encoding="utf-8")
-    with pytest.raises(FileNotFoundError, match="cannot be validated"):
-        national_car_trunk.prepare_area_part(
-            tmp_path / "d34", 2021, "34", scenario=scenario
-        )
+    area_root = tmp_path / "d34"
+    area_config = area_root / "config" / "national_car.yaml"
+    area_config.write_text(
+        area_config.read_text(encoding="utf-8") + "\n", encoding="utf-8"
+    )
+    assert national_car_trunk.prepare_area_part(
+        area_root, 2021, "34", scenario=scenario
+    )["status"] == "skipped"
     with pytest.raises(ValueError, match="model"):
         national_car_trunk.produce(2021, root=tmp_path, scenario=scenario)
+
+    network_path = area_root / "config" / "network.yaml"
+    network_config = yaml.safe_load(network_path.read_text(encoding="utf-8"))
+    network_config["gridgraph"]["capacity_per_lane_vph"]["motorway"]["rural"] += 1
+    network_path.write_text(yaml.safe_dump(network_config), encoding="utf-8")
+    with pytest.raises(
+        national_car_trunk.StaleCleanedTrunkPartError,
+        match="stale after split cleanup",
+    ):
+        national_car_trunk.prepare_area_part(
+            area_root, 2021, "34", scenario=scenario
+        )
+
+    baseline_marker = sources[(area_root, "national")].base / "graph_marker"
+    cap45_marker = (
+        area_root / "data" / "interim" / "network" / "2021"
+        / "scenario=cap45" / ".cap45_layers.checkpoint.json"
+    )
+    assert not baseline_marker.exists()
+    assert not cap45_marker.exists()
+
+    baseline_marker.touch()
+    cap45_marker.touch()
+    source = sources[(area_root, area_name)]
+    for split_path in (
+        source.split_edges, source.split_costs, source.split_nodes
+    ):
+        split_path.touch()
+    assert national_car_trunk.prepare_area_part(
+        area_root, 2021, "34", scenario=scenario
+    )["status"] == "written"
