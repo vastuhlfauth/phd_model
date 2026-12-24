@@ -3,6 +3,20 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### National split-cleanup consumers (2026-12-24)
+
+- Keep national baseline and cap45 split cleanup; checkpoint durable area trunk
+  parts before cap45 removes the split inputs, and assemble the national trunk
+  from those parts.
+- Graph producer and consumers now agree on the persistent point/graph output
+  set; corrected the atlas area graph check to use the same set.
+- Completed cap45 validation binds the baseline graph/grid/trunk/connector
+  checkpoints and short-circuits resumed stages without deleted split inputs.
+- Audited national bridges, car graph/checks, transit, and atlas marker output
+  lists against their producers; none depend on cleaned split files.
+- Added the d90 both-state smoke commands to `docs/data/step09_points_national.md`.
+- Validation: 51 focused tests passed; Ruff clean. No real-data runs performed.
+
 ### National cost feature acceleration (2026-12-23)
 
 - Compute only the terms selected by each national speed model; retain the

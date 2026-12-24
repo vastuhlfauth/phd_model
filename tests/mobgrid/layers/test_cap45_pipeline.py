@@ -15,6 +15,9 @@ def _settings():
         car_grid_splits_pattern="grid_splits.parquet",
         car_grid_unreached_pattern="grid_unreached.parquet",
         car_grid_checkpoint_pattern=".grid.json",
+        bike_grid_edges_pattern="bike_grid.parquet",
+        bike_grid_unreached_pattern="bike_grid_unreached.parquet",
+        bike_grid_checkpoint_pattern=".bike_grid.json",
         trunk_connectors_pattern="own.parquet",
         trunk_connector_unreached_pattern="own_unreached.parquet",
         trunk_bridges_pattern="bridges.parquet",
@@ -44,7 +47,8 @@ def test_scenario_layers_run_in_order_and_validate_each_checkpoint(
         cap45_pipeline,
         "load_pilot_config",
         lambda _: SimpleNamespace(
-            years=[2021], paths={"base": "base", "interim": "interim"}
+            years=[2021], paths={"base": "base", "interim": "interim"},
+            department="33",
         ),
     )
     monkeypatch.setattr(
@@ -80,6 +84,11 @@ def test_scenario_layers_run_in_order_and_validate_each_checkpoint(
         cap45_pipeline,
         "cleanup_national_split_inputs",
         lambda state, **kwargs: events.append(("cleanup", "split")),
+    )
+    monkeypatch.setattr(
+        cap45_pipeline,
+        "_prepare_national_trunk_parts",
+        lambda root, state: events.append(("trunk parts", state)),
     )
     monkeypatch.setattr(
         cap45_pipeline,
@@ -124,6 +133,7 @@ def test_scenario_layers_run_in_order_and_validate_each_checkpoint(
         ".combined.json",
     ]
     if area == "national":
+        expected_events.append(("trunk parts", 2021))
         expected_events.append(("cleanup", "split"))
     assert events == expected_events
     assert result["summary"].is_file()
@@ -239,7 +249,8 @@ def test_complete_national_cap45_skips_and_cleans_without_split_inputs(
         cap45_pipeline,
         "load_pilot_config",
         lambda _: SimpleNamespace(
-            years=[2021], paths={"base": "base", "interim": "interim"}
+            years=[2021], paths={"base": "base", "interim": "interim"},
+            department="33",
         ),
     )
     monkeypatch.setattr(
@@ -263,6 +274,11 @@ def test_complete_national_cap45_skips_and_cleans_without_split_inputs(
         "cleanup_national_split_inputs",
         lambda *a, **k: cleanups.append("split"),
     )
+    monkeypatch.setattr(
+        cap45_pipeline,
+        "_prepare_national_trunk_parts",
+        lambda root, state: cleanups.append("trunk parts"),
+    )
     interim = tmp_path / "interim" / "network" / "2021" / "scenario=cap45"
     interim.mkdir(parents=True)
     (interim / cap45_pipeline._LAYER_MARKER).write_text(
@@ -278,7 +294,7 @@ def test_complete_national_cap45_skips_and_cleans_without_split_inputs(
         "status": "skipped",
         "summary": tmp_path / "logs" / "done_summary.md",
     }
-    assert cleanups == ["grid", "split"]
+    assert cleanups == ["grid", "trunk parts", "split"]
 
 
 def test_national_split_provenance_survives_cleanup(tmp_path, monkeypatch):

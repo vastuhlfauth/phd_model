@@ -29,6 +29,7 @@ from mobgrid.layers.gridgraph import (
 )
 from mobgrid.layers.national_transit import _check_marker
 from mobgrid.layers.trunk import (
+    TrunkInputs,
     _contract_directed_chains,
     _inputs,
     _prepare_car_edges,
@@ -185,18 +186,168 @@ def contract_trunk(
 
 def _validate_area_graph(base: Path, settings: GridGraphConfig) -> Path:
     """Require the complete point-enabled graph checkpoint for an area."""
-    split = base / "_split"
     outputs = [
         base / settings.points_200m_pattern,
         base / settings.points_1000m_pattern,
         *(base / "graph" / f"{mode}.npz" for mode in GRAPH_MODES),
-        split / "edges.parquet",
-        split / "edge_costs.parquet",
-        *(split / f"nodes_{mode}.parquet" for mode in ("car", "bike", "foot")),
     ]
     marker = base / "graph" / ".national_graphs.checkpoint.json"
     _check_marker(marker, outputs)
     return marker
+
+
+def _area_part_paths(
+    area_root_path: Path, state: int, scenario: str,
+) -> tuple[Path, Path, Path]:
+    """Return durable area trunk parts outside the disposable split directory."""
+    pilot = load_pilot_config(area_root_path / "config" / "pilot.yaml")
+    area_name = "national" if scenario == "baseline" else "scenario=cap45"
+    directory = (
+        area_root_path / pilot.paths["interim"] / "network" / str(state)
+        / area_name / "national_trunk"
+    )
+    return (
+        directory / "edges.parquet",
+        directory / "nodes.parquet",
+        directory / ".trunk_part.checkpoint.json",
+    )
+
+
+def _area_part_persistent_fingerprint(
+    area_root_path: Path,
+    state: int,
+    department: str,
+    scenario: str,
+    source: TrunkInputs,
+    metadata: Path,
+    graph_marker: Path | None,
+    cap45_marker: Path | None,
+) -> str:
+    """Fingerprint trunk inputs that remain available after split cleanup."""
+    inputs = [
+        source.nodes,
+        source.car_costs,
+        *source.period_costs.values(),
+        area_root_path / "config" / "network.yaml",
+        area_root_path / "config" / "national_car.yaml",
+        Path(inspect.getfile(_prepare_car_edges)),
+        Path(__file__),
+        metadata,
+        *(() if graph_marker is None else (graph_marker,)),
+        *(() if cap45_marker is None else (cap45_marker,)),
+    ]
+    return point_fingerprint(
+        inputs, f"trunk-part-clean:{state}:{department}:{scenario}".encode()
+    )
+
+
+def prepare_area_part(
+    area_root_path: Path,
+    state: int,
+    department: str,
+    *,
+    scenario: str = "baseline",
+) -> dict[str, object]:
+    """Checkpoint a costed department trunk part before split cleanup (8.5)."""
+    from mobgrid.layers.cap45_pipeline import validate_cap45_layers
+
+    area_root_path = area_root_path.resolve()
+    if scenario not in ("baseline", "cap45"):
+        raise ValueError("area trunk scenario must be baseline or cap45")
+    pilot = load_pilot_config(area_root_path / "config" / "pilot.yaml")
+    area_name = "national" if scenario == "baseline" else "scenario=cap45"
+    source, area_network = _inputs(area_root_path, state, area_name)
+    settings = area_network.gridgraph
+    periods = tuple(sorted(car_period_files(area_network, "national")))
+    metadata = source.base / "car_peak_model.json"
+    area_interim = (
+        area_root_path / pilot.paths["interim"] / "network" / str(state)
+    )
+    graph_marker = None
+    cap45_marker = None
+    if scenario == "baseline":
+        graph_marker = _validate_area_graph(source.base, settings)
+    else:
+        validate_cap45_layers(area_root_path, state, "national")
+        cap45_marker = area_interim / "scenario=cap45" / ".cap45_layers.checkpoint.json"
+    details = json.loads(metadata.read_text(encoding="utf-8"))
+    if (
+        details.get("status") != "complete"
+        or not isinstance(details.get("speed_fit"), dict)
+        or not isinstance(details.get("peak_model"), dict)
+        or not isinstance(details.get("provisional"), bool)
+    ):
+        raise ValueError(f"area {department} has invalid cost model metadata")
+    inputs = [
+        source.split_edges, source.split_costs, source.split_nodes,
+        source.nodes, source.car_costs, *source.period_costs.values(),
+        area_root_path / "config" / "network.yaml",
+        area_root_path / "config" / "national_car.yaml",
+        Path(inspect.getfile(_prepare_car_edges)), Path(__file__), metadata,
+        *(() if graph_marker is None else (graph_marker,)),
+        *(() if cap45_marker is None else (cap45_marker,)),
+    ]
+    missing = [path for path in inputs if not path.is_file()]
+    split_inputs = {
+        source.split_edges, source.split_costs, source.split_nodes,
+    }
+    missing_splits = {path for path in missing if path in split_inputs}
+    missing_other = [path for path in missing if path not in split_inputs]
+    if missing_other or (missing_splits and missing_splits != split_inputs):
+        raise FileNotFoundError(
+            f"area {department} trunk part inputs missing: "
+            f"{(missing_other or sorted(missing_splits))[0]}"
+        )
+    parts = _area_part_paths(area_root_path, state, scenario)
+    part_edges, part_nodes, part_marker = parts
+    clean_marker = part_marker.with_name(".trunk_part_clean.checkpoint.json")
+    part_outputs = (part_edges, part_nodes)
+    persistent_fingerprint = _area_part_persistent_fingerprint(
+        area_root_path, state, department, scenario, source, metadata,
+        graph_marker, cap45_marker,
+    )
+    if missing_splits == split_inputs:
+        if checkpoint_matches(clean_marker, persistent_fingerprint, part_outputs):
+            return {
+                "status": "skipped", "edges": part_edges, "nodes": part_nodes,
+                "marker": part_marker,
+            }
+        raise FileNotFoundError(
+            f"area {department} trunk part cannot be validated after split cleanup"
+        )
+    fingerprint = point_fingerprint(
+        inputs, f"trunk-part:{state}:{department}:{scenario}".encode()
+    )
+    if (
+        checkpoint_matches(part_marker, fingerprint, part_outputs)
+        and checkpoint_matches(clean_marker, persistent_fingerprint, part_outputs)
+    ):
+        return {"status": "skipped", "edges": part_edges, "nodes": part_nodes,
+                "marker": part_marker}
+    with open_connection() as connection:
+        _, edge_table, node_table = _prepare_car_edges(
+            connection, source, period_names=periods,
+            capacities=settings.capacity_per_lane_vph,
+            resolution_m=settings.car_grid_resolution_m, allow_empty=True,
+        )
+    if point_fingerprint(
+        inputs, f"trunk-part:{state}:{department}:{scenario}".encode()
+    ) != fingerprint:
+        raise ValueError(f"trunk inputs changed during area {department}")
+    part_edges.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(
+        prefix=".trunk-part-", dir=part_edges.parent
+    ) as tmp:
+        for table, path in zip(
+            (edge_table, node_table), (part_edges, part_nodes), strict=True
+        ):
+            temporary = Path(tmp) / path.name
+            pq.write_table(table, temporary, compression="zstd")
+            replace_with_retry(temporary, path)
+    write_point_checkpoint(part_marker, fingerprint, part_outputs)
+    write_point_checkpoint(clean_marker, persistent_fingerprint, part_outputs)
+    return {"status": "written", "edges": part_edges, "nodes": part_nodes,
+            "marker": part_marker}
 
 
 def produce(
@@ -262,26 +413,12 @@ def produce(
                 or area_settings.car_grid_resolution_m != settings.car_grid_resolution_m
             ):
                 raise ValueError(f"area {area} has incompatible trunk settings")
-            cap45_marker = None
             if scenario == "cap45":
                 from mobgrid.layers.cap45_pipeline import (
                     validate_cap45_layers,
                 )
 
                 validate_cap45_layers(area_root_path, state, "national")
-                cap45_marker = (
-                    area_root_path
-                    / pilot.paths["interim"]
-                    / "network"
-                    / str(state)
-                    / "scenario=cap45"
-                    / ".cap45_layers.checkpoint.json"
-                )
-            graph_marker = (
-                None
-                if pilot_only or scenario == "cap45"
-                else _validate_area_graph(source.base, settings)
-            )
             metadata = source.base / "car_peak_model.json"
             if not pilot_only:
                 details = json.loads(metadata.read_text(encoding="utf-8"))
@@ -300,49 +437,51 @@ def produce(
                     raise ValueError(f"area {area} uses different cost models")
                 models = current
                 model_status = "provisional Gironde peak" if provisional else "national"
-            inputs = [
-                source.split_edges, source.split_costs, source.split_nodes,
-                source.nodes, source.car_costs, *source.period_costs.values(),
-                area_root_path / "config" / "network.yaml",
-                root / "config" / "national_car.yaml",
-                Path(inspect.getfile(_prepare_car_edges)), Path(__file__),
-                *(() if graph_marker is None else (graph_marker,)),
-                *(() if cap45_marker is None else (cap45_marker,)),
-                *(() if pilot_only else (metadata,)),
-            ]
-            missing = [path for path in inputs if not path.is_file()]
-            if missing:
-                raise FileNotFoundError(f"costed trunk input missing: {missing[0]}")
-            fingerprint = point_fingerprint(
-                inputs, f"trunk-part:{state}:{area}".encode()
-            )
-            directory = work / f"area={area}"
-            parts = (directory / "edges.parquet", directory / "nodes.parquet")
-            part_marker = directory / ".trunk_part.checkpoint.json"
-            if not checkpoint_matches(part_marker, fingerprint, parts):
-                with open_connection() as connection:
-                    _, edge_table, node_table = _prepare_car_edges(
-                        connection, source, period_names=periods,
-                        capacities=settings.capacity_per_lane_vph,
-                        resolution_m=settings.car_grid_resolution_m, allow_empty=True,
+            if pilot_only:
+                part_directory = work / f"area={area}"
+                parts = (
+                    part_directory / "edges.parquet",
+                    part_directory / "nodes.parquet",
+                )
+                part_marker = part_directory / ".trunk_part.checkpoint.json"
+                inputs = [
+                    source.split_edges, source.split_costs, source.split_nodes,
+                    source.nodes, source.car_costs,
+                    *source.period_costs.values(),
+                    area_root_path / "config" / "network.yaml",
+                    root / "config" / "national_car.yaml",
+                    Path(inspect.getfile(_prepare_car_edges)), Path(__file__),
+                ]
+                missing = [path for path in inputs if not path.is_file()]
+                if missing:
+                    raise FileNotFoundError(
+                        f"costed trunk input missing: {missing[0]}"
                     )
-                if point_fingerprint(inputs, f"trunk-part:{state}:{area}".encode()) != (
-                    fingerprint
-                ):
-                    raise ValueError(f"trunk inputs changed during area {area}")
-                directory.mkdir(parents=True, exist_ok=True)
-                with tempfile.TemporaryDirectory(
-                    prefix=".trunk-", dir=directory
-                ) as tmp:
+                fingerprint = point_fingerprint(
+                    inputs, f"trunk-part:{state}:{area}".encode()
+                )
+                if not checkpoint_matches(part_marker, fingerprint, parts):
+                    with open_connection() as connection:
+                        _, edge_table, node_table = _prepare_car_edges(
+                            connection, source, period_names=periods,
+                            capacities=settings.capacity_per_lane_vph,
+                            resolution_m=settings.car_grid_resolution_m,
+                            allow_empty=True,
+                        )
+                    part_directory.mkdir(parents=True, exist_ok=True)
                     for table, path in zip(
                         (edge_table, node_table), parts, strict=True
                     ):
-                        temporary = Path(tmp) / path.name
-                        pq.write_table(table, temporary, compression="zstd")
-                        replace_with_retry(temporary, path)
-                write_point_checkpoint(part_marker, fingerprint, parts)
-            paths.extend((*parts, part_marker))
-            part_files.append(parts)
+                        pq.write_table(table, path, compression="zstd")
+                    write_point_checkpoint(part_marker, fingerprint, parts)
+                part_edges, part_nodes = parts
+            else:
+                prepare_area_part(area_root_path, state, area, scenario=scenario)
+                part_edges, part_nodes, part_marker = _area_part_paths(
+                    area_root_path, state, scenario
+                )
+            paths.extend((part_edges, part_nodes, part_marker))
+            part_files.append((part_edges, part_nodes))
             with log.open("a", encoding="utf-8") as stream:
                 stream.write(f"{area}: prepared trunk part\n")
         fingerprint = point_fingerprint(
@@ -397,16 +536,36 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--root", type=Path, default=Path.cwd())
     parser.add_argument("--pilot", action="store_true")
     parser.add_argument(
+        "--prepare-area", action="store_true",
+        help="prepare or validate one durable area trunk part",
+    )
+    parser.add_argument("--department")
+    parser.add_argument(
         "--scenario", choices=("baseline", "cap45"), default="baseline"
     )
     args = parser.parse_args(argv)
-    result = produce(
-        args.state,
-        root=args.root,
-        pilot_only=args.pilot,
-        scenario=args.scenario,
-    )
-    print(f"car trunk: {result['status']}; {result['summary']}")
+    if args.prepare_area:
+        if args.pilot or args.department is None:
+            parser.error("--prepare-area requires --department and cannot use --pilot")
+        spec = resolve_area(f"d{args.department}", args.root)
+        area_path = area_root(spec, args.root)
+        result = prepare_area_part(
+            area_path, args.state, args.department, scenario=args.scenario
+        )
+        print(
+            f"area car trunk part: {result['status']}; "
+            f"{result['edges']}; {result['nodes']}"
+        )
+    else:
+        if args.department is not None:
+            parser.error("--department requires --prepare-area")
+        result = produce(
+            args.state,
+            root=args.root,
+            pilot_only=args.pilot,
+            scenario=args.scenario,
+        )
+        print(f"car trunk: {result['status']}; {result['summary']}")
     return 0
 
 

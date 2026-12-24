@@ -91,37 +91,63 @@ def test_national_trunk_producer_checkpoints_area_parts(
     for area in ("d33", "d34"):
         root = tmp_path / area
         (root / "config").mkdir(parents=True)
-        shutil.copyfile(configs / "network.yaml", root / "config" / "network.yaml")
-        base = root / "data" / "base"
-        base.mkdir(parents=True)
-        names = ["split_edges", "split_costs", "split_nodes", "nodes", "car_costs"]
-        paths = {name: base / name for name in names}
-        period_paths = {name: base / name for name in periods}
-        for path in [*paths.values(), *period_paths.values(), base / "graph_marker"]:
-            path.touch()
-        (base / "car_peak_model.json").write_text(json.dumps({
-            "status": "complete", "speed_fit": {"path": "fit"},
-            "peak_model": {"path": "peak"}, "provisional": True,
-        }), encoding="utf-8")
-        source = SimpleNamespace(base=base, period_costs=period_paths, **paths)
-        sources[root] = source
+        for name in ("pilot.yaml", "network.yaml", "national_car.yaml"):
+            shutil.copyfile(configs / name, root / "config" / name)
+        for area_name in ("national", "scenario=cap45"):
+            base = root / "data" / "base" / "network" / "2021" / area_name
+            base.mkdir(parents=True)
+            paths = {
+                "split_edges": base / "_split" / "edges.parquet",
+                "split_costs": base / "_split" / "edge_costs.parquet",
+                "split_nodes": base / "_split" / "nodes_car.parquet",
+                "nodes": base / "nodes.parquet",
+                "car_costs": base / "car_costs.parquet",
+            }
+            for path in paths.values():
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.touch()
+            period_paths = {name: base / name for name in periods}
+            for path in period_paths.values():
+                path.touch()
+            (base / "graph_marker").touch()
+            (base / "car_peak_model.json").write_text(json.dumps({
+                "status": "complete", "speed_fit": {"path": "fit"},
+                "peak_model": {"path": "peak"}, "provisional": True,
+            }), encoding="utf-8")
+            sources[(root, area_name)] = SimpleNamespace(
+                base=base, period_costs=period_paths, **paths
+            )
     monkeypatch.setattr(
         national_car_trunk, "_inputs",
-        lambda root, state, area: (sources[root], network),
+        lambda root, state, area: (sources[(root, area)], network),
     )
-    if scenario == "cap45":
-        from mobgrid.layers import cap45_pipeline
+    from mobgrid.layers import cap45_pipeline
 
-        for area in ("d33", "d34"):
-            marker = (
-                tmp_path / area / "data" / "interim" / "network" / "2021"
-                / "scenario=cap45" / ".cap45_layers.checkpoint.json"
+    monkeypatch.setattr(
+        cap45_pipeline, "validate_cap45_layers", lambda *args: None
+    )
+    for area in ("d33", "d34"):
+        area_root = tmp_path / area
+        for item_scenario, area_name in (
+            ("baseline", "national"), ("cap45", "scenario=cap45")
+        ):
+            if item_scenario == "cap45":
+                marker = (
+                    area_root / "data" / "interim" / "network" / "2021"
+                    / "scenario=cap45" / ".cap45_layers.checkpoint.json"
+                )
+                marker.parent.mkdir(parents=True, exist_ok=True)
+                marker.write_text("complete", encoding="utf-8")
+            part = national_car_trunk.prepare_area_part(
+                area_root, 2021, area[1:], scenario=item_scenario
             )
-            marker.parent.mkdir(parents=True, exist_ok=True)
-            marker.write_text("complete", encoding="utf-8")
-        monkeypatch.setattr(
-            cap45_pipeline, "validate_cap45_layers", lambda *args: None
-        )
+            assert part["status"] == "written"
+            source = sources[(area_root, area_name)]
+            for split_path in (
+                source.split_edges, source.split_costs, source.split_nodes
+            ):
+                split_path.unlink()
+
     first = national_car_trunk.produce(
         2021, root=tmp_path, scenario=scenario
     )
@@ -130,9 +156,14 @@ def test_national_trunk_producer_checkpoints_area_parts(
     assert national_car_trunk.produce(
         2021, root=tmp_path, scenario=scenario
     )["status"] == "skipped"
-    metadata = tmp_path / "d34" / "data" / "base" / "car_peak_model.json"
+    area_name = "national" if scenario == "baseline" else "scenario=cap45"
+    metadata = sources[(tmp_path / "d34", area_name)].base / "car_peak_model.json"
     changed = json.loads(metadata.read_text(encoding="utf-8"))
     changed["provisional"] = False
     metadata.write_text(json.dumps(changed), encoding="utf-8")
+    with pytest.raises(FileNotFoundError, match="cannot be validated"):
+        national_car_trunk.prepare_area_part(
+            tmp_path / "d34", 2021, "34", scenario=scenario
+        )
     with pytest.raises(ValueError, match="model"):
-        national_car_trunk.produce(2021, root=tmp_path)
+        national_car_trunk.produce(2021, root=tmp_path, scenario=scenario)

@@ -26,11 +26,11 @@ under `logs/`; elapsed time has not yet been measured.
 
 The transit union requires every area checkpoint and rejects duplicate cells
 and any overlap with activity or dropped cells. Once both national point and
-transit assemblies and area costs are complete, area graphs,
-core-origin grids, trunk links and core-ramp connectors can be built with:
+transit assemblies and area costs are complete, build area graphs, core-origin
+grids, trunk links, connectors and cap45 together:
 
 ```powershell
-python -m common.national run --states 2021 2023 --stages graphs,grids,trunk,connectors --workers 3
+python -m common.national run --states 2021 2023 --stages graphs,grids,trunk,connectors,cap45 --workers 3
 python -m mobgrid.layers.national_bridges --state 2021
 python -m mobgrid.layers.national_bridges --state 2023
 ```
@@ -39,7 +39,10 @@ Each graph stage clips national activity and transit points to the halo and
 rebuilds point-enabled graphs. Grid searches use core origins and retain
 halo destinations. Trunk links use the area network; connectors search from
 core ramps, while bridge targets include halo ramps. Areas with no trunk or no
-core ramps produce empty layers.
+core ramps produce empty layers. Cap45 prepares durable baseline and cap45
+trunk parts before removing the consumed `_split` files. After cleanup, the
+complete cap45 snapshot lets a repeated runner invocation validate and reuse
+the finished per-area chain without rebuilding it.
 
 Bridge assembly checks all area connector checkpoints and retains the fastest
 free-flow path for each directed node pair, with deterministic tie-breaking.
@@ -333,6 +336,44 @@ argument; these checks therefore validate the baseline national graph.
 This is not a validated overnight estimate. The AVATAR download alone may take
 12–24 hours, while the other unmeasured phases and national checks add unknown
 time. Use the dated stage summaries to update estimates as the run proceeds.
+
+### d90 cleanup-resume smoke test (run after merging)
+
+Use the project's `.venv` Python from the repository root. The first area
+command processes both states; repeat it unchanged to confirm the completed
+graph/grid/trunk/connector/cap45 stages are all reported as reused. The
+per-area trunk commands then verify the durable baseline and cap45 parts after
+split cleanup. Atlas preparation and walk/bike area products run for both
+states.
+
+```powershell
+& {
+    python -m common.national run --areas d90 --states 2021 2023 --stages graphs,grids,trunk,connectors,cap45 --workers 1
+    if ($LASTEXITCODE -ne 0) { throw 'first d90 area chain failed' }
+    python -m common.national run --areas d90 --states 2021 2023 --stages graphs,grids,trunk,connectors,cap45 --workers 1
+    if ($LASTEXITCODE -ne 0) { throw 'd90 area-chain resume failed' }
+    python -m mobgrid.layers.national_car_trunk --state 2021 --prepare-area --department 90 --scenario baseline
+    if ($LASTEXITCODE -ne 0) { throw 'd90 2021 baseline trunk part failed' }
+    python -m mobgrid.layers.national_car_trunk --state 2021 --prepare-area --department 90 --scenario cap45
+    if ($LASTEXITCODE -ne 0) { throw 'd90 2021 cap45 trunk part failed' }
+    python -m mobgrid.layers.national_car_trunk --state 2023 --prepare-area --department 90 --scenario baseline
+    if ($LASTEXITCODE -ne 0) { throw 'd90 2023 baseline trunk part failed' }
+    python -m mobgrid.layers.national_car_trunk --state 2023 --prepare-area --department 90 --scenario cap45
+    if ($LASTEXITCODE -ne 0) { throw 'd90 2023 cap45 trunk part failed' }
+    python -m mobgrid.od.national_atlas prepare --state 2021
+    if ($LASTEXITCODE -ne 0) { throw '2021 atlas preparation failed' }
+    python -m mobgrid.od.national_atlas area --state 2021 --department 90 --mode walk
+    if ($LASTEXITCODE -ne 0) { throw '2021 d90 walk atlas failed' }
+    python -m mobgrid.od.national_atlas area --state 2021 --department 90 --mode bike
+    if ($LASTEXITCODE -ne 0) { throw '2021 d90 bike atlas failed' }
+    python -m mobgrid.od.national_atlas prepare --state 2023
+    if ($LASTEXITCODE -ne 0) { throw '2023 atlas preparation failed' }
+    python -m mobgrid.od.national_atlas area --state 2023 --department 90 --mode walk
+    if ($LASTEXITCODE -ne 0) { throw '2023 d90 walk atlas failed' }
+    python -m mobgrid.od.national_atlas area --state 2023 --department 90 --mode bike
+    if ($LASTEXITCODE -ne 0) { throw '2023 d90 bike atlas failed' }
+}
+```
 
 ## Superseded N2b command list
 

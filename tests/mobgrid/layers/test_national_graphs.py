@@ -1,5 +1,6 @@
 import json
 import shutil
+from pathlib import Path
 
 import duckdb
 import pyarrow as pa
@@ -8,6 +9,101 @@ import pytest
 import shapely
 from mobgrid.layers import national_graphs
 from mobgrid.layers.gridgraph import write_point_checkpoint
+
+
+def test_graph_checkpoint_and_consumers_survive_split_cleanup(tmp_path, monkeypatch):
+    from mobgrid.layers import cap45_pipeline, grid_parts, national_car_trunk
+    from mobgrid.od import national_atlas
+
+    root = tmp_path / "data" / "areas" / "d33"
+    config = root / "config"
+    config.mkdir(parents=True)
+    repo = tmp_path
+    for name in (
+        "pilot.yaml", "network.yaml", "energy.yaml", "national_network.yaml",
+        "areas.yaml", "national_car.yaml",
+    ):
+        source = Path(__file__).resolve().parents[3] / "config" / name
+        shutil.copyfile(source, config / name)
+    area = root / "data" / "base" / "network" / "2021" / "national"
+    area.mkdir(parents=True)
+    for name in ("edges.parquet", "nodes.parquet", "edge_costs.parquet"):
+        (area / name).write_bytes(b"synthetic")
+    (area / "car_peak_model.json").write_text(
+        '{"status":"complete"}', encoding="utf-8"
+    )
+    (root / "contours.parquet").write_bytes(b"synthetic")
+    national = repo / "data" / "base" / "national" / "2021"
+    national.mkdir(parents=True)
+    point_outputs = []
+    for resolution in (200, 1000):
+        for suffix in ("", "_dropped"):
+            path = national / f"points_{resolution}m{suffix}.parquet"
+            pq.write_table(pa.table({"cell_id": [1], "core": [True]}), path)
+            point_outputs.append(path)
+    write_point_checkpoint(
+        national / ".national_points.checkpoint.json", "x", point_outputs
+    )
+    transit = national / "transit_points_1000m.parquet"
+    pq.write_table(pa.table({"cell_id": [2], "core": [True]}), transit)
+    write_point_checkpoint(
+        national / ".national_transit_points.checkpoint.json", "x", [transit]
+    )
+    monkeypatch.setattr(national_graphs, "load_manifest", lambda _: [])
+    monkeypatch.setattr(
+        national_graphs, "load_nature_config",
+        lambda _: type("Nature", (), {"contours_source": "test"})(),
+    )
+    monkeypatch.setattr(
+        national_graphs, "_find_source",
+        lambda *_: type("Source", (), {"local_path": "contours.parquet"})(),
+    )
+    monkeypatch.setattr(national_graphs, "_create_boundary", lambda *_: None)
+    monkeypatch.setattr(
+        national_graphs.gridgraph, "_build_point_pilot_halo", lambda *args: None
+    )
+    monkeypatch.setattr(
+        national_graphs, "_clip_points",
+        lambda _con, source, output, _resolution: shutil.copyfile(source, output),
+    )
+    monkeypatch.setattr(
+        national_graphs, "_merge_points",
+        lambda _con, points, _transit, output: shutil.copyfile(points, output),
+    )
+
+    def build(_args):
+        graph = area / "graph"
+        graph.mkdir(exist_ok=True)
+        for mode in national_graphs.GRAPH_MODES:
+            (graph / f"{mode}.npz").write_bytes(b"graph")
+        split = area / "_split"
+        split.mkdir(exist_ok=True)
+        for name in ("edges", "edge_costs", "nodes_car", "nodes_bike", "nodes_foot"):
+            (split / f"{name}.parquet").write_bytes(b"split")
+        return 0
+
+    monkeypatch.setattr(national_graphs.graph_build, "main", build)
+    assert national_graphs.run(2021, root=root, repo_root=repo)["status"] == "written"
+
+    cap_split = (
+        root / "data" / "base" / "network" / "2021" / "scenario=cap45" / "_split"
+    )
+    cap_split.mkdir(parents=True)
+    for name in ("edges", "edge_costs", "nodes_car", "nodes_bike", "nodes_foot"):
+        (cap_split / f"{name}.parquet").write_bytes(b"split")
+    monkeypatch.setattr(cap45_pipeline, "validate_cap45_layers", lambda *a, **k: None)
+    grid_parts.cleanup_national_split_inputs(2021, root=root)
+    assert not (area / "_split" / "edges.parquet").exists()
+    assert not (cap_split / "edges.parquet").exists()
+
+    settings = national_graphs.load_network_config(
+        config / "network.yaml"
+    ).gridgraph
+    national_car_trunk._validate_area_graph(area, settings)
+    monkeypatch.setattr(national_atlas, "resolve_area", lambda _name, _root: root)
+    monkeypatch.setattr(national_atlas, "area_root", lambda spec, _root: spec)
+    national_atlas._check_area_graph(root, 2021, "33", "walk")
+    assert national_graphs.run(2021, root=root, repo_root=repo)["status"] == "skipped"
 
 
 def test_clip_points_uses_cell_centres_and_marks_area_core(tmp_path):

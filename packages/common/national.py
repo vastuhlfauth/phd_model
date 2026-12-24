@@ -430,6 +430,22 @@ def _radar_marker_current(repo_root: Path, spec: AreaSpec, state: int) -> bool:
     return area_checkpoint_current(repo_root, spec, state)
 
 
+def _cleaned_national_layers_current(root: Path, state: int) -> bool:
+    """Check whether cap45 proves the area chain complete after split cleanup."""
+    if not all(
+        (root / "config" / name).is_file()
+        for name in ("pilot.yaml", "network.yaml", "cap45.yaml")
+    ):
+        return False
+    from mobgrid.layers.cap45_pipeline import validate_cap45_layers
+
+    try:
+        validate_cap45_layers(root, state, area="national")
+    except ValueError:
+        return False
+    return True
+
+
 def _out_of_memory(code: int, log: Path, offset: int) -> bool:
     """Recognise explicit memory failures from this command, not older log lines."""
     if code & 0xFFFFFFFF == 0xC0000017:
@@ -466,6 +482,7 @@ def run_area(
     (root / "logs" / "_runner").mkdir(parents=True, exist_ok=True)
     log = root / "logs" / f"{date.today().isoformat()}_national_{spec.name}.log"
     failed: set[tuple[str, int]] = set()
+    cleaned_layers: dict[int, bool] = {}
     for step in steps:
         blockers = [
             dep for dep in _DEPENDS[step.stage] if (dep, step.state) in failed
@@ -479,6 +496,20 @@ def run_area(
             result.steps[step.key] = StepResult("skipped", detail=f"after {blockers}")
             failed.add((step.stage, step.state))
             continue
+        if (
+            step.stage in ("graphs", "grids", "trunk", "connectors", "cap45")
+            and not force
+        ):
+            if step.state not in cleaned_layers:
+                cleaned_layers[step.state] = _cleaned_national_layers_current(
+                    root, step.state
+                )
+            if cleaned_layers[step.state]:
+                result.steps[step.key] = StepResult(
+                    "reused",
+                    detail="validated complete cap45 layers after split cleanup",
+                )
+                continue
         marker = _marker(root, step)
         if marker.exists() and not force and step.stage not in (
             "costs", "points", "transit_points", "graphs", "grids", "trunk",

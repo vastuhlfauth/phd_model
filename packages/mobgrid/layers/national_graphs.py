@@ -198,13 +198,9 @@ def run(
         raise FileNotFoundError(f"area graph input missing: {missing[0]}")
     fingerprint = gridgraph.point_fingerprint(inputs, f"graphs:{state}".encode())
     point_outputs = [base / name for name in point_names]
-    split = base / "_split"
     outputs = [
         *point_outputs,
         *(base / "graph" / f"{mode}.npz" for mode in GRAPH_MODES),
-        split / "edges.parquet",
-        split / "edge_costs.parquet",
-        *(split / f"nodes_{mode}.parquet" for mode in ("car", "bike", "foot")),
     ]
     marker = base / "graph" / ".national_graphs.checkpoint.json"
     logs = root / settings.car_grid_log_directory

@@ -12,7 +12,7 @@ from pathlib import Path
 
 from common.config import load_pilot_config
 
-from mobgrid.graph.csr import csr_from_indexed_edges
+from mobgrid.graph.csr import GRAPH_MODES, csr_from_indexed_edges
 from mobgrid.layers import trunk
 from mobgrid.layers.cap45 import _load_cap45_config, _write_json_atomic, prepare_cap45
 from mobgrid.layers.cap45_roundoff import correct_checkpoint_roundoff
@@ -40,6 +40,16 @@ from mobgrid.osm.config import (
 _LAYER_MARKER = ".cap45_layers.checkpoint.json"
 
 
+def _prepare_national_trunk_parts(root: Path, state: int) -> None:
+    """Persist both scenario trunk inputs before national split cleanup."""
+    from mobgrid.layers.national_car_trunk import prepare_area_part
+
+    pilot = load_pilot_config(root / "config" / "pilot.yaml")
+    department = str(pilot.department)
+    for scenario in ("baseline", "cap45"):
+        prepare_area_part(root, state, department, scenario=scenario)
+
+
 def _stage_files(
     base: Path, interim: Path, settings: GridGraphConfig
 ) -> dict[str, tuple[Path, ...]]:
@@ -54,6 +64,11 @@ def _stage_files(
             base / settings.car_grid_edges_pattern,
             base / settings.car_grid_splits_pattern,
             base / settings.car_grid_unreached_pattern,
+        ),
+        "bike_grid": (
+            interim / settings.bike_grid_checkpoint_pattern,
+            base / settings.bike_grid_edges_pattern,
+            base / settings.bike_grid_unreached_pattern,
         ),
         "own": (
             interim / settings.trunk_connector_checkpoint_pattern,
@@ -72,6 +87,42 @@ def _stage_files(
             base / settings.combined_car_nodes_block5_transit_pattern,
             base / settings.combined_car_outside_block5_transit_pattern,
             base / settings.combined_car_before_bridges_outside_block5_transit_pattern,
+        ),
+    }
+
+
+def _baseline_stage_files(
+    base: Path, interim: Path, settings: GridGraphConfig
+) -> dict[str, tuple[Path, ...]]:
+    """Return durable baseline checkpoints required by a cleaned cap45 area."""
+    return {
+        "graphs": (
+            base / "graph" / ".national_graphs.checkpoint.json",
+            base / settings.points_200m_pattern,
+            base / settings.points_1000m_pattern,
+            *(base / "graph" / f"{mode}.npz" for mode in GRAPH_MODES),
+        ),
+        "grid": (
+            interim / settings.car_grid_checkpoint_pattern,
+            base / settings.car_grid_edges_pattern,
+            base / settings.car_grid_splits_pattern,
+            base / settings.car_grid_unreached_pattern,
+        ),
+        "trunk": (
+            base / settings.trunk_checkpoint_pattern,
+            base / settings.trunk_links_pattern,
+            base / settings.trunk_nodes_pattern,
+        ),
+        "own": (
+            interim / settings.trunk_connector_checkpoint_pattern,
+            base / settings.trunk_connectors_pattern,
+            base / settings.trunk_connector_unreached_pattern,
+            base / settings.trunk_bridges_pattern,
+        ),
+        "transit": (
+            interim / settings.trunk_connector_checkpoint_block5_transit_pattern,
+            base / settings.trunk_connectors_block5_transit_pattern,
+            base / settings.trunk_connector_unreached_block5_transit_pattern,
         ),
     }
 
@@ -148,6 +199,21 @@ def _layer_snapshot(
             marker, fingerprint, outputs
         ):
             raise ValueError(f"cap45 {name} checkpoint is missing or stale")
+    baseline_inputs: list[Path] = []
+    if area == "national":
+        baseline_base = base.parent / "national"
+        baseline_interim = interim.parent / "national"
+        baseline_stages = _baseline_stage_files(
+            baseline_base, baseline_interim, settings
+        )
+        for name, (marker, *outputs) in baseline_stages.items():
+            data = json.loads(marker.read_text(encoding="utf-8"))
+            fingerprint = data.get("fingerprint")
+            if not isinstance(fingerprint, str) or not checkpoint_matches(
+                marker, fingerprint, outputs
+            ):
+                raise ValueError(f"baseline {name} checkpoint is missing or stale")
+            baseline_inputs.extend((marker, *outputs))
     inputs = [
         base / config.files.checkpoint,
         base / config.files.edges,
@@ -164,6 +230,7 @@ def _layer_snapshot(
         ),
         summary,
         *(path for group in stages.values() for path in group),
+        *baseline_inputs,
     ]
     logic = f"cap45-layers:{state}".encode()
     if area == "national":
@@ -254,6 +321,7 @@ def run_pilot_layers(
         if existing_layers.get("status") == "complete":
             validate_cap45_layers(root, state, area=area)
             cleanup_grid_parts(state, scenario_area, "car", root=root)
+            _prepare_national_trunk_parts(root, state)
             cleanup_national_split_inputs(state, root=root)
             return {
                 "status": "skipped",
@@ -497,6 +565,7 @@ def run_pilot_layers(
             },
         )
         if area == "national":
+            _prepare_national_trunk_parts(root, state)
             cleanup_national_split_inputs(state, root=root)
     return {"status": status, "summary": summary}
 

@@ -20,6 +20,7 @@ from landgrid.nature.config import load_nature_config
 from landgrid.services.code_list import load_config as load_services_config
 
 from mobgrid.energy.rates import load_energy_config
+from mobgrid.graph.csr import GRAPH_MODES
 from mobgrid.layers.gridgraph import (
     checkpoint_matches,
     point_fingerprint,
@@ -231,14 +232,17 @@ def _check_area_graph(
     area = area_root(spec, root)
     base = area / pilot.paths["base"] / "network" / str(state) / "national"
     interim = area / pilot.paths["interim"] / "network" / str(state) / "national"
-    graph_path = base / "graph" / f"{'foot' if mode == 'walk' else 'bike'}.npz"
     point_path = base / (
         network.gridgraph.points_200m_pattern
         if mode == "walk" else network.gridgraph.points_1000m_pattern
     )
     _check_marker(
         base / "graph" / ".national_graphs.checkpoint.json",
-        [graph_path, point_path],
+        [
+            base / network.gridgraph.points_200m_pattern,
+            base / network.gridgraph.points_1000m_pattern,
+            *(base / "graph" / f"{mode}.npz" for mode in GRAPH_MODES),
+        ],
     )
     if mode == "bike":
         _check_marker(

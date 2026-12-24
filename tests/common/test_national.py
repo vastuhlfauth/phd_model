@@ -410,6 +410,34 @@ def test_cap45_runner_stage_follows_all_baseline_network_layers():
     }
 
 
+def test_finished_cap45_chain_is_reused_without_running_area_stages(repo, monkeypatch):
+    steps = national.build_steps(
+        [2021], ["graphs", "grids", "trunk", "connectors", "cap45"], None
+    )
+    checked = []
+    calls = []
+    monkeypatch.setattr(
+        national, "_cleaned_national_layers_current",
+        lambda root, state: checked.append((root.name, state)) or True,
+    )
+    spec = resolve_area("d90", repo)
+
+    result = national.run_area(
+        spec, repo, steps,
+        runner=lambda command, cwd, log: calls.append(command) or 0,
+    )
+    assert all(step.status == "reused" for step in result.steps.values())
+    assert checked == [("d90", 2021)]
+    assert calls == []
+
+    forced = national.run_area(
+        spec, repo, steps, force=True,
+        runner=lambda command, cwd, log: calls.append(command) or 0,
+    )
+    assert all(step.status == "done" for step in forced.steps.values())
+    assert len(calls) == sum(len(step.commands) for step in steps)
+
+
 def test_network_stage_memory_is_separate_and_old_stages_do_not_read_it(repo):
     resources = national.load_resources(repo / "config" / "resources.yaml")
     network_path = repo / "config" / "resources_network.yaml"
