@@ -3,6 +3,20 @@
 OSM extraction, directed edges, elevation, speeds and costs, graphs, O-D.
 Newest entry first. Add yours at the top.
 
+### Isolated national rehearsal (2026-12-24)
+
+- Added an opt-in d90/d70 rehearsal for both configured states and baseline
+  plus cap45. It runs national bridges/trunk/graphs, car/car-nature atlas,
+  walk/bike area products and assembly, a d90 graph check, component reports
+  and the final atlas report.
+- Real inputs are read from the input root; all products, checkpoints,
+  summaries and reports are routed to a separate output root. Partial atlas
+  coverage and report origins are explicitly restricted to selected areas;
+  normal production coverage remains national.
+- Added output-root isolation/path validation and synthetic separate-root
+  tests. No real-data rehearsal was run.
+- Validation: 67 focused consumer/rehearsal tests passed; Ruff clean.
+
 ### Durable trunk-part invalidation (2026-12-24)
 
 - Clean part fingerprints now include surviving input data, trunk-relevant

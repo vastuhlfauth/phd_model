@@ -226,7 +226,12 @@ def build_cell_density(state: int, *, root: Path = Path(".")) -> Path:
     return output
 
 
-def build_national_cell_density(state: int, *, root: Path = Path(".")) -> Path:
+def build_national_cell_density(
+    state: int,
+    *,
+    root: Path = Path("."),
+    input_root: Path | None = None,
+) -> Path:
     """Write density classes for every national car/bike point (section 9.6)."""
     from mobgrid.layers.gridgraph import (
         checkpoint_matches,
@@ -236,15 +241,18 @@ def build_national_cell_density(state: int, *, root: Path = Path(".")) -> Path:
     from mobgrid.layers.national_transit import _check_marker, load_files
 
     root = root.resolve()
-    od_config = load_od_config(root / "config" / "od.yaml")
-    pilot = load_pilot_config(root / "config" / "pilot.yaml")
-    destinations = load_destinations_config(root / "config" / "destinations.yaml")
-    network = load_network_config(root / "config" / "network.yaml")
-    energy = load_energy_config(root / "config" / "energy.yaml")
+    input_root = (input_root or root).resolve()
+    od_config = load_od_config(input_root / "config" / "od.yaml")
+    pilot = load_pilot_config(input_root / "config" / "pilot.yaml")
+    destinations = load_destinations_config(
+        input_root / "config" / "destinations.yaml"
+    )
+    network = load_network_config(input_root / "config" / "network.yaml")
+    energy = load_energy_config(input_root / "config" / "energy.yaml")
     if state not in od_config.od_states or state not in pilot.years:
         raise ValueError(f"unsupported density state: {state}")
 
-    base = root / pilot.paths["base"] / "national" / str(state)
+    base = input_root / pilot.paths["base"] / "national" / str(state)
     origins_200m = base / "origins_200m.parquet"
     origins_1km = base / "origins_1km.parquet"
     jobs_200m = base / "jobs_200m.parquet"
@@ -264,7 +272,7 @@ def build_national_cell_density(state: int, *, root: Path = Path(".")) -> Path:
             base / settings.points_1000m_dropped_pattern,
         ],
     )
-    files = load_files(root)
+    files = load_files(input_root)
     transit = base / files.transit_points_file
     _check_marker(base / files.national_transit_checkpoint, [transit])
     output = _rooted(
@@ -284,9 +292,9 @@ def build_national_cell_density(state: int, *, root: Path = Path(".")) -> Path:
         transit,
         point_marker,
         base / files.national_transit_checkpoint,
-        root / "config" / "od.yaml",
-        root / "config" / "network.yaml",
-        root / "config" / "energy.yaml",
+        input_root / "config" / "od.yaml",
+        input_root / "config" / "network.yaml",
+        input_root / "config" / "energy.yaml",
         Path(__file__),
     ]
     missing = [path for path in inputs if not path.is_file()]

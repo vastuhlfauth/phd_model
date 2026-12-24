@@ -64,8 +64,10 @@ def test_national_trunk_producer_checkpoints_area_parts(
     tmp_path, monkeypatch, scenario
 ):
     repo = Path(__file__).resolve().parents[3]
-    configs = tmp_path / "config"
-    configs.mkdir()
+    input_root = tmp_path / "input"
+    output_root = tmp_path / "output"
+    configs = input_root / "config"
+    configs.mkdir(parents=True)
     for name in ("pilot.yaml", "network.yaml", "national_car.yaml"):
         shutil.copyfile(repo / "config" / name, configs / name)
     network = national_car_trunk.load_network_config(configs / "network.yaml")
@@ -90,12 +92,12 @@ def test_national_trunk_producer_checkpoints_area_parts(
     )
     sources = {}
     for area in ("d33", "d34"):
-        root = tmp_path / area
-        (root / "config").mkdir(parents=True)
+        area_root = input_root / area
+        (area_root / "config").mkdir(parents=True)
         for name in ("pilot.yaml", "network.yaml", "national_car.yaml"):
-            shutil.copyfile(configs / name, root / "config" / name)
+            shutil.copyfile(configs / name, area_root / "config" / name)
         for area_name in ("national", "scenario=cap45"):
-            base = root / "data" / "base" / "network" / "2021" / area_name
+            base = area_root / "data" / "base" / "network" / "2021" / area_name
             base.mkdir(parents=True)
             paths = {
                 "split_edges": base / "_split" / "edges.parquet",
@@ -115,7 +117,7 @@ def test_national_trunk_producer_checkpoints_area_parts(
                 "status": "complete", "speed_fit": {"path": "fit"},
                 "peak_model": {"path": "peak"}, "provisional": True,
             }), encoding="utf-8")
-            sources[(root, area_name)] = SimpleNamespace(
+            sources[(area_root, area_name)] = SimpleNamespace(
                 base=base, period_costs=period_paths, **paths
             )
     def area_inputs(root, state, area):
@@ -131,7 +133,7 @@ def test_national_trunk_producer_checkpoints_area_parts(
         cap45_pipeline, "validate_cap45_layers", lambda *args: None
     )
     for area in ("d33", "d34"):
-        area_root = tmp_path / area
+        area_root = input_root / area
         for item_scenario, area_name in (
             ("baseline", "national"), ("cap45", "scenario=cap45")
         ):
@@ -153,19 +155,21 @@ def test_national_trunk_producer_checkpoints_area_parts(
                 split_path.unlink()
 
     first = national_car_trunk.produce(
-        2021, root=tmp_path, scenario=scenario
+        2021, root=output_root, input_root=input_root, scenario=scenario
     )
     assert first["status"] == "written"
+    assert first["links"].is_relative_to(output_root)
+    assert not (input_root / "data" / "base" / "national").exists()
     assert pq.ParquetFile(first["links"]).read()["time_ff_s"].to_pylist() == [5.0]
     assert national_car_trunk.produce(
-        2021, root=tmp_path, scenario=scenario
+        2021, root=output_root, input_root=input_root, scenario=scenario
     )["status"] == "skipped"
     area_name = "national" if scenario == "baseline" else "scenario=cap45"
-    metadata = sources[(tmp_path / "d34", area_name)].base / "car_peak_model.json"
+    metadata = sources[(input_root / "d34", area_name)].base / "car_peak_model.json"
     changed = json.loads(metadata.read_text(encoding="utf-8"))
     changed["provisional"] = False
     metadata.write_text(json.dumps(changed), encoding="utf-8")
-    area_root = tmp_path / "d34"
+    area_root = input_root / "d34"
     area_config = area_root / "config" / "national_car.yaml"
     area_config.write_text(
         area_config.read_text(encoding="utf-8") + "\n", encoding="utf-8"
@@ -174,7 +178,9 @@ def test_national_trunk_producer_checkpoints_area_parts(
         area_root, 2021, "34", scenario=scenario
     )["status"] == "skipped"
     with pytest.raises(ValueError, match="model"):
-        national_car_trunk.produce(2021, root=tmp_path, scenario=scenario)
+        national_car_trunk.produce(
+            2021, root=output_root, input_root=input_root, scenario=scenario
+        )
 
     network_path = area_root / "config" / "network.yaml"
     network_config = yaml.safe_load(network_path.read_text(encoding="utf-8"))

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import argparse
 import inspect
+from collections.abc import Sequence
+from dataclasses import replace
 from datetime import date
 from pathlib import Path
 from typing import Literal
@@ -50,13 +52,19 @@ def _sql_path(path: Path) -> str:
     return path.resolve().as_posix().replace("'", "''")
 
 
-def _national_base(root: Path, state: int) -> Path:
-    pilot = load_pilot_config(root / "config" / "pilot.yaml")
+def _national_base(
+    root: Path, state: int, *, input_root: Path | None = None
+) -> Path:
+    source_root = input_root or root
+    pilot = load_pilot_config(source_root / "config" / "pilot.yaml")
     return root / pilot.paths["base"] / "national" / str(state)
 
 
-def _site_map_paths(root: Path, state: int) -> tuple[Path, Path]:
-    od = load_od_config(root / "config" / "od.yaml")
+def _site_map_paths(
+    root: Path, state: int, *, input_root: Path | None = None
+) -> tuple[Path, Path]:
+    source_root = input_root or root
+    od = load_od_config(source_root / "config" / "od.yaml")
     return tuple(
         _rooted(
             root,
@@ -69,25 +77,26 @@ def _site_map_paths(root: Path, state: int) -> tuple[Path, Path]:
 
 
 def _site_map_fingerprint_inputs(
-    root: Path, state: int
+    root: Path, state: int, *, input_root: Path | None = None
 ) -> tuple[list[Path], tuple[Path, Path]]:
-    network = load_network_config(root / "config" / "network.yaml")
-    nature = load_nature_config(root / "config" / "nature.yaml")
-    base = _national_base(root, state)
-    outputs = _site_map_paths(root, state)
+    source_root = input_root or root
+    network = load_network_config(source_root / "config" / "network.yaml")
+    nature = load_nature_config(source_root / "config" / "nature.yaml")
+    base = _national_base(source_root, state)
+    outputs = _site_map_paths(root, state, input_root=source_root)
     points = (
         base / network.gridgraph.points_200m_pattern,
         base / network.gridgraph.points_1000m_pattern,
     )
     point_marker = base / ".national_points.checkpoint.json"
     inputs = [
-        root / nature.polygons_pattern.format(year=state),
+        source_root / nature.polygons_pattern.format(year=state),
         *points,
         point_marker,
-        root / "config" / "od.yaml",
-        root / "config" / "network.yaml",
-        root / "config" / "nature.yaml",
-        root / "config" / "destinations.yaml",
+        source_root / "config" / "od.yaml",
+        source_root / "config" / "network.yaml",
+        source_root / "config" / "nature.yaml",
+        source_root / "config" / "destinations.yaml",
         Path(__file__),
     ]
     return inputs, outputs
@@ -167,45 +176,58 @@ def _build_site_map(
     replace_with_retry(temporary, output)
 
 
-def prepare(state: int, *, root: Path = Path(".")) -> dict[str, Path]:
+def prepare(
+    state: int,
+    *,
+    root: Path = Path("."),
+    input_root: Path | None = None,
+) -> dict[str, Path]:
     """Build national density classes and nature boundary-cell maps."""
     root = root.resolve()
-    pilot = load_pilot_config(root / "config" / "pilot.yaml")
-    network = load_network_config(root / "config" / "network.yaml")
-    destinations = load_destinations_config(root / "config" / "destinations.yaml")
-    nature = load_nature_config(root / "config" / "nature.yaml")
+    input_root = (input_root or root).resolve()
+    pilot = load_pilot_config(input_root / "config" / "pilot.yaml")
+    network = load_network_config(input_root / "config" / "network.yaml")
+    destinations = load_destinations_config(
+        input_root / "config" / "destinations.yaml"
+    )
+    nature = load_nature_config(input_root / "config" / "nature.yaml")
     if state not in pilot.years or state not in network.states:
         raise ValueError(f"unsupported atlas state: {state}")
-    base = _national_base(root, state)
+    input_base = _national_base(input_root, state)
+    output_base = _national_base(root, state, input_root=input_root)
     _check_marker(
-        base / ".national_points.checkpoint.json",
+        input_base / ".national_points.checkpoint.json",
         [
-            base / network.gridgraph.points_200m_pattern,
-            base / network.gridgraph.points_1000m_pattern,
-            base / network.gridgraph.points_200m_dropped_pattern,
-            base / network.gridgraph.points_1000m_dropped_pattern,
+            input_base / network.gridgraph.points_200m_pattern,
+            input_base / network.gridgraph.points_1000m_pattern,
+            input_base / network.gridgraph.points_200m_dropped_pattern,
+            input_base / network.gridgraph.points_1000m_dropped_pattern,
         ],
     )
-    density_path = build_national_cell_density(state, root=root)
-    map_inputs, outputs = _site_map_fingerprint_inputs(root, state)
+    density_path = build_national_cell_density(
+        state, root=root, input_root=input_root
+    )
+    map_inputs, outputs = _site_map_fingerprint_inputs(
+        root, state, input_root=input_root
+    )
     missing = [path for path in map_inputs if not path.is_file()]
     if missing:
         raise FileNotFoundError(f"national atlas site-map input missing: {missing[0]}")
-    marker = base / ".atlas_nature_sites.checkpoint.json"
+    marker = output_base / ".atlas_nature_sites.checkpoint.json"
     fingerprint = point_fingerprint(
         map_inputs, f"national-atlas-sites:{state}".encode()
     )
     if not checkpoint_matches(marker, fingerprint, outputs):
         marker.unlink(missing_ok=True)
-        polygon_path = root / nature.polygons_pattern.format(year=state)
+        polygon_path = input_root / nature.polygons_pattern.format(year=state)
         if not polygon_path.is_file():
             raise FileNotFoundError(polygon_path)
         with duckdb.connect() as connection:
             for resolution, points_path, output in zip(
                 (200, 1000),
                 (
-                    base / network.gridgraph.points_200m_pattern,
-                    base / network.gridgraph.points_1000m_pattern,
+                    input_base / network.gridgraph.points_200m_pattern,
+                    input_base / network.gridgraph.points_1000m_pattern,
                 ),
                 outputs,
                 strict=True,
@@ -256,13 +278,22 @@ def _check_area_graph(
 
 
 def _validate_prepared(
-    root: Path, state: int, resolution_m: int
+    root: Path,
+    state: int,
+    resolution_m: int,
+    *,
+    input_root: Path | None = None,
 ) -> tuple[Path, Path]:
-    base = _national_base(root, state)
-    density = build_national_cell_density(state, root=root)
-    map_outputs = _site_map_paths(root, state)
+    input_root = (input_root or root).resolve()
+    base = _national_base(root, state, input_root=input_root)
+    density = build_national_cell_density(
+        state, root=root, input_root=input_root
+    )
+    map_outputs = _site_map_paths(root, state, input_root=input_root)
     marker = base / ".atlas_nature_sites.checkpoint.json"
-    inputs, expected_outputs = _site_map_fingerprint_inputs(root, state)
+    inputs, expected_outputs = _site_map_fingerprint_inputs(
+        root, state, input_root=input_root
+    )
     missing = [path for path in inputs if not path.is_file()]
     if missing:
         raise FileNotFoundError(f"national atlas site-map input missing: {missing[0]}")
@@ -283,16 +314,29 @@ def run_area(
     mode: Literal["walk", "bike"],
     *,
     root: Path = Path("."),
+    input_root: Path | None = None,
+    departments: Sequence[str] | None = None,
+    partial_rehearsal: bool = False,
     force: bool = False,
 ) -> dict[str, object]:
     """Run core-only walk or bike atlas origins on a department halo graph."""
     root = root.resolve()
-    pilot = load_pilot_config(root / "config" / "pilot.yaml")
-    od = load_od_config(root / "config" / "od.yaml")
-    network = load_network_config(root / "config" / "network.yaml")
-    destinations = load_destinations_config(root / "config" / "destinations.yaml")
-    services = load_services_config(root / "config" / "services.yaml")
-    energy = load_energy_config(root / "config" / "energy.yaml")
+    input_root = (input_root or root).resolve()
+    if partial_rehearsal and (
+        input_root == root or not departments or department not in departments
+    ):
+        raise ValueError(
+            "partial area atlas requires separate input/output roots and "
+            "a selected department"
+        )
+    pilot = load_pilot_config(input_root / "config" / "pilot.yaml")
+    od = load_od_config(input_root / "config" / "od.yaml")
+    network = load_network_config(input_root / "config" / "network.yaml")
+    destinations = load_destinations_config(
+        input_root / "config" / "destinations.yaml"
+    )
+    services = load_services_config(input_root / "config" / "services.yaml")
+    energy = load_energy_config(input_root / "config" / "energy.yaml")
     if (
         state not in pilot.years
         or state not in od.od_states
@@ -300,9 +344,14 @@ def run_area(
         or department not in metropolitan_departments()
     ):
         raise ValueError(f"unsupported atlas area/state: {department} / {state}")
-    area, base, points = _check_area_graph(root, state, department, mode)
-    national = _national_base(root, state)
-    density, sites = _validate_prepared(root, state, 200 if mode == "walk" else 1000)
+    area, base, points = _check_area_graph(
+        input_root, state, department, mode
+    )
+    input_national = _national_base(input_root, state)
+    density, sites = _validate_prepared(
+        root, state, 200 if mode == "walk" else 1000,
+        input_root=input_root,
+    )
     settings = network.gridgraph
     if mode == "walk":
         bike_edges = area / pilot.paths["base"] / "network" / str(state) / "national"
@@ -320,21 +369,21 @@ def run_area(
             base / settings.bike_grid_unreached_pattern,
             points,
         ]
-    nature = load_nature_config(root / "config" / "nature.yaml")
-    polygon_path = root / nature.polygons_pattern.format(year=state)
-    origins_path = national / (
+    nature = load_nature_config(input_root / "config" / "nature.yaml")
+    polygon_path = input_root / nature.polygons_pattern.format(year=state)
+    origins_path = input_national / (
         "origins_200m.parquet" if mode == "walk" else "origins_1km.parquet"
     )
-    jobs_path = national / (
+    jobs_path = input_national / (
         "jobs_200m.parquet" if mode == "walk" else "jobs_1km.parquet"
     )
-    services_path = national / (
+    services_path = input_national / (
         "services_200m.parquet" if mode == "walk" else "services_1km.parquet"
     )
-    nature_path = national / (
+    nature_path = input_national / (
         "nature_200m.parquet" if mode == "walk" else "nature_1km.parquet"
     )
-    destination_path = national / "destinations.parquet"
+    destination_path = input_national / "destinations.parquet"
     paths = RunPaths(
         base=base,
         bike_edges=bike_edges_path,
@@ -356,16 +405,18 @@ def run_area(
     )
     if not polygon_path.is_file():
         raise FileNotFoundError(polygon_path)
-    files = load_files(root)
-    transit = national / files.transit_points_file
-    _check_marker(national / files.national_transit_checkpoint, [transit])
+    files = load_files(input_root)
+    transit = input_national / files.transit_points_file
+    _check_marker(input_national / files.national_transit_checkpoint, [transit])
     point_outputs = [
-        national / settings.points_200m_pattern,
-        national / settings.points_1000m_pattern,
-        national / settings.points_200m_dropped_pattern,
-        national / settings.points_1000m_dropped_pattern,
+        input_national / settings.points_200m_pattern,
+        input_national / settings.points_1000m_pattern,
+        input_national / settings.points_200m_dropped_pattern,
+        input_national / settings.points_1000m_dropped_pattern,
     ]
-    _check_marker(national / ".national_points.checkpoint.json", point_outputs)
+    _check_marker(
+        input_national / ".national_points.checkpoint.json", point_outputs
+    )
     input_paths = [
         *graph_inputs,
         *point_outputs,
@@ -378,12 +429,12 @@ def run_area(
         density,
         sites,
         polygon_path,
-        root / "config" / "od.yaml",
-        root / "config" / "network.yaml",
-        root / "config" / "energy.yaml",
-        root / "config" / "destinations.yaml",
-        root / "config" / "services.yaml",
-        root / "config" / "pilot.yaml",
+        input_root / "config" / "od.yaml",
+        input_root / "config" / "network.yaml",
+        input_root / "config" / "energy.yaml",
+        input_root / "config" / "destinations.yaml",
+        input_root / "config" / "services.yaml",
+        input_root / "config" / "pilot.yaml",
         Path(inspect.getfile(_load_search_inputs)),
         Path(__file__),
     ]
@@ -434,8 +485,66 @@ def run_area(
             output_directory=output,
             force=force,
         )
-    _write_area_summary(root, state, department, mode, result)
+    scope = (
+        f"partial rehearsal ({', '.join(f'd{code}' for code in departments)})"
+        if partial_rehearsal else None
+    )
+    _write_area_summary(root, state, department, mode, result, scope=scope)
     return result
+
+
+def _write_partial_origin_filter(
+    root: Path,
+    input_root: Path,
+    state: int,
+    departments: Sequence[str],
+    network,
+) -> Path:
+    """Checkpoint selected resident core cells for a partial car atlas."""
+    pilot = load_pilot_config(input_root / "config" / "pilot.yaml")
+    settings = network.gridgraph
+    point_paths = [
+        area_root(resolve_area(f"d{code}", input_root), input_root)
+        / pilot.paths["base"] / "network" / str(state) / "national"
+        / settings.points_1000m_pattern
+        for code in departments
+    ]
+    missing = [path for path in point_paths if not path.is_file()]
+    if missing:
+        raise FileNotFoundError(f"partial atlas point input missing: {missing[0]}")
+    output = (
+        root / pilot.paths["interim"] / "national_rehearsal" / str(state)
+        / "origin_cells_1km.parquet"
+    )
+    marker = output.with_name(".origin_cells.checkpoint.json")
+    inputs = [
+        *point_paths,
+        input_root / "config" / "network.yaml",
+        input_root / "config" / "pilot.yaml",
+    ]
+    fingerprint = point_fingerprint(
+        inputs,
+        f"partial-atlas-origins:{state}:{','.join(departments)}".encode(),
+    )
+    if checkpoint_matches(marker, fingerprint, [output]):
+        return output
+    output.parent.mkdir(parents=True, exist_ok=True)
+    paths_sql = ", ".join(f"'{_sql_path(path)}'" for path in point_paths)
+    temporary = output.with_name(f".{output.name}.tmp")
+    with duckdb.connect() as connection:
+        connection.execute(f"""
+            COPY (
+                SELECT DISTINCT cell_id
+                FROM read_parquet([{paths_sql}], union_by_name=true)
+                WHERE core AND residents AND node_id IS NOT NULL
+                  AND role = 'destination'
+                ORDER BY cell_id
+            ) TO '{_sql_path(temporary)}'
+            (FORMAT PARQUET, COMPRESSION ZSTD)
+        """)
+    replace_with_retry(temporary, output)
+    write_point_checkpoint(marker, fingerprint, [output])
+    return output
 
 
 def run_national(
@@ -443,17 +552,32 @@ def run_national(
     mode: Literal["car", "car_nature"],
     *,
     root: Path = Path("."),
+    input_root: Path | None = None,
+    departments: Sequence[str] | None = None,
+    partial_rehearsal: bool = False,
     scenario: Literal["baseline", "cap45"] = "baseline",
     force: bool = False,
 ) -> dict[str, object]:
     """Run national car metrics, including long-distance baseline nature."""
     root = root.resolve()
-    pilot = load_pilot_config(root / "config" / "pilot.yaml")
-    od = load_od_config(root / "config" / "od.yaml")
-    network = load_network_config(root / "config" / "network.yaml")
-    destinations = load_destinations_config(root / "config" / "destinations.yaml")
-    services = load_services_config(root / "config" / "services.yaml")
-    energy = load_energy_config(root / "config" / "energy.yaml")
+    input_root = (input_root or root).resolve()
+    if partial_rehearsal and (
+        input_root == root or not departments
+    ):
+        raise ValueError(
+            "partial national atlas requires separate input/output roots "
+            "and selected departments"
+        )
+    if not partial_rehearsal and departments is not None:
+        raise ValueError("department filtering is only available in partial rehearsal")
+    pilot = load_pilot_config(input_root / "config" / "pilot.yaml")
+    od = load_od_config(input_root / "config" / "od.yaml")
+    network = load_network_config(input_root / "config" / "network.yaml")
+    destinations = load_destinations_config(
+        input_root / "config" / "destinations.yaml"
+    )
+    services = load_services_config(input_root / "config" / "services.yaml")
+    energy = load_energy_config(input_root / "config" / "energy.yaml")
     if (
         state not in pilot.years
         or state not in od.od_states
@@ -464,10 +588,13 @@ def run_national(
         scenario == "cap45" and mode != "car"
     ):
         raise ValueError("cap45 national atlas supports only car metrics")
-    national = _national_base(root, state)
-    density, sites = _validate_prepared(root, state, 1000)
+    national = _national_base(root, state, input_root=input_root)
+    input_national = _national_base(input_root, state)
+    density, sites = _validate_prepared(
+        root, state, 1000, input_root=input_root
+    )
     settings = network.gridgraph
-    points = national / settings.points_1000m_pattern
+    points = input_national / settings.points_1000m_pattern
     car_base = (
         national if scenario == "baseline" else national / "scenario=cap45"
     )
@@ -477,13 +604,15 @@ def run_national(
             validate_cap45_national_graph,
         )
 
-        for department in metropolitan_departments():
+        for department in (
+            metropolitan_departments() if departments is None else departments
+        ):
             area_root_path = area_root(
-                resolve_area(f"d{department}", root), root
+                resolve_area(f"d{department}", input_root), input_root
             )
             validate_cap45_layers(area_root_path, state, "national")
-        validate_cap45_national_graph(root, state)
-    car_config = load_car_config(root)
+        validate_cap45_national_graph(root, state, input_root=input_root)
+    car_config = load_car_config(input_root)
     graph_path = car_base / car_config.graph_file
     nodes_path = car_base / car_config.graph_nodes_file
     graph_marker = car_base / car_config.graph_checkpoint
@@ -491,20 +620,20 @@ def run_national(
         graph_marker,
         [graph_path, nodes_path, car_base / car_config.components_file],
     )
-    files = load_files(root)
-    transit = national / files.transit_points_file
-    _check_marker(national / files.national_transit_checkpoint, [transit])
+    files = load_files(input_root)
+    transit = input_national / files.transit_points_file
+    _check_marker(input_national / files.national_transit_checkpoint, [transit])
     _check_marker(
-        national / ".national_points.checkpoint.json",
+        input_national / ".national_points.checkpoint.json",
         [
-            national / settings.points_200m_pattern,
-            points,
-            national / settings.points_200m_dropped_pattern,
-            national / settings.points_1000m_dropped_pattern,
+            input_national / settings.points_200m_pattern,
+            input_national / settings.points_1000m_pattern,
+            input_national / settings.points_200m_dropped_pattern,
+            input_national / settings.points_1000m_dropped_pattern,
         ],
     )
-    nature = load_nature_config(root / "config" / "nature.yaml")
-    polygon_path = root / nature.polygons_pattern.format(year=state)
+    nature = load_nature_config(input_root / "config" / "nature.yaml")
+    polygon_path = input_root / nature.polygons_pattern.format(year=state)
     paths = RunPaths(
         base=car_base,
         bike_edges=car_base / settings.bike_grid_edges_pattern,
@@ -513,22 +642,32 @@ def run_national(
         car_grid_edges=car_base / settings.car_grid_edges_pattern,
         car_nodes=nodes_path,
         points=points,
-        boundary=national / "destinations.parquet",
-        jobs=national / "jobs_1km.parquet",
-        origins=national / "origins_1km.parquet",
-        destinations=national / "destinations.parquet",
-        services=national / "services_1km.parquet",
-        nature=national / "nature_1km.parquet",
+        boundary=input_national / "destinations.parquet",
+        jobs=input_national / "jobs_1km.parquet",
+        origins=input_national / "origins_1km.parquet",
+        destinations=input_national / "destinations.parquet",
+        services=input_national / "services_1km.parquet",
+        nature=input_national / "nature_1km.parquet",
         cell_density=density,
         nature_polygons=polygon_path,
         nature_sites=sites,
     )
+    if partial_rehearsal:
+        paths = replace(
+            paths,
+            origin_filter=_write_partial_origin_filter(
+                root, input_root, state, departments, network
+            ),
+        )
     classes = (
         ("forest", "sea_beach", "park")
         if mode == "car_nature" else tuple(destinations.nature_classes)
     )
     output_mode = mode
     period = od.atlas_car_period
+    area_scope = (
+        f"partial:{','.join(departments)}" if partial_rehearsal else "all"
+    )
     input_paths = [
         graph_path,
         nodes_path,
@@ -539,23 +678,24 @@ def run_national(
         paths.destinations,
         paths.services,
         paths.nature,
+        *(() if paths.origin_filter is None else (paths.origin_filter,)),
         density,
         sites,
         polygon_path,
         graph_marker,
-        root / "config" / "od.yaml",
-        root / "config" / "network.yaml",
-        root / "config" / "energy.yaml",
-        root / "config" / "destinations.yaml",
-        root / "config" / "services.yaml",
-        root / "config" / "pilot.yaml",
+        input_root / "config" / "od.yaml",
+        input_root / "config" / "network.yaml",
+        input_root / "config" / "energy.yaml",
+        input_root / "config" / "destinations.yaml",
+        input_root / "config" / "services.yaml",
+        input_root / "config" / "pilot.yaml",
         Path(inspect.getfile(_load_search_inputs)),
         Path(__file__),
     ]
     fingerprint = _fingerprint(
         tuple(input_paths),
         state=state,
-        area=f"national:{scenario}:{output_mode}",
+        area=f"national:{scenario}:{output_mode}:{area_scope}",
         mode="car",
         period=period,
         cutoff_s=od.cutoff_s_by_mode["car"],
@@ -602,7 +742,11 @@ def run_national(
             include_opportunities=mode != "car_nature",
             force=force,
         )
-    _write_national_summary(root, state, output_mode, result)
+    scope = (
+        f"partial rehearsal ({', '.join(f'd{code}' for code in departments)})"
+        if partial_rehearsal else None
+    )
+    _write_national_summary(root, state, output_mode, result, scope=scope)
     return result
 
 
@@ -611,15 +755,28 @@ def assemble_area_atlas(
     mode: Literal["walk", "bike"],
     *,
     root: Path = Path("."),
+    input_root: Path | None = None,
+    departments: Sequence[str] | None = None,
+    partial_rehearsal: bool = False,
 ) -> Path:
     """Union area atlas rows and require exact national resident-cell coverage."""
     root = root.resolve()
-    pilot = load_pilot_config(root / "config" / "pilot.yaml")
-    od = load_od_config(root / "config" / "od.yaml")
-    network = load_network_config(root / "config" / "network.yaml")
+    input_root = (input_root or root).resolve()
+    if partial_rehearsal and (
+        input_root == root or not departments
+    ):
+        raise ValueError(
+            "partial atlas assembly requires separate input/output roots "
+            "and selected departments"
+        )
+    if not partial_rehearsal and departments is not None:
+        raise ValueError("department filtering is only available in partial rehearsal")
+    pilot = load_pilot_config(input_root / "config" / "pilot.yaml")
+    od = load_od_config(input_root / "config" / "od.yaml")
+    network = load_network_config(input_root / "config" / "network.yaml")
     if state not in pilot.years or mode not in ("walk", "bike"):
         raise ValueError(f"unsupported area atlas assembly: {state} / {mode}")
-    national = _national_base(root, state)
+    national = _national_base(input_root, state)
     resolution = 200 if mode == "walk" else 1000
     origins = national / f"origins_{'200m' if resolution == 200 else '1km'}.parquet"
     points = national / (
@@ -627,13 +784,29 @@ def assemble_area_atlas(
         if resolution == 200 else network.gridgraph.points_1000m_pattern
     )
     node_name = "node_id" if mode == "walk" else "bike_node_id"
+    codes = tuple(
+        departments if partial_rehearsal else metropolitan_departments()
+    )
     files = [
         root / od.atlas_results_directory / f"state={state}"
         / f"scenario={od.od_scenario}" / f"mode={mode}"
         / f"area=d{code}" / "atlas.parquet"
-        for code in metropolitan_departments()
+        for code in codes
     ]
-    missing = [path for path in (origins, points, *files) if not path.is_file()]
+    point_paths = [
+        area_root(resolve_area(f"d{code}", input_root), input_root)
+        / pilot.paths["base"] / "network" / str(state) / "national"
+        / network.gridgraph.points_200m_pattern
+        if mode == "walk" else
+        area_root(resolve_area(f"d{code}", input_root), input_root)
+        / pilot.paths["base"] / "network" / str(state) / "national"
+        / network.gridgraph.points_1000m_pattern
+        for code in codes
+    ] if partial_rehearsal else []
+    missing = [
+        path for path in (origins, points, *files, *point_paths)
+        if not path.is_file()
+    ]
     if missing:
         raise FileNotFoundError(f"area atlas assembly input missing: {missing[0]}")
     output = (
@@ -643,13 +816,25 @@ def assemble_area_atlas(
     output.parent.mkdir(parents=True, exist_ok=True)
     temporary = output.with_suffix(".tmp.parquet")
     file_list = ", ".join(f"'{_sql_path(path)}'" for path in files)
+    partial_points = ", ".join(f"'{_sql_path(path)}'" for path in point_paths)
+    population_column = "ind" if mode == "walk" else "individuals"
     with duckdb.connect() as connection:
-        missing_origins = connection.execute(f"""
-            SELECT count(*) FROM read_parquet(?) o
-            LEFT JOIN read_parquet(?) p USING (cell_id)
-            WHERE o.{('ind' if mode == 'walk' else 'individuals')} > 0
-              AND (p.cell_id IS NULL OR p.{node_name} IS NULL)
-        """, [str(origins), str(points)]).fetchone()[0]
+        if partial_rehearsal:
+            missing_origins = connection.execute(f"""
+                SELECT count(*) FROM read_parquet([{partial_points}],
+                                                   union_by_name=true) p
+                JOIN read_parquet(?) o
+                  USING (cell_id)
+                WHERE o.{population_column} > 0
+                  AND p.core AND p.residents AND p.{node_name} IS NULL
+            """, [str(origins)]).fetchone()[0]
+        else:
+            missing_origins = connection.execute(f"""
+                SELECT count(*) FROM read_parquet(?) o
+                LEFT JOIN read_parquet(?) p USING (cell_id)
+                WHERE o.{population_column} > 0
+                  AND (p.cell_id IS NULL OR p.{node_name} IS NULL)
+            """, [str(origins), str(points)]).fetchone()[0]
         if missing_origins:
             raise ValueError(
                 f"{missing_origins} inhabited national {mode} cells lack graph points"
@@ -662,22 +847,33 @@ def assemble_area_atlas(
         """).fetchone()[0]
         if duplicate_rows:
             raise ValueError(f"area atlas has {duplicate_rows} duplicate origins")
+        expected_source = (
+            f"read_parquet([{partial_points}], union_by_name=true)"
+            if partial_rehearsal else "read_parquet(?)"
+        )
+        expected_predicate = (
+            f"p.core AND p.residents AND p.{node_name} IS NOT NULL"
+            if partial_rehearsal else f"p.{node_name} IS NOT NULL"
+        )
+        expected_parameters = (
+            [str(origins)] if partial_rehearsal
+            else [str(origins), str(points)]
+        )
         origin_diff = connection.execute(f"""
             WITH actual AS (
                 SELECT origin_cell FROM read_parquet([{file_list}], union_by_name=true)
             ), expected AS (
                 SELECT o.cell_id
                 FROM read_parquet(?) o
-                JOIN read_parquet(?) p USING (cell_id)
-                WHERE o.{('ind' if mode == 'walk' else 'individuals')} > 0
-                  AND p.{node_name} IS NOT NULL
+                JOIN {expected_source} p USING (cell_id)
+                WHERE o.{population_column} > 0 AND {expected_predicate}
             )
             SELECT
                 (SELECT count(*) FROM expected e
                  ANTI JOIN actual a ON a.origin_cell = e.cell_id),
                 (SELECT count(*) FROM actual a
                  ANTI JOIN expected e ON e.cell_id = a.origin_cell)
-        """, [str(origins), str(points)]).fetchone()
+        """, expected_parameters).fetchone()
         if any(origin_diff):
             raise ValueError(
                 f"area atlas origin coverage differs from national points: "
@@ -691,6 +887,14 @@ def assemble_area_atlas(
             (FORMAT PARQUET, COMPRESSION ZSTD)
         """)
     replace_with_retry(temporary, output)
+    if partial_rehearsal:
+        output.with_suffix(".scope.md").write_text(
+            f"# Partial atlas assembly\n\n"
+            f"- State: {state}\n- Mode: {mode}\n"
+            f"- Departments: {', '.join(f'd{code}' for code in codes)}\n"
+            f"- Source root: `{input_root}`\n- Output: `{output}`\n",
+            encoding="utf-8",
+        )
     return output
 
 
@@ -700,6 +904,8 @@ def _write_area_summary(
     department: str,
     mode: str,
     result: dict[str, object],
+    *,
+    scope: str | None = None,
 ) -> Path:
     path = (
         root / "logs"
@@ -711,6 +917,7 @@ def _write_area_summary(
             f"# National atlas: {state}, d{department}, {mode}",
             "",
             f"- Status: {result['status']}",
+            *([f"- Scope: {scope}"] if scope is not None else []),
             f"- Core origins: {result['origins']:,}",
             f"- Search time: {result['search_elapsed_s']:.3f} s",
             f"- Search time per origin: {result['search_ms_per_origin']:.3f} ms",
@@ -725,7 +932,12 @@ def _write_area_summary(
 
 
 def _write_national_summary(
-    root: Path, state: int, mode: str, result: dict[str, object]
+    root: Path,
+    state: int,
+    mode: str,
+    result: dict[str, object],
+    *,
+    scope: str | None = None,
 ) -> Path:
     path = root / "logs" / (
         f"{date.today()}_national_atlas_{state}_{mode}_summary.md"
@@ -736,6 +948,7 @@ def _write_national_summary(
             f"# National atlas: {state}, {mode}",
             "",
             f"- Status: {result['status']}",
+            *([f"- Scope: {scope}"] if scope is not None else []),
             f"- Core origins: {result['origins']:,}",
             f"- Search time: {result['search_elapsed_s']:.3f} s",
             f"- Search time per origin: {result['search_ms_per_origin']:.3f} ms",

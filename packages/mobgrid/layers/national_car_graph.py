@@ -7,6 +7,7 @@ import inspect
 import json
 import tempfile
 import time
+from collections.abc import Sequence
 from datetime import date
 from pathlib import Path
 
@@ -215,15 +216,18 @@ def assemble(
     state: int,
     *,
     root: Path = Path("."),
+    input_root: Path | None = None,
     pilot_only: bool = False,
     scenario: str = "baseline",
+    departments: Sequence[str] | None = None,
 ) -> dict[str, object]:
     """Assemble checkpointed national directed car layers (seconds, section 8.5)."""
     root = root.resolve()
-    pilot = load_pilot_config(root / "config" / "pilot.yaml")
-    network = load_network_config(root / "config" / "network.yaml")
-    config = load_config(root)
-    files = load_files(root)
+    input_root = (input_root or root).resolve()
+    pilot = load_pilot_config(input_root / "config" / "pilot.yaml")
+    network = load_network_config(input_root / "config" / "network.yaml")
+    config = load_config(input_root)
+    files = load_files(input_root)
     if state not in pilot.years or state not in network.states:
         raise ValueError(f"unsupported state: {state}")
     if scenario not in ("baseline", "cap45") or (
@@ -233,6 +237,9 @@ def assemble(
     settings = network.gridgraph
     periods = tuple(sorted(car_period_files(network, "national")))
     national = root / pilot.paths["base"] / "national" / str(state)
+    input_national = (
+        input_root / pilot.paths["base"] / "national" / str(state)
+    )
     work = root / pilot.paths["interim"] / config.pilot_directory / str(state)
     target = work if pilot_only else national
     if scenario == "cap45":
@@ -259,11 +266,16 @@ def assemble(
     inputs: list[Path] = []
     try:
         _check_marker(trunk_marker, [trunk_links, trunk_nodes])
-        areas = ("pilot",) if pilot_only else metropolitan_departments()
+        areas = (
+            ("pilot",) if pilot_only else
+            tuple(metropolitan_departments() if departments is None else departments)
+        )
         grids, connectors, markers = [], [], []
         for area in areas:
             area_path = (
-                root if pilot_only else area_root(resolve_area(f"d{area}", root), root)
+                input_root if pilot_only else area_root(
+                    resolve_area(f"d{area}", input_root), input_root
+                )
             )
             area_name = (
                 "pilot" if pilot_only
@@ -308,17 +320,17 @@ def assemble(
             bridges = base / settings.trunk_bridges_pattern
             markers.append(root / settings.car_grid_gironde_boundary_path)
         else:
-            points = national / settings.points_1000m_pattern
+            points = input_national / settings.points_1000m_pattern
             point_outputs = [
-                national / settings.points_200m_pattern,
+                input_national / settings.points_200m_pattern,
                 points,
-                national / settings.points_200m_dropped_pattern,
-                national / settings.points_1000m_dropped_pattern,
+                input_national / settings.points_200m_dropped_pattern,
+                input_national / settings.points_1000m_dropped_pattern,
             ]
-            point_marker = national / ".national_points.checkpoint.json"
+            point_marker = input_national / ".national_points.checkpoint.json"
             _check_marker(point_marker, point_outputs)
-            transit = national / files.transit_points_file
-            transit_marker = national / files.national_transit_checkpoint
+            transit = input_national / files.transit_points_file
+            transit_marker = input_national / files.national_transit_checkpoint
             _check_marker(transit_marker, [transit])
             bridge_base = target if scenario == "cap45" else national
             bridges = bridge_base / files.national_bridges_file
@@ -328,14 +340,19 @@ def assemble(
         inputs = [
             points, *(() if transit is None else (transit,)), bridges,
             trunk_links, trunk_nodes, trunk_marker, *grids, *connectors, *markers,
-            root / "config" / "pilot.yaml", root / "config" / "network.yaml",
-            root / "config" / "energy.yaml", root / "config" / "national_car.yaml",
+            input_root / "config" / "pilot.yaml",
+            input_root / "config" / "network.yaml",
+            input_root / "config" / "energy.yaml",
+            input_root / "config" / "national_car.yaml",
             Path(__file__), Path(inspect.getfile(component_membership)),
         ]
         missing = [path for path in inputs if not path.is_file()]
         if missing:
             raise FileNotFoundError(f"national car graph input missing: {missing[0]}")
-        signature = f"national-car:{label}:{state}".encode()
+        signature_label = label if departments is None else (
+            f"{label}:{','.join(areas)}"
+        )
+        signature = f"national-car:{signature_label}:{state}".encode()
         fingerprint = point_fingerprint(inputs, signature)
         expected_inputs = [str(path.resolve()) for path in inputs]
         provenance_matches = False
@@ -389,7 +406,7 @@ def assemble(
             validate_unique_keys(grid, ("from_cell", "to_cell"))
             validate_unique_keys(connector, ("cell_id", "node_id", "direction"))
             validate_unique_keys(bridge, ("from_node_id", "to_node_id"))
-            energy = load_energy_config(root / "config" / "energy.yaml")
+            energy = load_energy_config(input_root / "config" / "energy.yaml")
             graph, graph_nodes = build_national_car_graph(
                 point_table, transit_table,
                 trunk_node_table.select(["node_id"]),
@@ -434,6 +451,10 @@ def assemble(
         sizes = np.asarray(component_table["component_size"].to_numpy(), dtype=np.int64)
         labels = np.asarray(component_table["component"].to_numpy(), dtype=np.int64)
         detail = (
+            f"- Scope: partial rehearsal ({', '.join(f'd{area}' for area in areas)})\n"
+            if departments is not None and len(areas) < len(metropolitan_departments())
+            else ""
+        ) + (
             f"- Nodes: {len(labels)}\n- Strong components: {len(np.unique(labels))}\n"
             f"- Nodes outside largest component: {len(labels) - int(sizes.max())}\n"
             "- Component membership is reported; geographic islands are not "
@@ -457,11 +478,14 @@ def assemble(
         )
 
 
-def validate_cap45_national_graph(root: Path, state: int) -> None:
+def validate_cap45_national_graph(
+    root: Path, state: int, *, input_root: Path | None = None
+) -> None:
     """Require a current national cap45 graph built from verified area layers."""
     root = root.resolve()
-    pilot = load_pilot_config(root / "config" / "pilot.yaml")
-    config = load_config(root)
+    input_root = (input_root or root).resolve()
+    pilot = load_pilot_config(input_root / "config" / "pilot.yaml")
+    config = load_config(input_root)
     target = (
         root / pilot.paths["base"] / "national" / str(state) / "scenario=cap45"
     )

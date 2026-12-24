@@ -118,6 +118,7 @@ class RunPaths:
     foot_graph: Path | None = None
     nature_polygons: Path | None = None
     nature_sites: Path | None = None
+    origin_filter: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -527,16 +528,24 @@ def _load_origins(
                 "national point table lacks core-origin fields: "
                 + ", ".join(sorted(missing))
             )
+        scope_join = (
+            "JOIN read_parquet(?) scope USING (cell_id)"
+            if paths.origin_filter is not None else ""
+        )
+        query_paths = [str(paths.origins), str(paths.points)]
+        if paths.origin_filter is not None:
+            query_paths.append(str(paths.origin_filter))
         return connection.execute(f"""
             SELECT o.cell_id, o.{population_column} AS population
             FROM read_parquet(?) o
             JOIN read_parquet(?) p USING (cell_id)
+            {scope_join}
             WHERE o.{population_column} > 0
               AND p.core AND p.residents
               {role_filter}
               AND p.{node_column} IS NOT NULL
             ORDER BY o.cell_id
-        """, [str(paths.origins), str(paths.points)]).to_arrow_table()
+        """, query_paths).to_arrow_table()
     connection.execute("LOAD spatial")
     connection.execute(
         """

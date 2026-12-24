@@ -4,15 +4,17 @@ from __future__ import annotations
 
 import argparse
 from pathlib import Path
-from typing import Sequence
+from typing import Literal, Sequence
 
 import duckdb
 import pyarrow as pa
 import pyarrow.parquet as pq
-from common.config import load_pilot_config
+from common.areas import area_root, resolve_area
+from common.config import PilotConfig, load_pilot_config
 from common.fileio import replace_with_retry
 
 from mobgrid.od.config import load_od_config
+from mobgrid.osm.config import NetworkConfig, load_network_config
 
 
 def _rooted(root: Path, configured: str | Path) -> Path:
@@ -121,16 +123,95 @@ def _summarize_product(
     return int(origin_count), null_counts, by_metric
 
 
+def _partial_origins(
+    root: Path,
+    input_root: Path,
+    state: int,
+    mode: Literal["walk", "bike", "car", "car_nature"],
+    departments: Sequence[str],
+    pilot: PilotConfig,
+    network: NetworkConfig,
+) -> Path:
+    resolution = 200 if mode == "walk" else 1000
+    points_pattern = (
+        network.gridgraph.points_200m_pattern
+        if resolution == 200 else network.gridgraph.points_1000m_pattern
+    )
+    point_paths = [
+        (
+            area_root(resolve_area(f"d{code}", input_root), input_root)
+            / pilot.paths["base"] / "network" / str(state) / "national"
+            / points_pattern
+        )
+        for code in departments
+    ]
+    missing = [path for path in point_paths if not path.is_file()]
+    if missing:
+        raise FileNotFoundError(f"partial report point input missing: {missing[0]}")
+    source_origins = (
+        input_root / pilot.paths["base"] / "national" / str(state)
+        / ("origins_200m.parquet" if resolution == 200 else "origins_1km.parquet")
+    )
+    if not source_origins.is_file():
+        raise FileNotFoundError(
+            f"partial report origin input missing: {source_origins}"
+        )
+    selected = "\nUNION ALL\n".join(
+        f"SELECT '{code}' AS department, cell_id "
+        f"FROM read_parquet('{_sql_path(path)}') "
+        "WHERE core AND residents"
+        + (
+            " AND role = 'destination'"
+            if mode in ("car", "car_nature") else ""
+        )
+        for code, path in zip(departments, point_paths, strict=True)
+    )
+    output = (
+        root / pilot.paths["interim"] / "national_rehearsal" / str(state)
+        / f"report_origins_{resolution}m.parquet"
+    )
+    output.parent.mkdir(parents=True, exist_ok=True)
+    temporary = output.with_name(f".{output.name}.tmp")
+    population = "ind" if resolution == 200 else "individuals"
+    try:
+        with duckdb.connect() as connection:
+            duplicates = connection.execute(
+                f"SELECT count(*) FROM (SELECT cell_id FROM ({selected}) "
+                "GROUP BY cell_id HAVING count(*) > 1)"
+            ).fetchone()[0]
+            if duplicates:
+                raise ValueError(
+                    "partial report point inputs contain "
+                    f"{duplicates} duplicate cells"
+                )
+            connection.execute(f"""
+                COPY (
+                    SELECT o.cell_id, s.department, o."{population}"
+                    FROM ({selected}) s
+                    JOIN read_parquet('{_sql_path(source_origins)}') o USING (cell_id)
+                    ORDER BY o.cell_id
+                ) TO '{_sql_path(temporary)}'
+                (FORMAT PARQUET, COMPRESSION ZSTD)
+            """)
+        replace_with_retry(temporary, output)
+    finally:
+        temporary.unlink(missing_ok=True)
+    return output
+
+
 def generate_report(
     states: Sequence[int] = (2021, 2023),
     scenarios: Sequence[str] = ("baseline",),
     *,
     root: Path = Path("."),
+    input_root: Path | None = None,
+    partial_departments: Sequence[str] | None = None,
 ) -> Path:
     """Write all requested per-département atlas quantiles and null counts."""
     root = root.resolve()
-    pilot = load_pilot_config(root / "config" / "pilot.yaml")
-    od = load_od_config(root / "config" / "od.yaml")
+    input_root = (input_root or root).resolve()
+    pilot = load_pilot_config(input_root / "config" / "pilot.yaml")
+    od = load_od_config(input_root / "config" / "od.yaml")
     if not states or len(set(states)) != len(states):
         raise ValueError("atlas report states must be nonempty and unique")
     if not scenarios or len(set(scenarios)) != len(scenarios):
@@ -139,9 +220,22 @@ def generate_report(
         raise ValueError("atlas report contains an unsupported state")
     if any(scenario not in ("baseline", "cap45") for scenario in scenarios):
         raise ValueError("atlas report scenario must be baseline or cap45")
+    network = load_network_config(input_root / "config" / "network.yaml")
+    if partial_departments is not None and (
+        not partial_departments
+        or len(partial_departments) != len(set(partial_departments))
+    ):
+        raise ValueError("partial report departments must be nonempty and unique")
     lines = ["# National accessibility atlas checks", ""]
+    if partial_departments is not None:
+        lines.extend([
+            "- Scope: partial rehearsal ("
+            + ", ".join(f"d{code}" for code in partial_departments)
+            + ").",
+            "",
+        ])
     for state in states:
-        national = root / pilot.paths["base"] / "national" / str(state)
+        national = input_root / pilot.paths["base"] / "national" / str(state)
         for scenario in scenarios:
             modes = (
                 ("walk", "bike", "car", "car_nature")
@@ -154,6 +248,11 @@ def generate_report(
                     "origins_200m.parquet" if resolution == 200
                     else "origins_1km.parquet"
                 )
+                if partial_departments is not None:
+                    origin_path = _partial_origins(
+                        root, input_root, state, mode, partial_departments,
+                        pilot, network,
+                    )
                 atlas_path = (
                     root / od.atlas_results_directory
                     / f"state={state}" / f"scenario={scenario}"

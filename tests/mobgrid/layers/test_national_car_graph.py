@@ -97,8 +97,10 @@ def test_national_assembly_reads_core_layers_and_resumes(
     tmp_path, monkeypatch, scenario
 ):
     repo = Path(__file__).resolve().parents[3]
-    configs = tmp_path / "config"
-    configs.mkdir()
+    input_root = tmp_path / "input"
+    output_root = tmp_path / "output"
+    configs = input_root / "config"
+    configs.mkdir(parents=True)
     for name in (
         "pilot.yaml", "network.yaml", "energy.yaml", "national_car.yaml",
         "national_network.yaml",
@@ -107,20 +109,26 @@ def test_national_assembly_reads_core_layers_and_resumes(
     monkeypatch.setattr(national_car_graph, "metropolitan_departments", lambda: ("33",))
     monkeypatch.setattr(national_car_graph, "resolve_area", lambda *args: None)
     monkeypatch.setattr(
-        national_car_graph, "area_root", lambda *args: tmp_path / "area"
+        national_car_graph, "area_root", lambda *args: input_root / "area"
     )
     network = national_car_graph.load_network_config(configs / "network.yaml")
     settings = network.gridgraph
-    files = national_car_graph.load_files(tmp_path)
-    config = national_car_graph.load_config(tmp_path)
-    national = tmp_path / "data" / "base" / "national" / "2021"
-    target = national if scenario == "baseline" else national / "scenario=cap45"
-    area_name = "national" if scenario == "baseline" else "scenario=cap45"
-    base = tmp_path / "area" / "data" / "base" / "network" / "2021" / area_name
-    interim = (
-        tmp_path / "area" / "data" / "interim" / "network" / "2021" / area_name
+    files = national_car_graph.load_files(input_root)
+    config = national_car_graph.load_config(input_root)
+    input_national = input_root / "data" / "base" / "national" / "2021"
+    output_national = output_root / "data" / "base" / "national" / "2021"
+    target = (
+        output_national if scenario == "baseline"
+        else output_national / "scenario=cap45"
     )
-    national.mkdir(parents=True, exist_ok=True)
+    area_name = "national" if scenario == "baseline" else "scenario=cap45"
+    base = (
+        input_root / "area" / "data" / "base" / "network" / "2021" / area_name
+    )
+    interim = (
+        input_root / "area" / "data" / "interim" / "network" / "2021" / area_name
+    )
+    input_national.mkdir(parents=True, exist_ok=True)
     target.mkdir(parents=True, exist_ok=True)
     base.mkdir(parents=True)
     interim.mkdir(parents=True)
@@ -140,20 +148,22 @@ def test_national_assembly_reads_core_layers_and_resumes(
         return path
 
     point_paths = [
-        national / settings.points_200m_pattern,
-        national / settings.points_1000m_pattern,
-        national / settings.points_200m_dropped_pattern,
-        national / settings.points_1000m_dropped_pattern,
+        input_national / settings.points_200m_pattern,
+        input_national / settings.points_1000m_pattern,
+        input_national / settings.points_200m_dropped_pattern,
+        input_national / settings.points_1000m_dropped_pattern,
     ]
     for path in point_paths:
         write(path, pa.table({"cell_id": [10], "node_id": [1]}))
     write_point_checkpoint(
-        national / ".national_points.checkpoint.json", "p", point_paths
+        input_national / ".national_points.checkpoint.json", "p", point_paths
     )
-    transit = write(national / files.transit_points_file, pa.table({
+    transit = write(input_national / files.transit_points_file, pa.table({
         "cell_id": [20], "node_id": [2],
     }))
-    write_point_checkpoint(national / files.national_transit_checkpoint, "t", [transit])
+    write_point_checkpoint(
+        input_national / files.national_transit_checkpoint, "t", [transit]
+    )
     bridges = write(target / files.national_bridges_file, layer(pa.table({
         "from_node_id": pa.array([], type=pa.int64()),
         "to_node_id": pa.array([], type=pa.int64()),
@@ -198,19 +208,25 @@ def test_national_assembly_reads_core_layers_and_resumes(
             cap45_pipeline, "validate_cap45_layers", lambda *args: None
         )
     result = national_car_graph.assemble(
-        2021, root=tmp_path, scenario=scenario
+        2021, root=output_root, input_root=input_root, scenario=scenario
     )
     assert result["status"] == "written"
+    assert result["graph"].is_relative_to(output_root)
+    assert not (input_national / config.graph_file).exists()
     graph = load_graph(result["graph"])
     workspace = SearchWorkspace(graph, ())
     found = search(graph, workspace, np.array([0], dtype=np.int32),
                    np.array([0.0]), 100)
     assert found.time_s[1] == 2.0
     assert national_car_graph.assemble(
-        2021, root=tmp_path, scenario=scenario
+        2021, root=output_root, input_root=input_root, scenario=scenario
     )["status"] == "skipped"
     if scenario == "cap45":
-        national_car_graph.validate_cap45_national_graph(tmp_path, 2021)
+        national_car_graph.validate_cap45_national_graph(
+            output_root, 2021, input_root=input_root
+        )
         grid.write_bytes(b"changed")
         with pytest.raises(ValueError, match="stale"):
-            national_car_graph.validate_cap45_national_graph(tmp_path, 2021)
+            national_car_graph.validate_cap45_national_graph(
+                output_root, 2021, input_root=input_root
+            )

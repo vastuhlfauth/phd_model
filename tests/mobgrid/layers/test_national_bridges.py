@@ -59,13 +59,15 @@ def _bridge(source: int, target: int, time: float) -> dict:
 
 @pytest.mark.parametrize("scenario", ["baseline", "cap45"])
 def test_bridge_union_deduplicates_by_directed_key(tmp_path, monkeypatch, scenario):
-    config = tmp_path / "config"
-    config.mkdir()
+    input_root = tmp_path / "input"
+    output_root = tmp_path / "output"
+    config = input_root / "config"
+    config.mkdir(parents=True)
     for name in ("pilot.yaml", "network.yaml", "national_network.yaml"):
         shutil.copyfile(Path("config") / name, config / name)
     area_name = "national" if scenario == "baseline" else "scenario=cap45"
-    _area(tmp_path, "01", [_bridge(1, 2, 20), _bridge(3, 4, 10)], area_name)
-    _area(tmp_path, "02", [_bridge(1, 2, 15), _bridge(2, 1, 5)], area_name)
+    _area(input_root, "01", [_bridge(1, 2, 20), _bridge(3, 4, 10)], area_name)
+    _area(input_root, "02", [_bridge(1, 2, 15), _bridge(2, 1, 5)], area_name)
     if scenario == "cap45":
         from mobgrid.layers import cap45_pipeline
 
@@ -73,15 +75,18 @@ def test_bridge_union_deduplicates_by_directed_key(tmp_path, monkeypatch, scenar
             cap45_pipeline, "validate_cap45_layers", lambda *args: None
         )
     result = national_bridges.assemble(
-        2021, root=tmp_path, departments=("01", "02"), scenario=scenario
+        2021, root=output_root, input_root=input_root,
+        departments=("01", "02"), scenario=scenario
     )
     assert result["count"] == 3
     assert result["duplicates"] == 1
-    target = tmp_path / "data" / "base" / "national" / "2021"
+    target = output_root / "data" / "base" / "national" / "2021"
     if scenario == "cap45":
         target = target / "scenario=cap45"
     output = target / "trunk_bridges.parquet"
     rows = pq.read_table(output).to_pylist()
+    assert output.is_relative_to(output_root)
+    assert not (input_root / "data" / "base" / "national").exists()
     assert [(r["from_node_id"], r["to_node_id"], r["time_ff_s"]) for r in rows] == [
         (1, 2, 15),
         (2, 1, 5),
@@ -89,13 +94,19 @@ def test_bridge_union_deduplicates_by_directed_key(tmp_path, monkeypatch, scenar
     ]
     assert (
         national_bridges.assemble(
-            2021, root=tmp_path, departments=("01", "02"), scenario=scenario
+            2021, root=output_root, input_root=input_root,
+            departments=("01", "02"), scenario=scenario
         )["status"]
         == "skipped"
     )
     if scenario == "cap45":
         return
-    marker = tmp_path / "data" / "areas" / "d02" / "data" / "interim" / "network"
+    marker = (
+        input_root / "data" / "areas" / "d02" / "data" / "interim" / "network"
+    )
     (marker / "2021" / "national" / ".trunk_connectors.checkpoint.json").unlink()
     with pytest.raises(FileNotFoundError, match="checkpoint"):
-        national_bridges.assemble(2021, root=tmp_path, departments=("01", "02"))
+        national_bridges.assemble(
+            2021, root=output_root, input_root=input_root,
+            departments=("01", "02")
+        )

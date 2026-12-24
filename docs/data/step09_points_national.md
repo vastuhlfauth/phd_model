@@ -375,6 +375,18 @@ states.
 }
 ```
 
+### Isolated d90/d70 national-network rehearsal
+
+After the national inputs are ready, this runs the partial two-state,
+baseline/cap45 rehearsal without writing into the source tree. The selected
+departments are d90 and d70; generated layers, atlas products, checkpoints and
+reports go under the separate output root. Do not set that root inside the
+input tree or use a linked directory. The real-data rehearsal has not been run.
+
+```powershell
+python -m mobgrid.layers.national_rehearsal --input-root C:\work\phd_model --output-root C:\work\phd_model_rehearsal --states 2021 2023 --departments 90 70 --scenarios baseline cap45
+```
+
 ## Superseded N2b command list
 
 Do not run the following historical command list; it puts cap45 after the

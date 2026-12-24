@@ -1,5 +1,12 @@
 ## Decisions taken while coding
 
+- 2026-12-24, partial national rehearsal: run only d90/d70 for both configured
+  states and baseline/cap45. Read national/area inputs from the source tree,
+  keep it read-only, and route all derived layers, atlas products,
+  checkpoints and reports to a separate output root. Partial walk/bike
+  assembly and report coverage must be exact within the selected departments;
+  production coverage remains national.
+
 - 2026-12-24, durable area trunk parts: after split cleanup, validate only
   surviving trunk data, settings used by part construction, and
   `TRUNK_PART_VERSION`; do not fingerprint assembly code or unrelated config.

@@ -25,14 +25,16 @@ def assemble(
     state: int,
     *,
     root: Path = Path("."),
+    input_root: Path | None = None,
     departments: Sequence[str] | None = None,
     scenario: str = "baseline",
 ) -> dict[str, object]:
     """Union directed bridges; retain the fastest path per key, in seconds."""
     root = root.resolve()
-    pilot = load_pilot_config(root / "config" / "pilot.yaml")
-    network = load_network_config(root / "config" / "network.yaml")
-    files = load_files(root)
+    input_root = (input_root or root).resolve()
+    pilot = load_pilot_config(input_root / "config" / "pilot.yaml")
+    network = load_network_config(input_root / "config" / "network.yaml")
+    files = load_files(input_root)
     if state not in pilot.years or state not in network.states:
         raise ValueError(f"unsupported state: {state}")
     if scenario not in ("baseline", "cap45"):
@@ -40,6 +42,11 @@ def assemble(
     codes = tuple(metropolitan_departments() if departments is None else departments)
     if not codes or len(codes) != len(set(codes)):
         raise ValueError("departments must be nonempty and unique")
+    scope = (
+        f"partial rehearsal ({', '.join(f'd{code}' for code in codes)})"
+        if set(codes) != set(metropolitan_departments())
+        else "all metropolitan departments"
+    )
     settings = network.gridgraph
     national = root / pilot.paths["base"] / "national" / str(state)
     if scenario == "cap45":
@@ -57,7 +64,9 @@ def assemble(
     try:
         paths, markers, checkpoint_outputs = [], [], []
         for code in codes:
-            area = area_root(resolve_area(f"d{code}", root), root)
+            area = area_root(
+                resolve_area(f"d{code}", input_root), input_root
+            )
             area_name = "national" if scenario == "baseline" else "scenario=cap45"
             base = area / pilot.paths["base"] / "network" / str(state) / area_name
             outputs = [
@@ -95,8 +104,8 @@ def assemble(
         inputs = [
             *checkpoint_outputs,
             *markers,
-            root / "config" / "network.yaml",
-            root / "config" / "national_network.yaml",
+            input_root / "config" / "network.yaml",
+            input_root / "config" / "national_network.yaml",
             Path(inspect.getfile(assemble)),
         ]
         signature = f"national-bridges:{scenario}:{state}".encode()
@@ -176,7 +185,7 @@ def assemble(
             stream.write(f"{status}; {count} bridges; {elapsed:.3f} s; {detail}\n")
         summary.write_text(
             f"# National bridges {scenario} {state}\n\n"
-            f"- Status: {status}\n- Areas: {len(codes)}\n"
+            f"- Status: {status}\n- Scope: {scope}\n- Areas: {len(codes)}\n"
             f"- Bridges: {count}\n- Duplicate keys: {duplicates}\n"
             f"- Seconds: {elapsed:.3f}\n- Warnings: {detail or 'none'}\n"
             f"- Inputs: {', '.join(map(str, inputs))}\n- Output: {output}\n",

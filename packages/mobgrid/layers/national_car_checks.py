@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from datetime import date
 from pathlib import Path
@@ -524,6 +525,7 @@ def _build_area_graph(
     department: str,
     *,
     root: Path,
+    departments: Sequence[str] | None = None,
     area_cells: np.ndarray,
     area_trunk_ids: np.ndarray,
     reference_mass_kg: float,
@@ -548,7 +550,8 @@ def _build_area_graph(
     grid_paths: list[Path] = []
     connector_paths: list[Path] = []
     bridge_paths: list[Path] = []
-    for code in metropolitan_departments():
+    codes = metropolitan_departments() if departments is None else departments
+    for code in codes:
         spec = resolve_area(f"d{code}", root)
         area_root_path = area_root(spec, root)
         base = (
@@ -683,21 +686,24 @@ def check_area(
     *,
     origins: int = 500,
     root: Path = Path("."),
+    input_root: Path | None = None,
+    partial_departments: Sequence[str] | None = None,
 ) -> Path:
     """Compare 500 resident origins to every cell in a 20 km area network."""
     if origins < 500:
         raise ValueError("the national graph check requires at least 500 origins")
     root = root.resolve()
-    pilot = load_pilot_config(root / "config" / "pilot.yaml")
-    network = load_network_config(root / "config" / "network.yaml")
-    od = load_od_config(root / "config" / "od.yaml")
-    config = load_config(root)
+    input_root = (input_root or root).resolve()
+    pilot = load_pilot_config(input_root / "config" / "pilot.yaml")
+    network = load_network_config(input_root / "config" / "network.yaml")
+    od = load_od_config(input_root / "config" / "od.yaml")
+    config = load_config(input_root)
     if state not in pilot.years or state not in network.states:
         raise ValueError(f"unsupported state: {state}")
-    spec = resolve_area(f"d{department}", root)
+    spec = resolve_area(f"d{department}", input_root)
     national = root / pilot.paths["base"] / "national" / str(state)
     area_base = (
-        area_root(spec, root) / pilot.paths["base"] / "network"
+        area_root(spec, input_root) / pilot.paths["base"] / "network"
         / str(state) / "national"
     )
     graph_path = national / config.graph_file
@@ -747,6 +753,28 @@ def check_area(
         dtype=np.int64,
     )
     destinations = np.unique(destinations)
+    if partial_departments is not None:
+        if (
+            not partial_departments
+            or len(partial_departments) != len(set(partial_departments))
+        ):
+            raise ValueError("partial departments must be nonempty and unique")
+        scope_cells = []
+        for code in partial_departments:
+            scope = resolve_area(f"d{code}", input_root)
+            path = (
+                area_root(scope, input_root) / pilot.paths["base"] / "network"
+                / str(state) / "national" / network.gridgraph.points_1000m_pattern
+            )
+            if not path.is_file():
+                raise FileNotFoundError(f"partial graph point input missing: {path}")
+            scoped = pq.ParquetFile(path).read(columns=["cell_id", "node_id"])
+            scope_cells.extend(
+                scoped.filter(scoped["node_id"].is_valid())["cell_id"].to_pylist()
+            )
+        destinations = np.intersect1d(
+            destinations, np.asarray(scope_cells, dtype=np.int64)
+        )
     trunk_table = pq.ParquetFile(trunk_path).read(columns=["node_id"])
     if trunk_table["node_id"].null_count:
         raise ValueError("area trunk node IDs must not be null")
@@ -757,7 +785,8 @@ def check_area(
     area_graph, area_nodes = _build_area_graph(
         state,
         department,
-        root=root,
+        root=input_root,
+        departments=partial_departments,
         area_cells=area_cells,
         area_trunk_ids=area_trunk_nodes,
         reference_mass_kg=graph.reference_mass_kg,
@@ -775,6 +804,11 @@ def check_area(
     failures: list[str] = []
     started = time.perf_counter()
     status = "failed"
+    partial_scope = (
+        "- Scope: partial rehearsal ("
+        f"{', '.join(f'd{code}' for code in partial_departments)}).\n"
+        if partial_departments is not None else ""
+    )
     try:
         for weight in ("time_ff_s", f"time_{od.atlas_car_period}_s"):
             result = compare_area_graphs(
@@ -816,6 +850,7 @@ def check_area(
         summary.write_text(
             f"# National car graph check: {spec.name}, {state}\n\n"
             f"- Status: {status}\n"
+            f"{partial_scope}"
             "- Area reference: independently assembled from the area's trunk links "
             "and all checkpointed area-owned grid, connector and bridge layers "
             "whose endpoints lie in its 20 km network.\n"
@@ -836,29 +871,45 @@ def report_inhabited_components(
     state: int,
     *,
     root: Path = Path("."),
+    input_root: Path | None = None,
+    departments: Sequence[str] | None = None,
+    scenario: str = "baseline",
     output: Path | None = None,
 ) -> Path:
     """Report each non-largest SCC with inhabited core origins, by department."""
     root = root.resolve()
-    pilot = load_pilot_config(root / "config" / "pilot.yaml")
-    network = load_network_config(root / "config" / "network.yaml")
-    config = load_config(root)
+    input_root = (input_root or root).resolve()
+    pilot = load_pilot_config(input_root / "config" / "pilot.yaml")
+    network = load_network_config(input_root / "config" / "network.yaml")
+    config = load_config(input_root)
     if state not in pilot.years or state not in network.states:
         raise ValueError(f"unsupported state: {state}")
+    if scenario not in ("baseline", "cap45"):
+        raise ValueError("component-report scenario must be baseline or cap45")
     national = root / pilot.paths["base"] / "national" / str(state)
+    if scenario == "cap45":
+        national = national / "scenario=cap45"
     component_path = national / config.components_file
     component_marker = national / config.graph_checkpoint
     _check_marker(component_marker, [
         national / config.graph_file, national / config.graph_nodes_file,
         component_path,
     ])
-    origin_path = national / "origins_1km.parquet"
+    input_national = (
+        input_root / pilot.paths["base"] / "national" / str(state)
+    )
+    origin_path = input_national / "origins_1km.parquet"
     point_paths = []
     point_selects = []
-    for department in metropolitan_departments():
-        spec = resolve_area(f"d{department}", root)
+    codes = tuple(
+        metropolitan_departments() if departments is None else departments
+    )
+    if not codes or len(codes) != len(set(codes)):
+        raise ValueError("component-report departments must be nonempty and unique")
+    for department in codes:
+        spec = resolve_area(f"d{department}", input_root)
         path = (
-            area_root(spec, root) / pilot.paths["base"] / "network"
+            area_root(spec, input_root) / pilot.paths["base"] / "network"
             / str(state) / "national" / "core"
             / network.gridgraph.points_1000m_pattern
         )
@@ -876,7 +927,7 @@ def report_inhabited_components(
         raise FileNotFoundError(f"component report input missing: {missing[0]}")
     output_path = output or (
         root / network.gridgraph.car_grid_log_directory
-        / f"{date.today()}_national_car_components_{state}.md"
+        / f"{date.today()}_national_car_components_{scenario}_{state}.md"
     )
     output_path.parent.mkdir(parents=True, exist_ok=True)
     union = "\nUNION ALL\n".join(point_selects)
@@ -936,8 +987,16 @@ def report_inhabited_components(
             ORDER BY department, population DESC, component
         """).fetchall()
     lines = [
-        f"# Inhabited components outside the largest: {state}",
+        f"# Inhabited components outside the largest: {scenario}, {state}",
         "",
+        *(
+            [
+                "- Scope: partial rehearsal ("
+                f"{', '.join(f'd{code}' for code in codes)}).",
+                "",
+            ]
+            if departments is not None else []
+        ),
         f"- Largest component ID: {int(largest[0])}",
         f"- Components reported: {len(rows)} department/component rows",
         "",

@@ -257,6 +257,7 @@ def prepare_area_part(
     department: str,
     *,
     scenario: str = "baseline",
+    read_only: bool = False,
 ) -> dict[str, object]:
     """Checkpoint a costed department trunk part before split cleanup (8.5)."""
     from mobgrid.layers.cap45_pipeline import validate_cap45_layers
@@ -312,6 +313,11 @@ def prepare_area_part(
             f"area {department} trunk part inputs missing: "
             f"{(missing_other or sorted(missing_splits))[0]}"
         )
+    if read_only and not missing_splits:
+        raise ValueError(
+            f"area d{department} {scenario} is not cleaned; read-only "
+            "rehearsal requires its durable trunk part and removed split inputs"
+        )
     parts = _area_part_paths(area_root_path, state, scenario)
     part_edges, part_nodes, part_marker = parts
     clean_marker = part_marker.with_name(".trunk_part_clean.checkpoint.json")
@@ -325,16 +331,21 @@ def prepare_area_part(
                 "status": "skipped", "edges": part_edges, "nodes": part_nodes,
                 "marker": part_marker,
             }
-        for marker in (
-            part_marker, clean_marker, graph_marker, cap45_record_marker
-        ):
-            if marker is not None:
+        if not read_only:
+            for marker in (
+                part_marker, clean_marker, graph_marker, cap45_record_marker
+            ):
                 marker.unlink(missing_ok=True)
         raise StaleCleanedTrunkPartError(
             f"area d{department} {scenario} trunk part is stale after split "
-            "cleanup; its graph and cap45 checkpoints were invalidated. "
-            "Rerun the per-area network chain to recreate split inputs and "
-            "the durable trunk part."
+            "cleanup"
+            + (
+                "; read-only validation left source checkpoints unchanged"
+                if read_only else
+                "; its graph and cap45 checkpoints were invalidated"
+            )
+            + ". Rerun the per-area network chain to recreate split inputs "
+            "and the durable trunk part."
         )
     fingerprint = point_fingerprint(
         inputs, f"trunk-part:{state}:{department}:{scenario}".encode()
@@ -375,14 +386,18 @@ def produce(
     state: int,
     *,
     root: Path = Path("."),
+    input_root: Path | None = None,
     pilot_only: bool = False,
     scenario: str = "baseline",
+    departments: Sequence[str] | None = None,
+    read_only_area_parts: bool = False,
 ) -> dict[str, object]:
     """Build a checkpointed national trunk from costed area inputs (8.5)."""
     root = root.resolve()
-    pilot = load_pilot_config(root / "config" / "pilot.yaml")
-    network = load_network_config(root / "config" / "network.yaml")
-    config = load_config(root)
+    input_root = (input_root or root).resolve()
+    pilot = load_pilot_config(input_root / "config" / "pilot.yaml")
+    network = load_network_config(input_root / "config" / "network.yaml")
+    config = load_config(input_root)
     if state not in pilot.years or state not in network.states:
         raise ValueError(f"unsupported state: {state}")
     if scenario not in ("baseline", "cap45") or (
@@ -413,12 +428,22 @@ def produce(
     model_status = "pilot costs" if pilot_only else "not validated"
     models: tuple[dict[str, object], dict[str, object], bool] | None = None
     paths: list[Path] = []
+    areas = (
+        ("pilot",) if pilot_only else
+        tuple(metropolitan_departments() if departments is None else departments)
+    )
+    scope = (
+        f"partial rehearsal ({', '.join(f'd{area}' for area in areas)})"
+        if not pilot_only and set(areas) != set(metropolitan_departments())
+        else "all metropolitan departments"
+    )
     try:
-        areas = ("pilot",) if pilot_only else metropolitan_departments()
         part_files: list[tuple[Path, Path]] = []
         for area in areas:
             area_root_path = (
-                root if pilot_only else area_root(resolve_area(f"d{area}", root), root)
+                input_root if pilot_only else area_root(
+                    resolve_area(f"d{area}", input_root), input_root
+                )
             )
             area_name = (
                 "pilot" if pilot_only
@@ -470,7 +495,7 @@ def produce(
                     source.nodes, source.car_costs,
                     *source.period_costs.values(),
                     area_root_path / "config" / "network.yaml",
-                    root / "config" / "national_car.yaml",
+                    input_root / "config" / "national_car.yaml",
                     Path(inspect.getfile(_prepare_car_edges)), Path(__file__),
                 ]
                 missing = [path for path in inputs if not path.is_file()]
@@ -497,7 +522,10 @@ def produce(
                     write_point_checkpoint(part_marker, fingerprint, parts)
                 part_edges, part_nodes = parts
             else:
-                prepare_area_part(area_root_path, state, area, scenario=scenario)
+                prepare_area_part(
+                    area_root_path, state, area, scenario=scenario,
+                    read_only=read_only_area_parts,
+                )
                 part_edges, part_nodes, part_marker = _area_part_paths(
                     area_root_path, state, scenario
                 )
@@ -506,7 +534,7 @@ def produce(
             with log.open("a", encoding="utf-8") as stream:
                 stream.write(f"{area}: prepared trunk part\n")
         fingerprint = point_fingerprint(
-            [*paths, root / "config" / "national_car.yaml", Path(__file__)],
+            [*paths, input_root / "config" / "national_car.yaml", Path(__file__)],
             f"national-trunk:{state}:{label}".encode(),
         )
         if checkpoint_matches(marker, fingerprint, output):
@@ -518,7 +546,7 @@ def produce(
             )
             links, kept = contract_trunk(edges, nodes, periods=periods)
             if point_fingerprint(
-                [*paths, root / "config" / "national_car.yaml", Path(__file__)],
+                [*paths, input_root / "config" / "national_car.yaml", Path(__file__)],
                 f"national-trunk:{state}:{label}".encode(),
             ) != fingerprint:
                 raise ValueError("trunk parts changed during contraction")
@@ -542,6 +570,7 @@ def produce(
             stream.write(f"{status}: {link_count} links; {elapsed:.3f}s; {warning}\n")
         summary.write_text(
             f"# {label} car trunk {state}\n\n- Status: {status}\n"
+            f"- Scope: {scope}\n"
             f"- Links: {link_count}\n- Seconds: {elapsed:.3f}\n"
             f"- Cost models: {model_status}\n"
             f"- Warnings: {warning or 'none'}\n"
